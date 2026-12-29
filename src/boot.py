@@ -42,6 +42,7 @@ LINK_WITHIN = 1800.0         # a node that was on the mesh has this long to be b
 MAX_REFUSED = 16
 MAX_REASON = 300
 MAX_STATE = 64 * 1024
+BY_A_PERSON = "a person went back"
 MAX_NOTE = 4 * 1024
 MAX_ENVELOPE = 48 * 1024
 MAX_ARTIFACT = 64 * 1024 * 1024
@@ -1035,7 +1036,7 @@ class Versions:
         with self._locked(LOCK_WAIT):
             state = self._load()
             self._finish_switch(state)
-            if not self._go_back(state, "a person went back"):
+            if not self._go_back(state, BY_A_PERSON):
                 raise UpdateError("there is no version to go back to")
             return True
 
@@ -1237,7 +1238,7 @@ class Versions:
                          "it was interrupted")
             self._save(state)
             if request["action"] == "rollback":
-                if not self._go_back(state, "a person went back"):
+                if not self._go_back(state, BY_A_PERSON):
                     raise UpdateError("there is no version to go back to")
                 self._went_back = True
                 return

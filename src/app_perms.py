@@ -251,6 +251,7 @@ MODULE_SCOPE = {
     "join": ("readstate.trust", "control.trust"),
     "keys": ("readstate.trust", "control.updates"),
     "releases": ("readstate.updates", "control.updates"),
+    "updates": ("readstate.updates", "control.updates"),
     "packages": ("readstate.updates", "control.updates"),
     "store": ("readstate.updates", "control.updates"),
     "transfer": ("readstate.updates", "control.updates"),

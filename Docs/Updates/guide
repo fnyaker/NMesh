@@ -1,1192 +1,150 @@
-# Updates — releases published by nodes, signed
+# Updating a node, and going back
 
-A node publishes **its own code** as one signed package; it announces that it
-has it, and hands it over to whoever asks. A node that received it keeps it and
-becomes somewhere else to ask. If the operator pinned that publisher's key, the
-release can be installed — optionally on its own.
+A release is two files, the same whether they come from GitHub, from another node
+or from a USB stick: the **package** (`nmesh-<version>-any.nmpkg`) and its
+**envelope** (`nmesh-<version>.json`), which says which bytes are good and carries
+the signatures of the people who say so. A new version is installed *beside* the
+one that runs. It then has to prove itself, or the machine goes back alone.
 
-Finding one is a **question**, not a list: you type part of a name, or you open
-a node's details and see what that machine offers. What comes back is a signed
-record carrying its publisher's key — so pinning is a confirmation of something
-that arrived with the thing it signed, rather than a hex string copied from a
-channel nobody could vouch for.
+How it works inside: [`../Architecture/updates.md`](../Architecture/updates.md).
 
-Code: [`src/core_release.py`](../../src/core_release.py) (the format, the pins,
-the catalogue), [`src/pkg_dir.py`](../../src/pkg_dir.py) (the directory: signed
-records, the keys they are filed under, the source digest),
-[`src/subscriptions.py`](../../src/subscriptions.py) (what this node watches),
-the release and package sections of [`src/node.py`](../../src/node.py)
-(publishing, gossip, lookup, installing), [`src/updater.py`](../../src/updater.py)
-(the tree swap, shared with the GitHub path).
+## Updating
 
-## Why
-
-Downloading an update from a web host makes one company's account the root of
-trust for every node on the mesh. A mesh that carries sensitive traffic through
-hostile territory and then takes its own code from a single web service has a
-front door it does not control.
-
-So: no host in the way. The bytes travel the same DHT that already carries app
-packages, and the only thing that says "this is a real release" is a signature
-from a key the operator chose to accept.
-
-The GitHub path is still there ([`../Setup/guide`](../Setup/guide)) — it is how
-a node with no peers yet gets its first version. It is no longer the only way.
-What it looks at is one setting: the published releases by default, or
-`src/version.py` at the branch `update_branch` names. Neither is signed for this
-node, which is the whole point of what follows.
-
-## Publishing costs nothing
-
-Publishing is **signing and announcing**. The tree is packed into one
-deterministic `tar.gz`, hashed, and a descriptor naming that hash is signed and
-gossiped. No network at all: a node with no peers can publish, and 1.8 MB of
-source becomes about 0.5 MB that only moves when somebody wants it.
-
-The first cut of this pushed the tree onto the DHT as ~120 content-addressed
-chunks, each costing a Kademlia lookup **at publish time**. That is a hundred
-round trips paid up front, for nodes that may never ask — minutes of an operator
-watching a spinner on a real mesh. Measured on this repository: **119 lookups
-before, 0 now, 0.18 s to publish.**
-
-## The three separate things
-
-They are deliberately not merged, and each is worth naming:
-
-| | What it proves | What it does not |
-|---|---|---|
-| **the package** (SHA-256) | these are exactly the bytes the descriptor names | who made them |
-| **the descriptor** (ML-DSA signature) | *this publisher* published *those bytes*, at *that time* | that you want their code |
-| **the pin** (an operator's decision) | this node accepts that publisher | anything about the content |
-
-The hash means a relay can neither substitute nor corrupt a package: whoever
-hands the bytes over, they either match what was signed or they are dropped. The
-signature is what makes "who published this" a question with an answer. And the
-pin is the only one of the three that cannot arrive over the network.
-
-## The descriptor
-
-```
-{v, version, size, sha256, publisher, ts, notes, sig}
+```bash
+nmeshctl login --for 8h
+nmeshctl update             # look, show, ask, install, wait, say how it ended
 ```
 
-- `size` / `sha256` — the package: how many bytes to expect, and what they must
-  hash to. A release is named by that hash, so two nodes holding the same
-  release agree on what to ask each other for.
-- `publisher` — the publisher's ML-DSA public key. The **publisher id** is
-  `sha256(key)[:20]`, derived and never carried: an id that does not follow from
-  the key presented is not a mismatch to resolve, it is a forgery.
-- `ts` — the signed publish time; the catalogue keeps the highest per publisher.
-- `sig` — ML-DSA-65 over `nmesh-core-release-v1 ‖ <the fields above>`.
-
-**The signing domain is its own.** The same identity key signs certificates,
-handshakes, app releases, directory claims and app-auth assertions; a shared
-domain would let one be replayed as another. An app release descriptor is not a
-core release and will not parse as one — there is a test for exactly that.
-
-### The version cannot lie
-
-The `version` in the descriptor is checked against `__version__` in
-`src/version.py` **inside the package** — when the release is built, and again
-after it is fetched, before anything touches disk. A release that announces
-0.9.6 and carries something else is refused rather than unpacked. Without that
-check the signed version would be decoration.
-
-## Publishing
-
-Console → **Settings → Updates → Publish this node's code**, or:
-
-```python
-info = await node.publish_release(notes="what changed")
-# {"version", "release_id", "publisher_id", "files", "bytes"}
-```
-
-The tree that is installed here is read (`src`, `scripts`, `start.sh`,
-`install.sh`, `requirements.txt`, `pyproject.toml`, `Docs`, `docker`,
-`README.md`, `CLAUDE.md` — the same set the updater swaps in), packed and
-signed. The archive is **deterministic** — sorted paths, no mtimes, no uid/gid,
-a fixed mode, and gzip's own header timestamp pinned — so the same tree packs to
-the same bytes on any machine: a rebuild is not a new release, and two
-publishers of the same source agree on the hash. What is **not** carried: the node's state, its virtualenv, the
-liboqs build, `__pycache__`, and **symlinks** — a release is regular files, and
-a link is a way of pointing the extraction somewhere it was never meant to
-write.
-
-The publisher key to hand out is shown on that same card. Give it to people over
-a channel you trust: **anyone who can change that string on its way to them can
-ship them code.**
-
-The publisher keeps the package (`<data>/packages/`) so it has something to
-hand over. Everything else happens on demand.
-
-Publishing also **files a record in the package directory**: a small signed
-pointer at the descriptor, filed under this key's publisher id and under the
-name's prefixes. That is what makes the release findable by somebody who has
-never heard of the key. It costs no lookup at publish time either — the record
-is signed and the descriptor kept locally; the directory sweep is what
-replicates both, which is where work that needs the network belongs.
-
-## Finding a package
-
-Console → **Settings → Updates → From the mesh**, or **Apps → Find an app**, or
-any node's details page. Three entry points, one view
-([`src/webassets/packages.py`](../../src/webassets/packages.py)), and one shape
-of answer.
-
-Typing searches what this node already holds — instant and free, so a field can
-answer as somebody types. **Ask the network** spends one bounded round of
-directory queries, which is why it is a button. A node's details page asks the
-other half of the question: *does this machine publish a version, or does it
-simply say which one it runs?*
-
-Opening a record shows a page of its own (`/package#<id>`):
-
-- **what it is and whose it is** — name, version, publisher, and whether this is
-  a publication or a recommendation;
-- **what it says about itself** — the few signed lines the publisher wrote. It is
-  the only description anybody has before fetching, so it is shown before any
-  button;
-- **what agrees with it** — how many publishers have signed a package carrying
-  the same *code*, documentation excluded (forks under another name excluded
-  too: another name is another package). Beside the watch toggle, and only once
-  something is watched, the other number: how many of the keys **this operator
-  chose** are among them, out of how many the quorum asks for. Two quantities,
-  two labels — one word over both is how the card came to read `2` above a row
-  reading `0 of 1`;
-- **what you can do** — download it to open by hand, install it, watch it. In
-  that order, because reading before running is the whole argument for offering
-  a download at all.
-
-## Pinning a signing key
-
-From the package that key signed: one press and a confirmation naming the id
-that will be pinned. The key came inside the record and was checked against the
-signature it made, so there is nothing to copy across and nothing to get wrong —
-which was the point of removing the paste-a-hex-key form. Whether their releases
-install automatically is a separate tick in the same dialog, and **it starts
-ticked**: pinning a key for this node's code is deciding to run what it signs,
-and a node is meant to keep itself current once that is decided rather than
-wait for somebody to press Install on every machine. Unticking it keeps installs
-a press each. The two are still two flags (`code` and `auto`, below) — the
-default only changed which one an operator has to untick — and what makes the
-default safe to offer is everything an unattended install still has to pass:
-newer, verified byte for byte, imports before the restart, stays up after it or
-is put back ([When the new version does not start](#when-the-new-version-does-not-start)).
-
-**What the key is pinned for follows the record it was pinned from**, and the
-node decides that, not the page. From node software, it is a key that may
-replace this node's program; from an **app**, it is a party to that app and
-nothing more (`code`, below). This is why the button can sit on an app's card at
-all: without the distinction, one press on a page about a text editor would have
-put its author on the list of people who may hand this machine a new operating
-program.
-
-The two cards differ in which act comes first, and for a reason. Nothing signed
-by an unpinned key may replace this node's code, so on a **release** the pin
-*is* the button and Install appears once it is done. An app needs no pin to be
-installed — a person pressed the button — so there Install stays first and the
-pin sits beside it, for the operator who wants a later version to land without
-being asked.
-
-A **recommendation** cannot be pinned. It names somebody else's bytes, and
-pinning the machine that agreed with a release would hand this node to whoever
-agreed — which is not what agreeing means. The console says so and points at the
-publisher it references.
-
-Pinning is still the only way a key enters that list — no packet, no peer, no app
-can add one. The file (`<data>/publishers.json`, mode 0600) holds public keys and
-three booleans; a corrupt or doctored file yields **no** trusted publisher rather
-than a guess. An entry whose id does not follow from its key is dropped, so a
-tampered file cannot slip a publisher in under a familiar id, and a row claiming
-`auto` without `code` is read as the narrower of the two.
-
-Failing closed there costs an operator one re-pin. Failing open costs them the
-machine.
-
-### Three flags, three different statements
-
-A pinned key carries **`code`**, **`auto`** and **`endorsed`**, and none of them
-implies another:
-
-- **`code`** — "releases of *this node's own program* signed by this key may be
-  installed here". The strongest of the three, set by the kind of record the pin
-  was made from, and the one a key pinned from an app does not get. Settings →
-  Updates shows it per key under **Accepted for**.
-- **`auto`** — "this one key may replace my code without asking me". Fast, and
-  exactly as strong as that key: whoever holds it holds the machine. It means
-  nothing without `code`, so it is refused for a key that has none rather than
-  stored as a promise nothing honours.
-- **`endorsed`** — "this key's word counts towards a quorum". Much weaker alone,
-  and it is the route for code from parties none of whom you would hand the
-  machine to individually.
-
-A re-pin **widens** `code` and never narrows it: pinning the key of an app you
-already accept node software from is not a decision to stop accepting node
-software from it, and silently making it one would take a permission away in the
-middle of a sentence about something else.
-
-## Installing from people you do not individually trust
-
-## Publishing without being asked
-
-`release_auto_publish` in `nmesh.conf` (off, and off is the default) makes a
-node offer **its own running version** to the mesh whenever that version
-changes — which is what turns a node that updated itself into one that also
-carries the update onward, instead of sitting on it until somebody presses a
-button.
-
-Three things bound it, and the third is why the default is what it is:
-
-- **Once per version.** The pass asks whether *our* key already offers this
-  exact version, so a restart, a re-announce or a second sweep publish nothing.
-  A tree that fails to publish is not retried for an hour: reading and hashing
-  it is not free, and it will not become publishable because we asked again a
-  second later.
-- **It announces, it does not push.** Publishing signs a descriptor and says so;
-  the package moves only when somebody asks. Nobody installs it who has not
-  separately pinned this node's key, and pinning is always a human act.
-- **It signs with the node identity.** That key is unlocked for as long as the
-  node runs, because handshakes need it — which is exactly why
-  `publish_release` prefers a separate publisher key when a person is there to
-  unlock one. Unattended, there is nobody to type a passphrase, so this uses the
-  identity. Turning it on says "whoever holds this machine may offer its code to
-  everyone who pinned it". That is already true of anyone who can press the
-  button; the difference is that this is a standing permission rather than a
-  decision, and standing permissions deserve to be opted into.
-
-## Installing without being asked
-
-`release_quorum` in `nmesh.conf` (0 = off, and off is the default) says how many
-**endorsed publishers must independently sign the same `(version, sha256)`**
-before a release may install itself unattended.
-
-**Serving is not vouching**, and this is the distinction the obvious design gets
-wrong. Mirroring a package is free, and content addressing already makes the
-bytes safe to fetch from anyone — a thousand mirrors say nothing that one does
-not. What costs an attacker something is a second *key* put behind the same
-content. So the quorum counts signatures, never servers, and the same key
-signing twice is one party.
-
-Endorsement is manual, one key at a time. That is the whole defence against the
-obvious attack: minting two hundred publishers is as cheap as minting two
-hundred identities, but a quorum made of keys a human chose cannot be reached by
-creating anything — only by compromising keys that were already chosen.
-
-### A quorum has to be independent to be a quorum
-
-Counting to K is not enough if the K are one party. A group of publishers signed
-— not necessarily directly, but through however many hands — by a single issuer
-is one family wearing several hats, however many of them an operator ticked; and
-a subtree grown in order to have somewhere to publish from is exactly what that
-looks like from outside.
-
-So before a quorum counts, the endorsed signers are traced through the
-certificate store, which has always been a graph of who vouched for whom and had
-never been queried as one (`CertStore.ancestors` / `shared_ancestor`). If more
-than half of them descend from one issuer **below a root**, the quorum is
-refused and the reason names the issuer.
-
-Two deliberate limits on this. A network's root is shared by everybody in it, so
-roots are excluded — a common root must never read as a common family. And a
-publisher key that does not publish from its node cannot be placed in the graph
-at all; such a signer is counted as **independent**, which errs towards
-installing rather than refusing on a suspicion we cannot support.
-
-It is not an accusation. A family is not a conspiracy, and nothing here is held
-against anybody: the answer is simply to stop counting them as several.
-
-Two further refusals apply to **both** routes, because they say the *code* is in
-question rather than the messenger:
-
-- somebody claims this version with **different content** — a fork, or somebody's
-  own build wearing a version everyone recognises;
-- the publisher we would install from **contradicts itself**, having signed two
-  different programs under one version number.
-
-The first accuses nobody: two honest publishers can disagree by accident, and
-the answer to that is the same as to an attack — stop, and let a human look. The
-second does accuse, and is the one refusal here entitled to. Refusing an update
-is recoverable; installing a hostile one is not.
-
-### A publisher that contradicts itself
-
-No accident makes one key sign one version twice with different bytes. The
-catalogue keeps the two descriptors as a pair (`src/equivocation.py`), and the
-pair is **checkable by anyone**: forging either half needs the publisher's own
-private key, so whoever shows it contributes nothing but transport. It is the
-only report on this mesh that stands up without the messenger's honesty in it —
-see [`../Architecture/security.md`](../Architecture/security.md#equivocation-the-one-report-that-needs-no-trusted-messenger).
-The pair is kept locally and is not gossiped yet — that is the next step, and it
-needs the bounding a 20 kB broadcast deserves before it is built.
-
-The detection runs **before** the anti-rollback drop, deliberately: a catalogue
-that dropped the older descriptor first would never see the pair, and showing
-the older half second is precisely how a publisher would arrange that.
-
-What it costs them here is narrow. Nothing installs itself from that key any
-more, the row on the Updates page carries a **contradicts itself** badge, and
-the node's activity feed says so. A human may still install by hand — they are
-told first. No standing moves and nothing is cut off: this is about one key
-having lied once, not about how that node behaves on the wire.
-
-The console shows, per release, how many keys signed that exact content, how
-many of them are endorsed, whether anyone disputes the version, whether the
-publisher contradicted itself, and in one sentence why it would or would not
-install itself.
-
-## Signing with a key that is not in memory
-
-The node's identity key has to stay loaded — it signs handshakes, certificates
-and directory claims continuously. A **publisher** key is the opposite case: it
-is used a few times a year and it decides what code every node pinning it will
-run. Sharing one key for both made the most consequential secret in the project
-also the most exposed.
-
-`src/publisher_key.py` keeps a publisher key on disk encrypted under a
-passphrase (scrypt → AES-256-GCM), and `publish_release(key_path=…,
-passphrase=…)` unlocks it for exactly as long as it takes to sign, then gives
-the liboqs context back. Nothing in the running node holds it.
-
-The whole header — salt and scrypt cost parameters included — is the AEAD's
-associated data, so an attacker who can edit the file cannot lower the
-derivation cost and hand it back to be opened cheaply. The cost parameters are
-*stored*, never assumed: a file written today must still open in five years on a
-build whose defaults have moved. The public half is readable without the
-passphrase, because "which key is this" is a public question.
-
-What the passphrase buys is the case that actually happens: the file is copied —
-a backup, a stolen laptop, a misconfigured share. It buys nothing against an
-attacker present *while you publish*; at that moment the key is in memory by
-necessity, and an operator who needs that property needs a machine that is not
-the node.
-
-## Handing that key to somebody else
-
-`src/key_share.py`. A team publishing one thing under one identity needs the
-key on more than one machine, and the way that happens otherwise is a copy over
-a chat window — which is the worst version of it: no proof the sender holds
-what they offer, no proof the recipient is who the sender meant, and a
-passphrase typed in the same window as the file.
-
-Say the cost first, because it is real: **sharing a signing key means a
-compromise is the project, not one signer**. The alternative exists and is
-already built — each person keeps their own key, consumers pin several and set
-`release_quorum` over `endorsed` ones. Sharing is right when consumers should
-not have to track who is on the team this year, and wrong the moment "one more
-person" becomes routine. Nothing here can tell those apart; what it does is
-make each act deliberate on both sides and leave a record of who handed what to
-whom.
-
-### Three messages, and why the middle one is the design
-
-```
-OFFER    sender    → recipient   "I hold key P and I offer it to you"
-ACCEPT   recipient → sender      "I want it — seal it to this KEM key"
-GRANT    sender    → recipient   the secret, sealed so only they can open it
-```
-
-There is no long-term encryption key to seal a secret to: a node's identity is
-ML-DSA, a *signing* key, and the ML-KEM keys it uses are ephemeral per link. So
-the recipient has to produce one, and it produces one **only when a human
-accepted**. Consent is therefore structural rather than checked — with no
-acceptance there is nothing to seal to, and the secret cannot leave the
-sender's machine even by mistake.
-
-### What each signature is for
-
-- The **offer is signed by the publisher key itself**, not by the node. That
-  proves the sender actually holds what they are offering; otherwise anybody
-  could offer a key they do not have and harvest acceptances. Both node ids are
-  inside the signature, so the reply goes where the *signer* said rather than to
-  whatever `src_id` a relay wrote on the packet.
-- The **acceptance is signed by the recipient's node identity**, over the KEM
-  public key, and the parser re-derives the node id from the key inside it
-  (`node_id_of(pub) == from_id`). That is what stops a relay substituting its own
-  KEM key and reading the grant: only the node the offer named can produce an
-  acceptance the sender acts on.
-- The **grant carries no signature**, and does not need one. It is sealed to the
-  accepted KEM key (`HKDF(shared, info=domain:grant:offer_id)` → AES-256-GCM,
-  with both node ids and the publisher public key as associated data), and what
-  proves it genuine is arithmetic: the recipient checks the delivered secret
-  against the public half **from the offer** via `CryptoIdentity.from_pair`. A
-  forged or tampered grant yields a pair that does not match itself and is
-  refused — the same check `publisher_key.load` already makes.
-
-### What it does not hide
-
-The sender must unlock the key to sign the offer and to seal the grant, so the
-secret sits in that process's memory for the length of the handshake. That is
-unavoidable — you cannot send what you have not unlocked. It is *bounded*
-instead: the sender forgets it when the grant goes out, or when the offer
-expires unanswered (`OFFER_TTL`, 5 minutes), whichever comes first.
-
-The recipient chooses **its own** passphrase. A shared one would make the weaker
-of the two machines the security of both, and the whole point of
-`publisher_key.py` is that the file is useless to whoever copies it.
-
-### Where the keys live
-
-`publisher_key.KeyStore` (under `<state>/publisher-keys/`) holds the encrypted
-files this node can sign with, whether created here or received. The id is
-always **re-derived from the file's own public half** on read, never taken from
-the index: a tampered index can lose a key or mislabel it, but it cannot make
-the node sign under an identity the file does not carry. Signing picks one by id
-in the publish form; the file's passphrase is asked for at that moment and kept
-nowhere.
-
-Both directions are visible in **Settings → Updates**: the keys held here, the
-offers made from here and still standing, and the offers waiting for an answer.
-Accepting asks for a passphrase and a confirmation; refusing is one click and
-tells the sender nothing beyond the offer lapsing.
-
-## The package directory
-
-`src/pkg_dir.py`. Same shape as the pseudo directory and deliberately so: a
-**self-authenticating record**, safe to accept from a stranger, cache and
-re-serve, worth no authority at all.
-
-A node says exactly one thing here, **about itself**:
-
-> I hold release R, and I serve it.
-
-```
-record = version ‖ kind ‖ flags ‖ ts ‖ node_pub ‖ name ‖ pkg_version
-         ‖ notes ‖ release_key ‖ src ‖ node_sig
-         [‖ signer_pub ‖ signer_sig]        when FLAG_PUBLISHED is set
-
-node   signs   "nmesh-package-dir-v2:hold:" ‖ node_id ‖ kind ‖ flags ‖ ts
-               ‖ name ‖ pkg_version ‖ notes ‖ release_key ‖ src
-signer signs   "nmesh-package-dir-v2:sign:" ‖ node_id ‖ signer_id ‖ release_key
-```
-
-| Field | What it is |
+| | |
 |---|---|
-| `kind` | `core` (the node's own code) or `app` (a third-party application) |
-| `flags` | `FLAG_PUBLISHED`: this node also holds the key that signed the release, and here is the proof |
-| `name` | the displayed name, in the same canonical form a pseudo takes |
-| `notes` | the few lines shown before anything is fetched, ≤ `MAX_NOTES` |
-| `release_key` | the **DHT content key** of the signed descriptor this points at |
-| `src` | a digest over the package's code with its documentation left out |
-
-Three properties, and together they are the security argument:
-
-- **the node id is derived from the pubkey inside the record**, and the signature
-  is checked under that same key — a record can only ever say what its own
-  author holds. Nobody can file a package against somebody else's identity,
-  which is what makes a directory of strangers usable at all;
-- **the keys are derived, never declared.** A reader recomputes them from the
-  name and the release inside the signed record, so nothing can be filed under
-  a name or a release it did not sign;
-- **`ts` only moves forward** per (node, kind, name), so a relay replaying an old
-  record cannot walk anybody back to a stale version.
-
-### Recommending is holding
-
-There is no separate "recommendation". A node files a record only for a release
-whose bytes it actually has, so the set of records under a release **is the set
-of machines that can serve it**. There is no second mechanism for "who has
-this", and no publisher to fall back on when nobody does. Installing something
-files one too (`_offer_to_serve`): everyone who installed a release is somewhere
-the next node can get it.
-
-This is also the whole of the join between a package and a node. It is a
-sentence the machine signed about itself; nothing here is one party's word about
-another.
-
-### Publishing is holding, plus a proof
-
-A publication is that same sentence with `FLAG_PUBLISHED` and a second signature
-by **the key that signed the release descriptor**. That second statement names
-*the node*, which is what makes it non-transferable: lifting somebody else's
-proof onto your own record produces a signature over a node id that is not
-yours, and it fails. A record whose flag is set and whose proof does not verify
-is refused entirely — a claim that comes with its own broken evidence is not a
-weaker claim, it is a malformed one.
-
-That is what replaced the two-halved **pairing**. A publisher key is
-deliberately not a node identity, so records filed under the *key* named a
-machine only by coincidence and named nothing at all once the key was detached
-or shared — and it took a second artefact, in two halves, to get back to the
-machine. Now the node signs the record and the key co-signs a proof naming that
-node: one record, one lookup, and the property the pairing existed to protect
-(nobody puts a stranger's packages on their own page) comes free, because a
-record can only be filed under its own signer.
-
-### Three keys, three questions
-
-```
-sha256(domain : "node:" ‖ node_id)[:20]        what does this machine offer?
-sha256(domain : "rel:"  ‖ release_key)[:20]    who can serve this release?
-sha256(domain : "name:" ‖ term)[:20]           who offers something called this?
-```
-
-`term` runs over the whole folded name and each word's prefixes
-(`pseudo.key_terms`, shared with the pseudo directory because a name is a name).
-So typing three letters lands on a key the package was already filed under.
-
-The middle one is what makes a fetch work **through routing**: ask the directory
-who holds a release, then ask them. `PKG_STORE` / `PKG_FIND` / `PKG_FOUND` are
-routable like everything else, so the answer comes from several hops away.
-
-### The source digest — "am I looking at the official version?"
-
-`pkg_dir.source_digest` hashes the package's files **excluding its
-documentation**: `README*`, `Docs/`, `CHANGELOG`, `LICENSE`, `CLAUDE.md` and the
-like. Nothing in that set is executed by anything, which is the whole test for
-what may be excluded — a file that runs must change the digest, or "these
-parties agree on the code" would be a sentence about nothing.
-
-Two publishers who build the same source with different release notes therefore
-ship different bytes and carry the same `src`. The digest travels in the record,
-so the question is answerable **before anything is downloaded**.
-
-It never replaces the content hash. What gets installed is still verified byte
-for byte against the descriptor the operator chose; `src` only decides whether
-enough independent parties agree on the code.
-
-## Watching a package
-
-Turn on **Watch for new versions** on a package's page. A subscription names **a
-package** — this kind, this name
-([`src/subscriptions.py`](../../src/subscriptions.py), `<data>/subscriptions.json`,
-mode 0600) — not a publisher. Pressing the toggle on one node's copy and on
-another's is one subscription, and a new signer of a watched package is found
-without anybody having subscribed to *them*. It carries two things:
-
-- **Install them without asking** — this subscription may install on its own,
-  subject to every gate below;
-- **Signing keys that must agree** — the quorum. Ask for two and an install
-  without asking waits until two keys this operator chose have signed the same
-  `src`. Ask for one, the default, and the key the release is pinned under is
-  that one key: it installs what it finds.
-
-Counted in *signing keys*, and only over keys chosen one at a time — a key the
-operator **endorsed**, or the **pin** the release in front of them sits under. A
-second node serving the same bytes is a mirror, and mirrors are free; a second
-signature over the same source is a second party, and that is the one thing here
-an attacker cannot get for nothing.
-
-The pin counts because it is the same act an endorsement is, and because it is
-the one this interface actually asks for: counting endorsements alone left the
-default asking for a decision nobody is prompted to make, so a subscription
-marked *install without asking* read `0 of 1` and held for ever
-(`MeshNode._package_agreement`).
-
-For an **app**, the key to pin is its author's, and its card offers that beside
-Install — pinned *for the app*, never for this node's code (see
-[Pinning a signing key](#pinning-a-signing-key)). Watching an app and pressing
-Install yourself asks for nothing of the sort; only the unattended half does.
-
-A quorum only ever **withholds**. It cannot authorise an install the pins would
-refuse — a core release still needs the key that signed it pinned, still has to
-be strictly newer, and still has to verify byte for byte.
-
-**Watch** and **Stop** name one package between them and two ids reach the node:
-the card holds the directory **record** the toggle sits on, the watching table
-holds the **subscription** — which is all it has when this node holds no record
-for the package any more. `unsubscribe_package` takes either. What is *opened*
-is always a record (`row.package.id`): a page that reads records cannot answer
-for a subscription id, and being handed one is how **Open** came to say "package
-not found" about a package this node was holding.
-
-The sweep also asks the directory **by name** what is offered now
-(`_subscription_pass`), which is the half an announcement cannot cover: a
-release whose announce never reached us, or a node we met long after it filed
-its record. That pass — and the one that installs what a subscription allows,
-and the one that serves the version this node runs — were written and tested and
-**never called by anything but the tests**: the release loop ran the install
-pass over what gossip had already delivered, and nothing else. They run on every
-sweep now (`_release_loop`), and the first pass after start looks too.
-
-A key pinned for automatic install is treated as a subscription to this node's
-own software in all but name (`_seek_pinned_releases`): the sweep asks the
-directory for it by name and follows the records whose publication proof is such
-a key to their descriptor — at most `_SEEK_RESOLVE_MAX` per sweep, and never a
-record from any other key, since a name anybody may file under must not buy a
-lookup per record. What it fetches lands in the book, where the install pass and
-every one of its gates take over. An update an operator asked to take on its own
-no longer depends on an announce happening to reach the node.
-
-Of everything filed under that name, the record this node acts on and shows is
-picked by what the operator chose first — a key they pinned, then a publication
-over a copy merely held, then the newest (`_best_for_subscription`). **A name is
-not owned**: anybody may file a record under one, so picking the newest alone
-would hand every unattended install, and the key the watching row names, to
-whoever signed a second later. It costs an attacker one signature and stops a
-real update from ever landing.
-
-## When this node goes looking
-
-Three settings in `nmesh.conf`, all editable from **Settings → Configuration**:
-
-| Setting | Default | What it decides |
-|---|---|---|
-| `update_check_minutes` | 5 | minutes between sweeps; **0 = never go looking** |
-| `update_when_active` | off | only sweep while somebody is using this node (a console, an app, a call) |
-| `recommend_version` | **on** | serve the release this node runs to whoever asks, and file a record saying so — see [Serving what it runs](#serving-what-it-runs) |
-
-An announcement still wakes the node whatever these say. What they control is
-the node going to look **on its own**, which on a phone is where the battery
-goes: an hourly sweep that skips while the screen is off is a different machine
-from one checking every five minutes in a pocket.
-
-### Serving what it runs
-
-`recommend_version` is on by default: a node is meant to carry the mesh's
-updates onward, not leave every download to whoever published. It files a hold
-record for the release this node runs — pointing at that release and carrying
-the **source digest of the tree actually running here**, a second party saying
-"this code is what I am executing", the one thing in a supply chain an attacker
-cannot obtain by minting identities.
-
-**The bytes come first**, because the record is a promise that whoever finds it
-can ask this node for them. A node that fetched its release from the mesh holds
-it. One that updated any other way — from GitHub, by hand, from a fresh install
-— packs the tree it runs: the archive is deterministic, so if that tree is the
-signed one it packs to exactly the bytes a descriptor names, and the node now
-holds that release and serves it. A tree that packs to anything else (same
-version number, a local change) is not offered at all: a record whose bytes
-nobody signed would be a lie, and one whose pointer leads nowhere wastes every
-reader's round trip. Reading and packing run off the event loop, once per
-version.
-
-It publishes no code and authorises nothing: whoever installs from this node
-still checks the publisher's signature and their own pins. What it does say is
-which version this node runs; an operator who would rather not turn it off.
-
-## What the mesh offers
-
-`RELEASE_ANNOUNCE` (0x1E) carries a descriptor between **direct authenticated**
-peers, re-stamped at each hop, exactly like the app catalogue's gossip
-([`../AppStore/guide`](../AppStore/guide)):
-
-1. verify the signature — reject by default;
-2. keep it unless we already hold **this exact release**, which is what makes
-   the epidemic terminate. A release is named by its own descriptor's content
-   key, so a changed descriptor is a different release and the same one arriving
-   twice is a duplicate whatever its timestamp says;
-3. re-gossip only in that case.
-
-There is no anti-rollback here any more, deliberately. An old release cannot
-walk this node backwards because the **install** gate refuses anything not
-strictly newer than what is running; keeping the old descriptor is how an
-operator can still look at it and a node can still serve it to somebody who
-wants it.
-
-A freshly authenticated peer is caught up on what we hold, so a node that joins
-learns about releases published before it arrived.
-
-**A release from a publisher nobody here pinned is still carried and relayed.**
-Refusing to relay what we would not install ourselves would break discovery for
-every other operator. It is shown flagged `unpinned`, and offers no action.
-
-The book is bounded (`MAX_CATALOG` **releases**, several per signing key) and
-reserves room for pinned ones: when it is full, a trusted newcomer evicts the
-oldest untrusted entry and an untrusted newcomer is simply refused. A flood of
-strangers cannot push out the release you actually rely on.
-
-It used to hold one entry per publisher — its newest signature — which made a
-key into a name for a release. Two things broke on that: clicking a release
-installed whatever that key had signed since, and a release found by name in the
-directory, never gossiped at us, could not be held at all.
-
-Announces are rate-limited per ingress link (`_RELEASE_RATE_MAX` per window):
-verifying an ML-DSA signature is work, and a peer does not get to ask for it
-without end.
-
-## Moving the package
-
-`RELEASE_ANNOUNCE` carries `have(1) ‖ descriptor`: the byte says whether the
-node **sending it** holds the package, re-answered at every hop, because the
-answer is about the sender and not about the release. A node that hears it
-remembers who claimed to have what — a hint only, bounded on both axes, and one
-that costs at most a wasted request if it is a lie, because the hash is what
-decides.
-
-Fetching then asks the holders first and the peers it has after them — and
-**never the publisher**:
-
-> A release is bytes and a signature. The SHA-256 was signed before any of this
-> started, so who serves the bytes cannot matter, and nothing in the fetch path
-> is allowed to name one machine as *the* source.
-
-That last rule is newer than the code around it. The fetch used to end at
-`NodeID(publisher_id(key))`, which is wrong twice over. A publisher key is not a
-machine: it can be detached from every node, and since the handover it can be
-held by several at once — so that id names nobody, and a fetch spent a full
-routed lookup finding out. And on the ordinary path, where the signer did use
-its node identity, it made that one machine the last resort for the whole
-network: publish once, serve for ever, and go offline and your release is gone.
-Both are the same mistake, looking at the publisher instead of at the signature.
-
-So the list is: whoever said they hold it in a gossip announce (the `have` byte,
-from an authenticated link), then **whoever filed a record saying so** — the
-directory answer, which is what makes this work through routing from several
-hops away — then the peers we happen to have. Bounded by `_RELEASE_ASK_MAX`. A
-node that does not have it costs one round trip and says nothing, which is
-cheaper than assuming.
-
-**The descriptor goes the same way** (`_descriptor_for`): before the DHT, the
-node that filed the record is asked for it, then up to
-`_DESCRIPTOR_HOLDERS_ASKED` other holders, and a value is kept only if it hashes
-to the key the record signed. Publishing keeps the descriptor in the publisher's
-own store and nowhere else until the directory sweep replicates it — up to
-`_DIR_REPUBLISH` later — while the record pointing at it travels at once. Asking
-the DHT alone asked the nodes closest to the key and never the one that had just
-signed "I hold this and I serve it": a package was listed on its node's page and
-could not be fetched for a quarter of an hour after every publication.
-
-**Downloading from a console** (`transfer.fetch`, kind `package`) has
-`_FETCH` (180 s): the descriptor, then a slice per round trip, and a slice
-timeout for each holder that does not answer. It used to have sixty seconds, and
-a download that ran out arrived as "the node did not answer". Its refusals now
-say which of two things went wrong — *this node holds no such record*, or *none
-of the nodes holding this package sent it*.
-
-
-- `RELEASE_FETCH` — `release_id(20) ‖ offset(4)`, routed, so a holder several
-  hops away is reachable;
-- `RELEASE_DATA` — `release_id(20) ‖ offset(4) ‖ slice`, up to
-  `_RELEASE_SLICE` bytes.
-
-A release is public code, signed: there is nothing to authorise in serving it
-beyond not letting one peer pull without end, which is what
-`_RELEASE_SERVE_MAX` per window does. A node that does not hold the package
-stays silent rather than answering "no" — one less thing to forge.
-
-The bytes are checked against the signed SHA-256 **before** anything is
-unpacked. What comes back either matches or is dropped and the next source is
-tried, so it does not matter who handed it over.
-
-### Then it is a swarm
-
-Whatever a node ends up holding, it keeps (`ReleaseStore`, bounded to
-`MAX_HELD_PACKAGES`, on disk so a restart does not undo it) and starts
-answering for. One publisher becomes a swarm as the release spreads, and a
-publisher that goes offline stops being necessary — there is an integration
-test for exactly that: the publisher is stopped, and a third node still gets
-the release from the node that kept a copy.
-
-A store that hands out what it was not given is worse than an empty one, so a
-package is re-hashed when it is read back, not only when it is written.
-
-## Installing
-
-An install is addressed by **the descriptor in hand**
-(`install_release_entry`), or by the release's own name — its descriptor's
-content key. Never by a publisher id. Indexing releases by their signing key
-made a key into a name for a release, and two things broke on it: clicking a
-release installed whatever that key had signed since, and a release found by
-name in the directory, never gossiped at us, could not be held at all.
-
-Installing also **files a record saying this node now holds the release**
-(`_offer_to_serve`), so the next node has somewhere to ask.
-
-Two methods resolve a record, and they are deliberately not one:
-`package_descriptor` answers a **page** (text and numbers, bound for a JSON
-body) and `package_release` answers the **installer** (the descriptor's own
-entry, raw bytes). One object serving both put bytes in an HTTP response, and a
-`json.dumps` that raises inside a handler does not become a 500 — it closes the
-socket, and the page spins.
-
-Three gates, in this order — the cheap ones first:
-
-1. **the key that signed it is pinned** here — the signature, which is the only
-   thing about a publisher that ever decides anything;
-2. **the version is strictly newer** than the one running (`is_newer`), so a
-   signed older release is not an install path;
-3. **every byte verifies** against the signed SHA-256, and the tree's own
-   version matches what the descriptor announced.
-
-Only then does anything touch disk, and even then the previous tree is moved
-aside and restored if the swap fails part-way — a half-replaced install is the
-one outcome worth ruling out. Paths are checked one last time on the way in: a
-package containing a path that reaches outside its own tree is **refused, not
-sanitised**.
-
-The node's state, its virtualenv and anything an operator left in the install
-directory are never touched.
-
-### Installing, then restarting
-
-Replacing the tree changes nothing in a process that is already running: the
-code is loaded. So the node has to come back, and there are **two ways** it can
-(`updater.restart_plan`):
-
-| Route | When | What happens |
-|---|---|---|
-| **the supervisor** | `NMESH_SERVICE_MANAGED=1` | the node stops properly and exits; systemd / runit / launchd starts it again. Preferred whenever it is available: the whole process image goes, along with any file descriptor, thread or C library state an update may have invalidated |
-| **re-exec** | otherwise | `os.execv` replaces this process with a fresh interpreter on the same command line, keeping the pid, the session and the terminal. Not an exit: nothing outside has to cooperate |
-| nothing | no interpreter to run, or the script the node was started from is gone | the node stays up and the console says why — leaving with nothing to catch it is worse than running yesterday's code |
-
-**Re-exec is what Android needed.** Termux has no init a package can reach.
-Without `termux-services` a phone installed an update and then sat on it until
-somebody reopened the app and typed the command again — the update was applied
-and the old code kept running, which is the failure mode hardest to notice. Every
-descriptor Python opens is close-on-exec (PEP 446), so the listening sockets are
-gone by the time the new image binds them; the node is stopped first anyway,
-because a peer deserves a closed link rather than a reset one.
-
-"The node is stopped first" means **everything** is: the apps and the programs
-started with `--launch` too, by the same bounded stop a signal runs
-(`Shutdown` in `scripts/nmesh_node.py`, handed to the console by
-`WebConsole.set_shutdown`). Stopping the node alone left those programs running
-beside the ones the new image started. A signal that arrives during a restart
-wins: the process ends and does not come back.
-
-`install.sh` writes `Restart=always` into the systemd unit, `KeepAlive` into the
-launchd plist, and `NMESH_SERVICE_MANAGED=1` into **every** unit it writes — the
-runit service under Termux included, which is where it was missing: `runsv`
-restarts the script whenever it exits, but the node could not tell, so it refused
-to leave.
-
-### Automatic installs
-
-Three routes in, and they answer different questions:
-
-- **a pinned key marked `auto`** — one key an operator handed a scheduled
-  restart. Fast, and exactly as strong as that one key;
-- **a quorum of endorsed publishers** over the same `(version, sha256)` — for
-  code from parties none of whom you would hand the machine to alone;
-- **a subscription marked "install without asking"**, once enough of the keys
-  the operator chose agree on the same `src`. The same idea as the quorum, over
-  a set built one package at a time rather than one key at a time — and it only
-  withholds: a core release still goes through the two routes above.
-
-A machine provisioned from *Fleet → Discover & deploy* is handed its operator's
-publishers with `auto` on ([`../Apps/fleet`](../Apps/fleet)) — a headless box has
-nobody to sit at a console, so if it is not told at install time it accepts
-nothing, for ever. Pinning and auto-installing stay two separate decisions.
-
-A pass installs at most one release — **the newest** it may install, because a
-node back after a week away has heard of every version published since, and
-oldest first is one restart per version.
-
-**A failure is tried again, later and later** (`_RELEASE_RETRY_MIN`, 60 s,
-doubling to `_RELEASE_RETRY_MAX`, an hour), and the loop wakes for the retry
-rather than waiting for the sweep. It used to be tried once per process: a holder
-unreachable for the minute the download ran, or a link rebuilt under it, and the
-update sat uninstalled until somebody restarted the node by hand — on an
-unattended machine, never. The bytes are kept once they arrive, so a retry after
-a failure past the download costs no network. A release that installed is not
-tried again in that process: either the node restarts onto it, or there is
-nothing to restart it and the console says so. Failures are recorded (visible in
-the console) rather than raised: this loop dying would silently stop the updates
-an operator asked for.
-
-**What wakes it.** Waiting out a fixed tick was most of why automatic updates
-felt like they did not work: a release could sit for five minutes, then install,
-and then wait for a restart that never came. Now:
-
-| | When |
-|---|---|
-| a release **arrives** from a publisher marked `auto` | the announce wakes the pass (`_RELEASE_SETTLE`, 3 s, so a peer catching us up with a burst costs one pass, not one per release) |
-| the first pass after start | `_RELEASE_FIRST_TICK`, 20 s — enough to have peers, soon enough that a node rebooting into an update does not sit on the old version |
-| the sweep | every `update_check_minutes` (5 by default, 0 = never), which covers a release we already held, a subscribed publisher that never announced at us, and any wake-up that went missing. `update_when_active` holds the sweep back while nobody is using the node — never the wake-up |
-
-An announce from a publisher that is **not** pinned for automatic installation
-wakes nothing: arrival must not be a lever a stranger can pull.
-
-### The restart guard
-
-Install-then-restart is a loop waiting to happen. The dangerous shape is not a
-bad release — it is one that installs cleanly and **never becomes the running
-version** (a tree the service manager does not start from, a swap something
-shadows): the node would install it, restart, come back on the old code, and do
-it again, for ever, on a machine nobody is watching. In-memory bookkeeping
-cannot see that, because the process it would have to outlive is the one that
-exits.
-
-So the attempt is written to `<data>/autoinstall.json` (0600) **before** the node
-leaves, and read back when it returns:
-
-- the entry names the version the running one now **is** → it is forgotten, but
-  only once that tree has finished its trial (below). Running is not yet having
-  worked: forgetting at the start is how one crashing release was installed,
-  rolled back and installed again for ever;
-- it names a version this node is **not** running → say so in the release log
-  ("did not take"), and count it;
-- `MAX_AUTO_ATTEMPTS` (2) attempts without ever taking → **abandoned**, and the
-  release is skipped from then on.
-
-Installing by hand clears that record for the release: a deliberate act is a
-fresh start, and an abandoned release must not be abandoned for ever. The
-journal is bounded (`MAX_AUTO_JOURNAL`, 8), owner-only, and a corrupt one reads
-as "nothing attempted" — fail-open in the harmless direction only, since the
-count is what bounds it.
-
-Two more ways an attempt is spent. A tree that **would not import** is taken out
-before any restart (below) and recorded `refused`: it counts towards
-`MAX_AUTO_ATTEMPTS` like any other attempt, but the next start does not report
-it as an install that "did not take", because nothing restarted. And a release
-the boot guard **rolled back** is abandoned at once (`AutoInstallJournal.abandon`):
-it was started several times and never stayed up, so it has used its chances in
-one go — also when a person had installed it, and whoever packages that version
-again. An installation that was merely **cut short** (power, disk) costs one
-attempt: it says nothing about the release.
-
-**One update at a time.** While a tree is on trial nothing else is installed
-without a person: `updater.pending_version()` names the version that has not
-proved itself, and every unattended path stops there. A person pressing Install
-is never held up by it.
+| `nmeshctl update --check` | look, change nothing |
+| `nmeshctl update --file nmesh-0.5.0.json` | from files on this machine, the `.nmpkg` beside the `.json` |
+| `nmeshctl --node <name> update` | on a node this one manages |
+| `nmeshctl update --all` | every node this one manages, one at a time, this one last. It stops at the first that does not come back proven, and says which were not touched |
+| `--yes` | do not ask |
+
+The command follows the node through its restart and ends in one of two ways:
+*"runs 0.5.0, and it has proved itself"*, or *"is on 0.4.9, not 0.5.0"* with the
+reason. Leaving it with Ctrl-C stops nothing on the node: `nmeshctl updates status`
+says where things stand.
+
+On another node, installing, going back and choosing keys need `govern` as well as
+`manage`.
+
+A **container** is updated by replacing its image, and a **git checkout** with git;
+the node says so and installs nothing. `sudo ./install.sh` or `./install.sh` from a
+fresh copy also installs a version, with the same trial and the same way back.
 
 ## When the new version does not start
 
-The journal above catches a tree that installs and never becomes the running
-version. It cannot catch the worse case: a tree that becomes the running version
-and **dies** — a module that raises, a dependency this machine does not have, a
-start script that fails on this distribution. The service manager starts it, it
-dies, it is started again, for ever, and a machine nobody is watching is off the
-mesh until somebody walks up to it. Every route that replaces the tree — the
-mesh, GitHub, an operator's press — goes through one swap (`updater._swap_tree`),
-and the swap now ends in two checks.
+Nothing to do. A version is *on trial* for its first two minutes, and until it is
+back on the mesh if the node was on it before (it has 30 minutes for that). If it
+dies three times first, or never finds the mesh again, the next start runs the
+previous version, whatever starts the node: systemd, OpenRC, launchd or the
+terminal. The version that failed is remembered with its reason and never installed
+again unless a person asks for it.
 
-**One installation at a time** (`.nmesh-update.lock`). The process that moves the
-files holds a kernel lock until it has really finished, whether or not its
-caller is still waiting; a second installation is refused, and a start that
-happens meanwhile leaves the tree alone.
+A stop or a restart you ask for during the trial does not count as a failure.
 
-**Before anything moves: does it import?** (`updater._prepare`,
-`updater.preflight`). The new tree is unpacked beside the running one,
-precompiled, checked and written through to the disk there. The launcher the
-service runs, `scripts/nmesh_node.py`, is run from it with `--help`:
-every module the node is built from is imported, the argument parser is built,
-and it exits before anything is bound or written. A failure — or no answer
-within `PREFLIGHT_TIMEOUT` — fails the install with what Python said
-(`PreflightError`). Nothing installed has moved at that point, so the node never
-left the version it runs.
+## Going back
 
-**The move itself is written down first.** `boot_guard.start_swap` records state
-`swapping` before the first file moves, then the swap is renames only. A power
-cut at any instant leaves either the old tree, the new one on trial, or a
-recorded half-way that the next start undoes. What moves includes the guard, so
-a copy stays at `.nmesh-boot-guard.py`, outside `src/`, and `start.sh` uses it
-when `src/` is not there. `tests/test_update_interrupted.py` kills the installer
-at every disk operation, and the rollback too.
+```bash
+nmeshctl rollback
+```
 
-**The backup is the last version that proved itself.** Installing over a tree
-still on trial throws away the tree on trial, never the good one behind it.
+It goes to the last version that had proved itself before this one, and only there:
+one step, then none until the next version is proven. If the console does not
+answer, on the machine itself:
 
-**After the restart: does it stay up?** (`src/boot_guard.py`). The swap puts
-the new tree **on trial** (`.nmesh-trial.json` beside it). Every start counts
-itself against it before anything of the node is imported — `start.sh` before it
-installs dependencies or verifies an import, the launcher for a start `start.sh`
-did not make (a re-exec) — and a node that stays up `HEALTHY_AFTER` (120 s)
-confirms it. A tree started `MAX_TRIAL_BOOTS` (3) times without getting there is
-**put back**: the previous tree, which the swap keeps in `.nmesh-previous`, goes
-back in place, the failed one is kept in `.nmesh-failed` for whoever wants to
-know why, and `start.sh` starts again on the restored tree. The node says so
-once it is up — in the release log and on the notice board — and gives that
-release up.
+```bash
+sudo python3 <prefix>/boot.py rollback --prefix <prefix> --data <state directory>
+```
 
-Two refinements decide what counts as a failure:
+then restart the node. Your settings, identity and data are not part of a version
+and do not move.
 
-- **A stop somebody asked for is not a crash.** A node that leaves on a signal
-  takes its count back (`clean_stop`), so three restarts by hand are not a loop.
-- **A node that updated itself has to get back on the mesh.** Installed with
-  nobody watching, on a node that had a link at the time, the trial is marked
-  `needs_link`: staying up is not enough, and with no authenticated link within
-  `LINK_WITHIN` (30 min) the previous version is put back. An installation by a
-  person never asks for this.
+## Pinning a signing key
 
-Three properties keep the guard from becoming the problem:
+A node installs what somebody it accepts has signed. The project's keys come with
+the program (`scripts/release-keys.json`); you may add yours, for a fork or a fleet
+of your own:
 
-- **standard library only, loaded by path** — it runs exactly when the new code
-  cannot be trusted to import, and importing it through the package would import
-  the node first;
-- **resumable** — a rollback cut short (power, disk) leaves the trial in place
-  (state `rolling_back`) and the next start finishes it, whichever version's
-  guard that start runs;
-- **never the reason a node did not start** — a file it cannot read is no trial,
-  a rollback with nothing to go back to stops counting and says so, and any
-  error lets the start go on.
+```bash
+nmeshctl keys list
+nmeshctl keys add ada.json          # the line `keygen` printed, or the key itself with --name
+nmeshctl keys remove <key id>
+```
 
-What it cannot do: bring back a node with no supervisor at all. Without one, a
-node that dies is not started again by anything, so there is no next start to
-count. The import check before the restart is the protection there, and
-`install.sh` writes a supervised unit everywhere it can (OpenRC included, which
-used to start the node and forget it).
+Where root owns the program, root owns that file: use `sudo nmeshctl keys add …` on
+the machine; the console and other nodes can only read it. Whoever holds an accepted
+key can become every node that accepts it. Get it from its owner directly, and
+compare the id it prints.
 
-## Console API
+While **no key at all** is accepted, nothing can be checked. A person may then
+install with `--unsigned`, which trusts GitHub and the connection to it. It is
+refused where root owns the program, and as soon as one key is accepted.
 
-| Method | Route | Role |
-|---|---|---|
-| GET | `/api/releases` | what the mesh offers, who is pinned, what this node watches, when it looks, its own publisher key, and whether this install can update itself |
-| POST | `/api/releases/publish` | `{notes, key_id?, passphrase?}` → sign the installed tree — with the node identity, or with a publisher key held here — announce it, file it in the directory |
-| POST | `/api/releases/install` | `{release, confirm:true}` → fetch, verify, install. `release` is the descriptor's content key, not a publisher |
-| POST | `/api/releases/trust` | `{key, name?, auto?, endorsed?}` → pin a publisher by key |
-| POST | `/api/releases/untrust` | `{publisher_id}` |
-| POST | `/api/releases/auto` | `{publisher_id, auto}` — hand this one key a scheduled restart |
-| POST | `/api/releases/endorse` | `{publisher_id, endorsed}` — let its signature count towards `release_quorum` |
-| GET | `/api/packages?q=…[&wide=1]` | ask the directory for a name — `wide` also asks the network |
-| GET | `/api/packages?node=<id>[&wide=1]` | what that node publishes or recommends |
-| GET | `/api/packages/<id>[?fetch=1]` | one record; `fetch` also pulls the descriptor it points at. The console's own card reads the record alone (`packages.entry`): it draws nothing from the descriptor, and fetching it made opening a package a job on a node driven from elsewhere |
-| GET | `/api/packages/<id>/download` | the verified package, as an opaque `tar.gz` |
-| POST | `/api/packages/install` | `{id, confirm:true}` → fetch, verify, install |
-| POST | `/api/packages/trust` | `{id, confirm:true, auto?, endorsed?}` — pin the key that **signed the release**, carried in the record's publication proof. What it is accepted for follows the record's kind: node software pins a key that may replace this program, an app pins a party to that app. **400** for a record from a node that only holds the bytes: pinning a mirror would hand the machine to whoever handed you a copy |
-| POST | `/api/packages/subscribe` | `{id, on, auto?, quorum?}` — watch **the package** that record names, or stop. Stopping also accepts the subscription's own id, which is all the watching table has when no record for it is held here |
-| GET | `/api/keys` | publisher keys held here, offers made from here, offers waiting for an answer |
-| POST | `/api/keys/create` | `{passphrase, label?}` → a fresh publisher key, encrypted under it |
-| POST | `/api/keys/import` | `{path, passphrase, label?}` → adopt an existing key file |
-| POST | `/api/keys/offer` | `{node, key_id, passphrase, confirm:true, label?}` → offer it; nothing secret travels yet |
-| POST | `/api/keys/accept` | `{offer_id, passphrase, confirm:true}` → ask for it, sealed to a fresh KEM key |
-| POST | `/api/keys/refuse` | `{offer_id}` — drop it; the sender learns only that it lapsed |
-| POST | `/api/keys/forget` | `{key_id, confirm:true}` — remove the file from this node |
+## Automatic updates
 
-Every route sits behind the console session, and every decision is made in the
-node: each row arrives with its `trusted`, `attesters` (every publisher of this
-code), `agreeing`/`needed` (the keys this operator chose, and the quorum) and
-`subscription` — the one watching **this package**, whichever copy of it the row
-describes — so the page never re-derives a rule that lives in Python.
+`updates = auto` in `nmesh.conf` (or `nmeshctl updates mode --mode auto`) makes the
+node look for releases at its start and every `update_check_minutes`, and install
+one with nobody asking when **two different** accepted keys signed it, it is newer,
+it has not failed here, and no other version is on trial. It waits a random time, up
+to 15 minutes, so that a fleet does not restart together. GitHub is asked once an
+hour at most. `update_when_active` keeps it from looking while nobody uses the node.
 
-## Bounds
+The default is `manual`: the node then asks nobody anything until you do.
 
-| Constant | Value | Why |
-|---|---|---|
-| `MAX_TREE_BYTES` | 64 MB | a release is source code, not a disk image — applied **while** unpacking, since decompression is where a small blob becomes a large one |
-| `MAX_PACKAGE_BYTES` | 32 MB | the blob that carries it |
-| `MAX_FILES` | 8192 | ditto |
-| `MAX_HELD_PACKAGES` | 4 | helping the network is not unbounded storage |
-| `_RELEASE_SLICE` | 48 KB | package bytes per packet |
-| `_RELEASE_SERVE_MAX` | 64 / 10 s | slices one link may pull from us |
-| `_RELEASE_SOURCES_MAX` | 8 | nodes remembered as holding a release |
-| `_RELEASE_ASK_MAX` | 12 | nodes one fetch may ask before giving up |
-| `MAX_NOTES_LEN` | 4000 | notes are shown in a page |
-| `MAX_PUBLISHERS` | 32 | pinned keys an operator may hold |
-| `MAX_CATALOG` | 64 | **releases** tracked, trusted-first — several per signing key |
-| `MAX_EQUIVOCATIONS` | 8 | publishers we keep a self-contradiction proof about, pinned-first |
-| `_RELEASE_RATE_MAX` | 32 / 10 s | signature verifications one link may ask for |
-| `_RELEASE_TRIED_MAX` | 32 | release ids remembered as already attempted |
-| `_RELEASE_FIRST_TICK` | 20 s | before the first automatic pass after start |
-| `_RELEASE_SETTLE` | 3 s | a burst of announces becomes one pass |
-| `_RELEASE_RETRY_MIN` / `_RELEASE_RETRY_MAX` | 60 s / 3600 s | the back-off before a failed install is tried again, doubling |
-| `_SEEK_RESOLVE_MAX` | 4 | directory records one sweep follows to their descriptor looking for a pinned key's release |
-| `_OWN_TREE_TIMEOUT` | 120 s | reading and packing this node's own tree to serve what it runs |
-| `PREFLIGHT_TIMEOUT` | 120 s | for the new tree to import before the swap is undone |
-| `boot_guard.MAX_TRIAL_BOOTS` | 3 | starts a new tree gets to stay up before the previous one is put back |
-| `boot_guard.HEALTHY_AFTER` | 120 s | up this long and the new tree is the tree |
-| `boot_guard.LINK_WITHIN` | 1800 s | for a node that updated itself to be linked again before it goes back |
-| `_RELEASE_FETCH_TIMEOUT` | 3600 s | one whole download, every source included |
-| `updater.INSTALL_TIMEOUT` | 900 s | how long a caller waits for the installation; the lock outlasts the wait |
-| `core_release.MAX_PER_PUBLISHER` | 8 | releases kept per signing key, newest first, so a long history cannot keep the next version out |
-| `MAX_AUTO_ATTEMPTS` | 2 | automatic installs of a release that never takes |
-| `MAX_AUTO_JOURNAL` | 8 | releases the restart guard remembers attempting |
-| `pkg_dir._MAX_ENTRIES` | 512 | package records this node remembers at all |
-| `pkg_dir._MAX_BOOK_BYTES` | 8 MB | …and their byte budget: a published record carries **two** ML-DSA keys and two signatures |
-| `pkg_dir._MAX_PER_KEY` | 8 | pointers per directory key |
-| `pkg_dir._FOUND_BUDGET` | 56 KB | what a `PKG_FOUND` reply may carry, so it fits one packet — the byte budget matters more than the count now that a record may be ~10 kB |
-| `pkg_dir.MAX_NOTES` | 600 | the description shown before anything is fetched |
-| `_PKG_RATE_MAX` | 64 / 10 s | package records one link may push at us |
-| `_PKG_OWN_MAX` | 32 | records this node signs and keeps re-filing |
-| `MAX_SUBSCRIPTIONS` | 64 | packages this node watches |
-| `MAX_QUORUM` | 8 | chosen signing keys a subscription may require to agree |
-| `_DIR_PUBLISH_MAX` | 24 | nodes one directory publish may reach across every key |
-| `_DIR_REPUBLISH` | 900 s | between directory sweeps |
-| `_DIR_LOOKUP_BUDGET` | 6 s | one directory lookup, whole round; it returns what it has |
-| `key_share.OFFER_TTL` | 300 s | how long an offer stands — the window in which the sender holds an unlocked secret |
-| `key_share.MAX_LABEL` | 64 | what the sender calls the key, shown to a human |
-| `_MAX_KEY_OFFERS` | 8 | offers held in each direction at once |
-| `_KEY_SHARE_MAX` | 8 / 60 s | key-share messages one link may push at us |
-| `publisher_key._MAX_KEYS` | 32 | publisher keys one node may hold |
+## Signing a release: two people
 
-## What this does not solve
+Once each, on a machine you trust:
 
-- **A compromised publisher.** Pinning a key with `auto` says you accept their
-  code; if their machine is taken, so is yours. Pin few such keys, and pin
-  people you would already let run commands on the box. A `release_quorum` over
-  endorsed keys is what turns one compromise into *not enough* — but it costs
-  every publisher agreeing on one build, so it is off by default.
-- **A publisher that lies with a quorum behind it.** Corroboration says several
-  chosen parties signed the same bytes. It does not say the bytes are good, and
-  no amount of counting will. Reproducible builds are the only thing that would
-  (see `Docs/Architecture/behaviour-rules.md` G9); comparing a build to source
-  you already have proves similarity, never good faith — an attacker's build is
-  mostly the real code by construction.
-- **A compromised local machine.** If the adversary owns the node, they own the
-  identity key that signs and the file that decides who is trusted.
-  [`todo/peer-integrity.md`](../../todo/peer-integrity.md) covers that wider
-  problem honestly, including why pure software attestation does not close it.
-- **A release that starts and misbehaves later.** A tree that will not import,
-  or will not stay up, is put back on its own (above). One that runs for hours
-  and then does something wrong is not something a start can see: the previous
-  tree is kept in `.nmesh-previous`, so going back is a move on the machine
-  itself, not a mesh operation.
+```bash
+python3 scripts/nmesh_release.py keygen --out ~/release.key --name "Ada"
+```
 
-## Tests
+The key is encrypted under a passphrase and never leaves that machine. The line it
+prints goes into `scripts/release-keys.json`.
 
-- [`tests/test_core_release.py`](../../tests/test_core_release.py) — the format
-  and the pins: forged and lifted signatures, an app release replayed as a core
-  release, a version that lies about its tree, a tampered trust file, the
-  trusted-first eviction, hostile blobs and random bytes.
-- [`tests/test_release_mesh.py`](../../tests/test_release_mesh.py) — publishing,
-  gossip that terminates, relaying what we do not trust, anti-rollback, the
-  three install gates, the automatic pass, the restart it ends in (and what
-  happens when there is nothing to restart into), the announce that wakes it,
-  the stranger's announce that does not, and the guard that abandons a release
-  which never takes.
-- [`tests/test_updater.py`](../../tests/test_updater.py) — the swap itself:
-  paths that reach outside, a failed swap restoring the previous tree, state and
-  virtualenv untouched; a tree that will not import (or hangs importing, or has
-  no launcher) taken straight out again, and one that imports put on trial.
-- [`tests/test_update_interrupted.py`](../../tests/test_update_interrupted.py) — a
-  power cut at every disk operation of an installation and of a rollback, two
-  installations at once or before a restart, and what counts as a failed start.
-- [`tests/test_update_unattended.py`](../../tests/test_update_unattended.py) — what a
-  node does with nobody watching: the journal over five crash cycles, one update
-  at a time, the agreement asked for whichever way the release came, a stranger
-  who cannot block an update, downloads that end, and getting back on the mesh.
-- [`tests/mutation/updates.json`](../../tests/mutation/updates.json) — those
-  mechanisms taken out one by one.
-- [`tests/test_boot_guard.py`](../../tests/test_boot_guard.py) — the trial:
-  every start counted, a tree that never stays up put back (what it added
-  removed, the failed tree kept aside, state untouched), a tree that stays up
-  left alone, a rollback cut short finished by the next start, a trial file it
-  cannot read never stopping a start, and both launchers counting a start once.
-- `TestUnattendedUpdatesThatHoldUp` / `TestServingWhatItRuns` in
-  [`tests/test_release_mesh.py`](../../tests/test_release_mesh.py) — a failure
-  tried again on a doubling wait, the newest release first, a tree that would not
-  start using up its attempts, a rollback said and given up on, the sweep looking
-  for a pinned key's release nobody announced, the loop running every pass, and a
-  node serving the release it runs when its tree packs to the signed bytes — and
-  only then.
-- [`tests/test_equivocation.py`](../../tests/test_equivocation.py) — the proof
-  that a publisher signed two programs as one version: what verifies, and the
-  much longer list of near-misses that must not (a rebuild, a fork, one record
-  shown twice, a half signed by somebody else, a forged descriptor).
-- [`tests/test_pkg_dir.py`](../../tests/test_pkg_dir.py) — the directory record:
-  a key that cannot claim somebody else's record, an unknown flag, keys derived
-  from the name and from the release rather than declared, the source digest
-  that ignores documentation and nothing else, and the bounded book. Plus the
-  publication proof: a proof made for another node is refused, so is one made
-  for another release, a flag with no proof and a proof with no flag are both
-  refused, and a record that only holds carries no key to pin.
-- [`tests/integration/test_pkg_dir.py`](../../tests/integration/test_pkg_dir.py)
-  — the same across a real mesh: found by three letters, found by node id, the
-  key pinned from the record that carries it, the package downloaded whole, an
-  app taking exactly the same path, a release signed with a **detached publisher
-  key** found from a node id with no second artefact, and the refusals (a node
-  that only serves carries no key to pin; finding a release does not make it
-  installable). Plus a **publisher key handed over** between two nodes and the
-  release the recipient then signs with it, and **recommending is serving** — a
-  release found by the directory key derived from it, the holders being where a
-  fetch looks with no hint and no peers, and installing making this node a
-  source too.
-- [`tests/test_subscriptions.py`](../../tests/test_subscriptions.py) — what this
-  node watches: a subscription is named by the package so two signers of one
-  thing are one row, a row filed under a key its own kind and name do not
-  produce is dropped, a corrupt file yields nothing, and a quorum is clamped.
-  What a *page* then reads back about it is in
-  [`tests/test_release_mesh.py`](../../tests/test_release_mesh.py)
-  (`TestWatchingAPackage`): every copy of a watched package says it is watched,
-  the row points at a record a page can open, stopping works under either name,
-  a quorum of one is met by the key the release is pinned under, and installing
-  marks the version as seen.
-- [`tests/test_key_share.py`](../../tests/test_key_share.py) — the handover:
-  an offer signed by a key the sender does not hold, an offer replayed at a node
-  it does not name, an acceptance whose node id does not match the key inside
-  it, a substituted KEM key, a grant opened with the wrong secret, a grant whose
-  secret does not match the offered public half, expiry, and the store that only
-  ever keeps a file whose two halves agree.
-- [`tests/test_webconsole.py`](../../tests/test_webconsole.py) — the routes,
-  the key endpoints and the confirmations they refuse without, and that a route
-  which raises still answers rather than closing the socket on a page.
+For each release, the tag makes CI attach the package and
+`nmesh-<version>.manifest.json`, which nobody has signed. Then:
+
+1. **The first person** downloads both, checks out the tag and runs
+
+   ```bash
+   python3 scripts/nmesh_release.py sign nmesh-0.5.0.manifest.json --key ~/release.key \
+       --artifact nmesh-0.5.0-any.nmpkg --verify-tree .
+   ```
+
+   which proves that the package holds the files of that checkout and nothing else,
+   then writes `nmesh-0.5.0.json`. They send it to the second.
+2. **The second person** does the same with their own checkout and key, giving
+   `nmesh-0.5.0.json` instead of the manifest.
+3. `nmesh_release.py verify nmesh-0.5.0.json nmesh-0.5.0-any.nmpkg` says who signed
+   and whether that counts. Attach `nmesh-0.5.0.json` to the release. Until then no
+   node takes it.
+
+One signature is enough for a person to install; two for a node on its own. Two
+people only protect from one of them, or from one stolen key, if each really looks at
+the changes and builds from their own checkout.
+
+## From an older installation
+
+A node on 0.4.x updates once more in its old way, from GitHub or from its console;
+`nmeshctl update` does it too and says so. The first restart after that version has
+proved itself changes the layout on disk, and signed packages apply from there. In
+an installation made with `sudo`, run `sudo ./install.sh` once more so that root owns
+the program.
+
+## What it does not protect from
+
+- **Two accepted people who agree**, or whose keys are both stolen. Nothing else
+  checks what they signed.
+- **A version that works badly.** Staying up and reaching the mesh is all that is
+  proven. Anything subtler is for you to see, and `rollback` for you to run.
+- **Data a newer version rewrote.** Going back changes the program, not the state.
+- **Root, or whoever controls the machine.** They can write what they like.
+- **The node's own account in a personal install.** It owns the program, so whoever
+  takes over the node takes the program with it. `sudo ./install.sh` separates them.
+- **Being kept in the past.** Somebody who controls what this node can reach can hide
+  that a release exists. They cannot make it take a false one.

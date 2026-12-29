@@ -254,7 +254,7 @@ def test_two_people_sign_one_after_the_other(manifest, artifact, people):
     both = rp.sign(first, two.dsa_public_key, two.sign)
     release = rp.parse(both, rp.oqs_verify)
     assert release.signers == (one.dsa_public_key, two.dsa_public_key)
-    assert (release.version, release.ts, release.python) == ("1.2.3", 1798000000, "3.11")
+    assert (release.version, release.ts, release.python) == ("1.2.3", 1798000000, "3.10")
     assert release.notes == "Des notes é\nligne"
     assert release.id == rp.parse(first, rp.oqs_verify).id
     assert json.loads(both)["manifest"] == manifest

@@ -376,3 +376,229 @@ class TestDrivingAnotherNode:
             "node", "state")
         assert code == 0, err
         assert seen == {"node": "ab" * 20, "then": "cd" * 20}
+
+
+class Far:
+    """A node as `nmeshctl update` sees it: its answers, one per question."""
+
+    def __init__(self, version="1.0.0", offers="2.0.0", ends="proven", modules=("updates",),
+                 **offer):
+        self.version, self.ends, self.modules, self.asked = version, ends, modules, []
+        self.offer = {"version": offers, "can_install": True, "why": "", "signers": [],
+                      "notes": "", "source": "github", **offer} if offers else None
+        self.state, self.run, self.after, self.extra = "proven", "a", [], {}
+
+    def answer(self, op, params):
+        self.asked.append((op, params))
+        if op.startswith("updates.") and "updates" not in self.modules:
+            raise ctl.CtlError("no such operation", kind="not_found")
+        if op == "updates.install":
+            self.restart(params["version"])
+        elif op == "updates.rollback":
+            self.after = [None, {"version": "0.9.0", "run": "b", "state": "rolled_back"}]
+            return {"version": "0.9.0"}
+        elif op in ("updates.status", "updates.check"):
+            if self.after:
+                found = self.after.pop(0)
+                if found is None:
+                    raise ctl.CtlError("gone", kind="unreachable")
+                self.extra = found
+            return {"version": self.version, "state": self.state, "run": self.run,
+                    "available": self.offer, "can_rollback": True, "previous": "0.9.0",
+                    **self.extra}
+        elif op == "node.state":
+            return {"version": self.version}
+        elif op == "releases.check":
+            return {"current": self.version, "latest": "v2.0.0", "available": True,
+                    "can_apply": True}
+        elif op == "releases.apply":
+            self.version, self.modules = "2.0.0", self.ends
+            raise ctl.CtlError("its answer went with it", kind="unreachable")
+        return {}
+
+    def restart(self, version):
+        self.after = [{"busy": "download", "progress": {"done": 5, "total": 10}}, None]
+        if self.ends == "proven":
+            self.after += [{"version": version, "run": "b", "state": "trial"},
+                           {"version": version, "run": "b", "state": "proven"}]
+        elif self.ends == "error":
+            self.after += [{"error": {"code": "download", "reason": "no such file"}}]
+        else:
+            self.after += [{"version": version, "run": "b", "state": "trial"}, None,
+                           {"version": self.version, "run": "c", "state": "rolled_back",
+                            "reason": self.ends}]
+
+
+@pytest.fixture
+def far(monkeypatch):
+    """``far(here, there={...})``: this node, and those it manages."""
+    def build(here, **there):
+        rows = [{"id": name * 40, "label": name, "caps": ["manage"], "passwordless": True}
+                for name in there]
+        monkeypatch.setattr(ctl, "signed_in", lambda: ctl.Console("https://127.0.0.1:1"))
+        monkeypatch.setattr(ctl, "targets", lambda _console: rows)
+        monkeypatch.setattr(ctl, "connect", lambda *_args: None)
+        monkeypatch.setattr(ctl.time, "sleep", lambda _seconds: None)
+        monkeypatch.setattr(ctl, "_root_owned_prefix", lambda: None)
+
+        def node_of(console):
+            return there[console.node[0]] if console.node else here
+        monkeypatch.setattr(ctl, "catalogue", lambda console: [
+            {"module": name} for name in node_of(console).modules])
+        monkeypatch.setattr(ctl, "run_operation",
+                            lambda console, op, params, _row, **_kwargs:
+                            node_of(console).answer(op, params))
+        return here
+    return build
+
+
+def asked(node, op):
+    return [params for name, params in node.asked if name == op]
+
+
+class TestUpdating:
+    def test_it_waits_for_the_proof(self, far):
+        node = far(Far())
+        code, out, err = run("update", "--yes")
+        assert code == 0, err
+        assert asked(node, "updates.install") == [
+            {"version": "2.0.0", "confirm": True, "unsigned": False}]
+        assert "50 %" in out and "on trial" in out and "restarting" in out
+        assert out.endswith("ok  this node runs 2.0.0, and it has proved itself\n")
+
+    @pytest.mark.parametrize("ends", ["error", "it did not stay up"])
+    def test_it_says_why_it_did_not_work(self, far, ends):
+        far(Far(ends=ends))
+        code, out, err = run("update", "--yes")
+        assert code == ctl.EXIT_FAILED and "ok " not in out
+        assert ("no such file" if ends == "error" else ends) in err
+
+    def test_looking_changes_nothing(self, far):
+        node = far(Far(why="no_key", reason="no key", can_install=False))
+        code, out, _ = run("update", "--check")
+        assert code == 0 and "1.0.0 -> 2.0.0" in out and "no key" in out
+        assert not asked(node, "updates.install")
+        assert "up to date" in run("update", "--yes")[1] if far(Far(offers="")) else None
+
+    def test_nobody_signed_it_takes_the_word(self, far):
+        node = far(Far(why="unsigned", unsigned=True, reason="nobody signed"))
+        code, _, err = run("update", "--yes")
+        assert code == ctl.EXIT_FAILED and "--unsigned" in err
+        assert not asked(node, "updates.install")
+        assert run("update", "--yes", "--unsigned")[0] == 0
+        assert asked(node, "updates.install")[0]["unsigned"] is True
+
+    def test_nobody_to_ask_is_not_a_yes(self, far, monkeypatch):
+        node = far(Far())
+        monkeypatch.setattr(sys, "stdin", io.StringIO("y\n"))
+        assert run("update")[0] == ctl.EXIT_USAGE and not asked(node, "updates.install")
+
+    def test_all_one_at_a_time_and_this_one_last(self, far):
+        order = []
+
+        class Noted(Far):
+            def __init__(self, name, **kwargs):
+                super().__init__(**kwargs)
+                self.name = name
+
+            def restart(self, version):
+                order.append(self.name)
+                super().restart(version)
+        here = Noted("here")
+        far(here, a=Noted("a"), b=Noted("b", offers=""), c=Noted("c"))
+        assert run("update", "--all", "--yes")[0] == 0
+        assert order == ["a", "c", "here"]
+        order.clear()
+        here = Noted("here")
+        far(here, a=Noted("a"), b=Noted("b", ends="it crashed"), c=Noted("c"))
+        code, out, err = run("update", "--all", "--yes")
+        assert code == ctl.EXIT_FAILED and order == ["a", "b"]
+        assert "it crashed" in err and "not touched: c, this node" in err
+
+    @pytest.mark.parametrize("modules, proven", [((), "without saying so"),
+                                                 (("updates",), "proved itself")])
+    def test_a_node_of_the_version_before(self, far, modules, proven):
+        node = far(Far(modules=(), ends=modules))
+        code, out, err = run("update", "--yes")
+        assert code == 0, err
+        assert asked(node, "releases.apply") == [{"version": "v2.0.0", "confirm": True}]
+        assert "no signature" in out and proven in out
+        far(Far(modules=()))
+        assert "too old" in run("update", "--file", "x.json", "--yes")[2]
+        assert "too old" in run("rollback", "--yes")[2]
+
+    def test_a_file_goes_there_whole(self, far, tmp_path):
+        data = bytes(range(256)) * 100
+        (tmp_path / "nmesh-2.0.0.json").write_bytes(b"envelope")
+        (tmp_path / "nmesh-2.0.0-any.nmpkg").write_bytes(data)
+
+        class Taking(Far):
+            digest = ctl.hashlib.sha256(data).hexdigest()
+
+            def answer(self, op, params):
+                super().answer(op, params)
+                if op == "updates.send" and params["part"] == "envelope":
+                    return {"version": "2.0.0", "platform": "any", "size": len(data),
+                            "sha256": self.digest}
+                return super().answer(op, params)
+        node = far(Taking())
+        for name in ("nmesh-2.0.0.json", "nmesh-2.0.0-any.nmpkg"):
+            node.asked.clear()
+            assert run("update", "--file", str(tmp_path / name), "--check")[0] == 0
+            sent = [params for op, params in node.asked[::2] if op == "updates.send"]
+            assert [(part["part"], part["at"], part["last"]) for part in sent] == [
+                ("envelope", 0, True), ("artifact", 0, False), ("artifact", 12288, False),
+                ("artifact", 24576, True)]
+            assert b"".join(ctl.base64.b64decode(part["data"]) for part in sent[1:]) == data
+        node.digest = "0" * 64
+        code, _, err = run("update", "--file", str(tmp_path / "nmesh-2.0.0.json"), "--yes")
+        assert code == ctl.EXIT_FAILED and "not the package that was signed" in err
+
+    def test_going_back(self, far):
+        far(Far())
+        code, out, _ = run("rollback", "--yes")
+        assert code == 0 and "back on 0.9.0" in out
+
+    def test_the_layout_before_is_restarted_once(self, far):
+        class Old(Far):
+            def answer(self, op, params):
+                if op == "node.restart":
+                    self.extra, self.run = {"blocked": ""}, "b"
+                return super().answer(op, params)
+        node = far(Old())
+        node.extra = {"blocked": "old_layout", "blocked_reason": "older layout"}
+        code, out, err = run("update", "--yes")
+        assert code == 0, err
+        assert len(asked(node, "node.restart")) == 1 and "2.0.0" in out
+
+
+class TestSigningKeys:
+    KEY = "ab" * 1952
+
+    def test_through_the_node(self, far, tmp_path):
+        node = far(Far())
+        (tmp_path / "key").write_text(json.dumps({"name": "Ada", "key": self.KEY}))
+        assert run("keys", "add", str(tmp_path / "key"), "--yes")[0] == 0
+        assert run("keys", "add", self.KEY, "--yes")[0] == ctl.EXIT_USAGE    # whose?
+        assert run("keys", "remove", "ab" * 20, "--yes")[0] == 0
+        assert asked(node, "updates.trust") == [
+            {"key": self.KEY, "name": "Ada", "confirm": True}]
+        assert asked(node, "updates.untrust") == [{"key_id": "ab" * 20, "confirm": True}]
+
+    def test_by_root_where_the_program_is_roots(self, far, tmp_path, monkeypatch):
+        node = far(Far())
+        monkeypatch.setattr(ctl, "_root_owned_prefix", lambda: str(tmp_path))
+        assert run("keys", "add", self.KEY, "--name", "Ada", "--yes")[0] == 0
+        path = tmp_path / "keys.json"
+        assert json.loads(path.read_text())["keys"][0]["name"] == "Ada"
+        assert stat.S_IMODE(path.stat().st_mode) == 0o644
+        _, out, _ = run("--json", "keys", "list")
+        [row] = json.loads(out)
+        assert run("keys", "remove", row["key_id"], "--yes")[0] == 0
+        assert json.loads(path.read_text()) == {"keys": []} and not node.asked
+
+    def test_the_keys_module_is_still_there(self, far, monkeypatch):
+        far(Far())
+        monkeypatch.setattr(ctl, "catalogue", lambda _console: [
+            {"module": "keys", "operations": [{"name": "overview", "params": []}]}])
+        assert run("keys", "overview")[0] == 0

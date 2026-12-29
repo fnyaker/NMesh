@@ -45,7 +45,7 @@ from . import i18n
 from . import app_web
 from . import control
 from .control import listing
-from . import updater
+from . import boot, updater
 from . import console_auth
 from . import console_throttle
 from . import console_sessions
@@ -921,11 +921,13 @@ class WebConsole:
     # node starts again on the tree that was just written, and an operator who
     # asked for a restart outright.
     #
-    # Two ways back, and `updater.restart_plan` picks between them. With a
+    # Three ways back, and `updater.restart_plan` picks between them. Under a
+    # `start.sh` that watches a version on trial, exiting with its status. With a
     # supervisor (`NMESH_SERVICE_MANAGED`) the node exits and is started again —
     # the whole process image goes, which is the cleanest thing an update can
     # ask for. Without one it **re-execs itself**: `os.execv` is not an exit, it
-    # replaces this process with a fresh interpreter on the same command line,
+    # replaces this process with the installation's `start.sh` (or, where there is
+    # none, a fresh interpreter on the same command line),
     # keeping the pid and the terminal. That is what a phone needs — Android has
     # no init a package can reach, so a node under Termux with no
     # `termux-services` used to install an update and then sit on it until
@@ -960,6 +962,8 @@ class WebConsole:
             # Going down regardless; state writes are bounded.
             if self._abandon is not None:
                 self._abandon()
+        if mode == updater.RESTART_WATCHED:
+            os._exit(boot.RESTART_STATUS)
         if mode == updater.RESTART_REEXEC:
             try:
                 updater.reexec()
@@ -969,6 +973,10 @@ class WebConsole:
                 # staying up would serve a console attached to nothing.
                 pass
         os._exit(0)
+
+    def bind_updates(self, service) -> None:
+        """Hand the control plane what installs versions (`src/update_service.py`)."""
+        self._control_context.provide(updates=service)
 
     def restart(self) -> bool:
         """Come back running the code that is on disk now.

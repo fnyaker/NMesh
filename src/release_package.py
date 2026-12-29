@@ -425,7 +425,7 @@ def _signed_bytes(text: str) -> bytes:
 
 
 def build_manifest(version: str, notes: str, artifacts: dict, ts: int,
-                   python: str = "3.11") -> str:
+                   python: str = "3.10") -> str:
     """The text people sign. ``artifacts`` maps a platform to its bytes."""
     listed = []
     for platform, data in sorted(artifacts.items()):

@@ -59,7 +59,7 @@ class Context:
         # Named, so a module asks for one of these and nothing else.
         self._provided: dict = {}
 
-    PROVIDED = ("plane", "perms", "connector", "web")
+    PROVIDED = ("plane", "perms", "connector", "web", "updates")
 
     def provide(self, **things) -> None:
         for name, value in things.items():

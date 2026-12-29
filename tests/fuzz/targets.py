@@ -23,7 +23,7 @@ import zlib
 from src import (accusation, app_auth, app_package, app_perms, boot, console_feed,
                  core_release, features, invite, join_ticket, key_share, lan_discovery,
                  own_addresses, pkg_dir, pseudo_dir, release_package, revocation,
-                 stop_relay, stun)
+                 stop_relay, stun, update_service)
 from src.apps import (call, chat, fleet, fleet_host, fleet_provision,
                       fleet_report)
 from src.cert import Certificate
@@ -456,6 +456,19 @@ def _release_tar_seeds():
             lambda: tar(("a/b", b""), ("a/c", b"x"))]
 
 
+def _github_release(data: bytes):
+    try:
+        document = json.loads(data)
+    except (ValueError, RecursionError):
+        return None
+    return update_service.github_release(document)
+
+
+def _github_release_seeds():
+    return [lambda: json.dumps({"tag_name": "v1.2.3", "body": "notes", "assets": [
+        {"name": "nmesh-1.2.3.json"}]}).encode()]
+
+
 def _release_envelope_seeds():
     def manifest():
         return release_package.build_manifest(
@@ -508,6 +521,8 @@ TARGETS = [
     Target("release_envelope", lambda d: release_package.parse(d, _trust_all),
            (release_package.PackageError,), _seeds(_release_envelope_seeds),
            max_len=16384),
+    Target("github_release", _github_release, (update_service.UpdateProblem,),
+           _seeds(_github_release_seeds)),
     Target("release_artifact", _release_tar, (release_package.PackageError,),
            _seeds(_release_tar_seeds)),
     # The edges: the control plane, an invitation pasted in, a file a

@@ -24,7 +24,7 @@ is the **envelope** that says which bytes are good and who says so.
 envelope = {"manifest": "<JSON text, exactly as signed>",
             "signatures": [{"key": "<ML-DSA-65 public key, hex>", "sig": "<hex>"}, …]}
 manifest = {"format": 2, "name": "nmesh", "version": "0.5.0", "ts": 1798000000,
-            "notes": "…", "python": "3.11",
+            "notes": "…", "python": "3.10",
             "artifacts": [{"platform": "any", "size": n, "sha256": "<hex>",
                            "piece": 65536, "pieces": ["<sha256 hex>", …]}, …]}
 ```
@@ -39,6 +39,8 @@ manifest = {"format": 2, "name": "nmesh", "version": "0.5.0", "ts": 1798000000,
 - **Platform**: `any`, or `<system>-<machine>` such as `linux-x86_64`. A node takes
   its own platform's artifact, else `any`, else says the release has none for it.
   This is what will carry a compiled core.
+- **`python`** is the oldest Python the version starts on: 3.10 while `src/compat.py`
+  carries what that one lacks. A node with nothing new enough refuses the release.
 - **Pieces** let a download be checked, resumed and shared out as it goes. The
   piece size is a power of two from 64 KiB up, the smallest that gives at most
   128 pieces.
@@ -197,6 +199,10 @@ while the node still runs, and only then restart: the step finds it `.ready`. A
 system install prepares at the restart, which takes seconds unless a dependency
 changed.
 
+A stop on purpose is a signal or a restart that was asked for. A start that failed
+stops in the same order and says nothing: noted as a stop, a version that crashes
+would be started for ever.
+
 **With nothing to restart it** (a terminal), `start.sh` stays as the parent while
 a trial is open and starts the node again when it dies, so three failures end in a
 rollback there too. It sets `NMESH_WATCHED=1`: such a node exits with 85 to be
@@ -211,7 +217,12 @@ A tree installed by an older version has its files directly in `<prefix>` and
 **adopts** it: the tree is copied to `versions/<version>-legacy`, its `.venv` and
 `_oqs` are linked from `envs/legacy`, `current` points at it, and `<prefix>/start.sh`
 becomes the stable one. An old service unit calls `<prefix>/start.sh` and needs no
-change. Keys pinned for this node's own program become `keys.json`.
+change. That first step is the root `start.sh`'s: an update made by an older version
+leaves the new tree on the *old* trial (`src/boot_guard.py`), which must end first,
+with the tree still where that guard can put the other one back. So the first start
+after it converts, and a node restarting itself goes through `start.sh` for it.
+
+Keys pinned for this node's own program become `keys.json`.
 `sudo ./install.sh` then turns an old system install into a root-owned one.
 
 In a system install the old tree was the node's to write, so root runs nothing of
@@ -234,7 +245,23 @@ of any other prefix go with it.
 Operations, for the console and Fleet alike: `updates.status`, `updates.check`,
 `updates.install {version, confirm, unsigned?}`, `updates.rollback {confirm}`,
 `updates.mode {mode}`, `updates.keys`, `updates.trust {key, name, confirm}`,
-`updates.untrust {key_id, confirm}`.
+`updates.untrust {key_id, confirm}`, and `updates.send {part, at, data, last}`, which
+carries a file in slices (`envelope`, whose last slice is answered with the artifact
+wanted, then `artifact`).
+
+They are `src/update_service.py`'s, which the launcher creates; `src/node.py` knows
+nothing of it. `install` and `rollback` answer that they have begun, and `status`
+says how it goes: the work takes minutes and ends in a restart, which `run` shows by
+changing. One operation at a time. A refusal carries a stable code in `detail.why`,
+a failure under way in `error`.
+
+`updates = manual|auto` is a setting, and needs `govern`. In `auto` the node looks at
+its start and every `update_check_minutes`, GitHub at most hourly, and waits a random
+time up to 15 minutes before installing.
+
+A **source** has `name`, `every`, `latest() -> envelope | None` and
+`artifact(release, info, dest_path, progress)`. The best signed offer wins, never the
+highest number: a stranger's 99.0.0 does not hide a release that counts.
 
 `updates.status` answers:
 
@@ -244,9 +271,22 @@ Operations, for the console and Fleet alike: `updates.status`, `updates.check`,
  "mode": "manual|auto", "owner": "node|system", "can_restart": bool,
  "available": null | {"version", "notes", "source": "mesh|github|file",
                       "signers": [{"key_id", "name", "accepted"}], "unsigned": bool,
-                      "can_install": bool, "why": "<code>"},
- "refused": [{"version", "reason", "at"}], "progress": null | {"done", "total"}}
+                      "can_install": bool, "why": "<code>", "reason": "…"},
+ "refused": [{"version", "reason", "at"}], "progress": null | {"done", "total"},
+ "busy": "" | "check|download|install|restart", "error": null | {"code", "reason", "at"},
+ "blocked": "" | "<code>", "blocked_reason": "…", "checked_at": ts, "run": "<hex>"}
 ```
+
+`blocked` is why nothing can be installed here at all: `container`, `checkout`,
+`loose` (a copy nobody installed), `old_layout`, `no_data`, `data_elsewhere` (the
+step reads another directory than the node writes), `by_hand` (root installs when the
+service starts, and no service started this node). `available.why` is `no_key`,
+`unsigned` (a person may, by saying so), `unsigned_system`, `platform`, `python`, or
+`refused` (it failed here; a person may insist).
+
+`nmeshctl keys add` run by root where root owns the prefix writes
+`<prefix>/keys.json` itself (`src/release_keys.py`): what root runs is not decided
+through a console.
 
 ## What `install.sh` adds in a system install
 

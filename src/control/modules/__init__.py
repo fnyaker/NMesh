@@ -32,12 +32,13 @@ from .store import StoreModule
 from .transfer import TransferModule
 from .trace import TraceModule
 from .trust import TrustModule
+from .updates import UpdatesModule
 from .web import WebModule
 
 # The order is the order a catalogue is read in, and nothing else depends on it.
 BUILT_IN = (NodeModule, ConfigModule, TransportsModule, TraceModule,
             PseudoModule, AppsModule, TrustModule, NetworkModule,
-            ReleasesModule, PackagesModule, KeysModule, StoreModule,
+            ReleasesModule, UpdatesModule, PackagesModule, KeysModule, StoreModule,
             JoinModule, TransferModule, LogsModule, AlertsModule, WebModule)
 
 

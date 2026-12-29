@@ -62,6 +62,26 @@ if [ -z "${NMESH_START_LIB:-}${NMESH_SETUP_ONLY:-}${NMESH_SYSTEM_ONLY:-}" ] \
     done
 fi
 
+# ── from the layout before ───────────────────────────────────────────────────
+# An installation this file is still the start.sh of is one program replaced in
+# place. Once it is not on trial, src/boot.py turns it into versions side by side
+# and puts its own start.sh here (Docs/Architecture/updates.md): start by that
+# one from then on. A failure changes nothing, and this start goes on as it was.
+# Not for a checkout, a version of an installation, or a virtualenv elsewhere.
+if [ -z "${NMESH_START_LIB:-}${NMESH_SETUP_ONLY:-}${NMESH_SYSTEM_ONLY:-}${NMESH_VENV:-}" ] \
+   && [ -d .venv ] && [ -f src/boot.py ] && [ -w . ] \
+   && [ ! -e .git ] && [ ! -L .env ] && [ ! -e .nmesh-trial.json ]; then
+    for guard_python in .venv/bin/python python3 python; do
+        "$guard_python" -I -c 'import sys; sys.exit(sys.version_info < (3, 9))' \
+            >/dev/null 2>&1 || continue
+        "$guard_python" -I -B src/boot.py adopt --prefix "$PWD" \
+            --data "${NMESH_DATA:-$PWD/data}" || true
+        break
+    done
+    # (the bracket: this file must not look like that one)
+    if grep -q 'nmesh[-]entry' start.sh; then exec sh "$PWD/start.sh" "$@"; fi
+fi
+
 # ── colours ──────────────────────────────────────────────────────────────────
 if [ -t 1 ]; then
     G='\033[1;32m'; R='\033[1;31m'; Y='\033[1;33m'; B='\033[1;34m'; N='\033[0m'
@@ -1051,7 +1071,8 @@ case "$(venv_state)" in
         info "Checking Python…"
         if ! find_python; then
             info "No Python ≥ 3.$MIN_PYTHON_MINOR found — installing it…"
-            install_python || { manual_hint; fail "NMesh needs Python 3.11 or newer, and the newest one here is $(python3 --version 2>/dev/null || echo "none at all"). Install it: https://www.python.org/downloads/"; }
+            # The environment of another version, on a node that runs on 3.10.
+            install_python || { [ -n "${NMESH_SETUP_ONLY:-}" ] && [ -n "${NMESH_VENV:-}" ] && find_python 10; } || { manual_hint; fail "NMesh needs Python 3.11 or newer, and the newest one here is $(python3 --version 2>/dev/null || echo "none at all"). Install it: https://www.python.org/downloads/"; }
         fi
         ok "Python $PYTHON_VER ($PYTHON)"
         ensure_venv_tool || { manual_hint; fail "Cannot create a virtualenv: $PYTHON has no working venv/pip and virtualenv is unavailable."; }

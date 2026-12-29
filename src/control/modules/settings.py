@@ -58,7 +58,8 @@ MANAGED = frozenset({
 # The same question asked of an app, whose rights are permissions rather than a
 # distance: what decides this machine's program is `control.updates`, and what
 # decides whose word counts is `control.trust`, never `control.config`.
-_APP_NEEDS = {"release_quorum": "control.updates",
+_APP_NEEDS = {"updates": "control.updates",
+              "release_quorum": "control.updates",
               "release_auto_publish": "control.updates",
               "update_branch": "control.updates",
               "no_abuse_gossip": "control.trust"}
@@ -80,7 +81,7 @@ _UPDATES = {"update_check_minutes": "check_minutes",
             "recommend_version": "recommend"}
 # Read from the file each time it is needed (`updater.update_branch`), so
 # writing the file is the whole of applying it.
-_FROM_FILE = ("update_branch", "language")
+_FROM_FILE = ("updates", "update_branch", "language")
 LIVE_GROUPS = (_KEEPALIVE, _MLO, tuple(_UPDATES), _FROM_FILE,
                ("no_punch",), ("punch_keepalive",), ("lan_discovery",),
                ("transport_balance",), ("dynamic_address",),
@@ -401,6 +402,9 @@ class ConfigModule:
             raise ControlError(
                 "failed",
                 f"could not write the configuration: {exc.strerror or 'error'}") from None
+        updates = self._context.provided("updates")
+        if updates is not None and changed & {"updates", "update_check_minutes"}:
+            self._context.ask(on_loop(updates.poke), _FILE)   # it reads the file
         return {"saved": True, "path": path,
                 "applied": live, "pending": waiting, "problems": problems[:16],
                 "restart_required": bool(waiting),

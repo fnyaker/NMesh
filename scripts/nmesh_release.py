@@ -115,7 +115,10 @@ def pack(args) -> int:
     if args.notes_file:
         with open(args.notes_file, encoding="utf-8") as handle:
             notes = handle.read(4 * rp.MAX_NOTES).strip()
-    manifest = rp.build_manifest(version, notes, {"any": artifact}, ts)
+    # What this tree still starts on: src/compat.py carries what 3.10 lacks.
+    python = "3.10" if os.path.exists(
+        os.path.join(args.tree, "src", "compat.py")) else "3.11"
+    manifest = rp.build_manifest(version, notes, {"any": artifact}, ts, python)
     os.makedirs(args.out, exist_ok=True)
     _write_new(os.path.join(args.out, f"nmesh-{version}-any.nmpkg"), artifact)
     _write_new(os.path.join(args.out, f"nmesh-{version}.manifest.json"),
