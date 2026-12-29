@@ -60,6 +60,7 @@ from .webassets.ui import FAVICON_SVG, THEME_JS
 from .apps.fleet import (console_path_refusal as fleet_console_refusal,
                          FileTransferError as FleetFileError)
 from .apps.fleet_docker import DockerError
+from .apps.fleet_provision import ProvisionError
 from . import console_feed
 from . import faults
 from .http_server import CONNECTION_TIMEOUT, HardenedServer
@@ -1885,7 +1886,7 @@ def _make_handler(console: WebConsole):
                 return
             if path.startswith("/api/fleet/"):
                 if console._fleet is None:
-                    self._json(404, {"error": "not found"})
+                    self._fleet_json(404, {"error": "the fleet app is not running"})
                     return
                 self._handle_fleet_post(path, _parse_json(body))
                 return
@@ -2451,88 +2452,122 @@ def _make_handler(console: WebConsole):
                 return
             self._json(404, {"error": "not found"})
 
+        def _fleet_json(self, status: int, doc: dict, refused: str = "") -> None:
+            """Answer one fleet action, always saying whether it happened.
+
+            One shape for every route: ``ok``, and beside a false one a sentence
+            in ``error``. A page that had to know which routes answer with a
+            status, which with a flag and which with neither announced success
+            on the ones it had wrong."""
+            error = doc.get("error")
+            ok = status < 400 and not error and doc.get("ok") is not False
+            answer = dict(doc, ok=ok)
+            if not ok:
+                answer["error"] = (str(error) if error else refused
+                                   or "that request was refused")[:200]
+            self._json(status, answer)
+
         def _handle_fleet_post(self, path: str, data) -> None:
             fleet = console._fleet
             data = data or {}
             node = data.get("node") or data.get("id") or ""
             action = path.rsplit("/", 1)[1]
             if not isinstance(node, str):
-                self._json(400, {"error": "bad node id"})
+                self._fleet_json(400, {"error": "bad node id"})
                 return
             try:
                 if action == "enrol":
                     ok = fleet.enrol(node, data.get("caps"), data.get("label", ""))
-                    self._json(200 if ok else 400, {"ok": bool(ok)})
+                    self._fleet_json(200 if ok else 400, {"ok": bool(ok)},
+                                     "nothing was asked: choose at least "
+                                     "one right, and give a whole node id")
                 elif action == "approve":
                     ok = fleet.approve(node, data.get("caps"))
-                    self._json(200 if ok else 400, {"ok": bool(ok)})
+                    self._fleet_json(200 if ok else 400, {"ok": bool(ok)},
+                                     "nothing was granted: choose at least "
+                                     "one right among those that were asked "
+                                     "for")
                 elif action == "deny":
                     ok = fleet.deny(node, data.get("reason", ""))
-                    self._json(200 if ok else 400, {"ok": bool(ok)})
+                    self._fleet_json(200 if ok else 400, {"ok": bool(ok)},
+                                     "no request from that node is waiting")
                 elif action == "revoke":
                     ok = fleet.revoke(node)
-                    self._json(200 if ok else 404, {"ok": bool(ok)})
+                    self._fleet_json(200 if ok else 404, {"ok": bool(ok)},
+                                     "there is nothing to revoke with that "
+                                     "node")
                 elif action == "caps-request":
                     # Asking a node we manage for more: it parks the request
                     # for a human over there, exactly like a first enrolment.
                     ok = fleet.request_caps(node, data.get("caps"))
-                    self._json(200 if ok else 400, {"ok": bool(ok)})
+                    self._fleet_json(200 if ok else 400, {"ok": bool(ok)},
+                                     "nothing was asked: that node is not "
+                                     "managed here, or already granted "
+                                     "those rights")
                 elif action == "caps-drop":
                     ok = fleet.drop_caps(node, data.get("caps"))
-                    self._json(200 if ok else 400, {"ok": bool(ok)})
+                    self._fleet_json(200 if ok else 400, {"ok": bool(ok)},
+                                     "nothing was given up: those rights "
+                                     "are not held on that node")
                 elif action == "caps-set":
                     # What an operator may do to *this* node, decided here.
                     ok = fleet.set_operator_caps(node, data.get("caps"))
-                    self._json(200 if ok else 400, {"ok": bool(ok)})
+                    self._fleet_json(200 if ok else 400, {"ok": bool(ok)},
+                                     "those rights were not applied: that "
+                                     "node does not control this one, or a "
+                                     "right in the list is not known here")
                 elif action == "status":
-                    self._json(200, {"rid": fleet.status(node)})
+                    self._fleet_json(200, {"rid": fleet.status(node)})
                 elif action == "update":
-                    self._json(200, {"rid": fleet.update(node)})
+                    self._fleet_json(200, {"rid": fleet.update(node)})
                 elif action == "password":
                     # Read once: the bridge forgets it as it hands it over.
                     entry = fleet.take_password(str(node))
                     if entry is None:
-                        self._json(404, {"error": "no password waiting for that node"})
+                        self._fleet_json(404, {"error": "no password waiting for that node"})
                     else:
-                        self._json(200, entry)
+                        self._fleet_json(200, entry)
                 elif action == "invite":
                     # The answer *is* the invitation, so this one waits for it
                     # rather than handing back a request id and leaving the
                     # page to poll for a secret it must show once.
                     result = fleet.api_invite(node, data.get("ttl") or 0,
                                               data.get("ticket") is True)
-                    self._json(200 if not result.get("error") else 502, result)
+                    self._fleet_json(200 if not result.get("error") else 502, result)
                 elif action == "scan":
                     # ``targets`` mixes subnets and precise machines; ``subnets``
                     # is accepted as the older spelling of the same field.
                     targets = data.get("targets") or data.get("subnets")
                     if node and node != fleet.me:
-                        self._json(200, {"rid": fleet.scan(node, targets)})
+                        self._fleet_json(200, {"rid": fleet.scan(node, targets)})
                     else:
-                        self._json(200, fleet.scan_local(targets))
+                        self._fleet_json(200, fleet.scan_local(targets))
                 elif action == "mkdir":
-                    self._json(200, fleet.files_mkdir(
+                    self._fleet_json(200, fleet.files_mkdir(
                         node, str(data.get("path") or "")[:4096],
                         str(data.get("name") or "")[:255]))
                 elif action == "upload":
                     self._handle_file_upload(fleet, node, data)
                 elif action == "shell":
-                    self._json(200, {"rid": fleet.open_shell(
+                    self._fleet_json(200, {"rid": fleet.open_shell(
                         node, _dim_param(data.get("cols"), 80),
                         _dim_param(data.get("rows"), 24))})
                 elif action == "input":
                     raw = _b64_field(data.get("data"))
                     ok = raw is not None and fleet.shell_input(
                         node, data.get("sid", ""), raw)
-                    self._json(200 if ok else 400, {"ok": bool(ok)})
+                    self._fleet_json(200 if ok else 400, {"ok": bool(ok)},
+                                     "that terminal did not take the input")
                 elif action == "resize":
                     ok = fleet.shell_resize(node, data.get("sid", ""),
                                             _dim_param(data.get("cols"), 80),
                                             _dim_param(data.get("rows"), 24))
-                    self._json(200 if ok else 400, {"ok": bool(ok)})
+                    self._fleet_json(200 if ok else 400, {"ok": bool(ok)},
+                                     "that terminal is not open")
                 elif action == "close":
                     ok = fleet.close_shell(node, data.get("sid", ""))
-                    self._json(200 if ok else 400, {"ok": bool(ok)})
+                    self._fleet_json(200 if ok else 400, {"ok": bool(ok)},
+                                     "that terminal is not open")
                 elif action == "keys":
                     # Uploading a private key: it goes straight into the node's
                     # encrypted drawer and is never echoed back.
@@ -2542,20 +2577,23 @@ def _make_handler(console: WebConsole):
                         material = decoded.decode("utf-8", "replace") if decoded else None
                     entry = fleet.add_key(data.get("name", ""), material) \
                         if isinstance(material, str) else None
-                    self._json(200 if entry else 400,
-                               {"ok": bool(entry), "key": entry,
-                                "keys": fleet.local_keys()})
+                    self._fleet_json(200 if entry else 400,
+                                     {"ok": bool(entry), "key": entry,
+                                      "keys": fleet.local_keys()},
+                                     "that is not a private key this node can keep")
                 elif action == "keys-remove":
                     ok = fleet.remove_key(data.get("id", ""))
-                    self._json(200 if ok else 404,
-                               {"ok": bool(ok), "keys": fleet.local_keys()})
+                    self._fleet_json(200 if ok else 404,
+                                     {"ok": bool(ok),
+                                      "keys": fleet.local_keys()},
+                                     "there is no such key here")
                 elif action == "provision":
                     self._handle_provision(fleet, node, data)
                 elif action == "docker":
                     self._handle_docker(fleet, node, data)
                 elif action == "logs-fetch":
                     # The `never` policy's escape hatch: ask that node now.
-                    self._json(200, {"rid": fleet.logs_fetch(node)})
+                    self._fleet_json(200, {"rid": fleet.logs_fetch(node)})
                 elif action == "logs-policy":
                     answer = (fleet.set_log_defaults(data.get("policy"),
                                                      data.get("megabytes"))
@@ -2563,44 +2601,50 @@ def _make_handler(console: WebConsole):
                               fleet.set_log_policy(node, data.get("policy"),
                                                    data.get("megabytes"),
                                                    data.get("inherit") is True))
-                    self._json(200 if answer is not None else 404,
+                    self._fleet_json(200 if answer is not None else 404,
                                answer or {"error": "not managed"})
                 elif action == "logs-forget":
-                    self._json(200, fleet.forget_logs(node))
+                    self._fleet_json(200, fleet.forget_logs(node))
                 elif action == "links-forget":
                     # The machines say it again a moment later if it is still
                     # true, which is what makes dropping it safe to offer.
-                    self._json(200, fleet.forget_links(node))
+                    self._fleet_json(200, fleet.forget_links(node))
                 elif action == "stacks":
                     # Which of a node's stacks *Update* should also bring up.
                     # Ours to remember, so it is written here and nowhere else.
-                    self._json(200, {"stacks": fleet.set_update_stacks(
+                    self._fleet_json(200, {"stacks": fleet.set_update_stacks(
                         node, data.get("stacks"))})
                 elif action == "groups":
                     self._handle_groups(fleet, data)
                 elif action == "update-group":
-                    self._json(200, fleet.update_group(
+                    self._fleet_json(200, fleet.update_group(
                         str(data.get("group") or "")[:48]))
                 else:
-                    self._json(404, {"error": "not found"})
+                    self._fleet_json(404, {"error": "not found"})
             except DockerError as exc:
                 # The far node refused, or has no docker. Not this console
                 # failing, and an operator has to be able to tell them apart.
-                self._json(502, {"error": str(exc)[:200]})
+                self._fleet_json(502, {"error": str(exc)[:200]})
             except FleetFileError as exc:
                 # The far node refused, or never answered. Not this console
                 # failing, and an operator has to be able to tell them apart.
-                self._json(502, {"error": str(exc)[:200]})
+                self._fleet_json(502, {"error": str(exc)[:200]})
+            except ProvisionError as exc:
+                # Refused before anything was sent: no right chosen, no way to
+                # root, nothing to push.
+                self._fleet_json(400, {"error": str(exc)[:200]
+                                       or "that installation was refused"})
             except ValueError:
-                self._json(400, {"error": "bad request"})
+                self._fleet_json(400, {"error": "bad request"})
             except (TypeError, AttributeError, KeyError, IndexError) as exc:
                 # A value of the wrong shape got further than it should. What
                 # went wrong is for the log: the interpreter's own words about
                 # its internals are nothing an operator can act on.
                 faults.note(f"fleet console {action}", exc)
-                self._json(503, {"error": "that request could not be carried out"})
+                self._fleet_json(503, {"error": "that request could not be carried out"})
             except Exception as exc:
-                self._json(503, {"error": str(exc)[:200]})
+                self._fleet_json(503, {"error": str(exc)[:200]
+                                       or "that request could not be carried out"})
 
         def _handle_docker(self, fleet, node: str, data) -> None:
             """One docker operation on a managed node.
@@ -2612,10 +2656,10 @@ def _make_handler(console: WebConsole):
             about, and there is no list of those to reason about."""
             op = str(data.get("op") or "")[:32]
             if not op:
-                self._json(400, {"error": "an operation is required"})
+                self._fleet_json(400, {"error": "an operation is required"})
                 return
             arguments = {key: data[key] for key in _DOCKER_ARGS if key in data}
-            self._json(200, fleet.docker(node, op, **arguments))
+            self._fleet_json(200, fleet.docker(node, op, **arguments))
 
         def _handle_groups(self, fleet, data) -> None:
             """Groups: an operator's own names for sets of machines.
@@ -2625,16 +2669,17 @@ def _make_handler(console: WebConsole):
             operation = str(data.get("op") or "")[:16]
             if operation == "set":
                 entry = fleet.set_group(data.get("group"), data.get("nodes"))
-                self._json(200 if entry else 400,
+                self._fleet_json(200 if entry else 400,
                            entry or {"error": "that group name is not usable"})
             elif operation == "remove":
                 ok = fleet.remove_group(data.get("group"))
-                self._json(200 if ok else 404, {"ok": bool(ok)})
+                self._fleet_json(200 if ok else 404, {"ok": bool(ok)},
+                                 "there is no such group")
             elif operation == "node":
-                self._json(200, {"groups": fleet.set_node_groups(
+                self._fleet_json(200, {"groups": fleet.set_node_groups(
                     data.get("node") or "", data.get("groups"))})
             else:
-                self._json(404, {"error": "not found"})
+                self._fleet_json(404, {"error": "not found"})
 
         def _handle_file_upload(self, fleet, node: str, data) -> None:
             """Push one file onto a node that granted ``shell``.
@@ -2644,13 +2689,13 @@ def _make_handler(console: WebConsole):
             console holds the whole thing while it slices it onto the mesh."""
             raw = _b64_field(data.get("data"), _MAX_FILE_UPLOAD)
             if raw is None:
-                self._json(400, {"error": "no file in that request"})
+                self._fleet_json(400, {"error": "no file in that request"})
                 return
             name = str(data.get("name") or "")[:255]
             if not name:
-                self._json(400, {"error": "a name is required"})
+                self._fleet_json(400, {"error": "a name is required"})
                 return
-            self._json(200, fleet.files_upload(
+            self._fleet_json(200, fleet.files_upload(
                 node, str(data.get("path") or "")[:4096], name, raw))
 
         def _handle_provision(self, fleet, node: str, data) -> None:
@@ -2661,11 +2706,11 @@ def _make_handler(console: WebConsole):
             log, or its session — and the response never echoes it back."""
             targets = data.get("targets")
             if not isinstance(targets, list) or not targets:
-                self._json(400, {"error": "targets required"})
+                self._fleet_json(400, {"error": "targets required"})
                 return
             username = data.get("username")
             if not isinstance(username, str) or not username:
-                self._json(400, {"error": "username required"})
+                self._fleet_json(400, {"error": "username required"})
                 return
             kwargs = dict(
                 username=username,
@@ -2692,9 +2737,9 @@ def _make_handler(console: WebConsole):
                 join_code=data.get("join_code"),
             )
             if node and node != fleet.me:
-                self._json(200, {"rid": fleet.provision(node, targets, **kwargs)})
+                self._fleet_json(200, {"rid": fleet.provision(node, targets, **kwargs)})
             else:
-                self._json(200, {"results": fleet.provision_local(targets, **kwargs)})
+                self._fleet_json(200, {"results": fleet.provision_local(targets, **kwargs)})
 
         # -- built-in apps (install / enable) -----------------------------
 

@@ -6,7 +6,9 @@ A built-in app, served at `/fleet` in the console. Modules:
 [`fleet_host.py`](../../src/apps/fleet_host.py) (machine facts + the update
 plan), [`fleet_ssh.py`](../../src/apps/fleet_ssh.py) (LAN scan + SSH),
 [`fleet_provision.py`](../../src/apps/fleet_provision.py) (bootstrap),
-[`fleet_web.py`](../../src/apps/fleet_web.py) (the console bridge).
+[`fleet_outbox.py`](../../src/apps/fleet_outbox.py) (what is waiting to be sent
+to each peer), [`fleet_report.py`](../../src/apps/fleet_report.py) (what a
+managed node says, before it is kept), [`fleet_web.py`](../../src/apps/fleet_web.py) (the console bridge).
 
 > **Off by default.** It can open a shell: we do not enable it just because it
 > shipped. `--fleet` at launch, or the **Enable** button in the console's Apps
@@ -81,7 +83,9 @@ which is the one grant whose meaning *is* "every other one".
    top of `/fleet`. Somebody has to answer.
 3. **Review & accept** opens the list of capabilities asked for. It can
    **narrow**, never widen: approving cannot grant more than the request
-   displayed.
+   displayed. A list with nothing in it, or with a name nobody knows, is
+   **refused** and the request keeps waiting: only the absence of a list
+   (`nmeshctl fleet approve <id>`) means "as asked".
 4. On acceptance the operator receives a **signed grant** it keeps — proof that
    this node really consented, verifiable months later.
 
@@ -303,12 +307,18 @@ act on this machine, with their capabilities as checkboxes. **Apply rights**
 applies the ticked box immediately — additions included. That is legitimate and
 it is the only place a right is added: the person ticking is on the machine that
 carries the consequence, and already holds the authority the right delegates.
-Unticking everything amounts to `Cut off` (a full revocation).
+Unticking everything ends that node's rights **here**, and only those: what this
+node holds over there is a separate grant, and stays. `Cut off` is the button
+that ends both.
 
 The operator is told by an `ENROL_GRANT` restating the grant, so that their own
 list stops showing buttons that would now be refused — and starts showing one
 that would not. That grant is accepted on their side only for the entry of the
-node that signed it.
+node that signed it. When the last right goes, an `ENROL_REVOKE` says so — which
+every version reads as *both* directions — unless the two nodes manage each
+other: then the grant is restated **empty** (`caps: []`), which ends that half
+alone. A node of 0.4.123 or earlier ignores an empty grant, so its list goes on
+showing rights this one refuses; it loses nothing it should keep.
 
 ### Asking for one more right (the **Rights** button, operator side)
 
@@ -332,8 +342,16 @@ a signed `ENROL_NARROW`.
 On the target side, this frame is the only one accepted with no human, and it is
 because it is **intersected** with what the sender already holds: at worst, a
 forged or replayed frame removes rights from its own sender. Handing back the
-last right ends the relationship. Losing `shell` closes the shells already open
-— otherwise revoking would only stop the *next* one.
+last right is an `ENROL_NARROW` with an empty list: it ends that half, and
+whatever the other node may do *here* is left alone.
+
+**A right that goes takes what it opened with it**, whichever way it goes — a
+revocation from either side, a right handed back, a narrower list applied here,
+or an approval that left it out: shells and half-finished uploads with `shell`,
+sessions with `manage` or `passwordless`, a log follow with `logs`, a link follow
+with `links`. Otherwise revoking would only stop the *next* one. The two follows
+also read the ledger again for every push, and anything that waited on the node
+(a log read, a shell starting) reads it again after the wait.
 
 An unknown capability name is **not** read as "no rights": the request is
 refused. Otherwise a typo would become a cut-off.
@@ -1151,7 +1169,10 @@ The interface asks explicitly for:
 - **where NMesh goes**: *system* (`/opt/nmesh`, a dedicated service account —
   recommended) or *user* (the login account's home, no root);
 - **the capabilities the new machines grant you** — `full` by default, and
-  `full` too when a request names none: whoever deploys a machine already has
+  `full` too when a request carries no list at all. An **empty** list or an
+  unknown name is refused, here and again on the machine doing the SSH — with
+  the default being everything, reading either as "no choice" would hand over
+  the whole machine. Whoever deploys a machine already has
   root on it through SSH, and nobody will sit in front of it to grant anything
   later, so a narrower grant is a door its owner can only reopen by installing
   again. Untick it and tick less to deploy a machine you will not run yourself;
@@ -1411,6 +1432,51 @@ Replies are not signed: they take the already authenticated E2E channel, and are
 accepted only if they answer a `rid` **we** issued, for that kind of action,
 **from the node** we sent it to. An unsolicited reply is dropped.
 
+### What comes back is typed before it is kept
+
+A managed node is an adversary that happens to hold a grant, and its answers end
+on the page that also holds the button to revoke it. So `fleet_report` brings
+every field a console reads to its declared type on the way in:
+
+- a **status** becomes exactly the shape of `fleet_host.collect_status`, unknown
+  fields dropped, `None` where that machine said nothing usable; the ledger does
+  it again when it **loads**, for what an earlier version saved as sent;
+- a **scan** keeps literal addresses, ports, banners and host keys, nothing else;
+- a **docker** answer has its rows and counters typed for the operation *we*
+  asked, whatever the answer calls itself;
+- `NaN`, `Infinity` and numbers past a float are read as nothing at all
+  (`_load_json`, `fleet_links`): Python writes them back, and no browser parses
+  the document they are in.
+
+Nothing is refused over a bad field, except a status that is not one: that
+request fails, in words. The page escapes and isolates what it draws as well;
+neither side counts on the other.
+
+### What leaves, and what gives way on a slow link
+
+Everything this node answers goes through one queue per peer
+(`fleet_outbox.Outboxes`), drained by one task: frames leave in the order they
+were said, and a slow peer holds up nobody else. Only terminal output has a path
+of its own (`_drain_shell`). Three kinds of frame:
+
+| Kind | What | When there are too many |
+|---|---|---|
+| kept | answers, results, the steps of an update, a shell closing | never dropped |
+| stream | a command's output, a pushed log line, the current links | the **oldest** gives way: an update then says how many pieces were skipped before it says it finished, and the next log push counts the lines in `lost` |
+| refusal | "not authorised", "busy" | the newest is dropped — anybody can cause one |
+
+An answer is never dropped because the bound sits where the work begins.
+`_admit` reads the ledger, then refuses in words — *that node is busy — ask again
+in a moment* — when `MAX_WAITING` answers are already waiting for that peer or
+`MAX_JOBS` pieces of work are running. Nothing has been counted at that point,
+and what is counted afterwards (console calls, file and docker operations, per
+peer) is given back when the job ends however it ends (`_spawn(…, release)`).
+
+Every reply used to be a task among sixty-four, and the sixty-fifth was thrown
+away in silence: a talkative update on a slow link lost its own result and showed
+"in progress" for ever, and eight file requests dropped that way left "too many
+file operations in flight" until the node restarted.
+
 ## Bounds
 
 | Constant | Value |
@@ -1420,6 +1486,9 @@ accepted only if they answer a `rid` **we** issued, for that kind of action,
 | `SHELL_IDLE_TIMEOUT` | 900 s |
 | `SHELL_INPUT_MAX` | 8192 B per input frame |
 | `MAX_INFLIGHT` | 64 requests tracked on the operator side |
+| `MAX_JOBS` | 64 pieces of work running at once; past that a request is refused, in words |
+| `fleet_outbox.MAX_WAITING` / `MAX_STREAM` / `MAX_REFUSALS` | 64 / 64 / 32 frames waiting per peer: answers (new requests are refused past it), output (the oldest gives way), refusals |
+| `fleet_outbox.MAX_PEERS` | 320 peers a refusal may open a queue for |
 | `MAX_REQUESTS` / `REQUEST_WINDOW` | 64 signed requests per 10 s from a sender this node granted nothing; a breach is reported to the node at weight 2 |
 | `MAX_OPERATOR_REQUESTS` | 1024 per 10 s from a node a human here granted a capability to (`FleetState.is_operator`), reported at weight 1 — see below |
 | `MAX_OPERATORS` / `MAX_MANAGED` | 64 / 4096 |
@@ -1514,6 +1583,12 @@ unreadable frame.
 All behind the console session (Bearer or cookie). Details:
 [`Docs/WebConsole/guide`](../WebConsole/guide).
 
+Every `POST /api/fleet/*` answer carries `ok`, and a false one always carries a
+sentence in `error` beside its 4xx/5xx status: a rights list that was refused, a
+request that is no longer waiting, a deployment with no right chosen. An action
+that travels answers `ok` with a `rid` once it is **sent**; what the far node
+says about it arrives in `jobs` (see "Tracking operations").
+
 | Method | Route | Role |
 |---|---|---|
 | GET | `/api/fleet/state?since=` | snapshot (nodes, notifications, log, capabilities, facts, **jobs**, scans) |
@@ -1557,6 +1632,12 @@ All behind the console session (Bearer or cookie). Details:
   count held per operator is bounded; and the files: refused without `shell`,
   slices in and out, an upload that lands only when it is whole, and transfers
   dropped when the right goes.
+- [`tests/test_fleet_outbox.py`](../../tests/test_fleet_outbox.py) — a link held
+  shut: an update's end still arrives, output that gave way is counted, a full
+  node refuses in words, and no slot stays taken.
+- [`tests/test_fleet_report.py`](../../tests/test_fleet_report.py) — a status, a
+  scan and a docker answer with the wrong thing in every field, over the wire and
+  already saved; the `fleet_report` fuzz target aims at the same parsers.
 - [`tests/test_fleet_state.py`](../../tests/test_fleet_state.py) — the ledger
   (failing closed, bounds, `narrow_only` that can only take away) and machine
   facts.

@@ -21,7 +21,7 @@ import zlib
 from src import (accusation, app_auth, app_package, app_perms, console_feed,
                  core_release, features, join_ticket, key_share, lan_discovery,
                  pkg_dir, pseudo_dir, revocation, stop_relay, stun)
-from src.apps import call, fleet_provision
+from src.apps import call, fleet, fleet_host, fleet_provision, fleet_report
 from src.cert import Certificate
 from src.control import frame
 from src.crypto import CryptoIdentity
@@ -276,6 +276,32 @@ def _preauth_seeds():
     return [build]
 
 
+def _fleet_report(data: bytes):
+    """What a managed node says about itself, read as each thing it can be. What
+    comes out goes into a page's JSON, so it has to be JSON a browser reads."""
+    document = fleet._load_json(data)
+    if document is None:
+        return
+    kept = [fleet_report.clean_status(document.get("status")),
+            fleet_report.clean_scan_hosts(document.get("hosts")),
+            fleet_report.clean_networks(document.get("networks"))]
+    kept += [fleet_report.clean_docker(op, document) for op in fleet._DOCKER_OPS]
+    json.dumps(kept, allow_nan=False)
+
+
+def _fleet_report_seeds():
+    return [lambda: json.dumps({"status": fleet_host.collect_status()}).encode(),
+            lambda: json.dumps({
+                "hosts": [{"ip": "192.0.2.5", "port": 22, "banner": "SSH-2.0",
+                           "keys": [{"type": "ed25519", "line": "x", "fingerprint": "y"}]}],
+                "networks": [{"cidr": "192.0.2.0/24", "scan": "192.0.2.0/24", "hosts": 254}],
+                "items": [{"name": "bridge", "attached": 2, "tags": ["a:1"], "size": 1.5,
+                           "services": [{"service": "web"}], "ports": ["80/tcp"]}],
+                "info": {"engine": True, "containers": {"ab": "current"},
+                         "portainer": {"server": {"id": "x"}},
+                         "steps": [{"service": "web", "result": "updated"}]}}).encode()]
+
+
 def _app_perms(data: bytes):
     try:
         document = json.loads(data)
@@ -363,6 +389,8 @@ TARGETS = [
     Target("control_frame", _frame_decode, (), _seeds(_frame_seeds)),
     Target("join_ticket", _ticket_decode, (join_ticket.TicketError,), _seeds(_ticket_seeds)),
     Target("preauth", _preauth, (), _seeds(_preauth_seeds)),
+    Target("fleet_report", _fleet_report, (), _seeds(_fleet_report_seeds),
+           max_len=8192),
     Target("app_permissions", _app_perms, (app_perms.ManifestError,),
            _seeds(_permission_seeds)),
     Target("stun", _stun_parse, (), _seeds(_stun_seeds)),
