@@ -181,6 +181,15 @@ class TestTheProofAnInvitationCarries:
         app._dispatch(OWNER, _offer(b"x", GID))
         assert len(app._transfers) == 1
 
+    def test_what_was_proven_once_stays_proven(self):
+        """The founder's next invitation may come from an earlier version of it."""
+        state = ChatState()
+        owner, other = OWNER.raw.hex(), OUTSIDER.raw.hex()
+        assert state.join_group(GID.hex(), "team", [owner], owner, proven=True)
+        assert state.join_group(GID.hex(), "renamed", [owner], owner)
+        assert not state.join_group(GID.hex(), "taken", [other], other, proven=True)
+        assert state.groups[GID.hex()]["name"] == "renamed"
+
 
 class TestInvitationsNeverFillTheTable:
     def _flood(self, app, senders, each):
@@ -194,6 +203,7 @@ class TestInvitationsNeverFillTheTable:
         app = _app()
         self._flood(app, 1, 300)
         assert len(app.state.groups) == _MAX_GROUPS_PER_OWNER
+        assert app._events.qsize() == _MAX_GROUPS_PER_OWNER    # the refused are not announced
 
     async def test_many_strangers_leave_room_for_friends_and_for_us(self):
         app = _app()

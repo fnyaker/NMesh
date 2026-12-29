@@ -11,7 +11,7 @@ import pytest
 
 from src.app_channel import CHAT_APP_ID
 from src.app_storage import AppStorage
-from src.apps import chat, chat_web
+from src.apps import chat, chat_state, chat_web
 from src.apps.chat import (ChatApp, FILE_CHUNK_SIZE, FileFailed, FileReceived, Receipt,
                            TextMessage, new_mid, _DELIVERED, _READ)
 from src.apps.chat_state import ChatState, DrawerStore
@@ -224,6 +224,104 @@ class TestWhatIsSaidOfAMessage:
                 await asyncio.to_thread(change)
         got = _one(bridge)
         assert got["text"] == "hello" and not got.get("deleted") and not got["reactions"]
+
+
+class TestWhatThePageMayAsk:
+    async def test_only_a_message_of_ours_is_changed(self):
+        app, bridge = await _started()
+        theirs = new_mid()
+        app._emit(TextMessage(PEER, "theirs", theirs))
+        await _until(lambda: not any(bridge._acks.values()) and app._client.sent)
+        app._client.sent.clear()
+        edit = lambda mid, text: asyncio.to_thread(bridge.edit_message, CONV, mid, text)
+        assert not await edit(theirs.hex(), "mine")
+        assert not await edit(theirs.hex(), "theirs")
+        assert not await edit(new_mid().hex(), "nothing")
+        await asyncio.to_thread(bridge.send_text, CONV, "ours")
+        mid = bridge.snapshot(0)["messages"][-1]["mid"]
+        app._client.sent.clear()
+        for text in (None, 7, "", "x" * 16001):
+            assert not await edit(mid, text)
+        assert await asyncio.to_thread(bridge.delete_message, CONV, mid)
+        app._client.sent.clear()
+        assert not await edit(mid, "back") and not await edit(mid, "")
+        assert not await asyncio.to_thread(bridge.react, CONV, mid, "+")
+        assert not await asyncio.to_thread(bridge.react, CONV, new_mid().hex(), "+")
+        assert app._client.sent == []
+
+    async def test_a_text_too_long_to_travel_whole_is_refused(self):
+        app, bridge = await _started()
+        with pytest.raises(ValueError):
+            await asyncio.to_thread(bridge.send_text, CONV, "x" * 16001)
+        with pytest.raises(ValueError):
+            await asyncio.to_thread(bridge.send_text, CONV, "\u00e9" * 8001)
+        assert app._client.sent == [] and bridge.snapshot(0)["messages"] == []
+        await asyncio.to_thread(bridge.send_text, CONV, "x" * 16000)
+        assert len(app._client.sent) == 1
+
+    async def test_a_group_message_is_sent_and_sent_again_to_the_group(self):
+        app, bridge = await _started()
+        await asyncio.to_thread(bridge.send_text, GROUP, "hello")
+        mid = _one(bridge)["mid"]
+        assert await asyncio.to_thread(bridge.edit_message, GROUP, mid, "hello")
+        assert [t for t, _ in app._client.sent] == [PEER, OTHER] * 2
+        assert {p[0] for _, p in app._client.sent} == {chat._GROUP_TEXT}
+
+    async def test_one_member_that_takes_it_is_enough(self):
+        app, bridge = await _started()
+        await asyncio.to_thread(bridge.send_text, GROUP, "hello")
+        mid, sent = _one(bridge)["mid"], []
+
+        async def half(target, payload):
+            if target == PEER:
+                raise ConnectionError("gone")
+            sent.append(target)
+        app._client.send = half
+        assert await asyncio.to_thread(bridge.edit_message, GROUP, mid, "changed")
+        assert sent == [OTHER] and _one(bridge)["text"] == "changed"
+
+    async def test_typing_is_said_to_the_conversation(self):
+        app, bridge = await _started()
+        await asyncio.to_thread(bridge.set_typing, GROUP, True)
+        assert [t for t, _ in _of(app._client, chat._TYPING)] == [PEER, OTHER]
+
+
+class TestTheSameIdTwice:
+    async def _failed(self):
+        app, bridge = await _started()
+        mid = new_mid()
+        app._emit(FileFailed(PEER, mid, "stalled", "f", 5))
+        return app, bridge, mid
+
+    async def test_nobody_else_completes_a_file_that_failed(self):
+        app, bridge, mid = await self._failed()
+        app._emit(FileReceived(OTHER, "f", b"other", mid))
+        app._emit(FileReceived(PEER, "f", b"other", mid, None, GID))
+        await asyncio.sleep(0)
+        assert _one(bridge)["failed"] == "stalled" and bridge.get_file(mid.hex()) is None
+        assert app._client.sent == []           # and is not told that it arrived
+
+    async def test_its_sender_does_and_the_page_hears_of_it(self):
+        app, bridge, mid = await self._failed()
+        before = bridge.snapshot(0)["version"]
+        bridge.snapshot(0)
+        app._emit(FileReceived(PEER, "f", b"whole", mid))
+        (changed,) = bridge.snapshot(before)["messages"]
+        assert changed["available"] and "failed" not in changed
+
+    async def test_one_deleted_does_not_come_back(self):
+        app, bridge, mid = await self._failed()
+        app._emit(chat.Deleted(PEER, None, mid))
+        app._emit(FileReceived(PEER, "f", b"whole", mid))
+        assert _one(bridge)["deleted"] and bridge.get_file(mid.hex()) is None
+
+    async def test_a_file_already_here_is_not_replaced(self):
+        app, bridge = await _started()
+        mid = new_mid()
+        app._emit(FileReceived(PEER, "f", b"first", mid))
+        app._emit(FileReceived(PEER, "f", b"again", mid))
+        assert bridge.get_file(mid.hex()) == ("f", b"first")
+        assert bridge._files_bytes == 5
 
 
 class TestReading:
@@ -567,6 +665,16 @@ class TestWhatTheDiskSees:
         await app.refresh_pseudos()
         assert store.puts == ["state"] * 2
         assert ChatState(store=store).contacts["0" * 40]["pseudo"] == "renamed"
+
+    def test_names_of_people_met_are_bounded_and_the_oldest_goes(self, monkeypatch):
+        monkeypatch.setattr(chat_state, "_MAX_KNOWN", 3)
+        state, clock = ChatState(), iter(range(100))
+        monkeypatch.setattr(chat_state.time, "time", lambda: next(clock))
+        for i in (0, 1, 2, 0, 3):                   # 0 was seen again: 1 is the oldest
+            state.learn_pseudos({f"{i:040x}": f"name {i}"})
+        assert {int(k, 16) for k in state.known} == {0, 2, 3}
+        state.learn_pseudos({"nobody": "x", "9" * 40: "", "8" * 40: None})
+        assert {int(k, 16) for k in state.known} == {0, 2, 3}
 
     def test_a_profile_said_again_is_not_written_again(self):
         store = self.CountingStore()
