@@ -181,8 +181,9 @@ own record by renaming twice more would have a way to launder it.
 A claim is about 5.3 kB — an ML-DSA-65 public key and signature, which is what
 makes it verifiable by a node that has never met you. Each node keeps a bounded
 book of them (`_MAX_NODES` entries, `_MAX_BOOK_BYTES` bytes, whichever binds
-first), evicting the least recently touched, plus at most `_MAX_EQUIVOCATIONS`
-proofs of the kind above. A freshly connected peer is sent at
+first), plus at most eight proofs of the kind above. When the book is full,
+strangers go before nodes this one knows, and among strangers whoever sent most
+goes first: somebody making up names by the thousand pushes out their own. A freshly connected peer is sent at
 most `_PSEUDO_SYNC_MAX` claims, ours first; the rest arrives by gossip.
 
 Gossip stops on its own: a node passes a claim on **only when it changed what it
@@ -191,9 +192,9 @@ knew**, so a name that has finished spreading stops moving.
 Filing costs one packet to at most `_DIR_PUBLISH_MAX` nodes, however many keys
 the name has: a node that receives the claim re-derives every key itself, so
 reaching it once is reaching it for every prefix. The index is pointers — one
-node id per key, a bucket capped at `_MAX_PER_KEY` — and a full bucket drops its
-oldest **pointer**, never the claim, so a crowded prefix cannot evict somebody
-who is still the only answer to their own exact name.
+node id per key. A reply carries at most `_MAX_PER_KEY` claims; when more people
+share the name, those the answering node knows come first, the others take
+turns, and two places are drawn by lot, so asking again can show others.
 
 ## See also
 

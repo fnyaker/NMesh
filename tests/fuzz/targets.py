@@ -20,7 +20,7 @@ import time
 import zlib
 
 from src import (accusation, app_auth, app_package, app_perms, console_feed,
-                 core_release, features, invite, join_ticket, key_share, lan_discovery,
+                 core_release, dht, features, invite, join_ticket, key_share, lan_discovery,
                  own_addresses, pkg_dir, pseudo_dir, revocation, stop_relay, stun)
 from src.apps import (call, chat, fleet, fleet_host, fleet_provision,
                       fleet_report)
@@ -218,6 +218,30 @@ def _pkg_record(data: bytes):
     pkg_dir.parse_record(data, _trust_all)
     for record in pkg_dir.decode_records(data):
         pkg_dir.parse_record(record, _trust_all)
+
+
+def _directory_answer_seeds():
+    return [lambda: pseudo_dir.encode_claims([
+                pseudo_dir.build_claim("bob", _pub(), _sign, ts) for ts in (1, 2)]),
+            lambda: pkg_dir.encode_records([
+                pkg_dir.build_record(1, "bob", version, b"r" * 20, b"s" * 32,
+                                     _pub(), _sign, ts=1) for version in "12"])]
+
+
+def _directory_answer(data: bytes):
+    """A whole reply to a lookup, from the wire to the book and back out."""
+    for key, decode, parse, ident, book in (
+            (pseudo_dir.dir_key("bob"), pseudo_dir.decode_claims,
+             pseudo_dir.parse_claim, lambda claim: claim["node_id"],
+             pseudo_dir.PseudoBook()),
+            (pkg_dir.name_key("bob"), pkg_dir.decode_records,
+             pkg_dir.parse_record, pkg_dir.entry_key, pkg_dir.PackageBook())):
+        merged = dht.Merge(key, decode, lambda raw: parse(raw, _trust_all), ident,
+                           lambda record, raw, source: book.offer(
+                               record, raw, source, asked=True))
+        merged.add(b"a" * 20, data)
+        merged.add(b"b" * 20, data)
+        assert len(merged.results()) == len(book.get(key))
 
 
 def _core_release(data: bytes):
@@ -450,6 +474,7 @@ TARGETS = [
     Target("assertion", app_auth.parse_assertion, (), _seeds(_assertion_seeds)),
     Target("key_share", _key_share, (), _seeds(_key_share_seeds)),
     Target("pkg_record", _pkg_record, (), _seeds(_pkg_record_seeds)),
+    Target("directory_answer", _directory_answer, (), _seeds(_directory_answer_seeds)),
     Target("core_release", _core_release, (core_release.ReleaseError,),
            _seeds(_core_release_seeds), max_len=16384),
     Target("app_release", _app_release, (app_package.AppPackageError,),

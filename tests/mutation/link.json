@@ -616,5 +616,126 @@
     "tests": [
       "tests/test_crypto.py::TestExactLengths::test_a_short_ciphertext_opens_nothing"
     ]
+  },
+  {
+    "id": "directory-fill",
+    "what": "A flood of free identities evicts the records of everybody else.",
+    "file": "src/dht.py",
+    "old": "        heaviest = max(load, key=load.get)\n",
+    "new": "        heaviest = next(iter(load))\n",
+    "tests": [
+      "tests/test_directory_bounds.py::TestFillingTheNames::test_a_flood_pushes_out_itself_and_nobody_else"
+    ]
+  },
+  {
+    "id": "directory-known-last",
+    "what": "A stranger's record is worth as much as one of a node we know.",
+    "file": "src/dht.py",
+    "old": "        lowest = min(ranks.values())\n",
+    "new": "        ranks = dict.fromkeys(ranks, 0)\n        lowest = 0\n",
+    "tests": [
+      "tests/test_directory_bounds.py::TestFillingTheNames::test_whom_the_node_knows_outlives_any_number_of_strangers",
+      "tests/test_directory_bounds.py::TestFillingTheNames::test_a_stranger_does_not_enter_a_book_full_of_known_nodes"
+    ]
+  },
+  {
+    "id": "directory-admission",
+    "what": "One link may bring any number of new identities.",
+    "file": "src/dht.py",
+    "old": "        allowed = left >= 1.0\n",
+    "new": "        allowed = True\n",
+    "tests": [
+      "tests/test_directory_bounds.py::TestFillingTheNames::test_one_link_brings_only_so_many_strangers"
+    ]
+  },
+  {
+    "id": "directory-freeze",
+    "what": "Whoever filled a search term first is all it ever answers.",
+    "file": "src/dht.py",
+    "old": "            drawn = self._rng.sample(ordered[head:], self._seats - head)\n",
+    "new": "            drawn = ordered[head:self._seats]\n",
+    "tests": [
+      "tests/test_directory_bounds.py::TestFreezingAnAnswer::test_a_crowd_of_known_nodes_leaves_a_seat_for_a_stranger"
+    ]
+  },
+  {
+    "id": "directory-chosen-first",
+    "what": "A publisher the operator chose gets no seat before strangers.",
+    "file": "src/pkg_dir.py",
+    "old": "        return (self._rank(entry), entry[\"keys\"][2:3] == [key])\n",
+    "new": "        return (0, entry[\"keys\"][2:3] == [key])\n",
+    "tests": [
+      "tests/test_directory_bounds.py::TestFreezingAnAnswer::test_eight_strangers_do_not_hide_a_publisher_this_operator_chose"
+    ]
+  },
+  {
+    "id": "directory-proof-room",
+    "what": "Eight strangers fill the table of contradictions for good.",
+    "file": "src/dht.py",
+    "old": "            if ranks[least] >= self._rank(held):\n",
+    "new": "            if True:\n",
+    "tests": [
+      "tests/test_directory_bounds.py::TestContradictions::test_a_full_table_makes_room_for_somebody_the_node_knows"
+    ]
+  },
+  {
+    "id": "directory-mute-node",
+    "what": "One node that never answers loses the answers of all the others.",
+    "file": "src/dht.py",
+    "old": "                                         return_when=asyncio.FIRST_COMPLETED)\n",
+    "new": "                                         return_when=asyncio.ALL_COMPLETED)\n            if len(done) < len(waiting):\n                break\n",
+    "tests": [
+      "tests/test_directory_bounds.py::TestAsking::test_a_mute_node_takes_nobodys_answer_with_it"
+    ]
+  },
+  {
+    "id": "directory-rollback",
+    "what": "An older record that arrives last replaces the newer one.",
+    "file": "src/dht.py",
+    "old": "        if held is None or record[\"ts\"] > held[\"record\"][\"ts\"]:\n",
+    "new": "        if True:\n",
+    "tests": [
+      "tests/test_directory_bounds.py::TestMerging::test_an_old_record_that_comes_last_does_not_win"
+    ]
+  },
+  {
+    "id": "dht-fill",
+    "what": "One link's values push out everybody's, ours first.",
+    "file": "src/dht.py",
+    "old": "        return max(sources, key=self._load)\n",
+    "new": "        return sources[0]\n",
+    "tests": [
+      "tests/test_directory_bounds.py::TestFillingTheStore::test_a_link_pushes_out_only_what_it_brought"
+    ]
+  },
+  {
+    "id": "dht-our-half",
+    "what": "Enough links together take the room of what this node publishes.",
+    "file": "src/dht.py",
+    "old": "            sources.remove(None)\n",
+    "new": "            pass\n",
+    "tests": [
+      "tests/test_directory_bounds.py::TestFillingTheStore::test_many_links_together_leave_us_our_half"
+    ]
+  },
+  {
+    "id": "dht-kept-altered",
+    "what": "A kept value altered on the disk is served.",
+    "file": "src/dht.py",
+    "old": "        if value is None or content_key(value) != key:\n            self.release(key) ",
+    "new": "        if value is None:\n            self.release(key) ",
+    "tests": [
+      "tests/test_directory_bounds.py::TestKeeping::test_an_altered_file_is_no_answer"
+    ]
+  },
+  {
+    "id": "directory-catch-up",
+    "what": "A peer is sent more names at once than it accepts.",
+    "file": "src/dht.py",
+    "old": "        if sent and now - next(reversed(sent.values())) < self._gap:\n",
+    "new": "        if False:\n",
+    "tests": [
+      "tests/test_directory_bounds.py::TestCatchingUp::test_a_peer_gets_no_more_than_it_takes_and_then_the_rest"
+    ]
   }
 ]

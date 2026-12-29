@@ -31,15 +31,18 @@ reading the console, or an app — picks; the id is what it then talks to.
 entries and in bytes, because claims are large (an ML-DSA-65 pubkey and
 signature are ~5.3 kB together) and arrive from anyone: without a byte budget a
 flood of signed claims is a memory-exhaustion vector, which is the same bug as
-an unbounded queue.
+an unbounded queue. Whose claims go when it is full is decided in
+:class:`src.dht.SignedBook`: identities are free, so a flood of them pushes out
+itself before anybody the node knows.
 """
 from __future__ import annotations
 
 import hashlib
 import struct
 import time
-from collections import OrderedDict
 
+from . import equivocation
+from .dht import SignedBook
 from .node_id import NodeID
 from .pseudo import MAX_PSEUDO, fold, is_canonical, key_terms, rank_folded
 
@@ -57,8 +60,7 @@ MAX_CLAIM = _HDR.size + _MAX_PUBKEY + _MAX_PSEUDO_BYTES + _MAX_SIG
 
 _MAX_NODES = 1024              # distinct nodes we remember a pseudo for
 _MAX_BOOK_BYTES = 4 * 1024 * 1024
-_MAX_EQUIVOCATIONS = 8         # nodes we keep a self-contradiction proof about
-# Claims are large, so few per pseudo — a DIR_FOUND reply must fit one packet.
+# Claims one DIR_FOUND answers with: they are large, and it must fit one packet.
 _MAX_PER_KEY = 8
 
 
@@ -169,7 +171,7 @@ def encode_claims(claims: list[bytes]) -> bytes:
         if len(c) > MAX_CLAIM:
             continue
         if len(out) + _CLAIM_LEN.size + len(c) > _FOUND_BUDGET:
-            break
+            continue          # a smaller one may still fit
         out += _CLAIM_LEN.pack(len(c)) + c
     return bytes(out)
 
@@ -188,199 +190,96 @@ def decode_claims(blob: bytes) -> list[bytes]:
     return out
 
 
-class PseudoBook:
+class PseudoBook(SignedBook):
     """Every pseudo we have learned, one entry per node id.
 
-    Indexed twice from a single set of entries: by node id (to answer "what is
-    this node called?" and to keep the newest claim per node), and by directory
-    key — the exact name **and** each of its prefixes (:func:`dir_keys`), which
-    is what lets a ``DIR_FIND`` answer a partial name. Bounded in entries *and*
-    in bytes, LRU on both."""
+    Answers two questions from one set of entries: "what is this node called?"
+    by node id, and "who is called this?" by directory key — the exact name
+    **and** each of its prefixes (:func:`dir_keys`), which is what lets a
+    ``DIR_FIND`` answer a partial name. Who is kept, and who is answered with,
+    is :class:`~src.dht.SignedBook`'s."""
 
     def __init__(self, max_nodes: int = _MAX_NODES,
                  max_bytes: int = _MAX_BOOK_BYTES,
-                 max_per_key: int = _MAX_PER_KEY) -> None:
-        self._max_nodes = max_nodes
-        self._max_bytes = max_bytes
-        self._max_per_key = max_per_key
-        # node_id -> {ts, pseudo, key, raw}
-        self._by_node: "OrderedDict[bytes, dict]" = OrderedDict()
-        self._by_key: dict[bytes, list[bytes]] = {}
-        self._bytes = 0
-        # Nodes caught signing two different names for one instant. One proof
-        # per node, bounded like everything else an outsider can grow.
-        self._equivocations: dict[bytes, bytes] = {}
+                 max_per_key: int = _MAX_PER_KEY, **options) -> None:
+        super().__init__(max_nodes, max_bytes, max_per_key,
+                         max_record=MAX_CLAIM,
+                         proof_kind=equivocation.KIND_PSEUDO, **options)
 
-    # -- mutation ---------------------------------------------------------
+    def offer(self, claim: dict, raw: bytes, source: bytes | None = None, *,
+              asked: bool = False) -> bool:
+        """Take an already-verified claim (from :func:`parse_claim`).
 
-    def offer(self, claim: dict, raw: bytes) -> bool:
-        """Take an already-verified claim (from :func:`parse_claim`). Returns
-        True only when it **changed our view** — new node, or a strictly newer
-        timestamp for one we knew. That answer is what makes gossip terminate,
-        so it must stay exact."""
-        node_id, ts = claim["node_id"], claim["ts"]
-        raw = bytes(raw)
-        if len(raw) > MAX_CLAIM:
-            return False
-        current = self._by_node.get(node_id)
-        if current is not None:
-            # Before the rollback check, deliberately. Two names carrying the
-            # same instant is not a stale claim to drop, it is one node telling
-            # two halves of the network different things — and an attacker
-            # replaying the older half is exactly how it would slip past a
-            # check that ran after. See :mod:`src.equivocation`.
-            if ts == current["ts"] and claim["pseudo"] != current["pseudo"]:
-                self._note_equivocation(node_id, current["raw"], raw)
-            if ts <= current["ts"]:
-                return False          # older or replayed — the name stands
-            self._unindex(node_id, current)
+        ``source`` is the node whose link (or answer) brought it; ``asked`` says
+        this node went looking for it. Returns True only when it **changed our
+        view** — new node, or a strictly newer timestamp for one we knew."""
         # `folded` is computed here, once, because `search` runs `rank` over
         # every entry and `rank` folds both sides — NFC, casefold, NFD, filter,
         # NFC — so a console field searching as somebody types was ~2 000
         # Unicode normalisations a keystroke.
-        keys = claim.get("keys") or [claim["key"]]
-        entry = {"ts": ts, "pseudo": claim["pseudo"], "key": claim["key"],
-                 "keys": list(keys), "raw": raw,
-                 "folded": fold(claim["pseudo"])}
-        self._by_node[node_id] = entry
-        self._by_node.move_to_end(node_id)
-        self._bytes += len(raw)
-        for key in keys:
-            bucket = self._by_key.setdefault(key, [])
-            bucket.append(node_id)
-            # Only the *pointer* is dropped, never the claim. A bucket is a
-            # search term, and the hot ones are the short prefixes every second
-            # name shares: forgetting the entry (which is what this used to do)
-            # would let a busy `al` bucket evict a claim that is still the only
-            # answer to its own exact name. The claim's memory is bounded by
-            # `_enforce_bounds` below, which is where a byte budget belongs.
-            del bucket[:-self._max_per_key]
-        self._enforce_bounds()
-        # Whether it *survived* the bounds, not merely whether it was accepted:
-        # a claim evicted on the way in is one we do not hold, and saying we
-        # changed our view would have us re-gossip it every time it arrives —
-        # an epidemic that never terminates, exactly under memory pressure.
-        return node_id in self._by_node
-
-    def _note_equivocation(self, node_id: bytes, held: bytes, incoming: bytes) -> None:
-        """Keep the pair when one node signs two names for one instant.
-
-        The first one seen, and no more: a second pair is the same fact about
-        the same key. Nothing is evicted to make room — a proof already held is
-        about a node somebody may still be looking at, and a table an outsider
-        could churn is a table that says whatever arrived last."""
-        if node_id in self._equivocations or len(self._equivocations) >= _MAX_EQUIVOCATIONS:
-            return
-        from . import equivocation
-        try:
-            self._equivocations[node_id] = equivocation.build(
-                equivocation.KIND_PSEUDO, held, incoming)
-        except Exception:
-            pass          # a proof we cannot frame is not a reason to fail the offer
-
-    def equivocations(self) -> dict[bytes, bytes]:
-        """``node_id -> proof``. A copy: nothing outside edits the book by
-        iterating it."""
-        return dict(self._equivocations)
-
-    def equivocated(self, node_id) -> bytes | None:
-        if not isinstance(node_id, (bytes, bytearray)):
-            return None
-        return self._equivocations.get(bytes(node_id))
+        return self._file(
+            {"id": claim["node_id"], "node_id": claim["node_id"],
+             "ts": claim["ts"], "pseudo": claim["pseudo"], "key": claim["key"],
+             "keys": list(claim.get("keys") or [claim["key"]]),
+             "raw": bytes(raw), "folded": fold(claim["pseudo"])},
+            lambda held, new: held["pseudo"] != new["pseudo"], source, asked)
 
     def forget(self, node_id: bytes) -> None:
         """Drop what this node is called. The proof that it contradicted itself
         stays: it is about the key, not about the name we happened to hold, and
         a node able to make us forget it by renaming twice more could clear its
         own record."""
-        entry = self._by_node.pop(node_id, None)
-        if entry is not None:
-            self._unindex(node_id, entry)
+        self._forget(node_id)
 
-    def _unindex(self, node_id: bytes, entry: dict) -> None:
-        self._bytes -= len(entry["raw"])
-        for key in entry.get("keys") or [entry["key"]]:
-            bucket = self._by_key.get(key)
-            if bucket is None:
-                continue
-            # A pointer may already be gone: a full bucket drops its oldest
-            # rather than the whole claim, so the entry outlives the pointer.
-            try:
-                bucket.remove(node_id)
-            except ValueError:
-                pass
-            if not bucket:
-                del self._by_key[key]
-
-    def _enforce_bounds(self) -> None:
-        while self._by_node and (len(self._by_node) > self._max_nodes
-                                 or self._bytes > self._max_bytes):
-            oldest, entry = next(iter(self._by_node.items()))
-            self._by_node.pop(oldest)
-            self._unindex(oldest, entry)
+    def _tier(self, key: bytes, entry: dict):
+        # The whole name before a prefix: a hash that is this name's own.
+        return (self._rank(entry), entry["key"] == key)
 
     # -- reading ----------------------------------------------------------
 
-    def get(self, key: bytes) -> list[bytes]:
-        """Raw claims filed under a directory key (for a ``DIR_FIND`` reply).
-
-        One key answers an exact name *and* the prefixes it was filed under, so
-        this is what makes ``ali`` find ``Alice Ada`` on a node that has never
-        met her — see :func:`dir_keys`."""
-        out = []
-        for node_id in self._by_key.get(key, []):
-            entry = self._by_node.get(node_id)
-            if entry is not None:
-                out.append(entry["raw"])
-        return out
-
     def pseudo_of(self, node_id: bytes):
-        entry = self._by_node.get(bytes(node_id))
+        entry = self._entries.get(bytes(node_id))
         return entry["pseudo"] if entry is not None else None
 
     def ts_of(self, node_id: bytes):
-        entry = self._by_node.get(bytes(node_id))
+        entry = self._entries.get(bytes(node_id))
         return entry["ts"] if entry is not None else None
 
     def recent(self, limit: int) -> list[bytes]:
-        """The most recently learned claims, newest first — what a peer joining
-        now is told before gossip fills in the rest."""
+        """The claims worth telling first: whom the node knows, then the most
+        recently heard — what a peer joining now is told before gossip fills in
+        the rest."""
         claims = self.claims()
         claims.reverse()
         return claims[:max(0, int(limit))]
 
     def claim_of(self, node_id: bytes):
-        entry = self._by_node.get(bytes(node_id))
+        entry = self._entries.get(bytes(node_id))
         return entry["raw"] if entry is not None else None
 
     def claims(self) -> list[bytes]:
-        """Every claim we hold, newest-touched last — what a freshly connected
-        peer is caught up with."""
-        return [entry["raw"] for entry in self._by_node.values()]
+        """Every claim we hold, the most valuable last: strangers before whom
+        the node knows, then in the order they were last heard. A store that
+        keeps only the end of it keeps the right ones."""
+        return [entry["raw"] for entry in self._ranked()]
 
     def search(self, query: str, limit: int = 20) -> list[dict]:
         """Nodes whose pseudo matches ``query``, whole or partial, best first.
 
         Ranked by how the match was found (exact, then prefix, then a word
-        inside the pseudo, then anywhere), and within a rank by the shortest
-        pseudo — the closest thing to what was typed."""
+        inside the pseudo, then anywhere), then by whether the node knows them,
+        then by the shortest pseudo — the closest thing to what was typed."""
         folded_query = fold(query)
         if not folded_query:
             return []
         hits = []
-        for node_id, entry in self._by_node.items():
+        matched = {}
+        for entry in self._entries.values():
             score = rank_folded(folded_query, entry["folded"])
             if score is None:
                 continue
-            hits.append((score, len(entry["pseudo"]), entry["pseudo"],
-                         {"id": node_id.hex(), "pseudo": entry["pseudo"],
-                          "ts": entry["ts"], "match": score}))
-        hits.sort(key=lambda h: h[:3])
-        return [h[3] for h in hits[:max(0, int(limit))]]
-
-    def __len__(self) -> int:
-        return len(self._by_node)
-
-    @property
-    def nbytes(self) -> int:
-        return self._bytes
+            matched[entry["id"]] = score
+            hits.append((score, (len(entry["pseudo"]), entry["pseudo"]), entry))
+        return [{"id": entry["id"].hex(), "pseudo": entry["pseudo"],
+                 "ts": entry["ts"], "match": matched[entry["id"]]}
+                for entry in self._best(hits, limit)]

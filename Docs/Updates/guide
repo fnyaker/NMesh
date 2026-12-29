@@ -1073,7 +1073,8 @@ describes — so the page never re-derives a rule that lives in Python.
 | `MAX_AUTO_JOURNAL` | 8 | releases the restart guard remembers attempting |
 | `pkg_dir._MAX_ENTRIES` | 512 | package records this node remembers at all |
 | `pkg_dir._MAX_BOOK_BYTES` | 8 MB | …and their byte budget: a published record carries **two** ML-DSA keys and two signatures |
-| `pkg_dir._MAX_PER_KEY` | 8 | pointers per directory key |
+| `pkg_dir._MAX_PER_KEY` | 8 | records one `PKG_FOUND` answers with, chosen among all those held |
+| `pkg_dir._MAX_PER_NODE` | 32 | records one node may have here |
 | `pkg_dir._FOUND_BUDGET` | 56 KB | what a `PKG_FOUND` reply may carry, so it fits one packet — the byte budget matters more than the count now that a record may be ~10 kB |
 | `pkg_dir.MAX_NOTES` | 600 | the description shown before anything is fetched |
 | `_PKG_RATE_MAX` | 64 / 10 s | package records one link may push at us |

@@ -707,7 +707,10 @@ having lied once, not about how the node behaves on the wire, and those are
 different questions. Both tables are bounded like everything else an outsider
 can grow (`MAX_EQUIVOCATIONS`); when the release table is full, a proof about a
 publisher this operator never pinned makes way for one about a publisher they
-did, since refusing an unattended install is the whole use of it.
+did, since refusing an unattended install is the whole use of it. The two directory
+books do the same with the rank the node gives (`SignedBook._note_equivocation`):
+eight free identities contradicting themselves filled the table for good, and a
+real node's contradiction then went unrecorded.
 
 **It does not travel yet.** Both proofs are built and kept locally, and the
 consequence is local. Passing one to a neighbour is the obvious next step and is

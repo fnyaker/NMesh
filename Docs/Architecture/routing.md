@@ -229,7 +229,14 @@ the target, authentication wants a shared anchor).
 - `ContentStore.put(key, value)` **refuses** if `key != sha256(value)[:20]`
   (`content_key`). → a peer can never store arbitrary data under a chosen key:
   classic DHT poisoning is closed by construction.
-- Bounded: `_MAX_ENTRIES = 8192`, `_MAX_BYTES = 128 MiB`, LRU eviction.
+- Bounded: `_MAX_ENTRIES = 8192`, `_MAX_BYTES = 32 MiB` (`dht_max_mb`). Full, it
+  evicts from **the source holding the most** (of bytes or of entries, whichever
+  bound it is nearer), its oldest first. What has no source is this node's own,
+  and competes only past half of the store: a flood of STOREs pushes out itself.
+- `put(..., keep=True)` with a `keep_dir` writes the value to
+  `<keep_dir>/<key>` at the next `flush()` (it ends in `fsync`: a writer thread's
+  business). Read back, it is checked against its key like any value; one that
+  does not match is no answer and is removed. 64 MiB, oldest first.
 - Replication: `_DHT_K = 6` nearest nodes (STORE/FIND_VALUE).
 - Use: sharing applications (`app_package.py`, see the raw-DHT appendix of
   [`Docs/AppStore/guide`](../AppStore/guide#appendix--raw-dht-package-exchange-advanced-unsigned)).
@@ -347,6 +354,42 @@ lookup), `publish_pseudo()` (file our claim under every one of its keys),
 `ConnectorClient.my_pseudo` / `lookup_pseudo` / `pseudos_of` / `refresh_names` —
 all **read-only**, because the node's name belongs to whoever runs the node, not
 to an app holding a connector token.
+
+### Who is kept, and who is answered with (`dht.SignedBook`)
+
+Identities are free, so a signature says who speaks and nothing about how many
+of them there are. Both books share one policy, and it takes two arguments: the
+**source** of a record (whose link, or whose answer, brought it) and a **rank**
+the node gives (`CHOSEN`: ours, linked, or picked by the operator; `KNOWN`: a
+member, or something this node went looking for; `STRANGER`). Without them a book
+is a plain LRU of strangers.
+
+- **Full**, a book evicts the lowest rank first, then from the source that
+  brought most of it, then what has been quiet longest. A record heard again
+  counts as still standing, and one brought by its author's own link is charged
+  to its author.
+- **Coming in**, one source may bring `_ADMIT_BURST` new records about strangers
+  and then one per `_ADMIT_EVERY`. What is refused is not passed on either. Its
+  author files it again, and a lookup (`asked=True`) is never refused.
+- **Going out**, at most eight records answer one key. All those held are
+  considered, at the time of asking: by rank, the whole name before a prefix, one
+  source after the other, one release once. The last `_OPEN_SEATS` are drawn at
+  random among all the rest, so no crowd hides a record for ever. A local search
+  cuts its list the same way.
+- One node holds at most `_MAX_PER_NODE = 32` package records, which is all it
+  re-files itself.
+
+The rank never asks for a certificate chain: a version 2 member has none.
+
+### Asking (`dht.ask_all`, `dht.Merge`)
+
+A question goes to several nodes at once and **each answer is taken as it
+comes**. It ends when all have answered, one second after a majority has (three
+at least), or when the budget is spent; a node that never answers delays nobody
+for longer than that and takes no other answer with it. The Kademlia lookup for
+closer nodes runs beside the questions to those already known, never before
+them. Among the answers the newest record about each thing wins, whatever order
+they came in.
 
 ## The package directory (who publishes what)
 

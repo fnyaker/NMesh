@@ -76,8 +76,9 @@ import hashlib
 import json
 import struct
 import time
-from collections import OrderedDict
 
+from . import equivocation
+from .dht import SignedBook, fair_order
 from .pseudo import MAX_PSEUDO, canonical, fold, is_canonical, key_terms, rank_folded
 
 # Version 2 of this plane. Version 1 filed records under a *publisher key* and
@@ -117,8 +118,10 @@ MAX_RECORD = (_HDR.size + 2 * _MAX_PUBKEY + _MAX_NAME_BYTES + MAX_VERSION
 
 _MAX_ENTRIES = 512                 # records this node remembers at all
 _MAX_BOOK_BYTES = 8 * 1024 * 1024  # two keys and two signatures fit in a record
-_MAX_PER_KEY = 8                   # pointers per directory key
-_MAX_EQUIVOCATIONS = 8
+_MAX_PER_KEY = 8                   # records one PKG_FOUND answers with
+_MAX_PER_NODE = 32                 # records one node may have here: what it re-files
+MAX_STORED_RECORDS = 128           # …and what survives a restart
+_MAX_STORE_FILE = 8 * 1024 * 1024
 
 # Documentation a source digest deliberately ignores. Nothing here is executed
 # by anything — which is the whole test for what may be excluded. A file that
@@ -442,7 +445,7 @@ def encode_records(records: list[bytes]) -> bytes:
         if len(record) > MAX_RECORD:
             continue
         if len(out) + _REC_LEN.size + len(record) > _FOUND_BUDGET:
-            break
+            continue          # a smaller one may still fit
         out += _REC_LEN.pack(len(record)) + record
     return bytes(out)
 
@@ -461,139 +464,69 @@ def decode_records(blob: bytes) -> list[bytes]:
     return out
 
 
-class PackageBook:
+class PackageBook(SignedBook):
     """Every record we have learned, one entry per node-kind-name.
 
     Indexed from a single set of entries: by node key (to answer "what does this
     machine offer?"), by release key (to answer "who can serve this?" — the
     swarm, which is what makes a fetch work through routing), and by name key —
     the whole name and each of its prefixes — to answer a search for a package
-    nobody here has installed. Bounded in entries *and* in bytes, LRU on both."""
+    nobody here has installed. Who is kept, and who is answered with, is
+    :class:`~src.dht.SignedBook`'s; one node holds at most ``_MAX_PER_NODE``."""
 
     def __init__(self, max_entries: int = _MAX_ENTRIES,
                  max_bytes: int = _MAX_BOOK_BYTES,
-                 max_per_key: int = _MAX_PER_KEY) -> None:
-        self._max_entries = max_entries
-        self._max_bytes = max_bytes
-        self._max_per_key = max_per_key
-        self._entries: "OrderedDict[bytes, dict]" = OrderedDict()
-        self._by_key: dict[bytes, list[bytes]] = {}
-        self._bytes = 0
-        # Nodes caught saying they hold two different releases of one package at
-        # one instant. One proof per node, bounded like everything an outsider
-        # can grow.
-        self._equivocations: dict[bytes, bytes] = {}
+                 max_per_key: int = _MAX_PER_KEY, **options) -> None:
+        options.setdefault("max_per_node", _MAX_PER_NODE)
+        super().__init__(max_entries, max_bytes, max_per_key,
+                         max_record=MAX_RECORD,
+                         proof_kind=equivocation.KIND_RELEASE, **options)
 
     # -- mutation ---------------------------------------------------------
 
-    def offer(self, record: dict, raw: bytes) -> bool:
+    def offer(self, record: dict, raw: bytes, source: bytes | None = None, *,
+              asked: bool = False) -> bool:
         """Take an already-verified record (from :func:`parse_record`).
 
-        Returns True only when it **changed our view** — new, or a strictly
-        newer timestamp for one we knew. That answer is what makes gossip
-        terminate, so it must stay exact."""
-        raw = bytes(raw)
-        if len(raw) > MAX_RECORD:
-            return False
-        ident = entry_key(record)
-        current = self._entries.get(ident)
-        if current is not None:
-            # Before the rollback check, deliberately: an attacker replaying the
-            # older half second is exactly how a contradiction slips past a
-            # check that ran after. Same shape as the pseudo book.
-            if (record["ts"] == current["ts"]
-                    and (record["release"] != current["release"]
-                         or record["version"] != current["version"])):
-                self._note_equivocation(record["node_id"], current["raw"], raw)
-            if record["ts"] <= current["ts"]:
-                return False
-            self._unindex(ident, current)
-        entry = {
-            "id": ident,
-            "node_id": record["node_id"],
-            "node": record["node"],
-            "kind": record["kind"],
-            "published": record["published"],
-            "signer_id": record["signer_id"],
-            "signer": record["signer"],
-            "name": record["name"],
-            "folded": fold(record["name"]),
-            "version": record["version"],
-            "notes": record["notes"],
-            "release": record["release"],
-            "src": record["src"],
-            "ts": record["ts"],
-            "raw": raw,
-            "keys": list(record["keys"]),
-        }
-        self._entries[ident] = entry
-        self._entries.move_to_end(ident)
-        self._bytes += len(raw)
-        for key in entry["keys"]:
-            bucket = self._by_key.setdefault(key, [])
-            bucket.append(ident)
-            # The pointer goes, never the record: a hot prefix bucket must not
-            # be able to evict a package that is still the only answer to its
-            # own exact name. Memory is bounded by `_enforce_bounds`.
-            del bucket[:-self._max_per_key]
-        self._enforce_bounds()
-        # Whether it *survived* the bounds: a record evicted on the way in is
-        # one we do not hold, and saying we changed our view would re-gossip it
-        # every time it arrives — an epidemic that never terminates, exactly
-        # under memory pressure.
-        return ident in self._entries
-
-    def _note_equivocation(self, node_id: bytes, held: bytes,
-                           incoming: bytes) -> None:
-        if node_id in self._equivocations or len(self._equivocations) >= _MAX_EQUIVOCATIONS:
-            return
-        from . import equivocation
-        try:
-            self._equivocations[node_id] = equivocation.build(
-                equivocation.KIND_RELEASE, held, incoming)
-        except Exception:
-            pass          # a proof we cannot frame is not a reason to fail the offer
-
-    def equivocated(self, node_id) -> bytes | None:
-        if not isinstance(node_id, (bytes, bytearray)):
-            return None
-        return self._equivocations.get(bytes(node_id))
+        ``source`` is the node whose link (or answer) brought it; ``asked`` says
+        this node went looking for it. Returns True only when it **changed our
+        view** — new, or a strictly newer timestamp for one we knew."""
+        return self._file(
+            {"id": entry_key(record),
+             **{field: record[field] for field in (
+                 "node_id", "node", "kind", "published", "signer_id", "signer",
+                 "name", "version", "notes", "release", "src", "ts")},
+             "folded": fold(record["name"]),
+             "raw": bytes(raw),
+             "keys": list(record["keys"])},
+            lambda held, new: (held["release"] != new["release"]
+                               or held["version"] != new["version"]),
+            source, asked)
 
     def forget(self, ident: bytes) -> None:
-        entry = self._entries.pop(ident, None)
-        if entry is not None:
-            self._unindex(ident, entry)
+        self._forget(ident)
 
-    def _unindex(self, ident: bytes, entry: dict) -> None:
-        self._bytes -= len(entry["raw"])
-        for key in entry["keys"]:
-            bucket = self._by_key.get(key)
-            if bucket is None:
-                continue
-            try:
-                bucket.remove(ident)
-            except ValueError:
-                pass          # a full bucket drops its oldest pointer, not the record
-            if not bucket:
-                del self._by_key[key]
-
-    def _enforce_bounds(self) -> None:
-        while self._entries and (len(self._entries) > self._max_entries
-                                 or self._bytes > self._max_bytes):
-            oldest, entry = next(iter(self._entries.items()))
-            self._entries.pop(oldest)
-            self._unindex(oldest, entry)
+    def next_ts(self, node_id: bytes, kind: int, name: str) -> int:
+        """The time to sign a new record at: now, or just past the one held for
+        the same thing. Two releases filed within one second carried one
+        instant, which is what a contradiction looks like, and the second was
+        dropped by everybody who had the first."""
+        held = self._entries.get(entry_key(
+            {"node_id": bytes(node_id), "kind": kind, "name": name}))
+        now = int(time.time())
+        return now if held is None else max(now, held["ts"] + 1)
 
     # -- reading ----------------------------------------------------------
 
-    def get(self, key: bytes) -> list[bytes]:
-        """Raw records filed under a directory key (for a ``PKG_FIND`` reply)."""
-        out = []
-        for ident in self._by_key.get(key, []):
-            entry = self._entries.get(ident)
-            if entry is not None:
-                out.append(entry["raw"])
-        return out
+    def _tier(self, key: bytes, entry: dict):
+        # The whole name before a prefix, when the key is a name's at all.
+        return (self._rank(entry), entry["keys"][2:3] == [key])
+
+    def _kind_of(self, key: bytes, entry: dict):
+        # Under a release key everybody offers the same release: it is the
+        # holders that differ. Anywhere else, one release is one answer.
+        return (entry["node_id"] if entry["keys"][1] == key
+                else (entry["kind"], entry["release"]))
 
     def entry(self, ident: bytes) -> dict | None:
         return self._entries.get(bytes(ident))
@@ -620,19 +553,23 @@ class PackageBook:
                 if entry["node_id"] == node_id]
 
     def holders(self, release: bytes) -> list[dict]:
-        """Every node that says it holds these bytes and will serve them.
+        """Every node that says it holds these bytes and will serve them, the
+        ones to ask first in front.
 
         A recommendation *is* the offer to serve, so this is the swarm. It is a
         claim, not a fact: a node that lies costs the asker one round trip,
-        because the hash decides what the bytes are."""
+        because the hash decides what the bytes are. A fetch asks only the first
+        few, so whom the node knows comes first and the rest is shared between
+        sources: a crowd of liars is one source's crowd."""
         release = bytes(release)
-        return [entry for entry in self._entries.values()
-                if entry["release"] == release]
+        return list(fair_order(
+            [entry for entry in self._entries.values()
+             if entry["release"] == release], self._rank))
 
     def records(self) -> list[bytes]:
-        """Every record we hold, oldest-touched first — what a freshly connected
-        peer is caught up with."""
-        return [entry["raw"] for entry in self._entries.values()]
+        """Every record we hold, the most valuable last: strangers' before
+        those of whom the node knows, then in the order they were last heard."""
+        return [entry["raw"] for entry in self._ranked()]
 
     def recent(self, limit: int) -> list[bytes]:
         records = self.records()
@@ -651,18 +588,47 @@ class PackageBook:
         hits = []
         for entry in self._entries.values():
             score = rank_folded(folded_query, entry["folded"])
-            if score is None:
+            if score is not None:
+                hits.append((score, (len(entry["name"]), entry["name"]), entry))
+        return self._best(hits, limit)
+
+
+class PackageStore:
+    """The package records worth having again after a restart: this node's own,
+    then the best of the rest.
+
+    Raw records only, each verified again on the way back
+    (:func:`parse_record`), sealed under the node's identity like the names
+    beside it: which packages a machine offers is nobody's business on a disk
+    that was lifted out of it."""
+
+    def __init__(self, path: str, identity) -> None:
+        from .state_file import StateFile
+        self._file = StateFile(path, _MAX_STORE_FILE)
+        self._key = identity.derive_secret(b"nmesh-package-store-v1", 32)
+
+    def save(self, records) -> None:
+        """``records`` is raw records, the most valuable last. Raises
+        ``OSError`` when the disk refuses."""
+        from .session_store import _seal
+        kept = [bytes(raw).hex() for raw in list(records)[-MAX_STORED_RECORDS:]]
+        self._file.write(_seal(self._key, {"records": kept}))
+
+    def load(self) -> list[bytes]:
+        """What was saved, unverified. Never raises: a damaged file is moved
+        aside and means none."""
+        from .session_store import _read_sealed
+        doc = _read_sealed(self._file, self._key)
+        kept = doc.get("records") if doc is not None else None
+        out: list[bytes] = []
+        for item in kept[:MAX_STORED_RECORDS] if isinstance(kept, list) else ():
+            try:
+                raw = bytes.fromhex(item)
+            except (TypeError, ValueError):
                 continue
-            hits.append((score, len(entry["name"]), entry["name"], entry))
-        hits.sort(key=lambda hit: hit[:3])
-        return [hit[3] for hit in hits[:max(0, int(limit))]]
-
-    def __len__(self) -> int:
-        return len(self._entries)
-
-    @property
-    def nbytes(self) -> int:
-        return self._bytes
+            if 0 < len(raw) <= MAX_RECORD:
+                out.append(raw)
+        return out
 
 
 def canonical_name(name) -> str:

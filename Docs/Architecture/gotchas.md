@@ -45,6 +45,7 @@ area, keep the fix — and if you add one, document it here.
 - [A publish path that only the test suite ever called](#a-publish-path-that-only-the-test-suite-ever-called)
 - [Two signers, and the record signed by the wrong one](#two-signers-and-the-record-signed-by-the-wrong-one)
 - [A bounded bucket that evicts the record instead of the pointer](#a-bounded-bucket-that-evicts-the-record-instead-of-the-pointer)
+- [A gather is as slow as its slowest, and loses the rest with it](#a-gather-is-as-slow-as-its-slowest-and-loses-the-rest-with-it)
 - [A round trip with no timeout is a lock held for ever](#a-round-trip-with-no-timeout-is-a-lock-held-for-ever)
 - [A lockout everybody shares is a switch anybody can press](#a-lockout-everybody-shares-is-a-switch-anybody-can-press)
 - [A browser's idea of "the same site" has no port in it](#a-browsers-idea-of-the-same-site-has-no-port-in-it)
@@ -897,6 +898,25 @@ somebody who was still the only answer to their own exact name.
 > hit on one crowded term. Dropping the record costs the whole entry, and the
 > memory bound that actually matters (`_enforce_bounds`, in bytes) was never the
 > one doing the evicting.
+
+The next one down the same road was `del bucket[:-8]`: a bucket cut **when it is
+written** is cut by whoever writes last. Eight identities made for the purpose
+took a real package out of every search for its name, and each identity costs
+nothing. A bucket now holds every record filed under the term and is judged when
+somebody asks (`SignedBook.get`).
+
+> **A least-recently-used list is an attacker's list.** Whoever sends most is
+> most recent. Before bounding anything a stranger fills, ask whose entry goes
+> when the stranger's comes in; the answer has to be "the stranger's".
+
+## A gather is as slow as its slowest, and loses the rest with it
+
+`asyncio.gather` under a deadline looks like "whatever came back in six
+seconds". It is all or nothing: one mute node and the deadline discarded every
+answer that had already arrived, after making everybody wait for it. The same
+deadline also covered the lookup that finds whom to ask, so one mute node there
+was enough for nobody to be asked at all. `dht.ask_all` takes each answer as it
+comes. `tests/test_directory_bounds.py::TestAsking` holds it.
 
 ## A round trip with no timeout is a lock held for ever
 
