@@ -3188,3 +3188,6 @@ the code, and each looked right from reading it.
 - **Comparing a save with the file does not say what waits for a restart.** It
   answers for that save alone: reload the page and it is forgotten. The question
   is about this process, so `src/control/in_force.py` keeps what it runs with.
+- **A dialog's `close` event comes in a later task.** Late, it answered the next
+  question, which stayed on screen with a button that did nothing. A listener
+  asks `dialog.open` before it believes the event (`confirmAction`).
