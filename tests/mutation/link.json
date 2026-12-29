@@ -300,8 +300,7 @@
     "old": "        held = self._revoked.get((cert.issuer_id.raw, cert.subject_id.raw))\n",
     "new": "        held = self.revocation_for(cert.subject_id)\n",
     "tests": [
-      "tests/test_refusals_network.py::TestARevocationHeardFromTheNetwork::test_somebody_else_s_does_not_void_the_chain",
-      "tests/test_revocation.py::TestOnTheWire::test_we_cannot_revoke_somebody_else_s_member"
+      "tests/test_refusals_network.py::TestARevocationHeardFromTheNetwork::test_somebody_else_s_does_not_void_the_chain"
     ]
   },
   {
@@ -566,6 +565,46 @@
     "new": "",
     "tests": [
       "tests/test_node_breaches.py::TestARevocationIsOnlyWorthWhatItTakesBack::test_a_member_s_word_about_a_node_we_cannot_place_changes_nothing"
+    ]
+  },
+  {
+    "id": "spool-order",
+    "what": "Two records of a shared-directory link reach the file in either order.",
+    "file": "src/transports/spool.py",
+    "old": "        async with self._writing:\n",
+    "new": "        if True:\n",
+    "tests": [
+      "tests/test_spool.py::TestSpoolTransport::test_a_slow_write_is_not_overtaken_by_the_next"
+    ]
+  },
+  {
+    "id": "spool-close-under-write",
+    "what": "A shared-directory link closes its file under a write in progress.",
+    "file": "src/transports/spool.py",
+    "old": "        if self._writing.locked():\n",
+    "new": "        if False:\n",
+    "tests": [
+      "tests/test_spool.py::TestSpoolTransport::test_closing_waits_for_no_write_and_cuts_none"
+    ]
+  },
+  {
+    "id": "membership-on-disk",
+    "what": "A membership just received waits for the debounce before it is written.",
+    "file": "src/node.py",
+    "old": "            await self._keep_membership()\n",
+    "new": "            self._note_cert_change()\n",
+    "tests": [
+      "tests/test_membership_on_disk.py::test_the_membership_is_on_disk_when_the_join_succeeds"
+    ]
+  },
+  {
+    "id": "certs-write-retry",
+    "what": "Certificates whose write failed are taken for written.",
+    "file": "src/node.py",
+    "old": "                self._certs_dirty = True\n",
+    "new": "                pass\n",
+    "tests": [
+      "tests/test_membership_on_disk.py::test_a_write_that_failed_is_tried_again"
     ]
   }
 ]

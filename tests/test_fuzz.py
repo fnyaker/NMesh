@@ -210,6 +210,9 @@ def _fresh_peer(node: MeshNode, ptype: int, rng: random.Random) -> _Peer:
 
 class TestNodeHandlerFuzz:
     async def test_handle_packet_never_raises(self, monkeypatch):
+        # Wrong codes are answered late by design, past a rate this loop
+        # exceeds at once; the waiting is not what is being fuzzed.
+        monkeypatch.setattr("src.invite._INVITE_SLOW_DELAY", 0)
         node, _ = await make_node()
         rng = random.Random(0xABCDEF)
         sent, reached = Counter(), Counter()

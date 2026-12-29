@@ -348,6 +348,8 @@ class MeshNode:
         # a pass is two attribute writes. Never touched by the packet path.
         self._activity = Activity()
         self._state_wakeup = asyncio.Event()
+        # The writer's thread and a join's write the same files.
+        self._disk_lock = threading.Lock()
         # Set when data is queued for a peer we have no session with, and when
         # a route appears that a stalled handshake may now travel.
         self._e2e_wakeup = asyncio.Event()
@@ -6046,15 +6048,18 @@ class MeshNode:
     def _write_state_now(self) -> None:
         if self._session_store is None:
             return
-        self._state_dirty = False
-        try:
-            self._session_store.save(
-                self._e2e_sessions, self._e2e_pending_kem,
-                self._e2e_pending_nonce, self._e2e_pending_data,
-                self._routing.export_entries(),
-            )
-        except Exception:
-            pass
+        with self._disk_lock:
+            self._state_dirty = False
+            try:
+                self._session_store.save(
+                    self._e2e_sessions, self._e2e_pending_kem,
+                    self._e2e_pending_nonce, self._e2e_pending_data,
+                    self._routing.export_entries(),
+                )
+            except Exception:
+                # A full disk, or a table that changed under the thread reading
+                # it. Still unwritten either way: the writer tries again.
+                self._state_dirty = True
 
     async def _stop_state_writer(self) -> None:
         if self._address_save_timer is not None:
@@ -8104,10 +8109,7 @@ class MeshNode:
             return
         from .lan_discovery import LanDiscovery
         disc = LanDiscovery(self._id.raw, self._lan_relay_addrs)
-        try:
-            await disc.start()
-        except Exception:
-            return
+        await disc.start()      # a port that will not open is the caller's to say
         self._lan_discovery = disc
 
     async def stop_lan_discovery(self) -> None:
@@ -8301,11 +8303,25 @@ class MeshNode:
     def _write_certs_now(self) -> None:
         if not self._cert_store_path:
             return
-        self._certs_dirty = False
-        try:
-            self._cert_store.save(self._cert_store_path)
-        except Exception:
-            pass          # a disk problem must not take the node down
+        with self._disk_lock:
+            self._certs_dirty = False
+            try:
+                self._cert_store.save(self._cert_store_path)
+            except Exception:
+                # A disk problem must not take the node down, and must not
+                # lose the certificate either: the writer tries again.
+                self._certs_dirty = True
+
+    async def _keep_membership(self) -> None:
+        """Put the membership just received on disk now, not after a debounce.
+
+        The other end counts the code as used the moment we speak on this link,
+        so a machine switched off before the write is out of the network with a
+        code that no longer opens it. Off the loop, like every other write."""
+        self._note_cert_change()
+        self._persist_state()
+        await asyncio.to_thread(self._write_certs_now)
+        await asyncio.to_thread(self._write_state_now)
 
     def _is_seen(self, key: int) -> bool:
         """Have we handled this exact packet already? Records it if not.
@@ -13784,6 +13800,13 @@ Hints come first (the ``have`` byte on an announce, from an
                 if last.is_self_signed:
                     self._trust_root(last.subject_id)
             self._cert_add(issued_cert)
+            # On disk, with the address that let us in, before the link counts
+            # as up and before a byte leaves on it.
+            self._routing.add(server_id,
+                              [peer.remote_addr] if peer.remote_addr
+                              and _validate_uri(peer.remote_addr) else [],
+                              alice_dsa_pub, verified=True)
+            await self._keep_membership()
         else:
             if not server_chain:
                 return self._refuse_handshake(

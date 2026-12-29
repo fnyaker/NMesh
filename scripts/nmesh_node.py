@@ -652,7 +652,10 @@ async def main() -> None:
                               slow_min_ms=args.keepalive_slow_min_ms,
                               slow_max_ms=args.keepalive_slow_max_ms)
     if args.lan_discovery:
-        await node.start_lan_discovery()
+        try:
+            await node.start_lan_discovery()
+        except OSError as exc:
+            print(f"  LAN discovery : not answering, its port would not open ({exc})")
         if args.stun:
             pub = await node.discover_public_udp_addr()
             if pub:
