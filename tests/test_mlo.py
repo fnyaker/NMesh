@@ -26,6 +26,7 @@ import pytest
 
 from src import features, mlo
 from src.metrics import LinkQuality
+from src.mesh.links import SECOND
 from src.node import (MeshNode, _Peer, KA_PROPOSE, KA_REQUEST, PING, PONG,
                       _ADDR_GOSSIP_INTERVAL, _NO_ADDRESSES,
                       _KA_BOUNDS, _KA_GRACE, _KA_PROBE_DEADLINE, _KA_TOLD_TTL,
@@ -35,7 +36,7 @@ from src.node import (MeshNode, _Peer, KA_PROPOSE, KA_REQUEST, PING, PONG,
 from src.node import _MLO_DIAL_MAX, _MLO_DIAL_TRACKED
 from src.node_id import NodeID
 from src.packet import Packet
-from tests.conftest import FakeServer, FakeTransport, make_manager
+from tests.conftest import FakeServer, FakeTransport, dial_due, make_manager, owe
 
 TARGET = NodeID(b"\x11" * 20)
 OTHER = NodeID(b"\x22" * 20)
@@ -1300,14 +1301,14 @@ class TestOpeningTheSecondLink:
         node = _node()
         self._lonely(node)
         node._update_bundles()
-        assert list(node._mlo_short) == [TARGET]
+        assert node._link_book.wanted(SECOND) == [TARGET]
 
     async def test_and_the_second_address_is_dialled(self):
         node = _node()
         self._lonely(node)
         tried = _dials(node)
         node._update_bundles()
-        assert await node._mlo_second_link_pass() == 1
+        assert await dial_due(node) == 1
         assert tried == ["fake2://b:2"]
 
     async def test_a_second_medium_is_what_it_asks_for(self):
@@ -1318,7 +1319,7 @@ class TestOpeningTheSecondLink:
         self._lonely(node, addresses=("fake://a:1", "fake://b:2"))
         tried = _dials(node)
         node._update_bundles()
-        assert await node._mlo_second_link_pass() == 0
+        assert await dial_due(node) == 0
         assert tried == []
 
     async def test_the_second_medium_must_declare_mlo_too(self):
@@ -1329,7 +1330,7 @@ class TestOpeningTheSecondLink:
         tried = _dials(node)
         node._update_bundles()
         assert node._mlo_second_address(TARGET) is None
-        assert await node._mlo_second_link_pass() == 0
+        assert await dial_due(node) == 0
         assert tried == []
 
     async def test_a_node_nobody_is_using_asks_for_nothing(self):
@@ -1340,9 +1341,9 @@ class TestOpeningTheSecondLink:
         node._awake_since.clear()
         tried = _dials(node)
         node._update_bundles()
-        assert not node._mlo_short
-        node._want_second_link(TARGET)          # even asked directly
-        assert await node._mlo_second_link_pass() == 0
+        assert not node._link_book.wanted(SECOND)
+        owe(node, TARGET, SECOND)               # even asked directly
+        assert await dial_due(node) == 0
         assert tried == []
 
     async def test_a_pair_that_is_already_two_asks_for_nothing(self):
@@ -1351,8 +1352,8 @@ class TestOpeningTheSecondLink:
         _link(node, uri="fake2://b:2", mean_ms=12.0, probes=50)
         tried = _dials(node)
         node._update_bundles()
-        assert not node._mlo_short and node._bundles[TARGET].active
-        assert await node._mlo_second_link_pass() == 0
+        assert not node._link_book.wanted(SECOND) and node._bundles[TARGET].active
+        assert await dial_due(node) == 0
         assert tried == []
 
     async def test_a_peer_that_never_said_it_speaks_mlo_is_left_alone(self):
@@ -1364,7 +1365,7 @@ class TestOpeningTheSecondLink:
               speaks={features.CORE, features.KEEPALIVE})
         node._routing.add(TARGET, ["fake://a:1", "fake2://b:2"])
         node._update_bundles()
-        assert not node._mlo_short
+        assert not node._link_book.wanted(SECOND)
 
     async def test_an_address_that_does_not_answer_backs_off(self):
         """Otherwise a peer whose second address is a stale entry buys a dial
@@ -1373,11 +1374,11 @@ class TestOpeningTheSecondLink:
         self._lonely(node)
         tried = _dials(node)
         node._update_bundles()
-        await node._mlo_second_link_pass()
+        await dial_due(node)
         node._update_bundles()               # the sweep says it again
-        assert await node._mlo_second_link_pass() == 0
+        assert await dial_due(node, rested=True) == 0
         assert tried == ["fake2://b:2"]
-        assert node._mlo_dial_log[TARGET][0] == 1
+        assert node._link_book.failures(TARGET, SECOND) == 1
 
     async def test_one_failed_dial_is_asked_again_soon(self):
         """A first backoff of a minute turned one handshake lost on a loaded or
@@ -1388,11 +1389,12 @@ class TestOpeningTheSecondLink:
         self._lonely(node)
         _dials(node)
         node._update_bundles()
-        await node._mlo_second_link_pass()
-        assert node._mlo_dial_log[TARGET][1] - time.monotonic() <= 15.0
-        for _ in range(10):
-            node._note_mlo_dial(TARGET, False)
-        assert (node._mlo_dial_log[TARGET][1] - time.monotonic()
+        await dial_due(node)
+        held = node._link_book.get(TARGET, SECOND)
+        assert 0 < held.due - time.monotonic() <= 15.0
+        owe(node, TARGET, SECOND, attempts=10)
+        await dial_due(node, rested=True)
+        assert (node._link_book.get(TARGET, SECOND).due - time.monotonic()
                 == pytest.approx(_MLO_DIAL_MAX, abs=1.0))
 
     async def test_an_address_that_failed_goes_behind_the_others(self):
@@ -1404,9 +1406,8 @@ class TestOpeningTheSecondLink:
         tried = _dials(node)
         for _ in range(3):
             node._update_bundles()
-            await node._mlo_second_link_pass()
-            failures, _until, failed = node._mlo_dial_log[TARGET]
-            node._mlo_dial_log[TARGET] = (failures, 0.0, failed)   # backoff served
+            await dial_due(node, rested=True)
+            node._link_book.get(TARGET, SECOND).due = 0.0       # backoff served
         # Each in turn, then round again once every one has failed.
         assert tried == ["fake2://b:2", "fake2://c:3", "fake2://b:2"]
 
@@ -1417,8 +1418,9 @@ class TestOpeningTheSecondLink:
         self._lonely(node)
         _dials(node, answers=True)
         node._update_bundles()
-        assert await node._mlo_second_link_pass() == 1
-        assert TARGET not in node._mlo_dial_log
+        owe(node, TARGET, SECOND, attempts=3, failed=("fake2://b:2",))
+        assert await dial_due(node) == 1
+        assert node._link_book.get(TARGET, SECOND) is None
         assert node._bundles[TARGET].active
 
     async def test_one_pass_makes_one_dial(self):
@@ -1432,8 +1434,8 @@ class TestOpeningTheSecondLink:
             node._routing.add(target, [f"fake://a:{index}", f"fake2://b:{index}"])
         tried = _dials(node)
         node._update_bundles()
-        assert len(node._mlo_short) == 4
-        assert await node._mlo_second_link_pass() == 1
+        assert len(node._link_book.wanted(SECOND)) == 4
+        assert await dial_due(node) == 1
         assert len(tried) == 1
 
     def test_the_page_can_say_what_it_is_waiting_for(self):
@@ -1451,25 +1453,22 @@ class TestOpeningTheSecondLink:
         node._update_bundles()
         assert node.mlo_status()["waiting"][0]["address"] is None
 
-    def test_both_books_are_bounded(self):
-        """Nothing a peer can do grows either of them without end."""
+    def test_the_book_is_bounded(self):
+        """Nothing a peer can do grows it without end."""
         node = _node()
         for index in range(_MLO_DIAL_TRACKED * 3):
-            target = NodeID(index.to_bytes(20, "big"))
-            node._want_second_link(target)
-            node._note_mlo_dial(target, False)
-        assert len(node._mlo_short) <= _MLO_DIAL_TRACKED
-        assert len(node._mlo_dial_log) <= _MLO_DIAL_TRACKED
+            node._link_book.want(NodeID(index.to_bytes(20, "big")), SECOND, 0.0)
+        assert len(node._link_book.wanted(SECOND)) == _MLO_DIAL_TRACKED
 
     async def test_the_loop_is_quiet_when_nothing_is_short(self):
         """A node with one medium, and every node nobody is using, must never
         wake here at all."""
         node = _node()
-        task = asyncio.create_task(node._mlo_dial_loop())
+        task = asyncio.create_task(node._links_loop())
         try:
             await asyncio.sleep(0.2)
             job = next(row for row in node._activity.jobs()
-                       if row["name"] == "mlo-second-link")
+                       if row["name"] == "links")
             assert job["runs"] == 1
         finally:
             node._running = False
@@ -1486,16 +1485,14 @@ class TestOpeningTheSecondLink:
         node = _node()
         self._lonely(node)
         tried = _dials(node)
-        node._mlo_dial_log[TARGET] = (0, 0.0)
-        original = node._note_mlo_dial
-        node._note_mlo_dial = lambda target, linked, uri=None: None   # never backs off
-        node._want_second_link(TARGET)
-        task = asyncio.create_task(node._mlo_dial_loop())
+        owe(node, TARGET, SECOND)
+        node._link_book.ended = lambda node_id, worked, now, book=node._link_book: (
+            book._ended[book._dials.pop(node_id)].append(now))     # never backs off
+        task = asyncio.create_task(node._links_loop())
         try:
             await asyncio.sleep(0.3)
         finally:
             node._running = False
-            node._note_mlo_dial = original
             task.cancel()
             try:
                 await task
@@ -1553,7 +1550,7 @@ class TestTheMapIsToldWhatTheWayToANodeIsDoing:
         TestOpeningTheSecondLink()._lonely(node)
         _dials(node)
         node._update_bundles()
-        await node._mlo_second_link_pass()
+        await dial_due(node)
         state = self._state(node, node._direct_links_to(TARGET)[0])
         assert state["mlo"] == "seeking" and 0 < state["retry_in"] <= 10
 

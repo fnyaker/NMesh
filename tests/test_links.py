@@ -1,5 +1,6 @@
 """
-One book for every node a link is wanted with (`src/mesh/links.py`).
+One book for every node a link is wanted with (`src/mesh/links.py`), and the
+one loop that dials from it (`src/mesh/keeping.py`).
 
 Five loops used to dial the same nodes, each with its own list and its own
 back-off. What is proved here is what having one owner per node is for: one dial
@@ -8,12 +9,18 @@ another, and one test that decides who is never dialled. What each reason costs
 is proved beside the feature it belongs to (`test_reconnect.py`,
 `test_link_rescue.py`, `test_mlo.py`, `test_address_retry.py`).
 """
+import asyncio
+import time
+
 import pytest
 
 from src.mesh.constants import _RECONNECT_WINDOW
 from src.mesh.links import (LOST, MEDIUM, NEAR, RESCUE, RULES, SECOND, LinkBook,
                             Reason)
+from src.node import MeshNode, _Peer
 from src.node_id import NodeID
+from src.reputation import MAX_WEIGHT
+from tests.conftest import FakeTransport, dial_due, make_manager, owe
 
 ROOM = 100
 LATER = 10_000.0
@@ -189,3 +196,165 @@ class TestTheBook:
         book.want(A, SECOND, 0.0)
         assert book.due(0.0, ROOM) == [(A, SECOND)]
         assert not book.wants(A, RESCUE)
+
+
+def _node() -> MeshNode:
+    node = MeshNode(transport_manager=make_manager())
+    node._running = True
+    return node
+
+
+class TestTheNode:
+    @pytest.mark.parametrize("why", ["banned", "disowned", "judged", "ourselves"])
+    async def test_nobody_goes_after_a_node_we_refuse(self, why, monkeypatch):
+        node = _node()
+        dialled = []
+
+        async def _spy(node_id, *_args, **_kwargs):
+            dialled.append(node_id)
+
+        node._ensure_route_to = node._dial_uri = _spy
+        monkeypatch.setattr(node, "_no_longer_wanted", lambda *_: False)
+        target = node.id if why == "ourselves" else A
+        for reason in Reason:
+            owe(node, target, reason)           # named before we refused it
+        if why == "banned":
+            monkeypatch.setattr(node._registry, "banned_ids",
+                                lambda: frozenset([A.raw]))
+        elif why == "disowned":
+            monkeypatch.setattr(node._cert_store, "is_disowned", lambda i: i == A)
+        elif why == "judged":
+            for _ in range(3):
+                node._reputation.note(A, MAX_WEIGHT, "seen ourselves")
+        assert await dial_due(node) == 0
+        now = time.monotonic()
+        assert not any(node._link_book.want(target, r, now) for r in Reason)
+        await node._dial_near([target])
+        assert dialled == []
+
+    async def test_a_near_node_we_refuse_does_not_keep_it_searching(self, monkeypatch):
+        node = _node()
+        node._routing.add(A, ["fake://a:1"], b"k")
+        monkeypatch.setattr(node, "_never_dialled", lambda i: i == A)
+        monkeypatch.setattr("src.node._NEIGHBOR_FLOOR", 0)
+        node._leaf_last = [A]
+        node._neighbor_promotions = lambda: []
+        named = []
+        node._dial_near = lambda nodes: named.append(nodes) or asyncio.sleep(0)
+        await node._maintain_neighbors()
+        assert named == [] and node._finger_candidates() == []
+
+    async def test_maintenance_waits_on_the_dial_already_under_way(self):
+        node = _node()
+        starts, gate = [], asyncio.Event()
+
+        async def _slow(node_id, timeout=None):
+            starts.append(node_id)
+            await gate.wait()
+
+        node._ensure_route_to = _slow
+        owe(node, A, LOST)
+        node._start_dials()
+        cycle = asyncio.create_task(node._dial_near([A]))
+        await asyncio.sleep(0.05)
+        assert starts == [A] and not cycle.done()
+        gate.set()
+        await asyncio.wait_for(cycle, 1.0)
+        assert starts == [A]
+
+    async def test_maintenance_gets_all_it_asked_for_through_the_bound(self):
+        node = _node()
+        open_now = most = 0
+        seen = []
+
+        async def _route(node_id, timeout=None):
+            nonlocal open_now, most
+            seen.append(node_id)
+            open_now += 1
+            most = max(most, open_now)
+            await asyncio.sleep(0.01)
+            open_now -= 1
+
+        node._ensure_route_to = _route
+        asked = [_id(n + 1) for n in range(40)]
+        await asyncio.wait_for(node._dial_near(asked), 5.0)
+        assert sorted(i.raw for i in seen) == [i.raw for i in asked]
+        assert most == RULES[NEAR].at_once
+
+    async def test_a_dial_cut_short_by_a_move_is_still_waited_for(self):
+        node = _node()
+        starts = []
+
+        async def _route(node_id, timeout=None):
+            starts.append(node_id)
+            if len(starts) == 1:
+                await asyncio.Event().wait()
+
+        node._ensure_route_to = _route
+        cycle = asyncio.create_task(node._dial_near([A]))
+        await asyncio.sleep(0.05)
+        node._links_moved()
+        await asyncio.wait_for(cycle, 1.0)
+        assert starts == [A, A]
+
+    async def test_a_link_gone_again_before_the_dial_ended_is_a_failure(self):
+        node = _node()
+
+        async def _route(node_id, timeout=None):
+            peer = _Peer(FakeTransport(), is_client_side=True)
+            peer.session = object()
+            return peer                         # …which nobody lists any more
+
+        node._ensure_route_to = _route
+        await asyncio.wait_for(node._dial_near([A]), 1.0)
+        assert node._link_book.failures(A, NEAR) == 1
+
+    async def test_stopping_ends_the_loop_and_every_dial(self):
+        node = _node()
+
+        async def _hangs(node_id, timeout=None):
+            await asyncio.Event().wait()
+
+        node._ensure_route_to = _hangs
+        owe(node, A, LOST)
+        node._ensure_links()
+        await asyncio.sleep(0.05)
+        [dial] = node._link_dials.values()
+        await node.stop()
+        assert dial.cancelled() and not node._link_dials and node._links_task is None
+
+    async def test_a_loss_wakes_a_loop_that_sleeps(self):
+        node = _node()
+        dialled = asyncio.Event()
+
+        async def _route(node_id, timeout=None):
+            dialled.set()
+
+        node._ensure_route_to = _route
+        node._ensure_links()
+        try:
+            await asyncio.sleep(0.05)
+            node._look_at_media_again = lambda: None    # it wakes the loop too
+            peer = _Peer(FakeTransport(), is_client_side=True)
+            peer.authenticated_id, peer.session = A, object()
+            node._note_node_lost(peer)
+            await asyncio.wait_for(dialled.wait(), 3.0)
+        finally:
+            await node.stop()
+
+    async def test_a_medium_gets_its_due_addresses_one_after_another(self):
+        node = _node()
+        node._routing.add(A, ["fake://a:1", "fake://b:2", "fake://c:3"])
+        node._retry_interval = lambda uri: 300.0
+        node._note_dial(A.raw.hex(), "fake://b:2", "timeout")
+        dialled = []
+
+        async def _dial(node_id, uri, timeout):
+            dialled.append(uri)
+            node._note_dial(node_id.raw.hex(), uri, "timeout")
+
+        node._dial_uri = _dial
+        node._ensure_links()
+        await asyncio.sleep(0.8)
+        await node.stop()
+        assert dialled == ["fake://a:1", "fake://c:3"]

@@ -337,8 +337,8 @@ Waiting for a clock to come round is not the same as waiting for the thing you
 are waiting for.
 
 So each of these waits on an `asyncio.Event`, or on the moment the next piece of
-work is genuinely due (`_e2e_retry_wait`, `_retry_wait`) — the shape
-`_reconnect_loop` and `_neighbor_maintenance_loop` already had. Three traps come
+work is genuinely due (`_e2e_retry_wait`, `_links_wait`) — the shape
+the reconnect loop and `_neighbor_maintenance_loop` already had. Three traps come
 with it, and all three are cheap to hit.
 
 ### A due-time loop with no floor is a busy loop
@@ -358,11 +358,11 @@ it was told about. Anything mutated before the wake is visible to a read that
 happens after the clear, so this order cannot miss one.
 
 ### A loop asleep on "nothing can ever be due" still needs a ceiling
-`_address_retry_loop` waits indefinitely when no medium wants retries — which
+The retry of quiet addresses has nothing to wait for when no medium wants it — which
 is true until somebody changes a setting, through a path that has to remember to
 wake it (`TransportManager.on_settings_changed`). A path that forgets is a
 feature that never turns on, with nothing anywhere saying why.
-`_RETRY_IDLE_MAX` bounds that to a delay instead of a fault. The wake is what
+`_LINKS_IDLE_MAX` bounds that to a delay instead of a fault. The wake is what
 makes it prompt; the ceiling is what makes it recoverable.
 
 ## A probe count is not a timeout
@@ -612,7 +612,7 @@ precondition looked like part of the world rather than part of the work.
 
 ## A recovery phase that ends hands the work on — to nobody
 
-`_reconnect` chased a lost identity hard for `_RECONNECT_WINDOW = 120 s` and
+The reconnect book chased a lost identity hard for `_RECONNECT_WINDOW = 120 s` and
 then dropped it, and the comment said what the handover was: *after that the
 ordinary machinery still holds the identity, its addresses and its on-demand
 path*. Every word of that is true and none of it dials. The "ordinary
@@ -631,7 +631,7 @@ it, because the thing it named was off by default.
 > be running.** Follow the handover in the code — not in the comment — until
 > you reach something that actually dials, writes or sends on a stock node.
 
-The chase now slows instead of stopping (`_reconnect_delay`: one ladder, two
+The chase now slows instead of stopping (`LinkBook.ended`: one ladder, two
 ceilings). The same reading applies to a bounded book: sixteen identities at
 one dial per five minutes is what being ready for a node that vanished for an
 afternoon costs, and it does not grow with the network.
@@ -779,7 +779,7 @@ Two smaller traps came out of the same fix:
 
 `_ensure_route_to(target, timeout=_ON_DEMAND_TIMEOUT)`. Five seconds, and the
 name says exactly who that is for: a packet is queued behind an on-demand dial.
-Both recovery loops — `_reconnect_pass` and `_maintain_neighbors` — took the
+Both recovery loops — reconnection and `_maintain_neighbors` — took the
 default, because a default is what you take when you have no opinion, and
 neither of them had been asked to have one.
 
@@ -3015,21 +3015,19 @@ something else from outside.
 
 ## Neighbourhood maintenance
 
-- **Two dialers, one address.** `_pending_connections` stops two
-  `_ensure_route_to` racing for one node, but the address-retry loop calls
-  `_dial_uri` directly, so with `retry_interval` set it and the neighbour loop
-  opened the same address twice, two milliseconds apart, and waited out the same
-  timeout twice (seen live on 0.4.66: `tcp://203.0.113.57:9000`,
-  `udp://203.0.113.10:42488`, both doubled). `_dial_uri` now coalesces on
-  `(node, address)`; see *One dial per address at a time* in `transports.md`.
-
+- **Two dialers, one address.** Five background loops kept five lists of nodes to
+  dial, and two of them opened the same address two milliseconds apart and waited
+  out the same timeout twice (seen live on 0.4.66). `_dial_uri` coalesces on
+  `(node, address)`; since then the loops are one, with one owner per node
+  (`mesh/links.py`). **A new reason to dial in the background is a `Reason` in
+  that book, never another loop.**
 - The distant-bucket scan uses `routing.get_closest(target, k)` sorted by XOR: if
   the current bucket is saturated, the oldest candidate rises and is tried first
   — which may target a node that is already connected. `_connect_routing`
   therefore de-duplicates existing sessions before dialling.
 - Failing identities accumulate an independent back-off; without a bound
   (`_NEIGHBOR_RETRY_TRACKED`), an enormous routing table could grow that tracking
-  endlessly. That table is a plain `dict`, bounded in size.
+  endlessly.
 - **Above `_NEIGHBOR_FLOOR = 3` live links, a maintenance cycle does nothing**
   (no `kad_lookup`, no dial) — that is intended (see `routing.md`). A test
   expecting a dial must therefore either stay below the floor or call
@@ -3073,18 +3071,19 @@ something else from outside.
   `test_routed_ping.py`, `test_nat_relay_e2e.py`) do not have this problem:
   with no dialable address, maintenance cannot create a shortcut.
 - **"Forget node" (web console, `console_forget_node`) is not a ban.** It removes
-  the entry from `RoutingTable` and cuts any live session, but the PONG merge
+  the entry from `RoutingTable`, cuts any live session, and the node is not
+  dialled in the background any more (`_never_dialled`) — until a link with it
+  comes up. It is not refused: it may come to us, and the PONG merge
   (every authenticated sender is reinserted into the table — see above) and the
-  neighbourhood maintenance scan above can relearn the same node as soon as it
-  contacts this one again. A real ban would need a persistent exclusion list
-  consulted by `RoutingTable.add`/PONG, which does not exist today.
+  answers of others put it back in the table. What keeps a node out for good is a
+  ban from the network.
 - **Maintenance is not reconnection, and used to be mistaken for it.** Above the
   floor a cycle does nothing, and the node a person was actually talking to is
   rarely one of the three XOR-nearest — so when its link died, *nothing dialled
   it back*. The address-retry loop only runs on media that declared a
   `retry_interval` (`0`, off, by default) and on-demand routing only wakes when
   an app sends again, so a conversation stayed dead until somebody typed into
-  it. The fix is a separate book (`_reconnect`, see
+  it. The fix is a reason of its own (`LOST`, see
   [`routing.md`](routing.md)): an established link lost involuntarily is chased
   from `0.5 s`, doubling, for two minutes — and then **patiently**, at
   `_RECONNECT_PATIENT_MAX = 300 s`, for as long as we want that node, because
@@ -3092,9 +3091,8 @@ something else from outside.
   "A recovery phase that ends hands the work on — to nobody" above). When you
   are looking at "it takes ages to come back", look there and not at
   `_maintain_neighbors`. When you are looking at "it came back and it is
-  terrible", look at `_rescue_loop` instead: a link that is *up* and losing a
-  fifth of its probes is neither dead nor lost, and neither of those books has
-  anything to say about it.
+  terrible", look at `RESCUE` instead: a link that is *up* and losing a
+  fifth of its probes is neither dead nor lost.
 - **A link *we* cut must never enter that book.** `_reap_peer` is the teardown
   path for a dead socket **and** for a tarpitted peer whose hold expired
   (`_reap_expired_tarpits`) — so `_note_node_lost` checks `peer.tarpit_until`
@@ -3104,7 +3102,7 @@ something else from outside.
   one layer up**: `_enforce_revocation` tears down every link to the node it
   names through that same reaper, so a node whose membership was just taken
   back would have gone straight into the book. It is refused there
-  (`revocation_for`) *and* dropped from the book before the teardown starts —
+  (`_never_dialled`) *and* dropped from the book before the teardown starts —
   either alone leaves a hole, because the reaper runs detached and lands after
   the enforcement returns.
 - **Judge a node lost only once every dead link is out of `_peers`.**

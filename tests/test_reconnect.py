@@ -4,7 +4,7 @@ Getting a node back the moment its link dies.
 The gap this closes: neighbourhood maintenance dials to *hold three links* and
 to promote an XOR-nearer identity. The node a person is actually talking to is
 usually neither, so when its link went away nothing dialled it back — the
-address-retry loop only runs on media that declared a `retry_interval`, which
+retry of quiet addresses only runs on media that declared a `retry_interval`, which
 is off by default, and on-demand routing only wakes when an app sends again.
 A conversation therefore stayed dead until somebody typed into it.
 
@@ -24,6 +24,7 @@ import pytest
 
 from src import revocation
 from src.crypto import CryptoIdentity
+from src.mesh.links import LOST, MEDIUM, NEAR, RULES
 from src.node import (MeshNode, _Peer, _MAX_MALFORMED, _DEAD_LINK_PROBES,
                       _DEAD_LINK_SILENCE, _LOSS_BURST_COOLDOWN,
                       _LOSS_BURST_NODES, _LOSS_BURST_TRACKED,
@@ -31,15 +32,20 @@ from src.node import (MeshNode, _Peer, _MAX_MALFORMED, _DEAD_LINK_PROBES,
                       _RECONNECT_BACKOFF_MAX, _RECONNECT_FIRST_DELAY,
                       _RECONNECT_MAX_IN_FLIGHT, _RECONNECT_MIN_TICK,
                       _RECONNECT_NODES_TRACKED, _RECONNECT_PATIENT_MAX,
-                      _RECONNECT_WINDOW, _SLEEP_ENDS_LINKS)
+                      _RECONNECT_WINDOW, _LINKS_IDLE_MAX, _SLEEP_ENDS_LINKS)
 from src import node as node_module
 from src.node_id import NodeID
 from src.reputation import MAX_WEIGHT, OK
-from tests.conftest import FakeTransport, make_manager
+from tests.conftest import FakeTransport, dial_due, make_manager, owe
 
 
 TARGET = NodeID(b"\x11" * 20)
 OTHER = NodeID(b"\x22" * 20)
+
+
+def _lost(node: MeshNode) -> list[NodeID]:
+    """The nodes it is chasing."""
+    return node._link_book.wanted(LOST)
 
 
 def _node() -> MeshNode:
@@ -93,15 +99,16 @@ class TestWhatEnrols:
     def test_an_established_link_lost_under_us_is_chased(self):
         node = _node()
         _lose(node, _link(node, TARGET))
-        assert TARGET in node._reconnect
+        assert TARGET in _lost(node)
 
     def test_the_first_attempt_is_due_within_a_second(self):
         """The whole point: re-establish at once, not on the next 30 s cycle."""
         node = _node()
         _lose(node, _link(node, TARGET))
-        _, next_try, _ = node._reconnect[TARGET]
-        assert next_try - time.monotonic() <= _RECONNECT_FIRST_DELAY
-        assert node._reconnect_wait() <= _RECONNECT_FIRST_DELAY
+        held = node._link_book.get(TARGET, LOST)
+        assert held.due - time.monotonic() <= _RECONNECT_FIRST_DELAY
+        node._look_at_media(time.monotonic())
+        assert node._links_wait() <= _RECONNECT_FIRST_DELAY
 
     def test_a_link_that_never_authenticated_is_nobody(self):
         """No identity, nothing to dial — and a half-open handshake is not a
@@ -110,20 +117,20 @@ class TestWhatEnrols:
         peer = _link(node, TARGET)
         peer.session = None
         _lose(node, peer)
-        assert not node._reconnect
+        assert not _lost(node)
 
         node = _node()
         peer = _link(node, TARGET)
         peer.authenticated_id = None
         _lose(node, peer)
-        assert not node._reconnect
+        assert not _lost(node)
 
     def test_a_measured_link_is_not_this_node_s_link(self):
         node = _node()
         peer = _link(node, TARGET)
         peer.probation = True
         _lose(node, peer)
-        assert not node._reconnect
+        assert not _lost(node)
 
     def test_losing_one_medium_of_two_is_not_losing_the_node(self):
         """tcp and udp to one node: the node is still reached, so there is
@@ -132,7 +139,7 @@ class TestWhatEnrols:
         dead = _link(node, TARGET, uri="udp://host:2")
         _link(node, TARGET, uri="fake://host:1")
         _lose(node, dead)
-        assert not node._reconnect
+        assert not _lost(node)
 
     def test_a_stopped_node_enrols_nothing(self):
         """Teardown tears down: nothing may schedule work past `stop()`."""
@@ -140,7 +147,7 @@ class TestWhatEnrols:
         peer = _link(node, TARGET)
         node._running = False
         _lose(node, peer)
-        assert not node._reconnect
+        assert not _lost(node)
 
 
 class TestWhatWeCutWeDoNotChase:
@@ -152,7 +159,7 @@ class TestWhatWeCutWeDoNotChase:
         peer = _link(node, TARGET)
         node._tarpit(peer)
         _lose(node, peer)
-        assert not node._reconnect
+        assert not _lost(node)
 
     def test_a_link_cut_for_noise_is_never_dialled_back(self):
         node = _node()
@@ -160,7 +167,7 @@ class TestWhatWeCutWeDoNotChase:
         for _ in range(_MAX_MALFORMED + 1):
             peer.note_abuse()
         _lose(node, peer)
-        assert not node._reconnect
+        assert not _lost(node)
 
     def test_our_own_evidence_decides_not_the_crowd_s(self):
         """A node *we* judged is not chased. What the crowd says is
@@ -171,7 +178,7 @@ class TestWhatWeCutWeDoNotChase:
             node._reputation.note(TARGET, MAX_WEIGHT, "seen ourselves")
         assert node._reputation.standing(TARGET) != OK
         _lose(node, _link(node, TARGET))
-        assert not node._reconnect
+        assert not _lost(node)
 
         node = _node()
         node._reputation.note(OTHER, MAX_WEIGHT, "seen ourselves")
@@ -181,7 +188,7 @@ class TestWhatWeCutWeDoNotChase:
         assert node._reputation.standing(OTHER) != OK          # the crowd's verdict
         assert node._reputation.direct_standing(OTHER) == OK   # not ours
         _lose(node, _link(node, OTHER))
-        assert OTHER in node._reconnect
+        assert OTHER in _lost(node)
 
 
 class TestTheBoundsHold:
@@ -190,21 +197,21 @@ class TestTheBoundsHold:
         a loop driven by what a peer does, running flat out."""
         node = _node()
         _lose(node, _link(node, TARGET))
-        node._reconnect[TARGET] = (4, time.monotonic() + 60.0,
-                                   time.monotonic() + _RECONNECT_WINDOW)
-        held = node._reconnect[TARGET]
+        owe(node, TARGET, LOST, attempts=4, due_in=60.0)
+        due = node._link_book.get(TARGET, LOST).due
         _lose(node, _link(node, TARGET))
-        attempts, next_try, _ = node._reconnect[TARGET]
-        assert (attempts, next_try) == (held[0], held[1])
+        held = node._link_book.get(TARGET, LOST)
+        assert (held.attempts, held.due) == (4, due)
 
     def test_a_second_loss_does_extend_the_window(self):
         """Losing it again says it is still worth having, so the chase gets its
         full length back — at the cadence it had already reached."""
         node = _node()
         _lose(node, _link(node, TARGET))
-        node._reconnect[TARGET] = (4, time.monotonic() + 1.0, time.monotonic() + 1.0)
+        owe(node, TARGET, LOST, attempts=4, due_in=1.0, urgent=False)
         _lose(node, _link(node, TARGET))
-        assert node._reconnect[TARGET][2] - time.monotonic() > _RECONNECT_WINDOW / 2
+        assert (node._link_book.get(TARGET, LOST).urgent_until - time.monotonic()
+                > _RECONNECT_WINDOW / 2)
 
     def test_the_book_is_bounded_and_keeps_the_newest(self):
         """A partition that costs every link must not cost memory too."""
@@ -212,35 +219,32 @@ class TestTheBoundsHold:
         for index in range(_RECONNECT_NODES_TRACKED + 8):
             node._peers.clear()
             _lose(node, _link(node, NodeID(bytes([index % 256]) * 20)))
-        assert len(node._reconnect) == _RECONNECT_NODES_TRACKED
+        assert len(_lost(node)) == _RECONNECT_NODES_TRACKED
         newest = NodeID(bytes([_RECONNECT_NODES_TRACKED + 7]) * 20)
-        assert newest in node._reconnect
+        assert newest in _lost(node)
 
     def test_the_wait_never_reaches_zero(self):
         """A pass leaves whatever the in-flight cap did not reach still due, so
         the next wait is computed from an overdue entry."""
         node = _node()
-        past = time.monotonic() - 100.0
         for index in range(_RECONNECT_MAX_IN_FLIGHT + 3):
-            node._reconnect[NodeID(bytes([index]) * 20)] = (
-                0, past, time.monotonic() + _RECONNECT_WINDOW)
-        assert node._reconnect_wait() >= _RECONNECT_MIN_TICK
+            owe(node, NodeID(bytes([index]) * 20), LOST, due_in=-100.0)
+        assert node._links_wait() >= _RECONNECT_MIN_TICK
 
     def test_an_empty_book_waits_instead_of_ticking(self):
-        """The longest gap the book can hold, not for ever: `_note_node_lost`
+        """A long time, not for ever: `_note_node_lost`
         wakes the loop, and the ceiling only means a missed wake costs a delay
         rather than the feature."""
         node = _node()
-        assert node._reconnect_wait() == _RECONNECT_PATIENT_MAX
+        node._look_at_media(time.monotonic())
+        assert node._links_wait() == pytest.approx(_LINKS_IDLE_MAX, abs=1.0)
 
     async def test_a_pass_dials_no_more_than_the_cap(self):
         node = _node()
-        now = time.monotonic()
         for index in range(_RECONNECT_MAX_IN_FLIGHT + 5):
-            node._reconnect[NodeID(bytes([index]) * 20)] = (
-                0, now, now + _RECONNECT_WINDOW)
+            owe(node, NodeID(bytes([index + 1]) * 20), LOST)
         seen = _dials(node)
-        await node._reconnect_pass()
+        await dial_due(node)
         assert len(seen) == _RECONNECT_MAX_IN_FLIGHT
 
 
@@ -251,11 +255,10 @@ class TestTheSchedule:
         _dials(node)
         gaps = []
         for _ in range(9):
-            node._reconnect[TARGET] = (node._reconnect[TARGET][0],
-                                       time.monotonic(),
-                                       time.monotonic() + _RECONNECT_WINDOW)
-            await node._reconnect_pass()
-            gaps.append(node._reconnect[TARGET][1] - time.monotonic())
+            owe(node, TARGET, LOST,
+                attempts=node._link_book.failures(TARGET, LOST))
+            await dial_due(node)
+            gaps.append(node._link_book.get(TARGET, LOST).due - time.monotonic())
         assert gaps[0] == pytest.approx(_RECONNECT_FIRST_DELAY, abs=0.2)
         assert gaps[1] > gaps[0] and gaps[2] > gaps[1]
         assert max(gaps) <= _RECONNECT_BACKOFF_MAX + 0.01
@@ -263,15 +266,14 @@ class TestTheSchedule:
     async def test_a_dial_that_works_ends_the_chase(self):
         node = _node()
         _lose(node, _link(node, TARGET))
-        node._reconnect[TARGET] = (0, time.monotonic(),
-                                   time.monotonic() + _RECONNECT_WINDOW)
+        owe(node, TARGET, LOST)
 
         def _answer(node_id):
             return _link(node, node_id)
 
         _dials(node, answer=_answer)
-        await node._reconnect_pass()
-        assert TARGET not in node._reconnect
+        await dial_due(node)
+        assert TARGET not in _lost(node)
 
     async def test_a_node_reached_by_any_other_path_leaves_the_book(self):
         """An app dialled it, or it dialled us: the pass must notice rather
@@ -280,26 +282,24 @@ class TestTheSchedule:
         _lose(node, _link(node, TARGET))
         _link(node, TARGET)
         seen = _dials(node)
-        node._reconnect[TARGET] = (0, time.monotonic(),
-                                   time.monotonic() + _RECONNECT_WINDOW)
-        await node._reconnect_pass()
-        assert TARGET not in node._reconnect and seen == []
+        owe(node, TARGET, LOST)
+        await dial_due(node)
+        assert TARGET not in _lost(node) and seen == []
 
     async def test_the_chase_slows_down_rather_than_stopping(self):
         """It used to stop, and handed the identity to "the ordinary
-        machinery" — the address-retry loop, which runs on no stock node
+        machinery" — the media's own retries, off on every stock node
         (`retry_interval` is 0 on every transport), and on-demand routing,
         which wakes when an app sends. So a peer that came back four minutes
         later stayed unreached until somebody pressed "retry every address"."""
         node = _node()
         _lose(node, _link(node, TARGET))
-        node._reconnect[TARGET] = (3, time.monotonic() - 1.0,
-                                   time.monotonic() - 0.01)
+        owe(node, TARGET, LOST, attempts=3, urgent=False)
         seen = _dials(node)
-        await node._reconnect_pass()
+        await dial_due(node)
         assert seen == [TARGET]
-        assert TARGET in node._reconnect
-        gap = node._reconnect[TARGET][1] - time.monotonic()
+        assert TARGET in _lost(node)
+        gap = node._link_book.get(TARGET, LOST).due - time.monotonic()
         assert gap == pytest.approx(_RECONNECT_PATIENT_MAX, abs=0.5)
 
     def test_the_patient_cadence_is_flat_and_not_the_ladder_continued(self):
@@ -307,9 +307,16 @@ class TestTheSchedule:
         cheap, and a dial on `_RECOVERY_TIMEOUT` is not: the count at the end
         of the window says how expensive the dials were, not how long we have
         been trying."""
-        node = _node()
-        urgent = [node._reconnect_delay(n, True) for n in range(1, 20)]
-        patient = [node._reconnect_delay(n, False) for n in range(1, 20)]
+        def _wait(attempts, urgent):
+            node = _node()
+            owe(node, TARGET, LOST, attempts=attempts - 1, urgent=urgent)
+            node._link_book.started(TARGET, LOST)
+            now = time.monotonic()
+            node._link_book.ended(TARGET, False, now)
+            return round(node._link_book.get(TARGET, LOST).due - now, 3)
+
+        urgent = [_wait(n, True) for n in range(1, 20)]
+        patient = [_wait(n, False) for n in range(1, 20)]
         assert urgent[0] == _RECONNECT_FIRST_DELAY
         assert max(urgent) == _RECONNECT_BACKOFF_MAX
         assert set(patient) == {_RECONNECT_PATIENT_MAX}
@@ -321,18 +328,18 @@ class TestTheSchedule:
         _lose(node, _link(node, TARGET))
         seen = _dials(node)
         for _ in range(20):
-            node._reconnect[TARGET] = (node._reconnect[TARGET][0],
-                                       time.monotonic() - 1.0,
-                                       time.monotonic() - 3600.0)
-            await node._reconnect_pass()
-        assert len(seen) == 20 and TARGET in node._reconnect
+            owe(node, TARGET, LOST, urgent=False,
+                attempts=node._link_book.failures(TARGET, LOST))
+            await dial_due(node)
+        assert len(seen) == 20 and TARGET in _lost(node)
 
     def test_a_handshake_completing_clears_the_chase(self):
         node = _node()
         _lose(node, _link(node, TARGET))
-        node._stop_chasing(TARGET)
-        assert TARGET not in node._reconnect
-        node._stop_chasing(None)            # a link with no identity: no crash
+        owe(node, TARGET, NEAR, attempts=2)
+        owe(node, TARGET, MEDIUM)
+        node._link_came_up(TARGET)
+        assert not any(node._link_book.get(TARGET, reason) for reason in RULES)
 
 
 class TestSeveralNodesLostAtOnce:
@@ -449,20 +456,20 @@ class TestEveryWayALinkDies:
         node = _node()
         peer = _link(node, TARGET)
         await node._reap_peer(peer)
-        assert TARGET in node._reconnect
+        assert TARGET in _lost(node)
 
     async def test_a_send_that_fails_enrols_the_node(self):
         node = _node()
         peer = _link(node, TARGET)
         node._drop_failed_peer(peer)
-        assert TARGET in node._reconnect
+        assert TARGET in _lost(node)
 
     async def test_a_link_that_answers_no_probe_enrols_the_node(self):
         node = _node()
         peer = _link(node, TARGET)
         _go_silent(peer)
         node._reap_silent_links()
-        assert TARGET in node._reconnect
+        assert TARGET in _lost(node)
 
     async def test_two_dead_links_to_one_node_still_enrol_it(self):
         """Judged after both are out of the list: each would otherwise see the
@@ -471,7 +478,7 @@ class TestEveryWayALinkDies:
         for uri in ("fake://a:1", "udp://a:2"):
             _go_silent(_link(node, TARGET, uri=uri))
         node._reap_silent_links()
-        assert TARGET in node._reconnect
+        assert TARGET in _lost(node)
 
     async def test_a_tarpitted_link_reaped_on_its_timer_enrols_nothing(self):
         node = _node()
@@ -484,7 +491,7 @@ class TestEveryWayALinkDies:
                 break
             await asyncio.sleep(0)
         assert peer not in node._peers
-        assert not node._reconnect
+        assert not _lost(node)
 
 
 class TestTheLoop:
@@ -492,13 +499,13 @@ class TestTheLoop:
         node = _node()
         seen = _dials(node)
         _lose(node, _link(node, TARGET))
-        node._ensure_reconnect()
+        node._ensure_links()
         try:
             deadline = time.monotonic() + 5.0
             while not seen and time.monotonic() < deadline:
                 await asyncio.sleep(0.05)
         finally:
-            await node._stop_reconnect()
+            await node._stop_links()
         assert seen == [TARGET]
 
     async def test_a_dial_that_raises_does_not_kill_the_loop(self):
@@ -512,15 +519,15 @@ class TestTheLoop:
 
         node._ensure_route_to = _boom
         _lose(node, _link(node, TARGET))
-        node._ensure_reconnect()
+        node._ensure_links()
         try:
             deadline = time.monotonic() + 5.0
             while len(calls) < 2 and time.monotonic() < deadline:
                 await asyncio.sleep(0.05)
         finally:
-            task = node._reconnect_task
+            task = node._links_task
             assert task is not None and not task.done()
-            await node._stop_reconnect()
+            await node._stop_links()
         assert len(calls) >= 2
 
 
@@ -553,7 +560,7 @@ class TestAMembershipTakenBackEndsIt:
         self._revoke(node, member, node._identity)
         assert node._cert_store.revocation_for(member) is not None
         _lose(node, _link(node, member))
-        assert not node._reconnect
+        assert not _lost(node)
 
     def test_a_stranger_s_revocation_does_not_stop_the_chase(self):
         """Anyone can sign "I no longer vouch for this node". From a key that
@@ -562,26 +569,47 @@ class TestAMembershipTakenBackEndsIt:
         member = self._member(node)
         self._revoke(node, member, CryptoIdentity())
         _lose(node, _link(node, member))
-        assert member in node._reconnect
+        assert member in _lost(node)
 
     async def test_a_revocation_ends_a_chase_already_running(self):
         """The link may have died a minute before the revocation arrived."""
         node = _node()
         member = self._member(node)
         _lose(node, _link(node, member))
-        assert member in node._reconnect
+        assert member in _lost(node)
         self._revoke(node, member, node._identity)
         node._enforce_revocation(member)
-        assert member not in node._reconnect
+        assert member not in _lost(node)
 
     async def test_forgetting_a_node_stops_chasing_it(self):
         """The operator said forget it. Dialling it back twice a second is not
         forgetting it."""
         node = _node()
         _lose(node, _link(node, TARGET))
-        assert TARGET in node._reconnect
+        assert TARGET in _lost(node)
         await node.console_forget_node(TARGET.raw.hex())
-        assert TARGET not in node._reconnect
+        assert TARGET not in _lost(node)
+        # Nor does it come back by another door, until it comes to us itself.
+        dialled = _dials(node)
+        await node._dial_near([TARGET])
+        assert dialled == [] and not node._link_book.want(TARGET, LOST, 0.0)
+        node._link_came_up(TARGET)
+        await node._dial_near([TARGET])
+        assert dialled == [TARGET]
+
+    async def test_a_dial_under_way_ends_with_the_reason_for_it(self):
+        node = _node()
+
+        async def _hangs(node_id, timeout=None):
+            await asyncio.Event().wait()
+
+        node._ensure_route_to = _hangs
+        owe(node, TARGET, LOST)
+        [dial] = node._start_dials()
+        await asyncio.sleep(0)
+        await node.console_forget_node(TARGET.raw.hex())
+        await asyncio.wait([dial], timeout=1.0)
+        assert dial.cancelled() and not node._link_dials
 
 
 class TestAMachineThatSlept:
@@ -605,7 +633,7 @@ class TestAMachineThatSlept:
         self._asleep(monkeypatch, node, _SLEEP_ENDS_LINKS + 1.0)
         node._check_slept()
         assert node._peers == []
-        assert TARGET in node._reconnect and OTHER in node._reconnect
+        assert TARGET in _lost(node) and OTHER in _lost(node)
 
     async def test_a_short_sleep_ends_nothing(self, monkeypatch):
         """Under every far end's horizon the links may well be alive, and

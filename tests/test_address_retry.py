@@ -14,14 +14,16 @@ input (an unknown id, a URI that is not this node's) dials nothing.
 """
 import asyncio
 import time
+from dataclasses import replace
 
 import pytest
 
+from src.mesh import keeping, links
 from src.node import NodeID, _RETRY_MAX_PER_PASS
 from src.tcp_transport import TCPTransport
 from src.transport import BaseTransport
 from src.udp_transport import UDPTransport
-from tests.conftest import FakeTransport, make_manager
+from tests.conftest import FakeTransport, dial_due, make_manager
 
 
 def _node():
@@ -169,7 +171,7 @@ class TestThePeriodicRetry:
         node = _node()
         node._routing.add(_peer_id(1), ["fake://a:1"])
         node._dial_uri = _never_called
-        assert await node._retry_pass() == 0
+        assert await dial_due(node) == 0
 
     @pytest.mark.asyncio
     async def test_a_pass_is_capped_however_many_nodes_are_waiting(self):
@@ -183,7 +185,7 @@ class TestThePeriodicRetry:
             dialled.append(uri)
             return None
         node._dial_uri = _spy
-        assert await node._retry_pass() == _RETRY_MAX_PER_PASS
+        assert await dial_due(node) == _RETRY_MAX_PER_PASS
         assert len(dialled) == _RETRY_MAX_PER_PASS
 
     @pytest.mark.asyncio
@@ -194,7 +196,7 @@ class TestThePeriodicRetry:
         node._retry_interval = lambda uri: 300.0
         node._note_dial(target.raw.hex(), "fake://a:1", "timeout")
         node._dial_uri = _never_called
-        assert await node._retry_pass() == 0
+        assert await dial_due(node) == 0
 
     @pytest.mark.asyncio
     async def test_it_is_dialled_again_once_the_interval_has_passed(self):
@@ -210,7 +212,7 @@ class TestThePeriodicRetry:
             dialled.append(uri)
             return None
         node._dial_uri = _spy
-        assert await node._retry_pass() == 1
+        assert await dial_due(node) == 1
         assert dialled == ["fake://a:1"]
 
     @pytest.mark.asyncio
@@ -224,14 +226,16 @@ class TestThePeriodicRetry:
         peer.authenticated_id = target
         peer.session = object()
         node._dial_uri = _never_called
-        assert await node._retry_pass() == 0
+        assert await dial_due(node) == 0
 
     @pytest.mark.asyncio
     async def test_the_loop_survives_a_dial_that_explodes(self, monkeypatch):
         """Zero crash: a recovery loop that dies is a silent loss of recovery.
         We really run it, several times, with a medium that raises on every
         call."""
-        monkeypatch.setattr("src.node._RETRY_TICK", 0.01)
+        monkeypatch.setattr(keeping, "_RETRY_TICK", 0.01)
+        monkeypatch.setitem(links.RULES, links.MEDIUM,
+                            replace(links.RULES[links.MEDIUM], gap=0.01))
         node = _node()
         node._routing.add(_peer_id(6), ["fake://a:1"])
         node._retry_interval = lambda uri: 0.0001
@@ -242,7 +246,7 @@ class TestThePeriodicRetry:
             raise RuntimeError("the medium exploded")
         node._dial_uri = _boom
         node._running = True
-        task = asyncio.create_task(node._address_retry_loop())
+        task = asyncio.create_task(node._links_loop())
         try:
             for _ in range(200):
                 await asyncio.sleep(0.01)

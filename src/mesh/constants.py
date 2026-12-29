@@ -425,10 +425,9 @@ _LINK_JITTER_MS = 150.0
 # bundle; a dead address keeps doubling and soon costs one dial a quarter hour.
 _MLO_DIAL_MIN = 10.0        # backoff after an address that did not answer…
 _MLO_DIAL_MAX = 900.0       # …doubling to here, so a dead address costs little
-_MLO_DIAL_TRACKED = 64      # identities remembered, in either book
-_MLO_DIAL_PER_PASS = 1      # dials one pass may make…
-_MLO_DIAL_FLOOR = 5.0       # …and the shortest gap between two passes
-_MLO_DIAL_IDLE_MAX = 300.0  # ceiling on a wait nothing is expected to end
+_MLO_DIAL_TRACKED = 64      # identities remembered
+_MLO_DIAL_PER_PASS = 1      # dials at a time…
+_MLO_DIAL_FLOOR = 5.0       # …and the shortest gap after one ends
 # Re-drive a stalled E2E handshake: if data is queued for a peer we still have no
 # session with, re-initiate on this cadence. Without it, a single lost handshake
 # (peer offline at send time, an ACK dropped in transit) stranded the queued data
@@ -508,11 +507,16 @@ _NEIGHBOR_RETRY_MIN       = 2.0
 _NEIGHBOR_RETRY_MAX       = 60.0
 _NEIGHBOR_RETRY_TRACKED   = 128
 _NEIGHBOR_MAX_IN_FLIGHT   = 16     # near nodes being dialled at a time
+# The loop that dials in the background (`keeping.py`), whatever the reason:
+# room for every lost node and every near one it may be dialling at once.
+_LINKS_MAX_IN_FLIGHT      = 24
+_LINKS_IDLE_MAX           = 300.0  # ceiling on a wait nothing is expected to end
+_FORGOTTEN_MAX            = 256    # nodes the operator told us to forget
 # Getting a node back after its link died under us. Neighbourhood maintenance
 # does not cover this and is not meant to: it dials to hold `_NEIGHBOR_FLOOR`
 # links and to promote an XOR-nearer identity, so the node a person was
 # actually talking to — usually neither — produced no dial at all when its link
-# went, and the address-retry loop below only runs on media that declared a
+# went, and the retries below are only for media that declared a
 # `retry_interval` (0, off, by default). The link went away and nothing went
 # looking for it until an app happened to send again.
 # So an established link lost involuntarily enrols its identity here and is
@@ -524,7 +528,7 @@ _RECONNECT_FIRST_DELAY    = 0.5    # a socket still closing is not dialled
 _RECONNECT_BACKOFF_MAX    = 15.0
 _RECONNECT_WINDOW         = 120.0  # how long one identity is chased at this rate
 _RECONNECT_NODES_TRACKED  = 16
-_RECONNECT_MAX_IN_FLIGHT  = 8      # nodes this loop may be dialling at once
+_RECONNECT_MAX_IN_FLIGHT  = 8      # lost nodes being dialled at a time
 # Right after this machine changed network, for this long: addresses are tried
 # in the order that makes sense from the new one, and none of them holds up the
 # next for more than the shorter time. The old network's private addresses
@@ -537,7 +541,7 @@ _NETWORK_SETTLE_DIAL      = 3.0
 _RECONNECT_MIN_TICK       = 0.25
 # …and what happens when that window runs out. It used to be: nothing. The
 # identity left the book, and the only thing left that could dial it was the
-# address-retry loop below — which no stock node runs, because `retry_interval`
+# retry of quiet addresses below — which no stock node does, since `retry_interval`
 # ships at 0 on every transport. So a peer that came back four minutes later
 # stayed unreached until somebody pressed "retry every address" by hand, which
 # is not self-repair, it is an operator standing in for it.
@@ -624,7 +628,6 @@ _ADDRESSES_HEARD_RESERVE  = 2
 _RETRY_TICK               = 5.0
 _RETRY_MAX_PER_PASS       = 4
 _RETRY_NODES_SCANNED      = 64
-_RETRY_IDLE_MAX           = 300.0  # ceiling on a wait nothing is expected to end
 _RETRY_DIAL_TIMEOUT       = 8.0
 # What a dial **nobody is waiting on** may take, all addresses together.
 #
@@ -717,13 +720,12 @@ _LOSS_PENALTY_EXP         = 4.0
 # between passes, a backoff per identity, a book that cannot grow.
 _LOSS_RESCUE_SHARE        = 0.20   # of the recent window, above which a link is failing
 _LOSS_RESCUE_PROBES       = 10     # …judged over at least this many outcomes
-_RESCUE_TRACKED           = 16     # identities remembered, in either book
+_RESCUE_TRACKED           = 16     # identities remembered
 _RESCUE_MIN               = 60.0   # backoff after a rescue that changed nothing…
 _RESCUE_MAX               = 900.0  # …doubling to here
 _RESCUE_PER_PASS          = 1      # nodes being rescued at a time
-_RESCUE_DIALS_PER_PASS    = 4      # addresses one rescue may try before giving up
+_RESCUE_ADDRESSES         = 4      # addresses one rescue may try before giving up
 _RESCUE_FLOOR             = 5.0    # shortest gap between two passes
-_RESCUE_IDLE_MAX          = 300.0  # ceiling on a wait nothing is expected to end
 
 # Choosing between the addresses of one node. Two things matter and they are not
 # the same kind of thing: what the *medium* is worth (a priority the operator
@@ -1017,7 +1019,6 @@ __all__ = [
     "_E2E_RATE_PER_SENDER",
     "_MLO_AWAKE_TTL",
     "_MLO_DIAL_FLOOR",
-    "_MLO_DIAL_IDLE_MAX",
     "_MLO_DIAL_MAX",
     "_MLO_DIAL_MIN",
     "_LINK_LOSSY_SHARE",
@@ -1026,6 +1027,9 @@ __all__ = [
     "_MLO_DIAL_TRACKED",
     "_MLO_SOURCES_MAX",
     "_MSG_DEDUP_MAX",
+    "_FORGOTTEN_MAX",
+    "_LINKS_IDLE_MAX",
+    "_LINKS_MAX_IN_FLIGHT",
     "_NEIGHBOR_FLOOR",
     "_NEIGHBOR_MAX_IN_FLIGHT",
     "_NEIGHBOR_IDLE_MAX",
@@ -1115,15 +1119,13 @@ __all__ = [
     "_RELEASE_SOURCES_MAX",
     "_RELEASE_SOURCES_TRACKED",
     "_RELEASE_TRIED_MAX",
-    "_RESCUE_DIALS_PER_PASS",
+    "_RESCUE_ADDRESSES",
+    "_RESCUE_PER_PASS",
     "_RESCUE_FLOOR",
-    "_RESCUE_IDLE_MAX",
     "_RESCUE_MAX",
     "_RESCUE_MIN",
-    "_RESCUE_PER_PASS",
     "_RESCUE_TRACKED",
     "_RETRY_DIAL_TIMEOUT",
-    "_RETRY_IDLE_MAX",
     "_RETRY_MAX_PER_PASS",
     "_RETRY_NODES_SCANNED",
     "_RETRY_TICK",

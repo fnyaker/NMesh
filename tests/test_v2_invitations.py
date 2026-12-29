@@ -662,7 +662,7 @@ class TestNewsForAnAbsentNode:
         air.cut(deputy)
         air.dead.add(WITNESS)
         await until(lambda: not linked(root, deputy), what="the cut")
-        deputy._reconnect.clear()
+        deputy._link_book.forget(root.id)
         root._sessions2.forget(deputy.id.raw)
         deputy._known_addresses = lambda node: []
         guest = await _guest(air)

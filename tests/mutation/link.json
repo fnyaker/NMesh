@@ -286,8 +286,8 @@
   {
     "id": "reconnect-revoked",
     "what": "A node whose membership was taken back is dialled again.",
-    "file": "src/node.py",
-    "old": "        if self._cert_store.is_disowned(node_id):\n            return                      # its issuer took the membership back\n",
+    "file": "src/mesh/keeping.py",
+    "old": "                or self._cert_store.is_disowned(node_id)\n",
     "new": "",
     "tests": [
       "tests/test_reconnect.py::TestAMembershipTakenBackEndsIt::test_a_revoked_node_is_never_enrolled"
@@ -297,10 +297,175 @@
     "id": "reconnect-stop-on-revocation",
     "what": "A revocation does not end a chase already running.",
     "file": "src/node.py",
-    "old": "        self._stop_chasing(subject)\n",
+    "old": "        self._stop_wanting(subject)\n",
     "new": "",
     "tests": [
       "tests/test_reconnect.py::TestAMembershipTakenBackEndsIt::test_a_revocation_ends_a_chase_already_running"
+    ]
+  },
+  {
+    "id": "links-one-dial-per-node",
+    "what": "Two dials may run to one node at once.",
+    "file": "src/mesh/links.py",
+    "old": "        taken = set(self._dials)\n",
+    "new": "        taken = set()\n",
+    "tests": [
+      "tests/test_links.py::TestTheBook::test_one_dial_for_a_node_wanted_for_everything"
+    ]
+  },
+  {
+    "id": "links-urgency",
+    "what": "The least failures go first, whatever the reason.",
+    "file": "src/mesh/links.py",
+    "old": "        rows.sort(key=lambda row: row[:2])\n",
+    "new": "        rows.sort(key=lambda row: (-row[0], row[1]))\n",
+    "tests": [
+      "tests/test_links.py::TestTheBook::test_the_most_urgent_reason_goes_first"
+    ]
+  },
+  {
+    "id": "links-fewest-failures",
+    "what": "A node that never answers is tried before one never tried.",
+    "file": "src/mesh/links.py",
+    "old": "        rows.sort(key=lambda row: row[:2])\n",
+    "new": "        rows.sort(key=lambda row: row[0])\n",
+    "tests": [
+      "tests/test_links.py::TestTheBook::test_a_node_that_never_answers_does_not_starve_one_that_would"
+    ]
+  },
+  {
+    "id": "links-bounded",
+    "what": "The book of wanted links grows without end.",
+    "file": "src/mesh/links.py",
+    "old": "            if len(book) > RULES[reason].tracked:\n",
+    "new": "            if False:\n",
+    "tests": [
+      "tests/test_links.py::TestTheBook::test_it_is_bounded_and_keeps_the_newest"
+    ]
+  },
+  {
+    "id": "links-rest",
+    "what": "A place is free again the moment its dial ends.",
+    "file": "src/mesh/links.py",
+    "old": "if at + gap > now]",
+    "new": "if False]",
+    "tests": [
+      "tests/test_links.py::TestTheBook::test_a_place_rests_after_a_dial"
+    ]
+  },
+  {
+    "id": "links-backoff-outlives-want",
+    "what": "A link flapping round the threshold sheds its back-off.",
+    "file": "src/mesh/links.py",
+    "old": "            if reason in _UNLINKED or not held.attempts:\n",
+    "new": "            if True:\n",
+    "tests": [
+      "tests/test_links.py::TestTheBook::test_which_back_off_outlives_the_want",
+      "tests/test_link_rescue.py::TestTheBoundsHold::test_a_link_that_flaps_does_not_shed_the_backoff"
+    ]
+  },
+  {
+    "id": "links-schedule-kept",
+    "what": "A second loss re-arms the first attempt.",
+    "file": "src/mesh/links.py",
+    "old": "        held.wanted = True\n        held.urgent",
+    "new": "        held.wanted, held.due = True, now + RULES[reason].start\n        held.urgent",
+    "tests": [
+      "tests/test_reconnect.py::TestTheBoundsHold::test_a_second_loss_does_not_re_arm_the_backoff"
+    ]
+  },
+  {
+    "id": "links-near-once",
+    "what": "A near node is chased round the clock.",
+    "file": "src/mesh/links.py",
+    "old": "            held.wanted = not rule.once\n",
+    "new": "",
+    "tests": [
+      "tests/test_links.py::TestTheBook::test_a_near_node_is_dialled_once_per_naming"
+    ]
+  },
+  {
+    "id": "links-patient",
+    "what": "A chase never turns patient.",
+    "file": "src/mesh/links.py",
+    "old": "            patient = each is LOST and now >= held.urgent_until\n",
+    "new": "            patient = False\n",
+    "tests": [
+      "tests/test_reconnect.py::TestTheSchedule::test_the_patient_cadence_is_flat_and_not_the_ladder_continued"
+    ]
+  },
+  {
+    "id": "links-refused-when-due",
+    "what": "Who may be dialled is only asked when a node is named.",
+    "file": "src/mesh/links.py",
+    "old": "                if self._refused(node):\n                    self.forget(node)\n                elif",
+    "new": "                if",
+    "tests": [
+      "tests/test_links.py::TestTheBook::test_who_may_not_be_dialled_is_asked_both_times",
+      "tests/test_links.py::TestTheNode::test_nobody_goes_after_a_node_we_refuse"
+    ]
+  },
+  {
+    "id": "links-refused-when-named",
+    "what": "Who may be dialled is only asked when a node falls due.",
+    "file": "src/mesh/links.py",
+    "old": "        if self._refused(node):\n            self.forget(node)\n            return False\n",
+    "new": "",
+    "tests": [
+      "tests/test_links.py::TestTheBook::test_who_may_not_be_dialled_is_asked_both_times",
+      "tests/test_reconnect.py::TestWhatWeCutWeDoNotChase::test_our_own_evidence_decides_not_the_crowd_s"
+    ]
+  },
+  {
+    "id": "links-banned",
+    "what": "A node banned from the network is dialled.",
+    "file": "src/mesh/keeping.py",
+    "old": "                or node_id.raw in self._registry.banned_ids()\n",
+    "new": "",
+    "tests": [
+      "tests/test_links.py::TestTheNode::test_nobody_goes_after_a_node_we_refuse"
+    ]
+  },
+  {
+    "id": "links-forgotten",
+    "what": "A node the operator forgot comes back by neighbour maintenance.",
+    "file": "src/mesh/keeping.py",
+    "old": "node_id == self._id or node_id in self._forgotten\n",
+    "new": "node_id == self._id\n",
+    "tests": [
+      "tests/test_reconnect.py::TestAMembershipTakenBackEndsIt::test_forgetting_a_node_stops_chasing_it"
+    ]
+  },
+  {
+    "id": "links-moved-restarts",
+    "what": "A dial from the old network is left to run out.",
+    "file": "src/mesh/keeping.py",
+    "old": "                self._link_dials[node_id].cancel()\n",
+    "new": "                pass\n",
+    "tests": [
+      "tests/test_network_move.py::TestReconnectionWakes::test_a_dial_from_the_old_address_is_made_again",
+      "tests/test_links.py::TestTheNode::test_a_dial_cut_short_by_a_move_is_still_waited_for"
+    ]
+  },
+  {
+    "id": "links-moved-ladder",
+    "what": "Another network leaves the back-offs of the last one.",
+    "file": "src/mesh/links.py",
+    "old": "                held.attempts, held.due = 0, now\n",
+    "new": "                pass\n",
+    "tests": [
+      "tests/test_links.py::TestTheBook::test_another_network_starts_the_routes_again_and_nothing_else",
+      "tests/test_network_move.py::TestReconnectionWakes::test_a_new_address_makes_every_missing_node_due"
+    ]
+  },
+  {
+    "id": "links-recheck",
+    "what": "A link that recovered is replaced anyway.",
+    "file": "src/mesh/keeping.py",
+    "old": "            return link is None or not self._link_is_failing(link)\n",
+    "new": "            return link is None\n",
+    "tests": [
+      "tests/test_link_rescue.py::TestTheRescueItself::test_a_link_that_recovered_between_sweep_and_pass_is_not_dialled"
     ]
   },
   {

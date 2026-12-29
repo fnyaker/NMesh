@@ -12,6 +12,7 @@ import pytest
 
 from src import accusation
 from src.mesh.constants import V2_ORPHAN_SECONDS
+from src.mesh.links import LOST
 from src.node import ABUSE_REPORT, MeshNode
 from src.packet import Packet
 from src.proto2 import documents as docs
@@ -71,7 +72,7 @@ class TestABan:
         # They do not go after it either.
         await asyncio.sleep(0.3)
         for node in (root, one, two):
-            assert out.id not in node._reconnect
+            assert not node._link_book.wants(out.id, LOST)
             assert not any(client == node.air_ip and address.startswith(THREE)
                            for client, address in air.dialled)
 
@@ -79,7 +80,8 @@ class TestABan:
         root, one, two, out = await _network(air, ONE, TWO, THREE)
         air.cut(two)
         await until(lambda: not two._sealed_peers(), what="the cut")
-        two._reconnect.clear()
+        for node in (root, one, out):
+            two._link_book.forget(node.id)
         await root.ban_member(_hex(out))
         await until(lambda: _bans(one, out), what="the ban at one")
         assert not _bans(two, out)

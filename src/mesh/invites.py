@@ -935,7 +935,7 @@ class InvitesMixin:
         self._ensure_sealing()
         self._ensure_link_keepalive()
         self._ensure_e2e_retry()
-        self._ensure_reconnect()
+        self._ensure_links()
         self._join_task = asyncio.create_task(self._join_run(found))
         return dict(about, running=True)
 

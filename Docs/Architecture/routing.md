@@ -457,7 +457,8 @@ Each cycle takes the `_LEAF_SIZE` nearest nodes in the routing table. If they
 are not all linked, or are not the ones of the last cycle, the cycle is a
 searching one (a lookup of our own id, then a dial of whatever is missing); if
 they are, the node is quiet. An entry that refused `_LEAF_GIVE_UP` dials is not
-waited for. The cycle interval stretches while nothing changes, as before.
+waited for, nor is one that is never dialled. The cycle interval stretches while
+nothing changes, as before.
 
 ### Links are spread over distance, and a lookup does not buy one (`_finger_candidates`, `_UPGRADE_LINK_SOFT`)
 
@@ -469,8 +470,8 @@ band is the bit length of the XOR distance to us.
 * **Spread.** In the quiet regime too, each cycle dials the most recently seen
   identity of up to `_FINGER_DIALS` bands that hold fewer than `_FINGER_LINKS`
   links, farthest band first. An identity in its retry back-off
-  (`_neighbor_retry`) is skipped, or a band with one unwilling node in it is
-  never filled. A hostile routing table costs one bounded cycle.
+  (`NEAR`), or that is never dialled, is skipped, or a band with one unwilling
+  node in it is never filled. A hostile routing table costs one bounded cycle.
 * **No link by lookup.** `_maybe_upgrade_path` used to run for every routed
   packet sent through a relay, so every lookup ended in a handshake with the
   node it asked about and the mesh became a full mesh (BUGSVULNS 108). Past
@@ -528,11 +529,8 @@ of the three.
   `src_id` of a routed packet is not authenticated, so it must not drive our dial
   cadence. At worst it costs one backed-off attempt towards an identity that will
   then have to prove its key at the handshake (`NodeID` = hash of the DSA key).
-- Back-off per identity: every failing identity delays its next attempts
-  (`_neighbor_retry_until`, minimum `2 s`, ceiling `60 s`); the number of
-  identities tracked is bounded (`_NEIGHBOR_RETRY_TRACKED = 128`) so a wide scan
-  cannot create endless state. Once the session is up, `_add_authed_peer` clears
-  the penalty.
+- Back-off per identity: a node that did not answer waits longer before its next
+  dial (`NEAR` in the book of wanted links, below).
 - Networks with no direct peers: if we have no reachable neighbour entry, we fall
   back on `_kademlia_lookup` and then an ordered multi-peer send to up to
   `_ROUTE_SEND_FANOUT = 5` candidates chosen by XOR distance, with a shared
@@ -551,25 +549,66 @@ of the three.
   `FOUND_NODE` until it stabilises; the results feed `_connect_routing` and the
   routing table.
 
-### Getting back a node whose link just died (`_reconnect`)
+### One owner per node: the book of wanted links (`mesh/links.py`, `mesh/keeping.py`)
+
+Everything the node dials in the background goes through one book and one loop.
+There used to be five loops, each with its own list and back-off, and one node
+could be dialled by several of them at once. `LinkBook` is pure: no socket, times
+passed in. `LinksMixin` has the loop and the dials.
+
+A node is wanted for any of five reasons, most urgent first:
+
+| reason | who names it | attempts | nodes held | dials at once | what a dial is |
+|---|---|---|---|---|---|
+| `LOST` | a link died under us (`_note_node_lost`) | 0.5 s, doubling to 15 s for 2 min, then every 300 s | 16 | 8 | `_ensure_route_to` |
+| `NEAR` | neighbour maintenance (`_dial_near`) | one per naming; 2 s doubling to 60 s between two | 128 | 16 | `_ensure_route_to` |
+| `RESCUE` | the sweep: every link to it loses too much | 60 s doubling to 900 s | 16 | 1, then 5 s of rest | `_rescue_link` |
+| `SECOND` | the bundle sweep: one link short | 10 s doubling to 900 s | 64 | 1, then 5 s of rest | `_open_second_link` |
+| `MEDIUM` | `_look_at_media`: an address's `retry_interval` has passed | the medium's own cadence | 64 | 4, then 5 s of rest | that one address |
+
+- **One dial per node**, whatever its reasons. `due` gives the most urgent reason
+  of each node, and within a reason the fewest failures first. Each reason has
+  its own places, so eight nodes that are switched off hold up nobody else;
+  `_LINKS_MAX_IN_FLIGHT = 24` bounds them all together.
+- **One attempt answers `LOST` and `NEAR` both**: they ask for the same thing.
+- **The loop waits for no dial.** It sleeps until the next due time
+  (`_links_wait`: never under `_RECONNECT_MIN_TICK`, never over
+  `_LINKS_IDLE_MAX = 300 s`) or until something wakes it: a loss, a sweep, a dial
+  that ended. Maintenance does wait for the dials it asked for, including one
+  already under way for another reason, since its callers rely on it.
+- **Who is never dialled** is one test, `_never_dialled`, asked when a node is
+  named and again when it falls due: ourselves, a node banned from the network,
+  one whose issuer took the membership back, one our own evidence calls suspect,
+  one the operator told us to forget. The last holds until a link with that node
+  comes up (it came to us, or an app of ours asked for it), and in memory only.
+- **What was true when it was named is read again when it falls due**
+  (`_no_longer_wanted`): the link recovered, a second one came by itself, nobody
+  is using this node any more.
+- **What outlives the want.** A link that comes up clears `LOST`, `NEAR` and
+  `MEDIUM`. `RESCUE` and `SECOND` keep their back-off when they are dropped, or a
+  link flapping round the threshold would buy a dial each time it crosses it; only
+  a dial that worked clears it.
+
+Locked down by `tests/test_links.py`, and by each reason's own tests.
+
+### Getting back a node whose link just died (`LOST`)
 
 Maintenance answers a different question from "the node I was talking to has
 gone". It dials to *hold three links* and to promote an XOR-nearer identity —
 the node carrying a conversation is usually neither, so its link going away
-produced **no dial at all**. The address-retry loop (`_address_retry_loop`)
-only runs on media that declared a `retry_interval`, which is `0` (off) by
-default, and on-demand routing only wakes when an app sends again. A
-conversation therefore stayed dead until somebody typed into it.
+produced **no dial at all**. The media's own retries are off by default
+(`retry_interval` is 0) and on-demand routing only wakes when an app sends again.
+A conversation therefore stayed dead until somebody typed into it.
 
-So an **established link lost involuntarily** enrols its identity in a small
-book (`_reconnect`) that is chased hard and briefly:
+So an **established link lost involuntarily** puts its node in the book, to be
+chased hard and then patiently:
 
 - **What is chased is the node, not the link.** A node reached over two media
   has lost nothing while one of them stands (`_link_to(node_id, exclude=peer)`),
   and one entry covers every way back there is: `_ensure_route_to` works down
   every address we hold and then tries a hole punch.
-- **The cadence: a ladder, then a heartbeat** (`_reconnect_delay`, the one
-  place both live). Inside `_RECONNECT_WINDOW = 120 s` the first attempt is
+- **The cadence: a ladder, then a heartbeat** (`LinkBook.ended`).
+  Inside `_RECONNECT_WINDOW = 120 s` the first attempt is
   `_RECONNECT_FIRST_DELAY = 0.5 s` after the loss (a socket still closing is
   not dialled) and the gap doubles per failure to
   `_RECONNECT_BACKOFF_MAX = 15 s` — the shape of "it might be back any second
@@ -598,39 +637,25 @@ book (`_reconnect`) that is chased hard and briefly:
   (`peer.tarpit_until`) or cut for noise (`_malformed > _MAX_MALFORMED`) —
   because dialling it back undoes the cut *and* tells it what we noticed, which
   is the one thing worth taking away from it (see
-  [`security.md`](security.md)). Nor a node whose issuer took the membership
-  back (`revocation_for`) — enforcing a revocation tears its links down through
-  the same reaper a dead socket uses, so without that check revoking a node
-  would have dialled it straight back. Nor an identity **our own** evidence
-  calls suspect (`direct_standing`): what the crowd says is deliberately not
-  asked, since accusations that could stop us reconnecting would let anybody
-  able to speak keep two nodes apart. Nor a `relay_only` or `probation` link —
-  neither is this node's link to that node.
-- **Bounds.** This is a loop a peer disconnecting can start, so every part of
-  it is capped: `_RECONNECT_NODES_TRACKED = 16` identities (LRU — a partition
-  that costs every link must not cost memory too),
-  `_RECONNECT_MAX_IN_FLIGHT = 8` nodes dialled at once, and a
-  `_RECONNECT_MIN_TICK = 0.25 s` floor on the wait between passes. Each node has
-  **one task of its own** (`_reconnect_node`, held in `_reconnect_dials`) and
-  the loop waits for none of them: it used to wait for the whole batch, so one
-  node that was switched off kept every other waiting for up to 64 s. A dial
-  that ends wakes the loop, nodes with the fewest failures go first, and the
-  wait for a hole punch is capped at `_PUNCH_WAIT = 10 s`. An identity
-  **already in the book keeps its schedule**: a fresh loss extends the window
-  but never re-arms the backoff, or a peer that connects and drops would buy a
-  dial per drop (gotchas §12 again — no loop driven by what a peer does may run
-  flat out).
-- **When it ends — and it is not when the window does.** `_stop_chasing` is
-  the one way out of the book, and three things ask for it: a handshake
-  completing (the link is back, by our dial or by theirs), the operator
-  forgetting the node (`console_forget_node` — dialling it back twice a second
-  is not forgetting it), and a revocation being enforced (`_enforce_revocation`,
-  which drops the entry *before* tearing the links down, since the teardown
-  itself would otherwise enrol it). `_reconnect_due` also drops an identity the
-  moment any other path reaches it, and the book is `_RECONNECT_NODES_TRACKED`
-  entries, LRU.
-  The **end of the window used to be a fourth way out, and was a hole**: the
-  identity left the book into the care of a loop no stock node runs
+  [`security.md`](security.md)). Nor any node `_never_dialled` refuses: enforcing
+  a revocation tears its links down through the same reaper a dead socket uses,
+  so without that test revoking a node would have dialled it straight back. What
+  the crowd says is deliberately not asked, since accusations that could stop us
+  reconnecting would let anybody able to speak keep two nodes apart. Nor a
+  `probation` link: it is not this node's link to that node.
+- **Bounds.** A peer disconnecting is what starts this, so on top of the book's
+  own bounds an identity **already in it keeps its schedule**: a fresh loss
+  extends the window but never re-arms the backoff, or a peer that connects and
+  drops would buy a dial per drop (gotchas §12: no loop driven by what a peer
+  does may run flat out). The wait for a hole punch is capped at
+  `_PUNCH_WAIT = 10 s`.
+- **When it ends — and it is not when the window does.** A link comes up, by our
+  dial, by theirs or by any other path (`_link_came_up`); or there is no longer a
+  reason to want the node (`_stop_wanting`): the operator forgot it, or a
+  revocation or a ban is being enforced, which drops the entry *before* tearing
+  the links down. `_stop_wanting` ends a dial under way too.
+  The **end of the window used to be a way out too, and was a hole**: the
+  identity left the book into the care of retries no stock node makes
   (`retry_interval` is `0` on every transport), so a peer that came back four
   minutes later stayed unreached until somebody pressed the console's "retry
   every address" by hand. That is an operator standing in for self-repair. The
@@ -653,10 +678,10 @@ them, or a wake from a sleep long enough to end the links — does four things:
    leave from. The question is asked by *binding* to the address, and only a
    plain "no such address" ends a link: one that may still work is left alone.
 2. **Lifts the suspension of private addresses** (`forget_local_wrong`).
-3. **Makes every entry of the book due now, at the bottom of the ladder**
-   (`_wake_reconnect`), cancels the dials that set out from the old network, and
-   clears maintenance's back-offs. Only a change on our side does this: a loss a
-   peer can cause still keeps its schedule.
+3. **Makes every lost or near node due now, at the bottom of the ladder**
+   (`_links_moved`), and restarts the dials that set out from the old network.
+   Only a change on our side does this: a loss a peer can cause still keeps its
+   schedule.
 4. For `_NETWORK_SETTLE = 15 s`, dials **in the order that makes sense from
    here**: a private address on no network of ours comes last, and no address
    holds up the next for more than `_NETWORK_SETTLE_DIAL = 3 s`.
@@ -682,9 +707,8 @@ has already filtered down to genuine involuntary losses: a tarpit expiring and
 a revocation enforced are this node cutting links **on purpose**, and counting
 those would have a node re-probing STUN every time it cut an abuser. On a burst
 it pokes the net monitor **urgently** (see
-[`transports.md`](transports.md#address-discovery--reachability)) and wakes the
-address-retry loop. Bounded twice, because a peer flapping its link is what can
-trigger it: `_LOSS_BURST_COOLDOWN = 60 s` here, and a floor of its own inside
+[`transports.md`](transports.md#address-discovery--reachability)).
+Bounded twice, because a peer flapping its link is what can trigger it: `_LOSS_BURST_COOLDOWN = 60 s` here, and a floor of its own inside
 the monitor.
 
 Locked down by `tests/test_reconnect.py`.

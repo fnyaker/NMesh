@@ -21,6 +21,7 @@ import pytest
 
 from src import MeshNode
 from src import mlo
+from src.mesh.links import SECOND
 from src.transport_manager import TransportManager
 from src.tcp_transport import TCPTransport, TCPServer
 from src.udp_transport import UDPTransport, UDPServer
@@ -204,8 +205,8 @@ class TestTheSecondLinkOpensItself:
             # The keepalive sweep is what notices and it runs every twenty
             # seconds; everything after this line is the node's own doing.
             guest._update_bundles()
-            assert list(guest._mlo_short) == [host.id]
-            guest._mlo_dial_wakeup.set()
+            assert guest._link_book.wanted(SECOND) == [host.id]
+            guest._links_wakeup.set()
 
             # A sweep plus the first backoff: the first dial may be lost.
             assert await _wait(lambda: len(_links_to(guest, host.id)) >= 2,
@@ -213,7 +214,7 @@ class TestTheSecondLinkOpensItself:
                 "the node never opened the second link itself: "
                 f"dials {dict(guest._dial_log.get(host.id.hex(), {}))}, "
                 f"known {guest._known_addresses(host.id)}, "
-                f"short {list(guest._mlo_short)}, mlo {guest.mlo_status()}")
+                f"short {guest._link_book.wanted(SECOND)}, mlo {guest.mlo_status()}")
             assert {peer.remote_addr.split("://")[0]
                     for peer in _links_to(guest, host.id)} == {"tcp", "udp"}
 
@@ -246,7 +247,7 @@ class TestTheSecondLinkOpensItself:
                 uri.startswith("udp://")
                 for uri in guest._known_addresses(host.id)))
             guest._update_bundles()
-            guest._mlo_dial_wakeup.set()
+            guest._links_wakeup.set()
             assert await _wait(lambda: len(_links_to(guest, host.id)) >= 2,
                                timeout=45.0), dict(
                 guest._dial_log.get(host.id.hex(), {}))
@@ -264,8 +265,8 @@ class TestTheSecondLinkOpensItself:
             guest._awake_since.clear()
             guest._awake_holds.clear()
             guest._update_bundles()
-            assert not guest._mlo_short
-            assert await guest._mlo_second_link_pass() == 0
+            assert not guest._link_book.wanted(SECOND)
+            guest._links_wakeup.set()
             await asyncio.sleep(0.5)
             assert len(_links_to(guest, host.id)) == 1
         finally:

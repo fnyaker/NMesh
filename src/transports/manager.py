@@ -69,7 +69,7 @@ class TransportManager:
 
         Anything watching a medium's settings is told afterwards. The node uses
         it for the loops whose whole schedule a setting decides: `retry_interval`
-        ships at 0 everywhere, so the address-retry loop has nothing it may ever
+        ships at 0 everywhere, so the core has nothing it may ever
         do until somebody turns it on, and a loop asleep on that fact needs to
         hear that the fact changed."""
         entry = self._registry.get(scheme)

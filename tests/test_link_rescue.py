@@ -24,10 +24,11 @@ import time
 import pytest
 
 from src.metrics import LinkQuality
+from src.mesh.links import RESCUE
 from src.node import (MeshNode, _Peer, _LOSS_RESCUE_PROBES, _LOSS_RESCUE_SHARE,
                       _RESCUE_MAX, _RESCUE_MIN, _RESCUE_TRACKED)
 from src.node_id import NodeID
-from tests.conftest import FakeTransport, make_manager
+from tests.conftest import FakeTransport, dial_due, make_manager, owe
 
 
 TARGET = NodeID(b"\x11" * 20)
@@ -138,7 +139,7 @@ class TestWhichIdentitiesAreNamed:
         node = _node()
         _link(node, TARGET, loss=0.5)
         node._note_failing_links()
-        assert TARGET in node._rescue
+        assert node._link_book.wants(TARGET, RESCUE)
 
     def test_a_node_still_reached_over_a_working_medium_is_left_alone(self):
         """`_link_score` already sends the traffic down the one that works;
@@ -147,16 +148,16 @@ class TestWhichIdentitiesAreNamed:
         _link(node, TARGET, uri="fake://a:1", loss=0.5)
         _link(node, TARGET, uri="udp://a:2", loss=0.0)
         node._note_failing_links()
-        assert TARGET not in node._rescue
+        assert not node._link_book.wants(TARGET, RESCUE)
 
     def test_an_identity_that_recovered_leaves_the_book(self):
         node = _node()
         peer = _link(node, TARGET, loss=0.5)
         node._note_failing_links()
-        assert TARGET in node._rescue
+        assert node._link_book.wants(TARGET, RESCUE)
         peer.quality = _probed(0.0)
         node._note_failing_links()
-        assert TARGET not in node._rescue
+        assert not node._link_book.wants(TARGET, RESCUE)
 
     def test_measured_and_tarpitted_links_are_not_ours_to_rescue(self):
         for attribute, value in (("probation", True),
@@ -165,7 +166,7 @@ class TestWhichIdentitiesAreNamed:
             peer = _link(node, TARGET, loss=0.9)
             setattr(peer, attribute, value)
             node._note_failing_links()
-            assert TARGET not in node._rescue, attribute
+            assert not node._link_book.wants(TARGET, RESCUE), attribute
 
     def test_the_book_is_bounded(self):
         """A bad minute across the whole network must not cost memory."""
@@ -174,7 +175,7 @@ class TestWhichIdentitiesAreNamed:
             _link(node, NodeID(bytes([index + 1]) * 20),
                   uri="fake://a:%d" % index, loss=0.9)
         node._note_failing_links()
-        assert len(node._rescue) == _RESCUE_TRACKED
+        assert len(node._link_book.wanted(RESCUE)) == _RESCUE_TRACKED
 
 
 class TestTheRescueItself:
@@ -186,7 +187,7 @@ class TestTheRescueItself:
         node._routing.add(TARGET, ["fake://a:1", "fake://b:2"])
         seen = _dials(node)
         node._note_failing_links()
-        await node._rescue_pass()
+        await dial_due(node)
         assert seen[:2] == ["fake://a:1", "fake://b:2"]
 
     async def test_it_stops_at_the_first_address_that_answers(self):
@@ -200,7 +201,7 @@ class TestTheRescueItself:
         seen = _dials(node, answer=lambda node_id, uri: fresh)
         _measures(node, lambda peer: 10.0)
         node._note_failing_links()
-        await node._rescue_pass()
+        await dial_due(node)
         assert seen == ["fake://a:1"]
 
     async def test_a_fresh_link_replaces_the_failing_one(self):
@@ -212,7 +213,8 @@ class TestTheRescueItself:
         _dials(node, answer=lambda node_id, uri: node._peers.append(fresh) or fresh)
         _measures(node, lambda peer: 10.0)
         node._note_failing_links()
-        assert await node._rescue_pass() == 1
+        assert await dial_due(node) == 1
+        assert node._link_book.get(TARGET, RESCUE) is None
         assert old not in node._peers and fresh in node._peers
         assert fresh.probation is False
 
@@ -221,14 +223,12 @@ class TestTheRescueItself:
         whichever way the comparison went."""
         node = _node()
         old = _link(node, TARGET, uri="fake://a:1", loss=0.0, rtt_ms=5)
-        old.quality = _probed(0.0)
         node._routing.add(TARGET, ["spool://slow:2"])
         bad = _link(node, TARGET, uri="spool://slow:2", loss=0.9, rtt_ms=4000)
         node._peers.remove(bad)
         _dials(node, answer=lambda node_id, uri: node._peers.append(bad) or bad)
         _measures(node, lambda peer: 5.0 if peer is old else 4000.0)
-        node._rescue[TARGET] = None
-        assert await node._rescue_pass() == 0
+        assert await node._rescue_link(TARGET) is False
         assert old in node._peers and bad not in node._peers
 
     async def test_an_incumbent_that_answers_nothing_loses_outright(self):
@@ -242,7 +242,8 @@ class TestTheRescueItself:
         _dials(node, answer=lambda node_id, uri: node._peers.append(fresh) or fresh)
         _measures(node, lambda peer: None if peer is old else 4000.0)
         node._note_failing_links()
-        assert await node._rescue_pass() == 1
+        assert await dial_due(node) == 1
+        assert node._link_book.get(TARGET, RESCUE) is None
         assert old not in node._peers and fresh in node._peers
 
     async def test_a_link_that_died_while_we_dialled_leaves_the_candidate(self):
@@ -262,7 +263,7 @@ class TestTheRescueItself:
 
         _dials(node, answer=_answer)
         node._note_failing_links()
-        assert await node._rescue_pass() == 1
+        assert await dial_due(node) == 1
         assert fresh.probation is False
 
     async def test_a_node_with_no_known_address_dials_nothing(self):
@@ -270,8 +271,8 @@ class TestTheRescueItself:
         _link(node, TARGET, loss=0.9)
         seen = _dials(node)
         node._note_failing_links()
-        assert await node._rescue_pass() == 0
-        assert seen == []
+        await dial_due(node)
+        assert seen == [] and len(node._peers) == 1
 
     async def test_a_link_that_recovered_between_sweep_and_pass_is_not_dialled(self):
         node = _node()
@@ -280,7 +281,7 @@ class TestTheRescueItself:
         seen = _dials(node)
         node._note_failing_links()
         peer.quality = _probed(0.0)
-        assert await node._rescue_pass() == 0
+        assert await dial_due(node) == 0
         assert seen == []
 
     async def test_a_node_whose_link_died_outright_is_the_other_book_s(self):
@@ -291,7 +292,7 @@ class TestTheRescueItself:
         seen = _dials(node)
         node._note_failing_links()
         node._peers.remove(peer)
-        assert await node._rescue_pass() == 0
+        assert await dial_due(node) == 0
         assert seen == []
 
 
@@ -306,7 +307,7 @@ class TestTheBoundsHold:
                               ["fake://a:%d" % index])
         seen = _dials(node)
         node._note_failing_links()
-        await node._rescue_pass()
+        await dial_due(node)
         assert len(seen) == 1
 
     async def test_a_rescue_that_changed_nothing_backs_off(self):
@@ -315,30 +316,40 @@ class TestTheBoundsHold:
         node._routing.add(TARGET, ["fake://a:1"])
         _dials(node)
         node._note_failing_links()
-        await node._rescue_pass()
-        assert node._rescue_log[TARGET][0] == 1
-        gap = node._rescue_log[TARGET][1] - time.monotonic()
+        await dial_due(node)
+        held = node._link_book.get(TARGET, RESCUE)
+        assert held.attempts == 1
+        gap = held.due - time.monotonic()
         assert _RESCUE_MIN - 1 <= gap <= _RESCUE_MIN + 1
 
         seen = _dials(node)
         node._note_failing_links()
-        assert await node._rescue_pass() == 0
+        assert await dial_due(node, rested=True) == 0
         assert seen == []               # serving the backoff, not dialling
 
-    def test_the_backoff_doubles_to_a_ceiling_and_the_log_is_bounded(self):
+    async def test_the_backoff_doubles_to_a_ceiling(self):
         node = _node()
-        for _ in range(12):
-            node._note_rescue(TARGET, False)
-        assert node._rescue_log[TARGET][1] - time.monotonic() <= _RESCUE_MAX + 1
-        for index in range(_RESCUE_TRACKED + 8):
-            node._note_rescue(NodeID(bytes([index + 1]) * 20), False)
-        assert len(node._rescue_log) <= _RESCUE_TRACKED
+        _link(node, TARGET, uri="fake://a:1", loss=0.9)
+        node._routing.add(TARGET, ["fake://a:1"])
+        _dials(node)
+        for attempts in range(12):
+            owe(node, TARGET, RESCUE, attempts=attempts)
+            assert await dial_due(node, rested=True) == 1
+        gap = node._link_book.get(TARGET, RESCUE).due - time.monotonic()
+        assert _RESCUE_MAX - 1 <= gap <= _RESCUE_MAX + 1
 
-    def test_a_rescue_that_worked_clears_the_backoff(self):
+    async def test_a_link_that_flaps_does_not_shed_the_backoff(self):
         node = _node()
-        node._note_rescue(TARGET, False)
-        node._note_rescue(TARGET, True)
-        assert TARGET not in node._rescue_log
+        peer = _link(node, TARGET, uri="fake://a:1", loss=0.9)
+        node._routing.add(TARGET, ["fake://a:1"])
+        seen = _dials(node)
+        node._note_failing_links()
+        await dial_due(node)
+        for loss in (0.0, 0.9):
+            peer.quality = _probed(loss)
+            node._note_failing_links()
+        assert node._link_book.wants(TARGET, RESCUE)
+        assert await dial_due(node, rested=True) == 0 and len(seen) == 1
 
 
 class TestTheLoop:
@@ -356,23 +367,23 @@ class TestTheLoop:
         _link(node, TARGET, uri="fake://a:1", loss=0.9)
         node._routing.add(TARGET, ["fake://a:1"])
         node._note_failing_links()
-        node._ensure_link_rescue()
-        node._rescue_wakeup.set()
+        node._ensure_links()
         try:
             deadline = time.monotonic() + 5.0
             while not calls and time.monotonic() < deadline:
                 await asyncio.sleep(0.05)
-            task = node._rescue_task
+            task = node._links_task
             assert task is not None and not task.done()
         finally:
-            await node._stop_link_rescue()
+            await node._stop_links()
         assert calls
 
     async def test_an_empty_book_waits_rather_than_ticking(self):
         node = _node()
-        node._ensure_link_rescue()
+        node._ensure_links()
         try:
             await asyncio.sleep(0.1)
-            assert not node._rescue
+            [job] = node._activity.jobs()
+            assert job["runs"] == 1
         finally:
-            await node._stop_link_rescue()
+            await node._stop_links()

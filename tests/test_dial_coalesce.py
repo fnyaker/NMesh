@@ -1,7 +1,7 @@
 """
 One dial per address at a time.
 
-The neighbour loop, the address-retry loop and a routed packet's upgrade can all
+The background loop, the console and a routed packet's upgrade can all
 decide, in the same second, that a node they are not linked to is worth a dial.
 Each walks the node's addresses, so two of them opened two sockets to the same
 address two milliseconds apart and waited out the same eight-second timeout

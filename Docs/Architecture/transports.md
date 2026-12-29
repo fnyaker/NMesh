@@ -313,7 +313,7 @@ the part that matters to an operator — record the same outcome against the sam
 address. It never raises: a dial that fails is the normal case, not an error.
 
 **One dial per address at a time.** Those callers do not know about each other:
-the neighbour loop, the address-retry loop and a routed packet's upgrade can all
+the loop that dials in the background, the console and a routed packet's upgrade can all
 pick the same unlinked node in the same second, and each walks its addresses.
 `_dial_uri` keeps `_dials_in_flight`, keyed by node and address, and a caller
 arriving while that dial is open waits for its outcome — under its *own*
@@ -324,9 +324,10 @@ the waiters `None`.
 
 ## Re-dialling an address
 
-Four mechanisms, one dial function (above). Three of them run by themselves;
-the first exists so that an operator can *watch* one address, not so that they
-have to stand in for the others.
+Four mechanisms, one dial function (above). The first exists so that an operator
+can *watch* one address; the others run by themselves, from one book and one loop
+that never dials a node twice at once (see
+[`routing.md`](routing.md#one-owner-per-node-the-book-of-wanted-links-meshlinkspy-meshkeepingpy)).
 
 **By hand** — `console_retry_addresses(node_hex, uri="")` replays one specific
 address, or all of them (stopping at the first that works: "give me back a
@@ -335,35 +336,34 @@ identity**: the console is authenticated, but "type an address and the node
 connects to it" is a different feature with a different threat model. The reply
 says what each address did, in the words of the table above.
 
-**Periodically** — `_address_retry_loop`. A node that dropped because its ISP
+**Periodically** — `MEDIUM` (`_look_at_media`). A node that dropped because its ISP
 hiccuped, its laptop slept or a switch rebooted comes back on its own address;
 without this, nothing tries again until something needs a route. The **cadence
 belongs to the medium**: `retry_interval` is an option declared by the transport
 (0 = never, the default), because a radio that costs a battery per attempt and
 an Ethernet have no business sharing a number. What is fixed in the core is the
-**shape** of the loop, so that an operator's setting cannot turn it into a
+**shape**, so that an operator's setting cannot turn it into a
 flood:
 
 | bound | value | what it prevents |
 |---|---|---|
-| `_RETRY_TICK` | 5 s | a loop running flat out |
-| `_RETRY_MAX_PER_PASS` | 4 dials | a node with 200 known peers dialling 200 times |
-| `_RETRY_NODES_SCANNED` | 64 | the pass growing with the table |
-| `_RETRY_DIAL_TIMEOUT` | 8 s | a dead address holding the pass |
+| `_RETRY_MAX_PER_PASS`, `_RETRY_TICK` | 4 dials per 5 s | a node with 200 known peers dialling 200 times |
+| `_RETRY_NODES_SCANNED` | 64 | the scan growing with the table |
+| `_RETRY_DIAL_TIMEOUT` | 8 s | a dead address holding its place |
 
-A node already linked is never re-dialled, and the loop dies on nothing: a
-recovery loop that stops is a silent loss of recovery.
+One address per dial, so a node with many of them takes its turn like the others.
+A node already linked is never re-dialled.
 
-**When a link dies** — the reconnect book (`_reconnect`, see
-[`routing.md`](routing.md#getting-back-a-node-whose-link-just-died-_reconnect)).
-This is the one that covers a stock node, since the loop above is off on every
+**When a link dies** — `LOST` (see
+[`routing.md`](routing.md#getting-back-a-node-whose-link-just-died-lost)).
+This is the one that covers a stock node, since the retries above are off on every
 transport by default: an established link lost *involuntarily* enrols its
 identity and `_ensure_route_to` works down every address we hold for it and
 then tries a hole punch — hard for two minutes, patiently for as long as we
 want that node. A link **we** cut (tarpit, noise, a revocation enforced) never
 enrols: dialling it back undoes the cut and tells it what we noticed.
 
-**When a link stops working without dying** — `_rescue_loop`, below. Neither of
+**When a link stops working without dying** — `RESCUE`, below. Neither of
 the two above covers it: the link is up, so nothing died, and a node already
 linked is never re-dialled.
 
@@ -385,8 +385,8 @@ watched it connect first go. The button looked cleverer than the node. It was
 only more patient.
 
 So a dial nobody is waiting on says so: `_RECOVERY_TIMEOUT`
-(`_RETRY_DIAL_TIMEOUT × _DIAL_LOG_ADDRESSES`) is what `_reconnect_node` and
-`_maintain_neighbors` pass, so a whole walk can give every address what the
+(`_RETRY_DIAL_TIMEOUT × _DIAL_LOG_ADDRESSES`) is what `LOST` and `NEAR`
+pass (`_pursue`), so a whole walk can give every address what the
 button gives it. Nothing is blocked meanwhile — `_pending_connections` makes a
 concurrent on-demand caller wait on its *own* timeout, not on this one.
 
@@ -520,7 +520,7 @@ Cutting heals the link rather than losing the node: the identity, its addresses
 and the routes through it are untouched (`_safe_stop_peer`, not `_reap_peer`),
 maintenance is woken, and the next pass dials it again.
 
-## Replacing a link that is losing too much to be one (`_rescue_loop`)
+## Replacing a link that is losing too much to be one (`RESCUE`)
 
 Scoring loss keeps a rotten link out of the traffic; `_reap_silent_links` cuts
 one that answers **nothing**. Between the two sits the link an operator
@@ -544,10 +544,10 @@ pass does exactly what the button does.
 2. **Only an identity every one of whose links is failing.** A node reached
    over two media still has a working way there and `_link_score` already sends
    the traffic down it; opening a third link to fix that is paying a handshake
-   to solve nothing. An identity that recovers is dropped from the book rather
-   than left to be spent later.
+   to solve nothing. An identity that recovers leaves the book, and its backoff
+   stays: the link may only be flapping round the threshold.
 3. **Dialling** (`_rescue_link`). Down that identity's addresses in preference
-   order, at most `_RESCUE_DIALS_PER_PASS = 4`, stopping at the first that
+   order, at most `_RESCUE_ADDRESSES = 4`, stopping at the first that
    authenticates. **The address already in use is a candidate like any other**,
    and is often the only one there is: a half-open TCP connection and a NAT
    mapping that expired are both repaired by a *new* connection to the same
@@ -566,15 +566,12 @@ same risk — a loop that a peer's behaviour can start:
 
 | bound | value | what it prevents |
 |---|---|---|
-| one identity per pass | — | a bad minute on the network costing a dial per node |
+| `_RESCUE_PER_PASS` | 1 | a bad minute on the network costing a dial per node |
 | `_RESCUE_FLOOR` | 5 s | a link flapping around the threshold buying a handshake per sweep |
 | `_RESCUE_MIN` … `_RESCUE_MAX` | 60 s → 900 s | re-dialling a node whose every address is as bad as the link we hold |
-| `_RESCUE_TRACKED` | 16 | either book growing with the network |
-| `_RESCUE_IDLE_MAX` | 300 s | a wake somehow missed costing the feature rather than a delay |
+| `_RESCUE_TRACKED` | 16 | the book growing with the network |
 
-The loop waits on the book being filled and on nothing else: a node whose links
-all work never wakes it. It never raises — this one dying would be a silent
-loss of recovery, in the state an operator notices last.
+A node whose links all work never wakes the loop for this.
 
 ## One link per node per medium (`_collapse_redundant_links`)
 
@@ -1802,16 +1799,16 @@ back from yet is the failure the whole mechanism exists to avoid.
 MLO worked, and *started* by accident.
 
 A bundle is two links to one identity, and a node holds one. `_ensure_route_to`
-stops at the first address that answers; the address-retry loop skips a node it
-is already linked to. Neither is wrong — one link is all routing needs — so the
+stops at the first address that answers; a medium's retries skip a node
+we are already linked to. Neither is wrong — one link is all routing needs — so the
 second one existed only when the pair happened to dial each other over two
 media, or when an operator pressed **Retry every address** by hand. A node could
 sit next to a perfectly bundleable peer for a week and never bundle.
 
-So MLO asks for it (`_mlo_dial_loop`). `_update_bundles` is already the one
-place that decides who could be bundled, so it is the one place that notices an
-identity **one link short** and writes it down (`_mlo_short`); the loop spends
-that book, one dial at a time.
+So MLO asks for it (`SECOND` in the
+[book of wanted links](routing.md#one-owner-per-node-the-book-of-wanted-links-meshlinkspy-meshkeepingpy)).
+`_update_bundles` is already the one place that decides who could be bundled, so
+it is the one place that notices an identity **one link short** and names it.
 
 Two rules pick the address (`_mlo_second_address`), and neither is a preference:
 
@@ -1834,11 +1831,11 @@ And the bounds are the ones every other dial in the node obeys: it dials only
 addresses **already known for that identity** (like the retry loop and the
 console's button — "type a host and the node connects to it" is a different
 feature with a different threat model), the far end must still prove it is that
-identity, one dial per pass, `_MLO_DIAL_FLOOR` between passes, an exponential
+identity, one dial at a time, `_MLO_DIAL_FLOOR` between two, an exponential
 backoff per identity from `_MLO_DIAL_MIN` (10 s) to `_MLO_DIAL_MAX` (15 min),
 doubling — a single lost handshake retries within a sweep, a dead address soon
 costs one dial a quarter hour (it started at a minute, and one lost handshake
-cost a minute of bundle, then two, then four: `BUGSVULNS.MD` 73) — and both books
+cost a minute of bundle, then two, then four: `BUGSVULNS.MD` 73) — and a book
 bounded at `_MLO_DIAL_TRACKED`. It asks for nothing at all while the node is
 asleep: the link it would open exists to be probed ten times a second.
 

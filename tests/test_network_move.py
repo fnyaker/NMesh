@@ -19,12 +19,13 @@ from src import node as node_module
 from src.crypto import CryptoIdentity
 from src.mesh import constants
 from src.net_monitor import NetMonitor
+from src.mesh.links import LOST, NEAR
 from src.node import FOUND_NODE, PING, MeshNode, _Peer, _encode_entries
 from src.node_id import NodeID
 from src.packet import Packet
 from src.routing import NodeEntry, RoutingTable
 from src.uri import _MAX_ADDRESSES
-from tests.conftest import FakeTransport, make_manager
+from tests.conftest import FakeTransport, dial_due, make_manager, owe
 
 TARGET = NodeID(b"\x11" * 20)
 OTHER = NodeID(b"\x22" * 20)
@@ -70,9 +71,12 @@ def _move(node: MeshNode, old=(HOME,), new=(AWAY,)) -> None:
 
 def _far_off(node: MeshNode, *ids: NodeID) -> None:
     """In the book, and as patient as it gets."""
-    now = time.monotonic()
     for node_id in ids:
-        node._reconnect[node_id] = (9, now + 290.0, now - 1.0)
+        owe(node, node_id, LOST, attempts=9, due_in=290.0, urgent=False)
+
+
+def _tries(node: MeshNode) -> int:
+    return node._link_book.failures(TARGET, LOST)
 
 
 async def _until(predicate, seconds: float) -> bool:
@@ -88,25 +92,26 @@ class TestReconnectionWakes:
     async def test_a_new_address_makes_every_missing_node_due(self):
         node = _node()
         _far_off(node, TARGET, OTHER)
-        node._neighbor_retry[TARGET] = (6, time.monotonic() + 60.0)
-        node._reconnect_wakeup.clear()
+        owe(node, TARGET, NEAR, attempts=6, due_in=60.0, wanted=False)
+        node._links_wakeup.clear()
         _move(node)
-        for attempts, next_try, urgent_until in node._reconnect.values():
-            assert attempts == 0 and next_try <= time.monotonic()
-            assert urgent_until > time.monotonic() + 60.0
-        assert node._reconnect_wakeup.is_set() and node._neighbor_wakeup.is_set()
-        assert not node._neighbor_retry
+        for node_id in (TARGET, OTHER):
+            held = node._link_book.get(node_id, LOST)
+            assert held.attempts == 0 and held.due <= time.monotonic()
+            assert held.urgent_until > time.monotonic() + 60.0
+        assert node._links_wakeup.is_set() and node._neighbor_wakeup.is_set()
+        assert node._link_book.get(TARGET, NEAR) is None
 
     async def test_so_does_another_default_route_and_another_public_address(self):
         node = _node()
         node._local_ips = [HOME, AWAY]
         _far_off(node, TARGET)
         _move(node, old=(HOME, AWAY), new=(AWAY, HOME))
-        assert node._reconnect[TARGET][0] == 0
+        assert _tries(node) == 0
         _far_off(node, TARGET)
         node._on_network_change(
             {}, {"public_ip": ("203.0.113.1", "203.0.113.2")})
-        assert node._reconnect[TARGET][0] == 0
+        assert _tries(node) == 0
 
     async def test_what_is_not_a_move_changes_no_schedule(self):
         """The monitor's first look, the first public address, a flag."""
@@ -115,7 +120,7 @@ class TestReconnectionWakes:
         _move(node, old=(), new=(HOME,))
         node._on_network_change({}, {"public_ip": (None, "203.0.113.1")})
         node._on_network_change({}, {"internet": (None, True)})
-        assert node._reconnect[TARGET][0] == 9
+        assert _tries(node) == 9
 
     async def test_waking_from_sleep_does_it_too(self, monkeypatch):
         node = _node()
@@ -123,7 +128,7 @@ class TestReconnectionWakes:
         node._slept_mark = 1000.0
         monkeypatch.setattr(node_module, "_slept_total", lambda: 1000.0 + 3600.0)
         node._check_slept()
-        assert node._reconnect[TARGET][0] == 0
+        assert _tries(node) == 0
 
     async def test_a_dial_from_the_old_address_is_made_again(self):
         node = _node()
@@ -135,16 +140,16 @@ class TestReconnectionWakes:
 
         node._ensure_route_to = _hangs
         _far_off(node, TARGET)
-        node._reconnect[TARGET] = (0, time.monotonic(), time.monotonic() + 60)
-        node._ensure_reconnect()
+        owe(node, TARGET, LOST)
+        node._ensure_links()
         try:
             assert await _until(lambda: len(starts) == 1, 2.0)
             _move(node)
             assert await _until(lambda: len(starts) == 2, 2.0)
-            assert len(node._reconnect_dials) == 1
+            assert len(node._link_dials) == 1
         finally:
-            await node._stop_reconnect()
-        assert not node._reconnect_dials
+            await node._stop_links()
+        assert not node._link_dials
 
 
     async def test_a_dial_dropped_before_it_began_frees_its_place(self):
@@ -155,12 +160,12 @@ class TestReconnectionWakes:
             seen.append(node_id)
 
         node._ensure_route_to = _route
-        node._reconnect[TARGET] = (0, time.monotonic(), time.monotonic() + 60)
-        first = node._reconnect_pass()
+        owe(node, TARGET, LOST)
+        [first] = node._start_dials()
         _move(node)                          # the task has not taken a step yet
-        await first
+        await asyncio.wait([first])
         await asyncio.sleep(0)
-        await node._reconnect_pass()
+        await dial_due(node)
         assert seen == [TARGET]
 
 
@@ -224,7 +229,7 @@ class TestLinksWhoseAddressIsGone:
         self.held = {AWAY}
         _move(node)
         assert peer not in node._peers
-        assert node._reconnect[TARGET][1] <= time.monotonic()
+        assert node._link_book.get(TARGET, LOST).due <= time.monotonic()
         assert await _until(lambda: transport.closed, 2.0)
 
     async def test_a_link_that_still_works_is_left_alone(self):
@@ -297,15 +302,14 @@ class TestAnAbsentNodeHoldsNobodyUp:
             return _link(node, node_id)
 
         node._ensure_route_to = _route
-        now = time.monotonic()
         for node_id in (TARGET, OTHER):
-            node._reconnect[node_id] = (0, now, now + 60)
-        node._ensure_reconnect()
+            owe(node, node_id, LOST)
+        node._ensure_links()
         try:
-            assert await _until(lambda: OTHER not in node._reconnect, 5.0)
+            assert await _until(lambda: not node._link_book.wants(OTHER, LOST), 5.0)
             assert tries == {TARGET: 1, OTHER: 3}      # and never twice at once
         finally:
-            await node._stop_reconnect()
+            await node._stop_links()
 
     async def test_the_cap_holds_and_the_freshest_goes_first(self):
         node = _node()
@@ -314,20 +318,19 @@ class TestAnAbsentNodeHoldsNobodyUp:
             await asyncio.Event().wait()
 
         node._ensure_route_to = _hangs
-        now = time.monotonic()
         absent = [NodeID(bytes([50 + i]) * 20) for i in range(12)]
         for node_id in absent:
-            node._reconnect[node_id] = (5, now, now + 60)
-        node._reconnect[TARGET] = (0, now, now + 60)
-        node._reconnect_pass()
-        node._reconnect_pass()
+            owe(node, node_id, LOST, attempts=5)
+        owe(node, TARGET, LOST)
+        node._start_dials()
+        node._start_dials()
         try:
-            assert len(node._reconnect_dials) == node_module._RECONNECT_MAX_IN_FLIGHT
-            assert TARGET in node._reconnect_dials
+            assert len(node._link_dials) == node_module._RECONNECT_MAX_IN_FLIGHT
+            assert TARGET in node._link_dials
             # Full: nothing to do before one ends, so no tick meanwhile.
-            assert node._reconnect_wait() == node_module._RECONNECT_PATIENT_MAX
+            assert node._links_wait() > node_module._LINKS_IDLE_MAX - 5.0
         finally:
-            await node._stop_reconnect()
+            await node._stop_links()
 
     async def test_waiting_for_a_punch_does_not_eat_the_whole_budget(self):
         node = _node()

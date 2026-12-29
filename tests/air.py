@@ -140,7 +140,7 @@ class Air:
             node._ensure_sealing()
             node._ensure_link_keepalive()
             node._ensure_e2e_retry()
-            node._ensure_reconnect()
+            node._ensure_links()
 
     async def stop(self) -> None:
         self.tap = self.untouched

@@ -15,6 +15,7 @@ import pytest
 
 import src.node as nodemod
 from src import features
+from src.mesh.links import LOST
 from src.node import MeshNode, LINK_RELEASE
 from src.node_id import NodeID
 from src.packet import Packet
@@ -177,7 +178,7 @@ class TestClosingOnPurpose:
         node, made = await _node()
         extra, _ = await _link(node, _at(node, 20, 5))
         node._prune_idle_links()
-        assert extra.authenticated_id not in node._reconnect
+        assert not node._link_book.wants(extra.authenticated_id, LOST)
         assert extra.authenticated_id in node._idle_closed
         await node.stop()
 
@@ -248,11 +249,11 @@ class TestBeingToldItWasOnPurpose:
         gone.released = True
         node._peers.remove(gone)
         node._note_node_lost(gone)
-        assert other not in node._reconnect
+        assert not node._link_book.wants(other, LOST)
         lost, _ = await _link(node, NodeID(os.urandom(20)))
         node._peers.remove(lost)
         node._note_node_lost(lost)
-        assert lost.authenticated_id in node._reconnect, "a loss is still chased"
+        assert node._link_book.wants(lost.authenticated_id, LOST), "a loss is still chased"
         node._running = False
         await node.stop()
 
