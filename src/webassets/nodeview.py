@@ -13,32 +13,27 @@ So the view lives here, once, and two things mount it:
 * ``/node#<id>``, a page of its own that chat and fleet open — in a panel, a
   window or a tab, whichever the operator chose.
 
-## What it says, in the order it says it
+## Two depths
 
-The first version listed everything it could find, in the order the endpoints
-happened to return it: a table of key/value rows, a fold of addresses, a fold of
-counters. Everything was there and nothing was answered. This one is built round
-the three questions somebody actually opens it with.
+**The simple view** is what somebody opens the card for: which machine this is
+(its name, and always its identifier beside it), how it stands in one sentence,
+what the two machines are to each other, and four actions — Message, Manage,
+Test, Forget.
 
-1. **Who is this, and what are we to each other?** The name, the id under it,
-   and the relationship in words — in your contacts, you manage it, it can drive
-   this console. That last one is not a detail: it is the reason to open the
-   card at all, and it used to be a row two thirds of the way down a table.
-2. **Is the link any good?** The links *drawn* — one wire per link, thickness
-   from what it carries, colour from whether it is losing probes, latency on the
-   wire — over four numbers. A node reached over tcp and udp at once is the
-   normal case here, and a list of rows never showed it as one picture.
-3. **Everything else, folded.** Each link's endpoints and counters, the address
-   book with what each address last did, the identity and session facts. Present
-   for whoever needs them, silent for everybody else (progressive disclosure:
-   the fold *says how much is inside*, so nobody has to open it to find out
-   there is nothing).
+**Expert mode** adds every number and every word of protocol: the links drawn
+as wires, the round trips, the address book with what each address last did,
+the packages it offers, the identity and session facts, the speed test. Those
+carry ``.only-expert``, so switching the mode redraws nothing.
 
-Actions follow the same rule, and the well-documented trap with it: an overflow
-menu hides what people then never find. So the one or two that matter stay
-visible as buttons — message them, open them in fleet, ping them — and the rest
-(copy the id, retry an address, mint an invitation, forget the node) live behind
-the **⋯**, where secondary actions belong.
+A name is somebody's own word, and copying one costs nothing. So the title is
+the name *this* person gave the machine when it is in their contacts, what it
+calls itself is said apart, and a stranger wearing a contact's name is marked.
+
+## What another machine says is text
+
+Under a remote context every value here comes from another node's console, which
+may be lying. Text goes through ``esc()``, a number through ``num()``, and
+nothing a node said is ever part of a selector: a slot is named by its position.
 
 It is **live** on both counts. A link that comes up is a change, so the card is
 told (`EVENTS`) and re-reads at once, apps included. Latency, jitter, loss and
@@ -91,6 +86,17 @@ CSS = """
   font-size:var(--fs-sm);color:var(--text)}
 .nv-rel .ic{flex:none;margin-top:2px;color:var(--text-muted)}
 .nv-rel li.warn .ic{color:var(--warn)}
+
+.nv-rel li.danger .ic{color:var(--danger)}
+.nv-state{margin:0;font-size:var(--fs-sm);color:var(--text-muted);display:flex;
+  align-items:center;gap:var(--s-2)}
+.nv-state::before{content:"";width:9px;height:9px;border-radius:50%;flex:none;
+  background:var(--text-faint)}
+.nv-state.ok::before{background:var(--ok)}
+.nv-levels{display:flex;flex-direction:column;gap:var(--s-2);margin:var(--s-3) 0;
+  border:0;padding:0}
+/* A row the mode hides must not leave its gap: the column spaces what shows. */
+.nv-block{display:flex;flex-direction:column;gap:var(--s-4);min-width:0}
 
 /* -- the links, drawn ---------------------------------------------------- */
 .nv-wires{width:100%;height:auto;display:block;overflow:visible}
@@ -157,10 +163,63 @@ CSS = """
 
 JS = r"""
 // ── one node, described ─────────────────────────────────────────────────────
-const ADDRESS_TONE = {"in-use":"ok", connected:"ok", timeout:"warn",
-                      refused:"danger", "no-answer":"warn", untried:"",
-                      advertised:"accent",
-                      invalid:"danger", "no transport":"danger", "peer limit":"warn"};
+// What a dial ended in: its words, and how bad it is. A Map, because the name
+// comes from a node and `{}["constructor"]` is something.
+const ADDRESS_STATES = new Map([
+  ["in-use", ["node.address_in_use", "ok"]], ["connected", ["node.address_connected", "ok"]],
+  ["timeout", ["node.address_timeout", "warn"]], ["refused", ["node.address_refused", "danger"]],
+  ["no-answer", ["node.address_no_answer", "warn"]], ["untried", ["node.address_untried", ""]],
+  ["advertised", ["node.address_advertised", "accent"]],
+  ["invalid", ["node.address_invalid", "danger"]],
+  ["no transport", ["node.address_no_transport", "danger"]],
+  ["peer limit", ["node.address_peer_limit", "warn"]]]);
+const addressState = (said) => {
+  const known = ADDRESS_STATES.get(said);
+  return known ? {text: t(known[0]), tone: known[1]} : {text: String(said || "—"), tone: ""};
+};
+// What a machine may be given over another, as three levels. The ledger and the
+// wire keep the names.
+const RIGHT_LEVELS = [
+  {name:"see", title:"node.level_see", hint:"node.level_see_hint",
+   caps:["status", "logs", "links"]},
+  {name:"maintain", title:"node.level_maintain", hint:"node.level_maintain_hint",
+   caps:["status", "logs", "links", "update", "invite", "scan", "manage"]},
+  {name:"full", title:"node.level_full", hint:"node.level_full_hint",
+   caps:["full"]},
+];
+const RIGHT_WORDS = {status:"node.right_status", logs:"node.right_logs", links:"node.right_links",
+  invite:"node.right_invite", update:"node.right_update", scan:"node.right_scan",
+  provision:"node.right_provision", shell:"node.right_shell", docker:"node.right_docker",
+  manage:"node.right_manage", govern:"node.right_govern",
+  passwordless:"node.right_passwordless", apps:"node.right_apps", full:"node.right_full"};
+const listOf = (value) => Array.isArray(value) ? value.map(String) : [];
+// The level a list of rights amounts to: the highest any one of them reaches.
+// A terminal, docker, installing on other machines or deciding whose code runs
+// there are each a way to do anything, and so is a right this page has never
+// heard of until somebody says otherwise: all of them read as full control.
+function rightLevel(caps){
+  const held = listOf(caps);
+  if(!held.length) return "";
+  const below = (name) => RIGHT_LEVELS.find((level) => level.name === name).caps;
+  if(held.every((cap) => below("see").includes(cap))) return "see";
+  if(held.every((cap) => below("maintain").includes(cap) ||
+                         cap === "passwordless")) return "maintain";
+  return "full";
+}
+// A number a node sent, or `null`. Everything drawn into markup or computed
+// with goes through here: a counter that arrives as text would otherwise be
+// glued to the next one, or be markup. `plain` is the same for a value shown as
+// it came: `patchValues` takes `{html}` for markup, and an answer may be that.
+const plain = (value) => value == null || typeof value === "object" ? "—" : String(value);
+const num = (value) => typeof value === "number" && Number.isFinite(value) ? value : null;
+const bytesOf = (link) => {
+  const counters = (link.link || {}).counters || link.counters || {};
+  return {received: num(counters.bytes_in) || 0, sent: num(counters.bytes_out) || 0};
+};
+const lossOf = (link) => {
+  const loss = num(((link.link || {}).quality || {}).loss);
+  return loss == null ? null : Math.round(loss * 100);
+};
 // Above this share of probes lost, a link is drawn as troubled rather than
 // merely slow. One in ten is where a human starts noticing.
 const LOSS_TROUBLE = 0.1;
@@ -237,7 +296,7 @@ const NODEVIEW = {
       const out = {};
       (data.apps || []).forEach((entry) => { out[entry.app] = entry.operations; });
       this.apps = out;
-    }catch(_){ this.apps = {}; }
+    }catch(_){}        // no answer is not "no app": what was known stays
     // And what the node itself exposes to whoever is driving it. Not every
     // operation reaches a remote console — dialling a node's addresses back
     // takes longer than the relay carries — so the buttons for those are not
@@ -327,8 +386,8 @@ const NODEVIEW = {
     return [...seen.values()];
   },
 
-  async extras(id, self){
-    const out = {chat:null, fleet:null, contacts:null, packages:[]};
+  async extras(id, self, pseudo){
+    const out = {chat:null, fleet:null, contacts:null, packages:[], lookalike:""};
     // What this machine publishes is asked of every node, its own included: a
     // node that published its own code is exactly the one an operator wants to
     // see it on. Answered from what this node already holds — the button below
@@ -347,8 +406,25 @@ const NODEVIEW = {
     if(this.has("fleet", "relation"))
       jobs.push(this.call("fleet", "relation", {node:id})
                     .then((value) => { out.fleet = value; }).catch(() => {}));
+    // Somebody else in the address books goes by the name this one gives itself.
+    if(pseudo && this.has("contacts", "search"))
+      jobs.push(this.call("contacts", "search", {query:pseudo, limit:20})
+                    .then((value) => { out.lookalike = this.lookalike(id, pseudo, value); })
+                    .catch(() => {}));
     await Promise.all(jobs);
+    if(this.saved(out)) out.lookalike = "";
     return out;
+  },
+
+  // The contact wearing this name that does *not* answer to this node, or "".
+  // Compared the way the node compares names: no case, no accents.
+  lookalike(id, pseudo, found){
+    const fold = (text) => String(text || "").normalize("NFD")
+      .replace(/\p{Mn}/gu, "").toLowerCase().trim();
+    const same = ((found || {}).contacts || []).find((row) => row &&
+      fold(row.name) === fold(pseudo) &&
+      !(row.nodes || []).some((node) => node && node.id === id));
+    return same ? String(same.name) : "";
   },
 
   // In the address books, as the contacts app says; chat's own copy of that
@@ -356,6 +432,12 @@ const NODEVIEW = {
   saved(extras){
     if(extras.contacts) return (extras.contacts.contacts || []).length > 0;
     return !!(extras.chat && extras.chat.contact);
+  },
+
+  // What this person calls it, else what it calls itself, else its identifier.
+  nameOf(view, extras){
+    const held = ((extras.contacts || {}).contacts || [])[0];
+    return String((held && held.name) || view.pseudo || shortId(view.id));
   },
 
   // -- drawing --------------------------------------------------------------
@@ -371,13 +453,14 @@ const NODEVIEW = {
       this.headerHTML(view, extras) +
       this.relationHTML(view, extras, options) +
       this.actionsHTML(view, extras, options) +
+      '<p class="msg" data-nv-status role="status"></p>' +
+      '<div class="nv-block only-expert">' +
       '<div data-nv-speed>' + this.speedHTML(view.id) + "</div>" +
       this.linksHTML(view) +
       this.packagesHTML(view, extras) +
-      this.foldHTML("Addresses", this.addressHTML(view), this.addressCount(view)) +
-      this.foldHTML("Identity and session", this.identityHTML(view), "") +
-      '<p class="msg" data-nv-status role="status"></p>' +
-      "</div>";
+      this.foldHTML(t("node.addresses"), this.addressHTML(view), this.addressCount(view)) +
+      this.foldHTML(t("node.identity_and_session"), this.identityHTML(view), "") +
+      "</div></div>";
   },
 
   // Everything the markup is built from, and nothing that merely fills it.
@@ -385,13 +468,14 @@ const NODEVIEW = {
   shape(view, extras, options){
     const chat = extras.chat || {}, fleet = extras.fleet || {};
     return JSON.stringify([
-      view.id, view.self, view.direct, view.knownHere, view.has_key,
+      view.id, view.self, view.direct, view.knownHere, view.has_key, view.pseudo,
+      this.nameOf(view, extras), extras.lookalike,
       view.links.map((link) => this.linkKey(link)),
       view.addresses.map((row) => row.uri),
       (extras.packages || []).map(
         (row) => row.id + ":" + row.version + ":" + (row.published ? "p" : "s")),
       (options.hide || []), !!extras.chat, this.saved(extras), !!chat.seen,
-      !!chat.unread, !!extras.fleet, !!fleet.managed, !!fleet.operator,
+      num(chat.unread), !!extras.fleet, !!fleet.managed, !!fleet.operator,
       (fleet.caps || []), (fleet.operator_caps || []),
       !!fleet.waiting_on_them, !!fleet.waiting_on_us, (fleet.asked_caps || []),
     ]);
@@ -408,147 +492,126 @@ const NODEVIEW = {
   // What gets written into that markup on every tick.
   values(view, extras){
     const out = {};
+    const ms = (value) => num(value) == null ? "—" : fmtNum(value) + " ms";
     if(!view.self && view.links.length){
       const best = this.bestLink(view);
       const quality = (best.link || {}).quality || {};
-      const loss = quality.loss == null ? null : Math.round(quality.loss * 100);
-      const carried = view.links.reduce((sum, link) => {
-        const counters = (link.link || {}).counters || link.counters || {};
-        return sum + (counters.bytes_in || 0) + (counters.bytes_out || 0);
-      }, 0);
-      out["glance:rtt"] = best.rtt_ms == null ? "—" : best.rtt_ms + " ms";
-      out["glance:jitter"] = quality.jitter_ms == null ? "—" : quality.jitter_ms + " ms";
+      const loss = lossOf(best);
+      const carried = view.links.reduce((sum, link) =>
+        sum + bytesOf(link).received + bytesOf(link).sent, 0);
+      out["glance:rtt"] = ms(best.rtt_ms);
+      out["glance:jitter"] = ms(quality.jitter_ms);
       out["glance:loss"] = loss == null ? "—" : loss + "%";
       out["glance:carried"] = carried ? fmtBytes(carried) : "—";
-      out["glance:spark"] = {html: quality.samples_ms
-        ? sparkHTML(quality.samples_ms) : ""};
+      out["glance:spark"] = {html: sparkHTML(
+        (Array.isArray(quality.samples_ms) ? quality.samples_ms : []).map(num))};
       // The wires are a drawing, so they are replaced whole rather than
       // patched — an SVG holds no fold, no selection and no focus.
       out.wires = {html: this.wiresHTML(view)};
     }
-    view.links.forEach((link) => {
-      const key = "link:" + this.linkKey(link);
+    view.links.forEach((link, index) => {
+      const key = "link:" + index;
       const detail = link.link || {};
-      const quality = detail.quality || {};
-      const counters = detail.counters || link.counters || {};
-      const loss = quality.loss == null ? null : Math.round(quality.loss * 100);
-      out[key + ":rtt"] = link.rtt_ms == null ? "—" : link.rtt_ms + " ms";
-      out[key + ":up"] = fmtDuration(detail.since);
-      out[key + ":carried"] = fmtBytes((counters.bytes_in || 0) +
-                                       (counters.bytes_out || 0)) +
-        " (" + fmtBytes(counters.bytes_in) + " in, " +
-        fmtBytes(counters.bytes_out) + " out)";
-      out[key + ":probes"] = quality.probes
-        ? quality.probes + (loss == null ? "" : " · " + loss + "% lost")
-        : "none yet";
-      out[key + ":malformed"] = detail.malformed == null ? "—" : detail.malformed;
-      Object.entries(detail.stats || {}).slice(0, 16).forEach(([name, value]) => {
-        out[key + ":stat:" + name] = value;
+      const probes = num((detail.quality || {}).probes);
+      const loss = lossOf(link), bytes = bytesOf(link);
+      out[key + ":rtt"] = ms(link.rtt_ms);
+      out[key + ":up"] = fmtDuration(num(detail.since));
+      out[key + ":carried"] = t("node.received_and_sent", {
+        total: fmtBytes(bytes.received + bytes.sent),
+        received: fmtBytes(bytes.received), sent: fmtBytes(bytes.sent)});
+      out[key + ":probes"] = !probes ? t("node.none_yet")
+        : loss == null ? fmtNum(probes)
+        : t("node.probes_and_lost", {probes: fmtNum(probes), loss});
+      out[key + ":malformed"] = plain(detail.malformed);
+      Object.values(detail.stats || {}).slice(0, 16).forEach((value, at) => {
+        out[key + ":stat:" + at] = plain(value);
       });
     });
-    view.addresses.forEach((row) => {
-      out["addr:" + row.uri + ":state"] = {
-        text: row.outcome, tone: ADDRESS_TONE[row.outcome] || ""};
-      out["addr:" + row.uri + ":detail"] = row.detail || "";
-      out["addr:" + row.uri + ":tried"] = row.ago == null ? "—"
-        : fmtAgo(row.ago) + (row.ms == null ? "" : " · " + row.ms + " ms");
+    view.addresses.forEach((row, index) => {
+      const key = "address:" + index;
+      out[key + ":state"] = addressState(row.outcome);
+      out[key + ":detail"] = row.detail ? plain(row.detail) : "";
+      out[key + ":tried"] = num(row.ago) == null ? "—"
+        : fmtAgo(row.ago) + (num(row.ms) == null ? "" : " · " + ms(row.ms));
     });
-    out.seen = view.seen_ago == null ? "Live" : fmtAgo(view.seen_ago);
+    out.seen = num(view.seen_ago) == null ? t("node.right_now") : fmtAgo(view.seen_ago);
     return out;
   },
 
-  // The node's own pseudo, from its signed claim. The full id sits right under
-  // it, because a name is never proof of who this is.
-  // Two badges at most, and only about the mesh: how this node is reached, and
-  // whether its key is known. Everything else about the relationship is said in
-  // sentences just below, and a badge repeating a sentence is the clutter this
-  // rewrite exists to remove.
+  // Which machine this is, and how it stands, in one sentence. The identifier
+  // is always there: a name is never proof of who this is.
   headerHTML(view, extras){
-    const name = view.pseudo || shortId(view.id);
-    const badges = [];
-    if(view.self) badges.push(badge("this node", "accent"));
-    else if(view.links.length > 1)
-      badges.push(badge(plural(view.links.length, "link"), "ok"));
-    else if(view.direct) badges.push(badge("direct link", "ok"));
-    else if(view.knownHere) badges.push(badge("known, not linked", ""));
-    else badges.push(badge("routed session", "warn"));
-    if(view.has_key === false) badges.push(badge("no identity key", "warn"));
+    const name = this.nameOf(view, extras);
+    const state = view.self ? "node.state_self" : view.direct ? "node.state_connected"
+      : view.knownHere ? "node.state_not_connected" : "node.state_through_others";
     return '<header class="nv-head"><span class="nv-mark" aria-hidden="true">' +
       esc(name.trim().slice(0, 2).toUpperCase()) + "</span>" +
       '<div class="grow"><div class="nv-title">' + esc(name) + "</div>" +
-      '<div class="nv-sub">' + badges.join(" ") + "</div></div>" +
+      '<p class="nv-state' + (view.self || view.direct ? " ok" : "") + '">' +
+      esc(t(state)) + "</p>" +
+      '<div class="nv-sub only-expert">' +
+      (view.links.length ? badge(t("node.over", {media: this.schemes(view).join(" + ")}), "ok") : "") +
+      (view.has_key === false ? badge(t("node.no_identity_key"), "warn") : "") +
+      "</div></div>" +
       this.menuHTML(view, extras) + "</header>" +
       '<div class="copyable nv-id"><code class="mono" data-nv-id>' + esc(view.id) +
-      '</code><button class="sm" data-nv-act="copy" data-i18n="common.copy">Copy</button></div>';
+      '</code><button class="sm" data-nv-act="copy">' + esc(t("common.copy")) + "</button></div>";
   },
 
-  // What we are to each other, in sentences. The two fleet directions are
-  // independent — holding rights over a node says nothing about what it holds
-  // over this one — so they are two lines, never one summary.
+  // What the two are to each other, in sentences. The two fleet directions are
+  // independent — holding rights over a machine says nothing about what it
+  // holds over this one — so they are two lines, never one summary.
   relationHTML(view, extras, options){
     const hide = options.hide || [];
     const chat = extras.chat, fleet = extras.fleet;
     const lines = [];
-    const say = (name, text, tone) =>
+    const say = (name, text, tone, more) =>
       lines.push('<li' + (tone ? ' class="' + tone + '"' : "") + ">" +
-                 icon(name) + "<span>" + text + "</span></li>");
-    if(view.self)
-      say("server", "This is the node whose console you are reading.");
-    else if(view.links.length > 1)
-      say("link", "Reached over " + esc(this.schemes(view).join(" and ")) +
-          " at the same time.");
-    else if(view.direct)
-      say("link", "One authenticated link, over " +
-          esc(this.schemes(view)[0] || "an unnamed medium") + ".");
-    else if(view.knownHere)
-      say("link", "Known here, with no link open. It can be dialled again.");
-    else
-      say("link", "Reached through the mesh — no direct link to it.");
-
-    if(this.saved(extras))
-      say("person", "In your contacts" +
-          (chat.unread ? ", with " + plural(chat.unread, "unread message") : "") + ".");
-    else if(chat && chat.seen)
-      say("person", "Seen in chat, not in your contacts.");
+                 icon(name) + "<span>" + esc(text) + (more || "") + "</span></li>");
+    const rights = (caps) => '<span class="only-expert tiny muted"> ' +
+      esc(t("node.rights_listed", {rights: listOf(caps).join(", ")})) + "</span>";
+    if(extras.lookalike)
+      say("person", t("node.same_name_as_a_contact", {name: extras.lookalike}), "danger");
+    if(this.saved(extras)) say("person", t("node.in_your_contacts"));
+    else if(chat && chat.seen) say("person", t("node.seen_in_chat"));
+    if(view.pseudo && !view.self && this.nameOf(view, extras) !== view.pseudo)
+      say("person", t("node.it_calls_itself", {name: view.pseudo}));
+    if(chat && num(chat.unread)) say("send", plural(chat.unread, "unread message"));
 
     if(fleet && hide.indexOf("fleet") < 0){
-      if(fleet.managed)
-        say("server", "You hold <b>" + esc(fleet.caps.join(", ") || "nothing") +
-            "</b> on it.");
-      if(fleet.operator)
-        say("server", "It holds <b>" +
-            esc(fleet.operator_caps.join(", ") || "nothing") +
-            "</b> on this node.", "warn");
+      const held = rightLevel(fleet.caps), holds = rightLevel(fleet.operator_caps);
+      if(fleet.managed && held)
+        say("server", t(held === "see" ? "node.you_can_see_it"
+          : held === "maintain" ? "node.you_can_maintain_it" : "node.you_control_it"),
+          "", rights(fleet.caps));
+      if(fleet.operator && holds)
+        say("server", t(holds === "see" ? "node.it_can_see_this_machine"
+          : holds === "maintain" ? "node.it_can_maintain_this_machine"
+          : "node.it_controls_this_machine"), "warn", rights(fleet.operator_caps));
       if(fleet.waiting_on_them)
-        say("server", "Waiting for somebody there to allow <b>" +
-            esc(fleet.asked_caps.join(", ")) + "</b>.");
-      if(fleet.waiting_on_us)
-        say("server", "Waiting on <b>you</b> to answer its request.", "warn");
+        say("server", t("node.waiting_for_them"), "", rights(fleet.asked_caps));
+      if(fleet.waiting_on_us) say("server", t("node.waiting_for_you"), "warn");
       // What this console *collects* from it, which is a different sentence
-      // from what it is allowed to ask of it — and the one control an operator
-      // wants exactly here, on the node they are looking at, whether they got
-      // to it from the map, from chat or from fleet.
-      if(fleet.logs) say("gauge", this.logsSentence(fleet.logs));
+      // from what it is allowed to ask of it.
+      if(fleet.logs) lines.push('<li class="only-expert">' + icon("gauge") +
+        "<span>" + this.logsSentence(fleet.logs) + "</span></li>");
     }
-    return '<ul class="nv-rel">' + lines.join("") + "</ul>";
+    return lines.length ? '<ul class="nv-rel">' + lines.join("") + "</ul>" : "";
   },
 
-  // One sentence and one control. The words are the product's, the values are
-  // the node's: a policy this page has never heard of still renders, because
-  // the list comes back with the answer.
+  // One control and what it holds. A policy this page has never heard of still
+  // renders, because the list comes back with the answer.
   logsSentence(logs){
-    const words = {always: "always", active: "while its page is open",
-                   never: "never"};
-    const held = logs.records
-      ? plural(logs.records, "line") + " kept here" : "nothing kept yet";
-    return "Its log is collected <b>" + esc(words[logs.policy] || logs.policy) +
-      "</b> — " + esc(held) +
-      (logs.following ? ", following now" : "") + ". " +
-      '<select class="sm" data-nv-logs>' +
-      (logs.policies || []).map((name) =>
+    const words = {always: t("node.log_always"), active: t("node.log_while_open"),
+                   never: t("node.log_never")};
+    const said = (name) => Object.prototype.hasOwnProperty.call(words, name) ? words[name] : name;
+    return '<label>' + esc(t("node.keep_its_log_here")) + ' <select class="sm" data-nv-logs>' +
+      listOf(logs.policies).map((name) =>
         '<option value="' + esc(name) + '"' +
         (logs.policy === name ? " selected" : "") + ">" +
-        esc(words[name] || name) + "</option>").join("") + "</select>";
+        esc(said(name)) + "</option>").join("") + '</select></label> <span class="muted">' +
+      esc(num(logs.records) ? plural(logs.records, "line") : t("node.nothing_kept_yet")) +
+      (logs.following ? " · " + esc(t("node.following_now")) : "") + "</span>";
   },
 
   schemes(view){
@@ -556,64 +619,60 @@ const NODEVIEW = {
       (link.link || {}).scheme || link.transport || "?"))];
   },
 
-  // -- actions --------------------------------------------------------------
-  // The one or two anybody came for stay visible; the rest go behind the ⋯.
-  // An overflow menu is where secondary actions belong and where primary ones
-  // go to be never found.
+  // Four actions, always in the same place: message, manage, test, forget. The
+  // rest goes behind the ⋯.
   actionsHTML(view, extras, options){
+    const button = (act, text, more) => '<button data-nv-act="' + act + '"' + (more || "") + ">" +
+      text + "</button>";
     if(view.self)
-      return '<div class="btn-row"><button data-nv-act="refresh" data-i18n="common.refresh">Refresh</button></div>';
+      return '<div class="btn-row">' + button("refresh", esc(t("common.refresh"))) + "</div>";
     const hide = options.hide || [];
     const chat = extras.chat, fleet = extras.fleet;
     const buttons = [];
     if(chat && hide.indexOf("chat") < 0)
-      buttons.push('<button class="primary" data-nv-act="message">Message' +
-        (chat.unread ? " " + badge(chat.unread, "danger") : "") + "</button>");
+      buttons.push('<button class="primary" data-nv-act="message">' + esc(t("node.message")) +
+        (num(chat.unread) ? " " + badge(chat.unread, "danger") : "") + "</button>");
     if(fleet && hide.indexOf("fleet") < 0){
-      if(fleet.managed) buttons.push('<button data-nv-act="fleet" data-i18n="node.open_in_fleet">Open in Fleet</button>');
+      if(fleet.managed)
+        buttons.push('<button data-nv-act="fleet">' + esc(t("node.manage")) + "</button>");
       else if(fleet.waiting_on_them)
-        buttons.push('<button disabled data-i18n="node.access_requested">Access requested</button>');
-      else buttons.push('<button data-nv-act="enrol" data-i18n="node.request_access">Request access</button>');
+        buttons.push("<button disabled>" + esc(t("node.access_requested")) + "</button>");
+      else buttons.push(button("enrol", esc(t("node.ask_to_manage"))));
     }
-    buttons.push('<button data-nv-act="ping">' + icon("pulse") + "Ping</button>");
-    // Only where there is a link to load. A speed test with no direct link is
-    // a button that can only ever answer "no", and the node says so first
-    // (`node.console_speedtest`) — so the page does not offer it.
+    buttons.push('<button data-nv-act="ping">' + icon("pulse") + esc(t("node.test")) + "</button>");
+    // Only where there is a link to load: with no direct link this could only
+    // ever answer "no", and the node says so first (`node.console_speedtest`).
     if(view.connected && CHANNEL.has("node.speedtest"))
-      buttons.push('<button data-nv-act="speedtest">' + icon("gauge") +
-                   "Speed test</button>");
+      buttons.push('<button class="only-expert" data-nv-act="speedtest">' + icon("gauge") +
+                   esc(t("node.speed_test")) + "</button>");
+    buttons.push('<button class="danger" data-nv-act="forget">' + esc(t("node.forget")) + "</button>");
     return '<div class="btn-row">' + buttons.join("") + "</div>";
   },
 
-  // Secondary actions only. The visible row above keeps the one or two anybody
-  // came for; what goes behind a ⋯ is what people would otherwise never find,
-  // so nothing they need often is put here.
+  // Secondary actions only: what goes behind a ⋯ is what people would otherwise
+  // never find, so nothing they need often is put here.
   menuHTML(view, extras){
     // Nothing to hide behind a ⋯ for this node's own card: the id has its own
     // copy button, and a one-item menu is a button with a lid on.
     if(view.self) return "";
-    const chat = extras.chat, fleet = extras.fleet;
-    const items = ['<button class="item" data-nv-act="copy" data-menu-close>' +
-                   icon("copy") + "Copy the identity</button>",
-                   '<button class="item" data-nv-act="window" data-menu-close>' +
-                   icon("window") + "Open in its own window</button>"];
+    const fleet = extras.fleet;
+    const items = [];
+    const item = (act, glyph, text, more) => items.push('<button class="item' + (more || "") +
+      '" data-nv-act="' + act + '" data-menu-close>' + icon(glyph) + esc(text) + "</button>");
     if(this.has("contacts", "add") && !this.saved(extras))
-      items.push('<button class="item" data-nv-act="contact" data-menu-close>' +
-                 icon("person") + "Add to contacts</button>");
+      item("contact", "person", t("node.add_to_contacts"));
+    item("window", "window", t("node.open_in_its_own_window"));
     if(fleet && fleet.managed && (fleet.allows || []).indexOf("invite") >= 0)
       items.push('<button class="item" data-nv-act="invite" data-menu-close>' +
-                 icon("send") + "Mint an invitation to its mesh</button>");
-    items.push('<div class="sep"></div>');
+                 icon("send") + esc(t("node.create_an_invitation")) + "</button>");
     if(view.addresses.length)
-      items.push('<button class="item" data-nv-act="retry-all" data-menu-close>' +
-                 icon("pulse") + "Retry every address</button>");
-    items.push('<button class="item danger" data-nv-act="forget" data-menu-close>' +
-               icon("trash") + "Forget this node</button>");
+      items.push('<button class="item only-expert" data-nv-act="retry-all" data-menu-close>' +
+                 icon("pulse") + esc(t("node.retry_every_address")) + "</button>");
     return '<div class="menu-wrap"><button class="icon" data-menu="nv-menu" ' +
-      'aria-haspopup="true" aria-expanded="false" aria-label="More about this node">' +
+      'aria-haspopup="true" aria-expanded="false" aria-label="' + esc(t("node.more_actions")) + '">' +
       icon("dots") + "</button>" +
-      '<div id="nv-menu" class="menu" role="region" hidden aria-label="Node actions" data-i18n-attr="aria-label:node.node_actions">' +
-      items.join("") + "</div></div>";
+      '<div id="nv-menu" class="menu" role="region" hidden aria-label="' +
+      esc(t("node.node_actions")) + '">' + items.join("") + "</div></div>";
   },
 
   // -- the links ------------------------------------------------------------
@@ -621,16 +680,15 @@ const NODEVIEW = {
     if(view.self) return "";
     if(!view.links.length)
       return '<div class="card"><div class="card-body">' +
-        emptyHTML("No link to this node",
-          view.knownHere
-            ? "It is in the routing table; retry an address to open one."
-            : "Anything sent to it travels through the mesh.") + "</div></div>";
+        emptyHTML(t("node.no_link"),
+          t(view.knownHere ? "node.retry_an_address" : "node.travels_through_the_mesh")) +
+        "</div></div>";
     return '<article class="card"><div class="card-head"><div class="grow">' +
-      "<h2>" + plural(view.links.length, "link") + "</h2>" +
+      "<h2>" + esc(plural(view.links.length, "link")) + "</h2>" +
       '<div class="sub">' + esc(this.schemes(view).join(" · ")) + "</div></div></div>" +
       '<div class="card-body"><div data-v="wires"></div>' + this.glanceHTML(view) +
       '<div class="nv-links">' +
-      view.links.map((link) => this.linkHTML(link)).join("") +
+      view.links.map((link, index) => this.linkHTML(link, index)).join("") +
       "</div></div></article>";
   },
 
@@ -643,26 +701,22 @@ const NODEVIEW = {
     const rows = links.length;
     const height = 62 + Math.max(0, rows - 1) * 22;
     const mid = height / 2;
-    const carried = links.map((link) => {
-      const counters = (link.link || {}).counters || link.counters || {};
-      return (counters.bytes_in || 0) + (counters.bytes_out || 0);
-    });
+    const carried = links.map((link) => bytesOf(link).received + bytesOf(link).sent);
     const busiest = Math.max(1, ...carried);
     const wires = links.map((link, index) => {
-      const quality = (link.link || {}).quality || {};
-      const loss = quality.loss;
+      const loss = lossOf(link), rtt = num(link.rtt_ms);
       const apex = mid + (index - (rows - 1) / 2) * 22;
       const control = 2 * apex - mid;
       // Two to six pixels: enough that the busy wire reads as the busy one,
       // never so much that a quiet link disappears.
       const width = (2 + 4 * Math.min(1, carried[index] / busiest)).toFixed(1);
-      const troubled = loss != null && loss >= LOSS_TROUBLE;
-      const tone = troubled ? " warn" : (link.rtt_ms == null ? " idle" : "");
+      const troubled = loss != null && loss >= LOSS_TROUBLE * 100;
+      const tone = troubled ? " warn" : (rtt == null ? " idle" : "");
       const label = (link.link || {}).scheme || link.transport || "?";
       // The colour says it too, and colour is never the only signal: a wire
       // drawn amber has to read as amber in words as well.
-      const latency = (link.rtt_ms == null ? "" : " · " + link.rtt_ms + " ms") +
-        (troubled ? " · " + Math.round(loss * 100) + "% lost" : "");
+      const latency = (rtt == null ? "" : " · " + fmtNum(rtt) + " ms") +
+        (troubled ? " · " + t("node.percent_lost", {loss}) : "");
       return '<path class="nv-wire' + tone + '" stroke-width="' + width + '" d="M46 ' +
         mid.toFixed(1) + " Q160 " + control.toFixed(1) + " 274 " + mid.toFixed(1) + '"/>' +
         '<text class="nv-wire-label" x="160" y="' + (apex - 5).toFixed(1) +
@@ -671,17 +725,17 @@ const NODEVIEW = {
     const hidden = view.links.length - links.length;
     return '<svg class="nv-wires" viewBox="0 0 320 ' + height +
       '" role="img" aria-label="' +
-      esc(plural(view.links.length, "link") + " to this node") + '">' + wires +
+      esc(plural(view.links.length, "link")) + '">' + wires +
       '<circle class="nv-node" cx="32" cy="' + mid + '" r="13"/>' +
       '<text class="nv-glyph" x="32" y="' + (mid + 3) + '" text-anchor="middle">NM</text>' +
-      '<text class="nv-cap" x="32" y="' + (height - 5) + '" text-anchor="middle">this node</text>' +
+      '<text class="nv-cap" x="32" y="' + (height - 5) + '" text-anchor="middle">' + esc(t("node.here")) + "</text>" +
       '<circle class="nv-node them" cx="288" cy="' + mid + '" r="13"/>' +
       '<text class="nv-glyph them" x="288" y="' + (mid + 3) + '" text-anchor="middle">' +
       esc((view.pseudo || shortId(view.id)).trim().slice(0, 2).toUpperCase()) + "</text>" +
       '<text class="nv-cap" x="288" y="' + (height - 5) + '" text-anchor="middle">' +
       esc(shortId(view.id)) + "</text>" +
       (hidden > 0 ? '<text class="nv-cap" x="160" y="' + (height - 5) +
-        '" text-anchor="middle">' + esc("+" + hidden + " more below") + "</text>" : "") +
+        '" text-anchor="middle">' + esc(t("node.more_below", {count: hidden})) + "</text>" : "") +
       "</svg>";
   },
 
@@ -691,12 +745,7 @@ const NODEVIEW = {
   glanceHTML(view){
     const best = this.bestLink(view);
     if(!best) return "";
-    const quality = (best.link || {}).quality || {};
-    const loss = quality.loss == null ? null : Math.round(quality.loss * 100);
-    const totals = view.links.reduce((sum, link) => {
-      const counters = (link.link || {}).counters || link.counters || {};
-      return sum + (counters.bytes_in || 0) + (counters.bytes_out || 0);
-    }, 0);
+    const loss = lossOf(best);
     // The numbers are written in afterwards (`values`), so the cells here are
     // empty slots. `patchValues` sets them as text, never as markup, which is
     // the same guarantee `esc()` gave: under a remote context these come
@@ -705,12 +754,12 @@ const NODEVIEW = {
       '<div class="stat sm"><span class="v" data-v="glance:' + key +
       '"></span><span class="k">' + esc(label) + "</span>" + (extra || "") + "</div>";
     return '<div class="stats">' +
-      cell("rtt", "Round trip",
+      cell("rtt", t("node.round_trip"),
            '<div data-v="glance:spark"' +
            ((loss != null && loss >= 10) ? ' class="spark warn"' : "") + "></div>") +
-      cell("jitter", "Jitter") +
-      cell("loss", "Probe loss") +
-      cell("carried", "Carried") +
+      cell("jitter", t("node.jitter")) +
+      cell("loss", t("node.probes_lost")) +
+      cell("carried", t("node.carried")) +
       "</div>";
   },
 
@@ -719,41 +768,40 @@ const NODEVIEW = {
   bestLink(view){
     let best = null;
     view.links.forEach((link) => {
-      if(link.rtt_ms == null) return;
+      if(num(link.rtt_ms) == null) return;
       if(best == null || link.rtt_ms < best.rtt_ms) best = link;
     });
     return best || view.links[0] || null;
   },
 
-  linkHTML(link){
+  linkHTML(link, index){
     const detail = link.link || {};
-    const quality = detail.quality || {};
-    const counters = detail.counters || link.counters || {};
-    const loss = quality.loss == null ? null : Math.round(quality.loss * 100);
-    const key = "link:" + this.linkKey(link);
+    const key = "link:" + index;
     const slot = (name) => '<span data-v="' + esc(key + ":" + name) + '"></span>';
+    const mono = (value) => value ? '<span class="mono">' + esc(value) + "</span>" : "—";
+    const outbound = detail.direction ? detail.direction === "outbound" : link.is_client_side;
     const rows = [
-      ["Direction", esc(detail.direction || (link.is_client_side ? "outbound" : "inbound"))],
-      ["Up for", slot("up")],
-      ["Local endpoint", detail.local ? '<span class="mono">' + esc(detail.local) + "</span>" : "—"],
-      ["Remote endpoint", detail.remote ? '<span class="mono">' + esc(detail.remote) + "</span>" : "—"],
+      [t("node.direction"), esc(t(outbound ? "node.outbound" : "node.inbound"))],
+      [t("node.up_for"), slot("up")],
+      [t("node.local_address"), mono(detail.local)],
+      [t("node.remote_address"), mono(detail.remote)],
     ];
     if(detail.dialled && detail.dialled !== detail.remote)
-      rows.push(["Dialled", '<span class="mono">' + esc(detail.dialled) + "</span>"]);
-    rows.push(["Carried", slot("carried")]);
-    rows.push(["Probes", slot("probes")]);
-    rows.push(["Malformed input", slot("malformed")]);
+      rows.push([t("node.dialled"), mono(detail.dialled)]);
+    rows.push([t("node.carried"), slot("carried")]);
+    rows.push([t("node.probes"), slot("probes")]);
+    rows.push([t("node.malformed_input"), slot("malformed")]);
     // Whatever the medium chose to report. This view does not know what a
     // retransmit or an SNR is — it renders the names it is given.
-    Object.keys(detail.stats || {}).slice(0, 16).forEach((name) =>
-      rows.push([name, slot("stat:" + name)]));
+    Object.keys(detail.stats || {}).slice(0, 16).forEach((name, at) =>
+      rows.push([name, slot("stat:" + at)]));
     const where = detail.remote || detail.dialled || link.transport || "—";
     return '<details class="nv-link"><summary>' +
       icon("chevron", "", "turn") +
       '<span class="nv-scheme">' + esc(detail.scheme || link.transport || "?") + "</span>" +
       '<span class="nv-where mono truncate">' + esc(where) + "</span>" +
-      '<span class="nv-num" data-v="' + esc(key + ":rtt") + '"></span>' +
-      '<span class="nv-num" data-v="' + esc(key + ":up") + '"></span></summary>' +
+      '<span class="nv-num" data-v="' + key + ':rtt"></span>' +
+      '<span class="nv-num" data-v="' + key + ':up"></span></summary>' +
       '<div class="nv-link-body"><dl class="kv">' + rows.map(([name, value]) =>
         "<dt>" + esc(name) + "</dt><dd>" + value + "</dd>").join("") +
       "</dl></div></details>";
@@ -770,33 +818,31 @@ const NODEVIEW = {
   },
 
   addressCount(view){
-    return view.addresses.length ? String(view.addresses.length) : "none";
+    return view.addresses.length ? String(view.addresses.length) : t("node.none");
   },
 
   addressHTML(view){
     const rows = view.addresses;
     if(!rows.length)
-      return '<p class="small muted">' + (view.self
-        ? "This node advertises no address — nothing can dial it."
-        : "No address is advertised for this node.") + "</p>";
+      return '<p class="small muted">' + esc(t(view.self
+        ? "node.nothing_can_dial_it" : "node.no_address_known")) + "</p>";
     // A node advertising four addresses of which one works is the normal case;
     // "try that one again, now" is the question an operator has while looking
     // at this table, so the button is in the table.
     const offered = !view.self && (this.here || CHANNEL.has("node.retry"));
     const action = offered ? '<th class="tight"></th>' : "";
-    return '<div class="table-wrap"><table><thead><tr>' +
-      '<th data-i18n="fleet.address">Address</th><th data-i18n="node.state">State</th><th class="num" data-i18n="node.tried">Tried</th>' + action +
-      "</tr></thead><tbody>" +
-      rows.map((row) => '<tr><td class="mono">' + esc(row.uri) + "</td><td>" +
-        '<span class="badge" data-base="badge" data-v="' +
-        esc("addr:" + row.uri + ":state") + '"></span>' +
-        ' <span class="tiny muted" data-v="' +
-        esc("addr:" + row.uri + ":detail") + '"></span>' +
-        '</td><td class="num" data-v="' + esc("addr:" + row.uri + ":tried") + '">' +
-        "</td>" + (offered ?
-          '<td class="tight"><button class="sm" data-nv-retry="' +
-          esc(row.uri) + '">Retry</button></td>' : "") +
-        "</tr>").join("") + "</tbody></table></div>";
+    return '<div class="table-wrap"><table><thead><tr><th>' + esc(t("node.address")) +
+      "</th><th>" + esc(t("node.state")) + '</th><th class="num">' + esc(t("node.tried")) +
+      "</th>" + action + "</tr></thead><tbody>" +
+      rows.map((row, index) => {
+        const key = "address:" + index;
+        return '<tr><td class="mono">' + esc(row.uri) + "</td><td>" +
+          '<span class="badge" data-base="badge" data-v="' + key + ':state"></span>' +
+          ' <span class="tiny muted" data-v="' + key + ':detail"></span>' +
+          '</td><td class="num" data-v="' + key + ':tried"></td>' + (offered ?
+            '<td class="tight"><button class="sm" data-nv-retry="' + esc(row.uri) + '">' +
+            esc(t("common.retry")) + "</button></td>" : "") + "</tr>";
+      }).join("") + "</tbody></table></div>";
   },
 
   // What this node offers. **The only place a package is tied to a node**, and
@@ -819,30 +865,27 @@ const NODEVIEW = {
   packagesHTML(view, extras){
     const rows = extras.packages || [];
     const groups =
-      this.packageGroupHTML(rows, "core", true, "Node software it publishes") +
-      this.packageGroupHTML(rows, "core", false, "Node software it serves") +
-      this.packageGroupHTML(rows, "app", true, "Apps it publishes") +
-      this.packageGroupHTML(rows, "app", false, "Apps it serves");
+      this.packageGroupHTML(rows, "core", true, t("node.software_it_publishes")) +
+      this.packageGroupHTML(rows, "core", false, t("node.software_it_passes_on")) +
+      this.packageGroupHTML(rows, "app", true, t("node.apps_it_publishes")) +
+      this.packageGroupHTML(rows, "app", false, t("node.apps_it_passes_on"));
     const body = groups ||
-      '<p class="small muted">This node offers nothing — it holds no release ' +
-      "it is willing to serve.</p>";
-    return this.foldHTML("Packages",
+      '<p class="small muted">' + esc(t("node.it_offers_nothing")) + "</p>";
+    return this.foldHTML(t("node.packages"),
       body + '<div class="btn-row"><button data-nv-act="packages">' +
-      "Ask the network</button></div>",
-      rows.length ? String(rows.length) : "none");
+      esc(t("node.ask_the_network")) + "</button></div>",
+      rows.length ? String(rows.length) : t("node.none"));
   },
 
   identityHTML(view){
     const rows = [
-      ["Relationship", view.self ? "This console's node"
-        : view.direct ? "Authenticated direct link"
-        : view.knownHere ? "Known routing identity" : "Routed session endpoint"],
-      ["Session", view.has_session === false ? "Not established"
-        : view.direct ? "Open" : view.self ? "Local" : "Not directly observed"],
-      ["Last seen", '<span data-v="seen"></span>'],
-      ["Identity key", view.has_key == null ? "Unknown"
-        : view.has_key ? "Known" : "Missing"],
-      ["Malformed input", view.malformed == null ? "—" : esc(view.malformed)],
+      [t("node.session"), esc(t(view.self ? "node.session_local"
+        : view.has_session === false ? "node.session_none"
+        : view.direct ? "node.session_open" : "node.session_not_observed"))],
+      [t("node.last_seen"), '<span data-v="seen"></span>'],
+      [t("node.identity_key"), esc(t(view.has_key == null ? "common.unknown"
+        : view.has_key ? "node.key_known" : "node.key_missing"))],
+      [t("node.malformed_input"), view.malformed == null ? "—" : esc(view.malformed)],
     ];
     return '<dl class="kv">' + rows.map(([key, value]) =>
       "<dt>" + esc(key) + "</dt><dd>" + value + "</dd>").join("") + "</dl>";
@@ -856,16 +899,22 @@ const NODEVIEW = {
     options = options || {};
     const element = typeof container === "string" ? $(container) : container;
     if(!element) return;
+    // Two rows pressed one after the other: only the last one is drawn, even
+    // where the first answers later.
+    const turn = this.turn = (this.turn || 0) + 1;
     // Set before the first call: everything below reads it.
     this.here = !!options.local;
     if(element.dataset.nvId !== id) element.innerHTML = skeletonHTML(4);
-    if(!Object.keys(this.apps).length) await this.catalogue();
+    // Asked at every opening: an app turned on since the page was loaded has
+    // its button, and one turned off has none that can only fail.
+    await this.catalogue();
     let selfId = options.selfId || null;
     if(selfId == null){
       try{
         selfId = (await this.op("node.state")).id;
       }catch(_){ selfId = null; }
     }
+    if(this.turn !== turn) return;
     if(!element.dataset.nvWired){
       element.dataset.nvWired = "1";
       element.addEventListener("click", (event) => this.act(event, element, options));
@@ -898,19 +947,26 @@ const NODEVIEW = {
                               deep ? null : (open.view || {}).known);
     }catch(error){
       if(isStale(error) || this.current !== open) return;
-      element.innerHTML = errorHTML("Node unavailable", "The console did not answer.");
+      element.innerHTML = errorHTML(t("node.cannot_be_shown"), t("node.console_did_not_answer"));
       return;
     }
     if(this.current !== open) return;      // mounted elsewhere while we asked
-    if(deep || open.extras == null) open.extras = await this.extras(open.id, view.self);
+    if(deep || open.extras == null)
+      open.extras = await this.extras(open.id, view.self, view.pseudo);
     if(this.current !== open) return;
     open.view = view;
     // The shape decides whether anything is rebuilt; the numbers are written
     // into what is already there. A card repainted every second that rewrote
     // its markup shut every fold the reader had opened.
-    paintLive(element, this.shape(view, open.extras, open.options),
-              () => this.render(view, open.extras, open.options),
-              this.values(view, open.extras));
+    try{
+      paintLive(element, this.shape(view, open.extras, open.options),
+                () => this.render(view, open.extras, open.options),
+                this.values(view, open.extras));
+    }catch(_){
+      // An answer in a shape no node of ours sends: say so, not a blank card.
+      delete element.dataset.shape;
+      element.innerHTML = errorHTML(t("node.cannot_be_shown"), t("node.answer_not_understood"));
+    }
   },
 
   // Repaint what is open, on a trailing edge and never faster than the floor
@@ -953,6 +1009,12 @@ const NODEVIEW = {
     box.className = "msg" + (bad ? " error" : "");
   },
 
+  // What did not happen, and the node's own reason where it gave one.
+  failed(element, key, error){
+    if(isStale(error)) return;
+    this.say(element, t(key) + (isRefused(error) ? " " + error.message : ""), true);
+  },
+
   async act(event, element, options){
     const retry = event.target.closest("[data-nv-retry]");
     if(retry){ await this.retry(element, retry, retry.dataset.nvRetry); return; }
@@ -986,7 +1048,7 @@ const NODEVIEW = {
       await this.call("fleet", "logs_policy", {node:id, policy:picker.value});
       await this.mount(element, id, options);
     }catch(error){
-      if(!isStale(error)) this.say(element, "That could not be changed", true);
+      this.failed(element, "node.could_not_change", error);
     }finally{ picker.disabled = false; }
   },
 
@@ -994,28 +1056,31 @@ const NODEVIEW = {
   // queries on the network, which is why it is a button.
   async askPackages(element, button, id, options){
     await withBusy(button, async () => {
-      this.say(element, "Asking the network what this node offers…");
+      this.say(element, t("node.asking_the_network"));
       try{
         const rows = await PACKAGES.forNode(id, true);
         this.say(element, rows.length
-          ? "" : "This node offers nothing the network knows about.");
+          ? "" : t("node.network_knows_nothing"));
         await this.mount(element, id, options);
       }catch(error){
-        if(!isStale(error)) this.say(element, "Could not ask", true);
+        this.failed(element, "node.could_not_ask", error);
       }
     });
   },
 
   async ping(element, button, id){
     await withBusy(button, async () => {
-      this.say(element, "Pinging through the mesh…");
+      this.say(element, t("node.testing"));
       try{
         const data = await this.op("node.ping_node", {node:id});
-        this.say(element, data.reachable
-          ? "Reachable in " + (data.rtt_ms == null ? "an unknown time" : data.rtt_ms + " ms") +
-            " via " + (data.via || "the mesh")
-          : "Node is currently unreachable", !data.reachable);
-      }catch(error){ if(!isStale(error)) this.say(element, "Ping failed", true); }
+        const ms = num(data.rtt_ms);
+        this.say(element, !data.reachable ? t("node.it_does_not_answer")
+          : ms == null || !EXPERT.on() ? t("node.it_answers")
+          : t(data.via === "direct" ? "node.it_answers_directly_in" : "node.it_answers_through_others_in",
+              {ms: fmtNum(ms)}), !data.reachable);
+      }catch(error){
+        this.failed(element, "node.test_could_not_run", error);
+      }
     });
   },
 
@@ -1044,11 +1109,11 @@ const NODEVIEW = {
         const {ok, error, data} = await CHANNEL.ask(
           "node.speedtest", {node:id}, {local:this.here});
         if(!ok || !data || data.ok === false)
-          run.error = (data && data.error) || error || "Could not measure";
+          run.error = (data && data.error) || error || t("node.could_not_measure");
         else run.data = data;
       }catch(error){
         if(isStale(error)) return;
-        run.error = "The speed test did not finish";
+        run.error = t("node.speed_test_unfinished");
       }finally{
         run.running = false;
         run.finished = Date.now();
@@ -1076,41 +1141,39 @@ const NODEVIEW = {
   speedHTML(id){
     const run = this.speed[id];
     if(!run) return "";
-    const head = (tail) => '<div class="nv-speed-head"><b data-i18n="node.speed_test">Speed test</b>' +
+    const head = (tail) => '<div class="nv-speed-head"><b>' + esc(t("node.speed_test")) + "</b>" +
       '<span class="grow"></span>' + tail + "</div>";
     if(run.running)
       return '<div class="nv-speed" role="status">' +
-        head('<span class="tiny muted num" data-nv-speed-clock>0 s of at most ' +
-             this.SPEED_SECONDS + "</span>") +
+        head('<span class="tiny muted num" data-nv-speed-clock>' +
+             esc(t("node.s_of_at_most", {seconds: 0, speed_seconds: this.SPEED_SECONDS})) + "</span>") +
         '<progress class="meter" data-nv-speed-bar max="' + this.SPEED_SECONDS +
         '" value="0"></progress>' +
-        '<p class="tiny muted">Measuring the link at rest, then loading it. ' +
-        "Traffic over it will be slower until this ends.</p></div>";
+        '<p class="tiny muted">' + esc(t("node.measuring")) + "</p></div>";
     if(run.error)
       return '<div class="nv-speed" role="status">' + head("") +
         '<p class="msg error">' + esc(run.error) + "</p></div>";
     const data = run.data || {};
-    const ms = (value) => value == null ? "—" : fmtNum(value) + " ms";
-    const mbit = (bps) => fmtNum(Math.round((bps || 0) * 8 / 1e5) / 10) + " Mbit/s";
-    const tile = (value, label, extra, cls) =>
-      '<div class="stat sm' + (cls ? " " + cls : "") + '"><span class="v">' + esc(value) +
+    const ms = (value) => num(value) == null ? "—" : fmtNum(value) + " ms";
+    const mbit = (bps) => fmtNum(Math.round((num(bps) || 0) * 8 / 1e5) / 10) + " Mbit/s";
+    const tile = (value, label, extra) =>
+      '<div class="stat sm"><span class="v">' + esc(value) +
       '</span><span class="k">' + esc(label) + "</span>" +
       (extra ? '<span class="tiny muted">' + esc(extra) + "</span>" : "") + "</div>";
-    const lost = data.loss_percent == null ? 0 : data.loss_percent;
     const tiles = [
-      tile(fmtRate(data.one_way_bps), "Each way", mbit(data.one_way_bps)),
-      tile(ms(data.idle_ms), "Latency at rest"),
-      tile(ms(data.rtt_ms), "Latency under load"),
-      tile(fmtNum(lost) + " %", "Lost"),
-      tile(fmtRate(data.round_trip_bps), "Both ways", "", "only-expert"),
-      tile(ms(data.best_ms), "Best round trip", "", "only-expert"),
-      tile(fmtNum(data.lost_probes || 0) + " / " + fmtNum(data.probes || 0),
-           "Probes lost", "", "only-expert"),
-      tile(fmtBytes(data.sent_bytes), "Sent", "", "only-expert"),
+      tile(fmtRate(num(data.one_way_bps)), t("node.speed_each_way"), mbit(data.one_way_bps)),
+      tile(ms(data.idle_ms), t("node.latency_at_rest")),
+      tile(ms(data.rtt_ms), t("node.latency_under_load")),
+      tile(fmtNum(num(data.loss_percent) || 0) + " %", t("node.lost")),
+      tile(fmtRate(num(data.round_trip_bps)), t("node.speed_both_ways")),
+      tile(ms(data.best_ms), t("node.best_round_trip")),
+      tile(fmtNum(num(data.lost_probes) || 0) + " / " + fmtNum(num(data.probes) || 0),
+           t("node.probes_lost")),
+      tile(fmtBytes(num(data.sent_bytes)), t("node.sent")),
     ];
     return '<div class="nv-speed" role="status">' +
-      head('<span class="tiny muted">over ' + esc(data.transport || "the link") +
-           " · " + esc(fmtNum(data.seconds)) + " s</span>") +
+      head('<span class="tiny muted">' + esc(data.transport || "") +
+           " · " + esc(fmtNum(num(data.seconds))) + " s</span>") +
       '<div class="stats">' + tiles.join("") + "</div>" +
       '<p class="tiny muted">' + esc(this.speedVerdict(data)) + "</p></div>";
   },
@@ -1118,30 +1181,27 @@ const NODEVIEW = {
   // One sentence a person can act on. The figures above are the evidence; this
   // is what they add up to, said only when the evidence says it.
   speedVerdict(data){
-    const idle = data.idle_ms, busy = data.rtt_ms;
-    if(!data.echoed_bytes) return "Nothing came back: the far node did not answer the test, " +
-      "or it already answered as many as it allows this minute.";
-    if((data.loss_percent || 0) >= 5) return "A noticeable share of the test was lost — " +
-      "expect retries and stalls on this link.";
+    const idle = num(data.idle_ms), busy = num(data.rtt_ms);
+    if(!data.echoed_bytes) return t("node.verdict_nothing_back");
+    if((num(data.loss_percent) || 0) >= 5) return t("node.verdict_loss");
     if(idle != null && busy != null && busy - idle > Math.max(20, idle))
-      return "Latency rises from " + fmtNum(idle) + " to " + fmtNum(busy) + " ms when " +
-        "the link is busy: something on the path queues traffic. Calls and terminals " +
-        "will lag while a transfer runs.";
-    return "The link holds its latency under load.";
+      return t("node.verdict_queue", {idle: fmtNum(idle), busy: fmtNum(busy)});
+    return t("node.verdict_steady");
   },
 
   async retry(element, button, uri){
     const id = element.dataset.nvId;
     await withBusy(button, async () => {
-      this.say(element, uri ? "Dialling " + uri + "…" : "Dialling every address…");
+      this.say(element, uri ? t("node.dialling", {address: uri}) : t("node.dialling_every_address"));
       try{
         const {ok, error, data} = await CHANNEL.ask(
           "node.retry", {node:id, uri:uri || ""}, {local:this.here});
-        if(!ok){ this.say(element, error || "Retry refused", true); return; }
+        if(!ok){ this.say(element, error || t("node.retry_refused"), true); return; }
         this.say(element, (data.results || []).map((row) =>
-          row.uri + ": " + row.outcome + (row.detail ? " (" + row.detail + ")" : ""))
-          .join(" · ") || "Nothing to dial", !data.connected);
-      }catch(error){ if(!isStale(error)) this.say(element, "Retry failed", true); }
+          row.uri + " — " + addressState(row.outcome).text +
+          (row.detail ? " (" + row.detail + ")" : ""))
+          .join(" · ") || t("node.nothing_to_dial"), !data.connected);
+      }catch(error){ this.failed(element, "node.retry_failed", error); }
     });
   },
 
@@ -1159,17 +1219,16 @@ const NODEVIEW = {
   // (`invite`), separate from driving their console: the node that will honour
   // the code is the node that makes it, and it decides how long it lives.
   async invite(element, button, id){
+    const name = this.titled(id);
     const agreed = await confirmAction({
-      title:"Mint an invitation to that node's mesh",
-      confirmLabel:"Create",
-      body:'<p class="muted small">That node makes it, not this one: whoever uses ' +
-        "it joins through that machine and has their certificate signed by it. " +
-        "Single use, and it stops working when the window closes.</p>" +
-        '<label class="field"><span data-i18n="fleet.stays_live_for">Stays live for</span><select id="nv-ttl">' +
+      title:t("node.invitation_from", {name}),
+      confirmLabel:t("node.create"),
+      body:'<p class="muted small">' + esc(t("node.invitation_explained")) + "</p>" +
+        '<label class="field"><span>' + esc(t("node.valid_for")) + '</span><select id="nv-ttl">' +
         '<option value="300" data-i18n="node.5_minutes">5 minutes</option>' +
         '<option value="3600" data-i18n="node.1_hour">1 hour</option></select></label>' +
         '<label class="check"><input id="nv-ticket" type="checkbox" checked>' +
-        "<span>Also make it scannable, if that node has a public address</span></label>",
+        "<span>" + esc(t("node.also_scannable")) + "</span></label>",
     });
     if(!agreed) return;
     const ttl = parseInt(($("nv-ttl") || {}).value, 10) || 300;
@@ -1181,10 +1240,9 @@ const NODEVIEW = {
         // Shown once, where it was asked for. A single-use secret does not
         // belong in a list a page keeps.
         await confirmAction({
-          title:"Invitation to " + shortId(id),
-          confirmLabel:"Done",
-          body:'<p class="muted small">Shown once. The invitation itself stays ' +
-            "live until it is used or expires.</p>" +
+          title:t("node.invitation_from", {name}),
+          confirmLabel:t("common.close"),
+          body:'<p class="muted small">' + esc(t("node.shown_once")) + "</p>" +
             '<div class="copyable"><code class="mono">' + esc(result.code) +
             '</code></div>' +
             (result.ticket ? '<div class="copyable"><code class="mono">' +
@@ -1200,40 +1258,67 @@ const NODEVIEW = {
   // thing anybody can answer.
   async enrol(element, button, id, options){
     const fleet = (this.current && this.current.extras.fleet) || {};
-    const caps = fleet.capabilities || [];
-    if(!caps.length){ this.say(element, "Fleet is not available", true); return; }
-    const agreed = await confirmAction({
-      title:"Request access to " + shortId(id),
-      confirmLabel:"Send request",
-      body:'<p class="muted small">Nothing is granted by asking. This node raises a ' +
-        "request there, and someone standing on that machine decides what to allow — " +
-        "they can allow less than you ask for, never more.</p>" +
-        '<div class="nv-pick">' + caps.map((cap) =>
-          '<label class="check card-like"><input type="checkbox" value="' +
-          esc(cap.name) + '"' + (cap.name === "status" ? " checked" : "") +
-          "><span><b>" + esc(cap.name) + "</b><br>" + esc(cap.description) +
-          "</span></label>").join("") + "</div>",
+    const known = (Array.isArray(fleet.capabilities) ? fleet.capabilities : [])
+      .map((cap) => String((cap || {}).name || "")).filter(Boolean);
+    if(!known.length){ this.say(element, t("node.fleet_is_off"), true); return; }
+    const words = (cap) => Object.prototype.hasOwnProperty.call(RIGHT_WORDS, cap)
+      ? t(RIGHT_WORDS[cap]) : "";
+    const agreed = confirmAction({
+      title:t("node.ask_to_manage_name", {name: this.titled(id)}),
+      confirmLabel:t("node.send_the_request"),
+      body:'<p class="muted small">' + esc(t("node.nothing_is_granted_by_asking")) + "</p>" +
+        '<fieldset class="nv-levels">' + RIGHT_LEVELS.map((level, index) =>
+          '<label class="check card-like"><input type="radio" name="nv-level" value="' +
+          level.name + '"' + (index ? "" : " checked") + "><span><b>" + esc(t(level.title)) +
+          "</b><br>" + esc(t(level.hint)) + "</span></label>").join("") + "</fieldset>" +
+        "<details><summary>" + esc(t("node.customise")) + '</summary><div class="nv-pick">' +
+        known.map((cap) =>
+          '<label class="check card-like"><input type="checkbox" data-nv-cap value="' +
+          esc(cap) + '"><span>' + esc(words(cap) || cap) +
+          (words(cap) ? ' <code class="tiny">' + esc(cap) + "</code>" : "") +
+          "</span></label>").join("") + "</div></details>",
     });
-    if(!agreed) return;
-    const wanted = $$("#confirm-body input:checked").map((input) => input.value);
-    if(!wanted.length){ this.say(element, "Pick at least one right", true); return; }
+    // The level fills the list and the list is what is sent: what somebody sees
+    // ticked under "Customise" is exactly what they ask for.
+    const boxes = () => $$("#confirm-body [data-nv-cap]");
+    const levels = $$('#confirm-body [name="nv-level"]').map((radio, index) =>
+      ({radio, caps: RIGHT_LEVELS[index].caps}));
+    const fill = () => {
+      const level = levels.find((row) => row.radio.checked);
+      boxes().forEach((box) => { box.checked = level.caps.includes(box.value); });
+    };
+    fill();
+    levels.forEach((row) => row.radio.addEventListener("change", fill));
+    boxes().forEach((box) => box.addEventListener("change", () => levels.forEach((row) => {
+      row.radio.checked = boxes().every((one) => one.checked === row.caps.includes(one.value));
+    })));
+    if(!(await agreed)) return;
+    const wanted = boxes().filter((box) => box.checked).map((box) => box.value);
+    if(!wanted.length){ this.say(element, t("node.pick_at_least_one_right"), true); return; }
     await withBusy(button, async () => {
       try{
         const result = await this.call("fleet", "enrol", {node:id, caps:wanted});
-        if(!result.sent){ this.say(element, "Fleet refused that request", true); return; }
+        if(!result.sent){ this.say(element, t("node.request_refused"), true); return; }
         toast(t("node.request_sent_someone_there_has_to"), "ok");
         await this.mount(element, id, options);
       }catch(error){ this.say(element, String(error.message || error), true); }
     });
   },
 
+  // A machine as a question names it: what the card calls it, and the
+  // identifier, because two may wear one name.
+  titled(id){
+    const open = this.current;
+    const name = open && open.id === id && open.view ? this.nameOf(open.view, open.extras || {}) : "";
+    return nodeLabel(id, name === shortId(id) ? "" : name);
+  },
+
   async forget(element, id, options){
     const agreed = await confirmAction({
-      title:"Forget this node?",
+      title:t("node.forget_name", {name: this.titled(id)}),
       danger:true,
-      confirmLabel:"Forget",
-      body:'<p class="muted small">It is removed from the routing table and ' +
-        "disconnected. It can reappear on its own if it contacts this node again.</p>" +
+      confirmLabel:t("node.forget"),
+      body:'<p class="muted small">' + esc(t("node.forget_explained")) + "</p>" +
         '<p class="mono small">' + esc(id) + "</p>",
     });
     if(!agreed) return;
@@ -1243,7 +1328,7 @@ const NODEVIEW = {
       this.current = null;
       if(options.onGone) options.onGone();
     }catch(error){
-      if(!isStale(error)) this.say(element, "Could not forget that node", true);
+      this.failed(element, "node.could_not_forget", error);
     }
   },
 };
@@ -1309,6 +1394,8 @@ PAGE_HTML = """<!doctype html>
     <a class="brand" href="/"><span class="mark" aria-hidden="true" data-i18n="console.nm">NM</span>
       <span><b>NMesh</b><span data-i18n="node.node">Node</span></span></a>
     <span class="grow"></span>
+    <label class="check small"><input type="checkbox" role="switch" data-expert-toggle>
+      <span data-i18n="console.expert_mode">Expert mode</span></label>
     <button id="theme-toggle" class="icon" aria-label="Switch theme" data-i18n-attr="aria-label:console.switch_theme"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 14.8A8.6 8.6 0 0 1 9.2 3.5a8.6 8.6 0 1 0 11.3 11.3Z"/></svg></button>
   </header>
   <div id="view"></div>
@@ -1370,16 +1457,15 @@ function hiddenActions(){
 async function draw(){
   const id = targetId();
   if(!id){
-    $("view").innerHTML = errorHTML("No node named",
-      "This page needs a node identity in its address.");
+    $("view").innerHTML = errorHTML(t("node.no_machine_named"), t("node.address_needs_an_id"));
     return;
   }
   await NODEVIEW.mount("view", id, {
     hide: hiddenActions(),
     local: ["chat", "fleet"].includes(openedFrom()),
     onGone(){
-      $("view").innerHTML = emptyHTML("Node forgotten",
-        "It is out of the routing table. Close this and carry on.");
+      $("view").innerHTML = emptyHTML(t("node.node_forgotten"),
+        t("node.you_can_close_this_page"));
     },
   });
 }
@@ -1401,6 +1487,9 @@ async function boot(){
   THEME.paint();
   const toggle = $("theme-toggle");
   if(toggle) toggle.addEventListener("click", () => THEME.toggle());
+  EXPERT.paint();
+  const expert = document.querySelector("[data-expert-toggle]");
+  if(expert) expert.addEventListener("change", () => EXPERT.set(expert.checked));
   const close = $("confirm-cancel");
   if(close) close.addEventListener("click", () => $("confirm-dialog").close());
   $$("dialog").forEach((element) => element.addEventListener("click", (event) => {

@@ -175,12 +175,28 @@ from the catalogue rather than from a list in its own source:
 | fleet | its sheet | the fleet buttons — likewise |
 | a window or a tab | `/node#<id>?from=…` | whatever `from` names |
 
+**Two depths.** In simple view the card says which machine this is (the name this
+person gave it, always with its identifier), how it stands in one sentence, what
+the two machines may do to each other, and four actions: Message, Manage, Test,
+Forget. Links, addresses, packages, identity, session and the speed test are
+`.only-expert`. `/node` and `/package` carry their own expert switch.
+
+**Rights are three levels**, See, Maintain and Full control, when asking to manage
+a machine and when saying what is held; the names the wire uses are behind
+*Customise*. Any right that amounts to a way to do anything (`shell`, `docker`,
+`provision`, `govern`) or that the page does not know reads as full control.
+
+**What another console answers is text.** Values go through `esc()`, `num()` or
+`plain()`: `patchValues` takes `{html: …}` as markup, so an object passed on as it
+came would be somebody else's markup in this page. The catalogue of apps is read
+again at each opening, so an app started or stopped since is known.
+
 Mounting rather than framing is deliberate. An `<iframe>` would have needed
 `frame-ancestors 'self'`, and it would have bought nothing: this is the same
 code in the same document either way. So every page this console serves keeps
 `frame-ancestors 'none'`.
 
-Where a link *leaves* the app — Message opens chat, Open in Fleet opens fleet —
+Where a link *leaves* the app — Message opens chat, Manage opens fleet —
 the operator chooses a window or a tab (Settings → This browser), and chat has
 its own choice for where node details appear. Both live in `localStorage`, like
 the theme: they are preferences about one screen, not properties of the node.

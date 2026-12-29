@@ -162,17 +162,124 @@ class TestContacts:
         assert [e["name"] for e in st.entries(book)] == ["one"]
         assert st.book(book)["seq"] == 1
 
-    def test_tombstones_make_room_when_old_enough(self, monkeypatch):
+    def test_emptying_a_book_leaves_room_in_it(self, monkeypatch):
+        """B23: a book whose contacts were all deleted refused every new one for
+        ninety days, because the deletions still counted."""
+        monkeypatch.setattr(cs, "MAX_ENTRIES", 3)
+        st = _state(store=Drawer())
+        book = st.create_book("b")
+        for _ in range(3):
+            for i in range(3):
+                assert st.save(book, {"name": "n%d" % i})[0]
+            assert st.save(book, {"name": "one more"}) == (False, "full")
+            for entry in st.entries(book):
+                assert st.remove(book, entry["id"])[0]
+        assert len(st._entries[book]) <= 3 and st.search("n1") == []
+
+    def test_deletions_make_room_by_size_as_well_as_by_number(self, monkeypatch):
+        st = _state(store=Drawer())
+        book = st.create_book("b")
+        for i in range(4):
+            st.remove(book, st.save(book, {"name": "n%d" % i})[1]["id"])
+        monkeypatch.setattr(cs, "_VALUE_MAX", len(st._store.data["book:" + book]) + 40)
+        assert st.save(book, {"name": "x" * 60})[0]
+
+    def test_a_deletion_a_member_has_not_heard_of_is_kept_until_it_is_old(self, monkeypatch):
         monkeypatch.setattr(cs, "MAX_ENTRIES", 3)
         st = _state()
         book = st.create_book("b")
+        st.share(book, B, "read")
+        st.activate_member(book, B)
         ids = [st.save(book, {"name": "n%d" % i})[1]["id"] for i in range(3)]
         for cid in ids:
             st.remove(book, cid)
         assert st.save(book, {"name": "new"}) == (False, "full")
+        st.note_seen(book, B, 4)                        # one deletion of the three
+        assert st.save(book, {"name": "new"})[0]
+        assert st.save(book, {"name": "newer"}) == (False, "full")
         for entry in st._entries[book].values():
             entry["t"] = 1.0
-        assert st.save(book, {"name": "new"})[0]
+        assert st.save(book, {"name": "newer"})[0]
+
+
+class TestTakingInAFile:
+    CARDS = [{"uid": "", "name": "Ada", "nodes": [{"id": A}], "note": "", "fav": False},
+             {"uid": "", "name": "Grace", "nodes": [], "note": "navy", "fav": False},
+             {"uid": "", "name": "Grace", "nodes": [], "note": "navy", "fav": False},
+             {"uid": "urn:x:1", "name": "Alan", "nodes": [{"id": B}], "note": "", "fav": True}]
+
+    def _book(self):
+        st = _state(store=Drawer())
+        return st, st.create_book("b")
+
+    def test_the_same_file_twice_adds_nothing_the_second_time(self):
+        st, book = self._book()
+        assert st.take_in(book, self.CARDS)[1]["added"] == 4
+        before = st.entries(book)
+        ok, again = st.take_in(book, self.CARDS)
+        assert ok and (again["added"], again["same"], again["ids"]) == (0, 4, [])
+        assert st.entries(book) == before
+
+    def test_a_contact_renamed_since_is_still_the_same_one(self):
+        st, book = self._book()
+        st.take_in(book, self.CARDS)
+        for entry in st.entries(book):
+            st.save(book, {"name": entry["name"] + " (renamed)", "nodes": []}, entry["id"])
+        assert st.take_in(book, self.CARDS)[1]["added"] == 0
+        assert len(st.entries(book)) == 4
+
+    def test_one_deleted_since_comes_back_and_wins_over_its_deletion(self):
+        st, book = self._book()
+        st.take_in(book, self.CARDS)
+        for entry in st.entries(book):
+            st.remove(book, entry["id"])
+        ok, done = st.take_in(book, self.CARDS)
+        assert done["added"] == 4 and len(st._entries[book]) == 4
+        assert all(row["v"] == [3, ME] for row in st.raw_entries(book, done["ids"]))
+
+    def test_contacts_saved_by_hand_or_by_an_older_version_are_recognised(self):
+        st, book = self._book()
+        st.save(book, {"name": "Ada", "nodes": [{"id": A}]})
+        st.save(book, {"name": "Grace", "note": "navy"})
+        st.save(book, {"name": "Grace", "note": "navy"})
+        assert st.take_in(book, self.CARDS)[1]["added"] == 1       # Alan
+
+    def test_two_people_behind_one_node_stay_two(self):
+        st, book = self._book()
+        both = [{"name": "Ada", "nodes": [{"id": A}]}, {"name": "Bob", "nodes": [{"id": A}]}]
+        assert st.take_in(book, both)[1]["added"] == 2
+        assert st.take_in(book, both)[1]["added"] == 0
+
+    def test_a_file_never_puts_a_node_under_a_name_already_trusted(self):
+        st, book = self._book()
+        _, ada = st.save(book, {"name": "Ada", "nodes": [{"id": A}]})
+        for uid in (cs.UID_PREFIX + ada["id"], ""):
+            ok, done = st.take_in(book, [{"uid": uid, "name": "Ada", "note": "new number",
+                                          "nodes": [{"id": A}, {"id": C}]}])
+            assert (done["added"], done["differ"]) == (0, 1)
+        [kept] = st.entries(book)
+        assert [n["id"] for n in kept["nodes"]] == [A] and kept["note"] == "new number"
+
+    def test_what_does_not_fit_is_counted_and_the_rest_is_in(self, monkeypatch):
+        monkeypatch.setattr(cs, "MAX_ENTRIES", 5)
+        st, book = self._book()
+        ok, done = st.take_in(book, [{"name": "n%d" % i, "nodes": []} for i in range(8)])
+        assert ok and done["added"] == len(st.entries(book)) == 5 and done["full"] == 3
+        assert len(_state(store=st._store).entries(book)) == 5
+
+    def test_one_write_for_the_whole_file(self):
+        st, book = self._book()
+        puts = []
+        real, st._store.put = st._store.put, lambda k, v: puts.append(k) or real(k, v)
+        st.take_in(book, [{"name": "n%d" % i, "nodes": []} for i in range(200)])
+        assert len(puts) == 1
+
+    def test_a_reader_cannot_take_a_file_in(self):
+        st = _state()
+        st.receive_offer(A, "1" * 32, "a", "blue", "read", 0)
+        st.accept_offer(st.take_offer("1" * 32, A))
+        assert st.take_in("1" * 32, self.CARDS) == (False, "read_only")
+        assert st.take_in("2" * 32, self.CARDS) == (False, "no_book")
 
 
 class TestSearch:
@@ -299,6 +406,47 @@ class TestMerge:
                 st.merge(book, [self._entry("by-" + writer[:2], 3, writer)], from_owner=True)
             assert st.entries(book)[0]["name"] == "by-0b"
 
+    def test_the_owners_later_word_wins_over_a_version_nobody_can_pass(self):
+        """TC3: a member that wrote at the highest counter froze the contact for
+        everybody else, the owner included."""
+        st, book = self._mirror("read")
+        st.merge(book, [self._entry("PWNED", cs.MAX_COUNTER, C, seq=4)], from_owner=True)
+        assert st.merge(book, [self._entry("fixed", cs.MAX_COUNTER, A, seq=5)], from_owner=True)
+        assert st.entries(book)[0]["name"] == "fixed"
+        assert not st.merge(book, [self._entry("PWNED", cs.MAX_COUNTER - 1, C, seq=4)],
+                            from_owner=True)
+
+    def test_an_edit_of_mine_not_yet_sent_is_not_undone_by_an_older_version(self):
+        st, book = self._mirror("write")
+        st.merge(book, [self._entry("v1", 1, A, seq=1)], from_owner=True)
+        st.save(book, {"name": "mine"}, "1" * 32)
+        assert not st.merge(book, [self._entry("v1 again", 1, A, seq=9)], from_owner=True)
+        assert st.entries(book)[0]["name"] == "mine"
+
+    def test_a_member_cannot_jump_the_counter(self):
+        st = _state()
+        book = st.create_book("b")
+        push = lambda n, name, cid="1" * 32: st.fold(
+            book, [self._entry(name, n, B, cid=cid)], from_owner=False, writer=B)
+        assert push(cs.MAX_COUNTER, "PWNED") == ([], ["1" * 32])
+        assert push(cs.MAX_JUMP, "far ahead") == (["1" * 32], [])
+        assert push(cs.MAX_JUMP * 2 + 1, "too far") == ([], ["1" * 32])
+        assert push(cs.MAX_JUMP, "stale") == ([], [])          # lost, not refused
+        ladder = [self._entry("step", cs.MAX_JUMP * n, B) for n in range(2, 40)]
+        st.fold(book, ladder, from_owner=False, writer=B)
+        assert st.raw_entries(book, ["1" * 32])[0]["v"][0] == cs.MAX_JUMP * 2
+
+    def test_a_page_of_contacts_is_one_write(self):
+        st = _state(store=Drawer())
+        book = st.create_book("b")
+        puts = []
+        real, st._store.put = st._store.put, lambda k, v: puts.append(k) or real(k, v)
+        rows = [self._entry("n%d" % i, 1, B, cid="%032x" % i) for i in range(20)]
+        assert len(st.merge(book, rows, from_owner=False, writer=B)) == 20
+        assert len(puts) == 1
+        assert [e["seq"] for e in st.raw_entries(book, ["%032x" % i for i in range(20)])] \
+            == list(range(1, 21))
+
     def test_an_entry_with_no_writer_is_refused(self):
         st, book = self._mirror()
         assert st.merge(book, [self._entry("x", 0, "")], from_owner=True) == []
@@ -340,7 +488,25 @@ class TestOffers:
     def test_a_book_i_already_have_is_not_offered_again(self):
         st = _state()
         book = st.create_book("b")
+        st.share(book, B, "read")
         assert not st.receive_offer(A, book, "x", "blue", "read", 0)
+        st.receive_offer(A, "1" * 32, "a", "blue", "read", 0)
+        st.accept_offer(st.take_offer("1" * 32, A))
+        assert not st.receive_offer(B, "1" * 32, "x", "blue", "read", 0)
+
+    def test_a_copy_left_under_the_shared_id_steps_aside_for_the_book(self):
+        """What a version up to 0.4.124 left on disk after a withdrawn share."""
+        drawer = Drawer()
+        st = _state(store=drawer)
+        book = st.create_book("Family")
+        st.save(book, {"name": "Ada"})
+        assert st.receive_offer(A, book, "Family", "blue", "read", 1)
+        assert st.accept_offer(st.take_offer(book, A))
+        for held in (st, _state(store=drawer)):
+            assert held.book(book)["role"] == "read" and held.entries(book) == []
+            [mine] = [b for b in held.books() if b["role"] == "owner"]
+            assert [e["name"] for e in held.entries(mine["id"])] == ["Ada"]
+            assert held.default == mine["id"] and held.search("ada")[0]["book"] == mine["id"]
 
     def test_bounded_per_sender_and_in_all(self):
         st = _state()
@@ -374,9 +540,11 @@ class TestOffers:
         st = _state()
         st.receive_offer(A, "1" * 32, "a", "blue", "write", 0)
         st.accept_offer(st.take_offer("1" * 32, A))
-        assert st.detach("1" * 32)
-        meta = st.book("1" * 32)
-        assert meta["role"] == "owner" and meta["owner"] == ME and st.can_write("1" * 32)
+        mine = st.detach("1" * 32)
+        meta = st.book(mine)
+        assert mine != "1" * 32 and st.book("1" * 32) is None
+        assert meta["role"] == "owner" and meta["owner"] == ME and st.can_write(mine)
+        assert st.detach(mine) == ""
 
 
 class TestHostileEntries:

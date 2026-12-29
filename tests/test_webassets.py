@@ -9,7 +9,7 @@ import re
 
 import pytest
 
-from src import webassets
+from src import i18n, webassets
 from src.webassets import terminal
 from src.webassets import ui
 from tests.tools.js import needs_node, run_node
@@ -370,7 +370,7 @@ def test_the_console_renders_whatever_a_transport_reports():
     knows neither "retransmits" nor "SNR", and that is the point."""
     source = webassets.APP_JS
     assert "detail.stats || {}" in source
-    assert 'rows.push([name, slot("stat:" + name)])' in source
+    assert 'rows.push([name, slot("stat:" + at)])' in source
 
 
 # ── narrow navigation and the menus ─────────────────────────────────────────
@@ -467,7 +467,7 @@ def test_the_addresses_are_folded_away_by_default():
     """The "which addresses" question comes after "is this link healthy?". An
     unfolded table pushed the answers below the fold."""
     source = webassets.NODE_JS
-    assert 'foldHTML("Addresses"' in source
+    assert 'foldHTML(t("node.addresses")' in source
     assert "<details class=\\\"card\\\"><summary>" in source or \
            '<details class="card"><summary>' in source
 
@@ -493,24 +493,23 @@ def test_the_links_are_drawn_before_they_are_listed():
     assert 'class="nv-wire' in view
     assert "stroke-width=" in view
     # Colour is never the only signal: an amber wire says so in words too.
-    assert '"% lost"' in view
+    assert 't("node.percent_lost"' in view
     # And the drawing is bounded — the list below still carries every link.
     assert "MAX_WIRES" in view
 
 
 def test_the_primary_actions_stay_out_of_the_menu():
     """An overflow menu is where secondary actions belong and where primary ones
-    go to be never found. Message, fleet and ping are buttons; copy, retry,
-    invite and forget are behind the kebab."""
+    go to be never found. Message, manage, test and forget are buttons; retry,
+    invite and add to contacts are behind the kebab."""
     view = _nodeview_js()
     row = view.split("actionsHTML(view, extras, options){")[1].split("\n  },")[0]
     menu = view.split("menuHTML(view, extras){")[1].split("\n  },")[0]
     for visible in ('data-nv-act="message"', 'data-nv-act="ping"',
-                    'data-nv-act="fleet"'):
+                    'data-nv-act="fleet"', 'data-nv-act="forget"'):
         assert visible in row, visible
         assert visible not in menu, visible
-    for hidden in ('data-nv-act="forget"', 'data-nv-act="retry-all"',
-                   'data-nv-act="invite"'):
+    for hidden in ('data-nv-act="retry-all"', 'data-nv-act="invite"'):
         assert hidden in menu, hidden
         assert hidden not in row, hidden
     # A destructive action asks before it happens, wherever it is drawn.
@@ -688,7 +687,8 @@ def test_a_view_never_paints_a_stale_reply_as_a_failure():
         for match in re.finditer(r"catch\s*\(([^)]*)\)\s*\{([^}]*)\}",
                                  script, re.S):
             body = match.group(2)
-            if "errorHTML" in body:
+            # A drawing that failed is not a reply that came late.
+            if "errorHTML" in body and "answer_not_understood" not in body:
                 assert "isStale" in body, f"{name}: {body.strip()[:80]}"
 
 
@@ -1293,10 +1293,12 @@ def test_the_pin_dialog_says_what_the_key_is_accepted_for():
     app's page. The automatic-install tick goes with the code half only."""
     body = webassets.APP_JS.split("async trust(row, element){", 1)[1].split(
         "\n  },", 1)[0]
-    assert "Accepted for" in body
-    assert "replaces this node’s" in body and "not accepted for this node’s" in body
-    assert 'id="pkg-pin-auto"' in body
-    assert body.index('id="pkg-pin-auto"') > body.index("Accepted for")
+    assert 'core ? "pkg.trust_program_explained" : "pkg.trust_app_explained"' in body
+    words = i18n.load("en")
+    assert "replace the program of the machine" in words["pkg.trust_program_explained"]
+    assert "never accepted for NMesh itself" in words["pkg.trust_app_explained"]
+    assert body.count('id="pkg-pin-auto"') == 1
+    assert body.index("(core ? '<label") < body.index('id="pkg-pin-auto"')
 
 
 def test_the_key_list_says_what_each_key_is_accepted_for():
@@ -1372,9 +1374,9 @@ def test_the_card_says_how_far_the_code_it_watches_agrees():
     turns one on — and under its own words. One label over two quantities is how
     a card reading "2" sat above a row reading "0 of 1"."""
     view = _package_view_js()
-    assert '["Publishers of this code"' in view
+    assert 't("pkg.publishers_of_this_code")' in view
     assert "Agreeing keys" not in view
-    assert 'row.agreeing + " of " + row.needed' in view
+    assert "pkg.keys_agreeing" in view and "needed: row.needed" in view
 
 
 def test_the_watching_table_opens_the_record_not_the_subscription():

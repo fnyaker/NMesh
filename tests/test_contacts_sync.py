@@ -14,6 +14,7 @@ import random
 import pytest
 
 from src.apps import contacts as cmod
+from src.apps import contacts_state as cs
 from src.apps.contacts import ContactsApp
 from src.apps.contacts_state import ContactsState
 from src.node_id import NodeID
@@ -264,24 +265,107 @@ class TestLeaving:
     async def test_revoking_leaves_the_member_a_copy_of_its_own(self, wire):
         owner, others, book = await _shared(wire, "write")
         assert await owner.revoke(book, hexid("bob"))
-        meta = others["bob"].state.book(book)
+        [meta] = others["bob"].state.books()
         assert meta["role"] == "owner" and meta["owner"] == hexid("bob")
-        assert [e["name"] for e in others["bob"].state.entries(book)] == ["Ada"]
+        assert [e["name"] for e in others["bob"].state.entries()] == ["Ada"]
         owner.state.save(book, {"name": "later"})
         await owner.sync_round()
-        assert [e["name"] for e in others["bob"].state.entries(book)] == ["Ada"]
+        assert [e["name"] for e in others["bob"].state.entries()] == ["Ada"]
+
+    async def test_a_withdrawn_book_can_be_shared_with_the_same_person_again(self, wire):
+        """M18: the copy kept the id of the book, so the new invitation looked
+        like one to a book already there and was dropped without a word."""
+        owner, others, book = await _shared(wire, "write")
+        bob = others["bob"]
+        await owner.revoke(book, hexid("bob"))
+        bob.state.save(bob.state.books()[0]["id"], {"name": "bob's own"})
+        await owner.offer(book, hexid("bob"), "read")
+        [offer] = bob.state.offers()
+        assert await bob.respond(offer["book"], offer["from"], True)
+        assert owner.state.member_state(book, hexid("bob"))["state"] == "active"
+        assert [e["name"] for e in bob.state.entries(book)] == ["Ada"]
+        assert sorted(e["name"] for e in bob.state.entries()) == ["Ada", "Ada", "bob's own"]
 
     async def test_deleting_a_shared_book_lets_every_member_go(self, wire):
         owner, others, book = await _shared(wire, members=("bob", "carol"))
         assert await owner.remove_book(book)
         for who in ("bob", "carol"):
-            assert others[who].state.book(book)["role"] == "owner"
+            assert [b["role"] for b in others[who].state.books()] == ["owner"]
 
     async def test_a_member_whose_revoke_was_lost_is_told_when_it_asks_again(self, wire):
         owner, others, book = await _shared(wire)
         owner.state.unshare(book, hexid("bob"))          # the revoke never left
         await others["bob"].sync_round()
-        assert others["bob"].state.book(book)["role"] == "owner"
+        assert [b["role"] for b in others["bob"].state.books()] == ["owner"]
+
+
+class TestWhatTheOwnerCouldNotTake:
+    async def test_a_contact_refused_is_not_acknowledged_and_goes_in_later(self, wire, monkeypatch):
+        """M21: the acknowledgement listed every contact sent, so one the owner
+        had no room for existed on one node only and was never sent again."""
+        owner, others, book = await _shared(wire, "write")
+        bob = others["bob"]
+        ok, mine = bob.state.save(book, {"name": "one too many"})
+        monkeypatch.setattr(cs, "MAX_ENTRIES", 1)
+        await bob.after_change(book, [mine["id"]])
+        assert bob.state.book(book)["dirty"] == [mine["id"]]
+        assert bob.state.books()[0]["unsent"] == 1
+        monkeypatch.setattr(cs, "MAX_ENTRIES", 10)
+        await bob.sync_round()
+        assert "one too many" in [e["name"] for e in owner.state.entries(book)]
+        assert bob.state.book(book)["dirty"] == []
+
+    async def test_an_edit_that_lost_is_acknowledged(self, wire):
+        owner, others, book = await _shared(wire, "write")
+        bob, cid = others["bob"], owner.state.entries(book)[0]["id"]
+        bob.state.save(book, {"name": "bob's"}, cid)
+        for name in ("a", "b"):
+            owner.state.save(book, {"name": name}, cid)
+        await bob.sync_round()
+        assert bob.state.book(book)["dirty"] == []
+        assert bob.state.entries(book)[0]["name"] == "b"
+
+    async def test_a_copy_with_no_room_does_not_say_it_has_everything(self, wire, monkeypatch):
+        owner, others, book = await _shared(wire)
+        bob = others["bob"]
+        before = bob.state.book(book)["synced"]
+        owner.state.save(book, {"name": "later"})
+        monkeypatch.setattr(cs, "MAX_ENTRIES", 1)
+        await bob.sync_round()
+        assert bob.state.book(book)["synced"] == before
+        monkeypatch.setattr(cs, "MAX_ENTRIES", 10)
+        await bob.sync_round()
+        assert len(bob.state.entries(book)) == 2
+
+    async def test_a_frozen_contact_is_freed_by_its_owner_for_everyone(self, wire):
+        """TC3, from end to end: what a member wrote before the owner updated."""
+        owner, others, book = await _shared(wire, "write", members=("bob", "carol"))
+        cid = owner.state.entries(book)[0]["id"]
+        frozen = dict(owner.state.raw_entries(book, [cid])[0], name="PWNED",
+                      v=[cs.MAX_COUNTER, hexid("carol")])
+        await others["carol"]._push_to(hexid("owner"), book, [frozen])
+        assert owner.state.entries(book)[0]["name"] == "Ada"
+        monkey, cs.MAX_JUMP = cs.MAX_JUMP, cs.MAX_COUNTER       # an owner of 0.4.124
+        try:
+            await others["carol"]._push_to(hexid("owner"), book, [frozen])
+        finally:
+            cs.MAX_JUMP = monkey
+        assert others["bob"].state.entries(book)[0]["name"] == "PWNED"
+        owner.state.save(book, {"name": "Ada, fixed"}, cid)
+        await owner.after_change(book, [cid])
+        assert others["bob"].state.entries(book)[0]["name"] == "Ada, fixed"
+
+    async def test_a_deletion_heard_by_everyone_makes_room(self, wire, monkeypatch):
+        owner, others, book = await _shared(wire)
+        cid = owner.state.entries(book)[0]["id"]
+        owner.state.remove(book, cid)
+        monkeypatch.setattr(cs, "MAX_ENTRIES", 1)
+        assert owner.state.save(book, {"name": "new"}) == (False, "full")
+        for _ in range(2):              # told of it, then asks for what comes after
+            await others["bob"].sync_round()
+        assert owner.state.save(book, {"name": "new"})[0]
+        await others["bob"].sync_round()
+        assert [e["name"] for e in others["bob"].state.entries(book)] == ["new"]
 
 
 class TestHostileWire:

@@ -463,5 +463,55 @@
     "tests": [
       "tests/test_settings_in_force.py::TestWhatTheNodeWillNotTake::test_it_is_not_remembered_as_if_it_ran"
     ]
+  },
+  {
+    "id": "S67-plain",
+    "what": "A value another node's console answers with is drawn as markup on the machine sheet.",
+    "file": "src/webassets/nodeview.py",
+    "old": "value == null || typeof value === \"object\" ? \"—\" : String(value)",
+    "new": "value == null ? \"—\" : value",
+    "tests": [
+      "tests/test_people_pages.py::test_the_page[nothing_a_node_says_becomes_markup]"
+    ]
+  },
+  {
+    "id": "S70-sheet",
+    "what": "The machine sheet does not say that a stranger wears a contact's name.",
+    "file": "src/webassets/nodeview.py",
+    "old": "    if(extras.lookalike)\n",
+    "new": "    if(false)\n",
+    "tests": [
+      "tests/test_people_pages.py::test_the_page[a_stranger_wearing_a_contacts_name_is_marked]"
+    ]
+  },
+  {
+    "id": "S70-level",
+    "what": "Docker over a machine reads as less than full control of it.",
+    "file": "src/webassets/nodeview.py",
+    "old": "                         cap === \"passwordless\")) return",
+    "new": "                         cap === \"docker\" || cap === \"passwordless\")) return",
+    "tests": [
+      "tests/test_people_pages.py::test_the_page[rights_read_as_the_level_they_amount_to]"
+    ]
+  },
+  {
+    "id": "B25-search",
+    "what": "A slow answer to an earlier word replaces the people found since.",
+    "file": "src/webassets/contacts.py",
+    "old": "  if($(\"people-q\").value.trim() !== q || !$(\"people\").open) return;\n",
+    "new": "",
+    "tests": [
+      "tests/test_people_pages.py::test_the_page[a_late_search_does_not_replace_the_later_one]"
+    ]
+  },
+  {
+    "id": "B32-conflict",
+    "what": "Two contents signed under one version are not drawn as a danger.",
+    "file": "src/webassets/packages.py",
+    "old": "    if(row.equivocated) said.push(",
+    "new": "    if(false) said.push(",
+    "tests": [
+      "tests/test_people_pages.py::test_the_page[two_contents_under_one_version_is_a_danger]"
+    ]
   }
 ]

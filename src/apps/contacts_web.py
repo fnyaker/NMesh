@@ -21,6 +21,7 @@ import re
 
 from .. import app_api
 from .. import console_feed
+from .. import pseudo as pseudo_mod
 from . import contacts_state as cs
 
 _CALL_TIMEOUT = 20.0
@@ -37,7 +38,10 @@ _CHANGES = {"no_book": "That book does not exist.",
             "bad_node": "That is not a node id.",
             "not_owner": "Only the node that made a book can share it.",
             "self": "That is this node.",
-            "gone": "That invitation is gone."}
+            "gone": "That invitation is gone.",
+            "no_cards": "There is no contact in that file."}
+# What an address book writes that a contact here has no place for.
+_NOT_KEPT = frozenset(("TEL", "EMAIL", "ADR", "URL", "BDAY", "ORG", "TITLE", "IMPP", "PHOTO"))
 
 
 def _row(entry: dict) -> dict:
@@ -88,6 +92,7 @@ class ContactsBridge:
         self.state = contacts_app.state
         self._loop: asyncio.AbstractEventLoop | None = None
         self._names_memo: tuple = (-1, {})
+        self._saved_memo: tuple = (-1, {}, {})
 
     # -- lifecycle ----------------------------------------------------------
 
@@ -184,13 +189,20 @@ class ContactsBridge:
         chosen = book if any(b["id"] == book for b in books) else (
             next((b["id"] for b in books if b["default"]), books[0]["id"] if books else ""))
         contacts = self.state.entries(chosen) if chosen else []
+        saved, known = self._saved(), self._app.names
+        offers = [dict(offer, saved=saved.get(offer["from"], ""),
+                       pseudo=known.get(offer["from"], ""),
+                       like=self._like(offer["from"], known.get(offer["from"], "")))
+                  for offer in self.state.offers()]
         names = self._names(contacts, next((b for b in books if b["id"] == chosen), None))
         sections = {
             "me": self._app.node_id.raw.hex() if self._app.node_id else "",
             "books": books,
-            "offers": self.state.offers(),
+            "offers": offers,
             "contacts": contacts,
             "names": names,
+            # Edits of mine the owner of this book has not confirmed yet.
+            "unsent": (self.state.book(chosen) or {}).get("dirty", []) if chosen else [],
         }
         return console_feed.build(sections, have=have, proto=proto, extra={
             "book": chosen, "version": self.state.version})
@@ -209,6 +221,21 @@ class ContactsBridge:
             if name:
                 out[node] = name
         return out
+
+    def _saved(self) -> dict:
+        """Node id -> the name it has in the books, read again when they change."""
+        version = self.state.version
+        if self._saved_memo[0] != version:
+            names = self.state.node_names()
+            self._saved_memo = (version, names, {pseudo_mod.fold(n): n for n in names.values()})
+        return self._saved_memo[1]
+
+    def _like(self, node: str, pseudo: str) -> str:
+        """The contact a node is *not*, when it calls itself by the same name.
+        A name costs nothing to copy, so the page says it beside the id."""
+        if node in self._saved():
+            return ""
+        return self._saved_memo[2].get(pseudo_mod.fold(pseudo), "")
 
     def people(self, query: str, wide: bool = True) -> dict:
         """Everyone who answers to ``query``: saved contacts first, then the
@@ -232,6 +259,7 @@ class ContactsBridge:
             found = []
         for row in found:
             results.append({"kind": "node", "node": row["id"], "pseudo": row["pseudo"],
+                            "like": self._like(row["id"], row["pseudo"]),
                             "saved": row["id"] in known or bool(self.state.find(row["id"]))})
         return {"results": results}
 
@@ -285,6 +313,10 @@ class ContactsBridge:
         if not ok:
             return self._fail(result)
         ok, why = self.state.remove(source, cid)
+        if not ok:
+            # Half a move is a copy nobody asked for: take it back and say so.
+            self.state.remove(target, result["id"])
+            return self._fail(why)
         self._later(self._app.after_change(target, [result["id"]]))
         self._later(self._app.after_change(source, [cid]))
         return 200, {"ok": True, "contact": result}
@@ -349,18 +381,20 @@ class ContactsBridge:
             return self._fail("no_book")
         if len(text) > MAX_IMPORT:
             return 413, {"error": "that file is too large"}
-        added = skipped = 0
-        for fields in parse_vcards(text)[:MAX_IMPORT_CARDS]:
-            ok, result = self.state.save(book, fields)
-            if ok:
-                added += 1
-            else:
-                skipped += 1
-                if result in ("read_only", "no_book", "full"):
-                    break
-        if added:
-            self._later(self._app.after_change(book, [r["id"] for r in self.state.entries(book)]))
-        return 200, {"ok": True, "added": added, "skipped": skipped}
+        cards = parse_vcards(text)
+        if not cards:
+            return self._fail("no_cards")
+        ok, result = self.state.take_in(book, cards)
+        if not ok:
+            return self._fail(result)
+        ids = result.pop("ids")
+        if ids:
+            self._later(self._app.after_change(book, ids))
+        # Every card is accounted for: a file that was only partly taken in must
+        # not read like one that was.
+        return 200, {"ok": True, **result, "skipped": result["same"] + result["differ"] + result["full"],
+                     "details_dropped": sum(1 for card in cards if card["dropped"]),
+                     "more": text.upper().count("BEGIN:VCARD") > MAX_IMPORT_CARDS}
 
     def export(self, book: str) -> tuple[str, str] | None:
         """``(file name, vCard text)`` for one book, or ``None``."""
@@ -395,7 +429,7 @@ def _unesc(text: str) -> str:
 def vcards(entries) -> str:
     lines = []
     for entry in entries:
-        lines += ["BEGIN:VCARD", "VERSION:3.0",
+        lines += ["BEGIN:VCARD", "VERSION:3.0", "UID:" + cs.UID_PREFIX + entry["id"],
                   "FN:" + _esc(entry["name"] or entry["nodes"][0]["id"][:12]),
                   "N:" + _esc(entry["name"]) + ";;;;"]
         if entry["note"]:
@@ -411,14 +445,17 @@ def vcards(entries) -> str:
 
 def parse_vcards(text: str) -> list[dict]:
     """Contacts from vCard text. Lenient about what other address books write,
-    strict about what is kept: only a name, a note and the nodes survive."""
+    strict about what is kept: only a name, a note and the nodes survive. ``uid``
+    is what the file calls the card, and ``dropped`` whether it held a phone
+    number, an address or anything else a contact here has no place for."""
     unfolded = re.sub(r"\r?\n[ \t]", "", text)
     cards, current = [], None
     for raw in unfolded.splitlines():
         line = raw.strip()
         upper = line.upper()
         if upper == "BEGIN:VCARD":
-            current = {"name": "", "nodes": [], "note": "", "fav": False}
+            current = {"uid": "", "name": "", "nodes": [], "note": "", "fav": False,
+                       "dropped": False}
         elif upper == "END:VCARD":
             if current is not None and (current["name"] or current["nodes"]):
                 cards.append(current)
@@ -426,7 +463,11 @@ def parse_vcards(text: str) -> list[dict]:
         elif current is not None and ":" in line:
             head, _, value = line.partition(":")
             key = head.split(";")[0].upper().split(".")[-1]
-            if key == "FN":
+            if key in _NOT_KEPT and value.strip():
+                current["dropped"] = True
+            elif key == "UID":
+                current["uid"] = _unesc(value).strip()[:200]
+            elif key == "FN":
                 current["name"] = _unesc(value)
             elif key == "N" and not current["name"]:
                 current["name"] = " ".join(p for p in reversed(
