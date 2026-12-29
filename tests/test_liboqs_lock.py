@@ -71,6 +71,13 @@ class TestTheLockAgrees:
             assert "open-quantum-safe/liboqs" not in path.read_text(), path.name
 
 
+def _real(name: str) -> str | None:
+    """The system's own ``name``. The first one on PATH may be somebody's
+    wrapper, which looks for the tools it wraps on the very PATH the sandbox
+    takes away — so the system directories are asked first."""
+    return shutil.which(name, path="/usr/bin:/bin") or shutil.which(name)
+
+
 @pytest.fixture
 def sandbox(tmp_path):
     """The script and its lock, with a PATH holding only what each test puts
@@ -83,7 +90,7 @@ def sandbox(tmp_path):
     tools.mkdir()
     for name in ("bash", "sed", "head", "cut", "mktemp", "rm", "mkdir",
                  "dirname", "sha256sum", "tar", "env", "cat"):
-        found = shutil.which(name)
+        found = _real(name)
         if found:
             (tools / name).symlink_to(found)
     return tmp_path
@@ -97,10 +104,28 @@ def _tool(sandbox, name, body):
 
 def _run(sandbox):
     return subprocess.run(
-        [shutil.which("bash"), str(sandbox / "scripts" / "build_liboqs.sh"),
+        [_real("bash"), str(sandbox / "scripts" / "build_liboqs.sh"),
          str(sandbox / "prefix"), "1"],
         capture_output=True, text=True, timeout=60,
         env={"PATH": str(sandbox / "bin"), "TMPDIR": str(sandbox)})
+
+
+class TestTheSandbox:
+    def test_a_wrapper_first_on_path_is_not_what_the_build_runs(
+            self, tmp_path, monkeypatch, request):
+        """An operator's `rm` guard, or any tool of the same kind, sits first on
+        PATH and calls the next one it finds there."""
+        guard = tmp_path / "guard"
+        guard.mkdir()
+        (guard / "rm").write_text("#!/bin/sh\necho wrapped >&2; exit 99\n")
+        (guard / "rm").chmod(0o755)
+        monkeypatch.setenv("PATH", f"{guard}:{os.environ['PATH']}")
+        sandbox = request.getfixturevalue("sandbox")
+        assert os.path.realpath(sandbox / "bin" / "rm") != str(guard / "rm")
+        _tool(sandbox, "curl", "exit 22\n")
+        result = _run(sandbox)
+        assert "wrapped" not in result.stderr
+        assert "could not download liboqs" in result.stderr
 
 
 class TestTheBuildRefuses:
@@ -167,7 +192,7 @@ class TestTheBuildStamps:
     def test_a_proven_build_leaves_the_lock_it_was_proven_against(self, sandbox):
         self._proven_git(sandbox)
         _tool(sandbox, "cmake", "exit 0\n")
-        _tool(sandbox, "grep", f'exec {shutil.which("grep")} "$@"\n')
+        _tool(sandbox, "grep", f'exec {_real("grep")} "$@"\n')
         (sandbox / "prefix").mkdir()
         result = _run(sandbox)
         assert result.returncode == 0, result.stderr
@@ -198,7 +223,7 @@ class TestWhatIsCompiled:
               f'  -C) echo {_lock()["LIBOQS_COMMIT"]};;\n'
               "esac\n")
         _tool(sandbox, "cmake", f'[ "$1" = -S ] && printf "%s\\n" "$@" > "{args}"\nexit 0\n')
-        _tool(sandbox, "grep", f'exec {shutil.which("grep")} "$@"\n')
+        _tool(sandbox, "grep", f'exec {_real("grep")} "$@"\n')
         (sandbox / "prefix").mkdir()
         result = _run(sandbox)
         assert result.returncode == 0, result.stderr
