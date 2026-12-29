@@ -1,8 +1,9 @@
+import hmac
 import os
 import threading
 import time
 
-from . import liboqs_guard
+from . import liboqs_guard, safe_file
 
 liboqs_guard.ensure()
 import oqs  # noqa: E402 — only once the guard has found a library to load
@@ -15,6 +16,11 @@ from .cert import Certificate
 KEM_ALG = "ML-KEM-768"
 DSA_ALG = "ML-DSA-65"
 _HKDF_INFO = b"nmesh-session-key"
+_MAX_IDENTITY_FILE = 1024 * 1024
+
+# Exact sizes, FIPS 203 and 204.
+_KEM_PUBLIC, _KEM_CIPHERTEXT = 1184, 1088
+_DSA_PUBLIC, _DSA_SIGNATURE = 1952, 3309
 
 
 class CryptoError(Exception):
@@ -41,6 +47,10 @@ _verifier_lock = threading.Lock()
 
 def verify_signature(message: bytes, signature: bytes, public_key: bytes) -> bool:
     """Verify an ML-DSA signature, borrowing a verifier from the pool."""
+    # The wrapper copies into fixed buffers and pads what is short, so without
+    # this two different inputs could be one to the library.
+    if len(public_key) != _DSA_PUBLIC or len(signature) != _DSA_SIGNATURE:
+        return False
     with _verifier_lock:
         verifier = _verifier_pool.pop() if _verifier_pool else None
     if verifier is None:
@@ -120,11 +130,15 @@ class CryptoIdentity:
             return public_key, kem.export_secret_key()
 
     def kem_encapsulate(self, their_public_key: bytes) -> tuple[bytes, bytes]:
+        if len(their_public_key) != _KEM_PUBLIC:
+            raise ValueError("not an ML-KEM-768 public key")
         with oqs.KeyEncapsulation(KEM_ALG) as kem:
             ciphertext, shared_secret = kem.encap_secret(their_public_key)
         return ciphertext, shared_secret
 
     def kem_decapsulate(self, ciphertext: bytes, secret_key: bytes) -> bytes:
+        if len(ciphertext) != _KEM_CIPHERTEXT:
+            raise ValueError("not an ML-KEM-768 ciphertext")
         with oqs.KeyEncapsulation(KEM_ALG, secret_key) as kem:
             return kem.decap_secret(ciphertext)
 
@@ -140,26 +154,28 @@ class CryptoIdentity:
         ).derive(self._signer.export_secret_key())
 
     def save(self, path: str) -> None:
-        """Persist the DSA key pair on disk (raw binary format)."""
-        import struct, os
+        """Persist the DSA key pair on disk (raw binary format).
+
+        Not rewritten when the file already says exactly this: the node saves
+        at every start, and a full disk is no reason not to start."""
+        import struct
         pub = self._dsa_public
         secret = self._signer.export_secret_key()
         data = struct.pack('!HH', len(pub), len(secret)) + pub + secret
-        tmp = path + ".tmp"
-        # The node's private key *is* its identity on the mesh. It is created
-        # 0600 at open time — not by a chmod afterwards, which would leave a
-        # window where anyone on the machine could read it.
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         try:
-            with os.fdopen(fd, 'wb') as f:
-                f.write(data)
-        except BaseException:
-            os.unlink(tmp)
-            raise
-        # A file already present in 0644 (an identity written by an earlier
-        # version) keeps its mode across the replace: fix it.
-        os.chmod(tmp, 0o600)
-        os.replace(tmp, path)
+            current = safe_file.read(path, _MAX_IDENTITY_FILE)
+        except (OSError, ValueError):
+            current = None
+        if current is not None and hmac.compare_digest(current, data):
+            try:
+                if os.stat(path).st_mode & 0o077:
+                    os.chmod(path, 0o600)     # written by an earlier version
+                return
+            except OSError:
+                pass                          # not ours to chmod: write our own
+        # The node's private key *is* its identity on the mesh: 0600 from its
+        # first byte, and on the platter before it takes the name.
+        safe_file.write_atomic(path, data)
 
     @classmethod
     def load(cls, path: str) -> 'CryptoIdentity':
@@ -179,13 +195,21 @@ class CryptoIdentity:
         whose id nobody would accept — with no diagnostic anywhere."""
         import struct
         identity = cls.__new__(cls)
-        if not os.path.exists(path):
+        try:
+            data = safe_file.read(path, _MAX_IDENTITY_FILE)
+            # Only a file that is truly absent makes a new identity. A link to
+            # a disk that is not mounted is an identity we cannot reach.
+            if data is None and os.path.islink(path):
+                raise OSError("it links to a file that is not there")
+        except (OSError, ValueError) as exc:
+            raise CryptoError(
+                f"{path} exists but cannot be read ({exc}). Refusing to make a "
+                f"new identity in its place — nothing was changed.") from None
+        if data is None:
             identity._signer = oqs.Signature(DSA_ALG)
             identity._dsa_public = identity._signer.generate_keypair()
             return identity
         try:
-            with open(path, 'rb') as f:
-                data = f.read()
             if len(data) < 4:
                 raise ValueError("identity file too short")
             pub_len, secret_len = struct.unpack_from('!HH', data, 0)

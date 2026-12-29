@@ -25,8 +25,8 @@ import pytest
 from src import updater
 from src.node import MeshNode
 from src.node_id import NodeID
-from src.webconsole import (WebConsole, _Changes, _LOGIN_MAX_FAILURES,
-                            _MAX_STREAMS)
+from src.webconsole import (WebConsole, _Changes, _MAX_STREAMS)
+from src.console_throttle import FREE_FAILURES
 from src.apps.fleet_console import REPLAY_HEADER
 from tests.conftest import make_manager
 
@@ -128,7 +128,7 @@ class TestAuth:
     async def test_login_lockout(self):
         node, console = await _make_console()
         try:
-            for _ in range(_LOGIN_MAX_FAILURES):
+            for _ in range(FREE_FAILURES):
                 await _login(console, "wrong")
             # Locked now — even the correct password is refused with 429.
             status, _, _, _ = await asyncio.to_thread(
@@ -215,7 +215,7 @@ class TestAuth:
                 _request, console, "POST", "/api/login", None, {"password": PW})
             assert status == 200
             sc = hdrs.get("set-cookie", "")
-            assert sc.startswith("nmesh_session=")
+            assert sc.startswith(console.cookie_name + "=")
             assert "HttpOnly" in sc and "SameSite=Strict" in sc
             # No TLS here, so the Secure attribute must be absent (else the
             # browser would drop the cookie on the plain-HTTP console).
@@ -229,7 +229,7 @@ class TestAuth:
         node, console = await _make_console()
         try:
             _, token = await _login(console)
-            cookie = "nmesh_session=" + token
+            cookie = console.cookie_name + "=" + token
             status, _, _, _ = await asyncio.to_thread(
                 _request, console, "GET", "/api/state", None, None, None, False, cookie)
             assert status == 200
@@ -240,9 +240,10 @@ class TestAuth:
         node, console = await _make_console()
         try:
             _, token = await _login(console)
-            cookie = "nmesh_session=" + token
+            cookie = console.cookie_name + "=" + token
             _, hdrs, _, _ = await asyncio.to_thread(
-                _request, console, "POST", "/api/logout", None, None, None, False, cookie)
+                _request, console, "POST", "/api/logout", None, None, None, False, cookie,
+                {"Origin": f"http://{console.host}:{console.port}"})
             assert "max-age=0" in hdrs.get("set-cookie", "").lower()
             # The token behind the cookie is revoked, not just the cookie dropped.
             status, _, _, _ = await asyncio.to_thread(
@@ -967,24 +968,25 @@ class TestTLS:
             assert c2._check_password(pw)
         await node.stop()
 
-    async def test_explicit_password_used_and_overrides_stored(self):
-        """A caller-supplied password (the NMESH_CONSOLE_PASSWORD path) is the
-        one that authenticates, is never echoed as 'generated', and takes over
-        an existing credential file so a restart with a new value applies it."""
+    async def test_a_launch_password_seeds_and_never_overrides(self):
+        """A caller-supplied password (the NMESH_CONSOLE_PASSWORD path) creates
+        the credential of a first start. It used to rewrite the file at every
+        start, so a password changed in the console because it had leaked came
+        back with the next update."""
         node = MeshNode(transport_manager=make_manager())
         with tempfile.TemporaryDirectory() as d:
-            c1 = WebConsole(node, host="127.0.0.1", port=0, use_tls=False,
-                            state_dir=d, password="first-pass")
+            def start():
+                return WebConsole(node, host="127.0.0.1", port=0, use_tls=False,
+                                  state_dir=d, password="first-password")
+            c1 = start()
             assert c1.generated_password is None      # not auto-generated
-            assert c1._check_password("first-pass")
-            assert os.path.exists(os.path.join(d, "console.cred"))
-
-            # Restart with a different explicit password → the new one wins,
-            # the old one no longer authenticates.
-            c2 = WebConsole(node, host="127.0.0.1", port=0, use_tls=False,
-                            state_dir=d, password="second-pass")
-            assert c2._check_password("second-pass")
-            assert not c2._check_password("first-pass")
+            assert c1._check_password("first-password")
+            assert not start().launch_password_ignored
+            c1.set_password("chosen-in-the-console")
+            c2 = start()
+            assert c2._check_password("chosen-in-the-console")
+            assert not c2._check_password("first-password")
+            assert c2.launch_password_ignored
         await node.stop()
 
 
@@ -1425,7 +1427,7 @@ class TestPasswordChange:
             node, console = await _make_console(state_dir=d)
             try:
                 _, token = await _login(console)
-                for _ in range(_LOGIN_MAX_FAILURES):
+                for _ in range(FREE_FAILURES):
                     await asyncio.to_thread(
                         _request, console, "POST", "/api/password", token,
                         {"current": "wrong", "new": "a-brand-new-password"})

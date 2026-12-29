@@ -23,6 +23,7 @@ import os
 import re
 import secrets
 import struct
+import threading
 import zlib
 from collections import OrderedDict, deque
 
@@ -84,6 +85,8 @@ def _parse_records(data: bytes) -> tuple[list[bytes], int]:
 class SpoolTransport(BaseTransport):
 
     SCHEME = "spool"
+    # The address is a path, and dialling it creates it: never on a peer's word.
+    DIAL_FROM_GOSSIP = False
 
     OPTIONS = (
         option("priority", "int", -50,
@@ -104,6 +107,11 @@ class SpoolTransport(BaseTransport):
         self._out_path: str | None = None
         self._in_path: str | None = None
         self._out_fd: int | None = None
+        # One record at a time, in the order they were sent. Each write runs in
+        # its own thread, and an answer overtaken by the message it unlocks is
+        # a message the other end cannot open and drops.
+        self._writing = asyncio.Lock()
+        self._fd_lock = threading.Lock()    # the descriptor, across threads
         self._offset = 0
         self._decoded: deque[Packet] = deque()
         self._closed = False
@@ -160,18 +168,29 @@ class SpoolTransport(BaseTransport):
         # directory by design, so a write and an fsync here can stall for
         # seconds — and every other task on the node stalls with them
         # (gotchas §2: slow I/O is bounded, off the loop, and not joined).
-        await asyncio.to_thread(self._write_record, record)
+        async with self._writing:
+            await asyncio.to_thread(self._write_record, record)
 
     def _write_record(self, record: bytes) -> None:
-        fd = self._out_fd
-        if fd is None:
-            return
-        # os.write may write fewer bytes than it was given; a short write here
-        # would split a record and the reader would resync past it.
-        view = memoryview(record)
-        while view:
-            view = view[os.write(fd, view):]
-        os.fsync(fd)
+        with self._fd_lock:
+            fd = self._out_fd
+            if fd is None:
+                raise ConnectionError("spool transport closed")
+            # os.write may write fewer bytes than it was given; a short write
+            # here would split a record and the reader would resync past it.
+            view = memoryview(record)
+            while view:
+                view = view[os.write(fd, view):]
+            os.fsync(fd)
+
+    def _close_out(self) -> None:
+        with self._fd_lock:
+            fd, self._out_fd = self._out_fd, None
+            if fd is not None:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
 
     def _read_new(self) -> bytes:
         if self._in_path is None:
@@ -203,12 +222,13 @@ class SpoolTransport(BaseTransport):
 
     async def close(self) -> None:
         self._closed = True
-        if self._out_fd is not None:
-            try:
-                os.close(self._out_fd)
-            except OSError:
-                pass
-            self._out_fd = None
+        # Never under a write in progress: the number would be handed to the
+        # next file this process opens, and the rest of the record with it. A
+        # slow medium is not waited for either, its thread closes behind it.
+        if self._writing.locked():
+            asyncio.get_running_loop().run_in_executor(None, self._close_out)
+        else:
+            self._close_out()
 
 
 class SpoolServer(BaseServer):

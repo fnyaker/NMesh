@@ -6,6 +6,8 @@
 7f03db166e6b88f111ef1a12582a68fcd47830cc:tests/test_fleet_provision.py:private-key:223
 # Published test vectors of the version 2 protocol draft, made from fixed seeds.
 # On another branch, but the scan reads every branch the checkout fetched.
+# Reference vectors of the version 2 specification: keys and messages made for the
+# vectors alone, so that two implementations can be compared.
 875c1b49398b9dd3fdeb94c7494fb245fbee17ad:tests/vectors/v2/vectors.json:generic-api-key:41
 875c1b49398b9dd3fdeb94c7494fb245fbee17ad:tests/vectors/v2/vectors.json:generic-api-key:42
 875c1b49398b9dd3fdeb94c7494fb245fbee17ad:tests/vectors/v2/vectors.json:generic-api-key:81

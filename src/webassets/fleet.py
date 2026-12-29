@@ -282,7 +282,8 @@ FLEET_HTML = """<!doctype html>
           </fieldset>
 
           <div class="field"><span data-i18n="fleet.capabilities_the_new_machines_grant">Capabilities the new machines grant you</span>
-            <div id="deploy-caps" class="chips"></div></div>
+            <div id="deploy-caps" class="chips"></div>
+            <p id="deploy-caps-msg" class="msg"></p></div>
 
           <label class="check"><input id="deploy-auto" type="checkbox" checked>
             <span data-i18n="fleet.keep_them_updated_from_the">Keep them updated from the publishers this node accepts</span></label>
@@ -342,6 +343,7 @@ FLEET_HTML = """<!doctype html>
       <article class="card">
         <div class="card-head">
           <label class="field grow"><span class="sr-only" data-i18n="node.node">Node</span><select id="shell-node"></select></label>
+          <span id="shell-state" class="badge" data-i18n="term.idle">idle</span>
           <button id="shell-open" class="primary" data-i18n="fleet.open_shell">Open shell</button>
           <button id="shell-full" class="ghost" data-i18n="fleet.full_screen">Full screen</button>
           <button id="shell-kill" class="danger" data-i18n="common.close">Close</button>
@@ -520,6 +522,7 @@ FLEET_PAGE_JS = r"""
 let VER = 0, ST = {};
 let PICKED = {}, HOSTS = [], KEYS = [];
 let SCAN_AT = null;              // when the selected node last reported a scan
+let SCAN_RID = null;             // …and the request that asked for the next one
 let DEPLOY_RID = null;           // the remote deployment we are waiting on
 
 SESSION.onLost = () => {
@@ -540,6 +543,71 @@ function capBoxes(container, checked){
 }
 function capsOf(container){
   return $$("input:checked", container).map((input) => input.value);
+}
+// A choice of rights with nothing ticked is not a choice this page can send: the
+// button waits, and the line beside it says what for.
+function needsARight(box, button, note){
+  const check = () => {
+    const none = !capsOf(box).length;
+    button.disabled = none;
+    setMessage(note, none ? t("fleet.tick_at_least_one_right") : "");
+  };
+  box.addEventListener("change", check);
+  check();
+}
+// One request that changes something, and what the console said about it. `ok` is
+// the console's own word, never the mere fact that it answered; `error` is always
+// a sentence to show when it is not.
+async function ask(path, body, fallback){
+  const failed = fallback || t("fleet.that_change_was_refused");
+  try{
+    const {ok, data} = await apiJson(path, "POST", body);
+    const said = data && typeof data === "object" ? data : {};
+    const good = ok && said.ok !== false && !said.error;
+    return {ok:good, data:said, error:good ? "" : String(said.error || failed)};
+  }catch(error){
+    if(isStale(error)) throw error;
+    return {ok:false, data:{}, error:t("console.console_is_not_reachable")};
+  }
+}
+function machineName(id){
+  const node = (ST.managed || []).concat(ST.operators || [])
+    .find((entry) => entry && entry.id === id);
+  return String((node && (node.label || node.pseudo)) || shortId(id));
+}
+// What came over the mesh, read as what it was supposed to be: a row that is not
+// one is left out, and a list or a word of the wrong type is empty rather than an
+// exception that takes every other row with it.
+const asRecord = (value) => value && typeof value === "object" && !Array.isArray(value) ? value : {};
+const asRows = (value) => (Array.isArray(value) ? value : [])
+  .filter((row) => row && typeof row === "object");
+const asText = (value) => typeof value === "string" || typeof value === "number" ? String(value) : "";
+const asTexts = (value) => (Array.isArray(value) ? value : []).map(asText).filter(Boolean);
+function asFields(row, words, lists){
+  const out = Object.assign({}, row);
+  for(const name of words) out[name] = asText(row[name]);
+  for(const name of lists || []) out[name] = asTexts(row[name]);
+  return out;
+}
+// One card per entry, each drawn on its own. Part of what is on a card was said
+// by the machine it describes, and one that says nonsense must cost its own card
+// and no other — least of all the button that gets rid of it.
+function eachCard(items, draw, broken){
+  return (Array.isArray(items) ? items : [])
+    .filter((entry) => entry && typeof entry === "object")
+    .map((entry) => {
+      try{ return draw(entry); }
+      catch(error){ console.error(error); return broken(entry); }
+    }).join("");
+}
+function brokenCard(entry, why, act, label){
+  return '<article class="card node-card"><div class="card-head"><div class="grow"><h2>' +
+    esc(entry.label || entry.pseudo || shortId(String(entry.id || ""))) +
+    '</h2><div class="sub mono truncate">' + esc(entry.id) + "</div></div>" +
+    badge(t("fleet.unreadable"), "danger") + '</div><div class="card-body">' +
+    '<p class="small muted">' + esc(why) + '</p><div class="btn-row">' +
+    '<button class="danger" data-' + act + '="' + esc(entry.id) + '">' + esc(label) +
+    "</button></div></div></article>";
 }
 function capsList(caps){
   return (caps || []).map((cap) => badge(cap, "accent")).join(" ");
@@ -567,7 +635,10 @@ async function poll(){
   }
   feedState(true);
   const first = !ST.capabilities;
-  ST = data;
+  // Every picker asks each machine what it allows, so one whose answer is not a
+  // list must not take the others out of all of them.
+  ST = Object.assign({}, data, {managed: asRows(data.managed).map((node) =>
+    Array.isArray(node.allows) ? node : Object.assign({}, node, {allows:[]}))});
   if(typeof data.log_seq === "number") VER = data.log_seq;
   $("me").textContent = shortId(data.me);
   $("me").title = data.me || "";
@@ -575,16 +646,26 @@ async function poll(){
     // A machine installed from here has nobody in front of it to grant
     // anything later, and whoever deploys it already has root on it.
     capBoxes($("deploy-caps"), ["full"]);
+    updateCount();
   }
-  paintInbox(); paintPasswords(); paintGroups(); paintNodes(); paintOperators(); paintPickers();
-  paintDocker(); paintLog(); paintJobs(); paintLogNodes();
+  // Each on its own: a part that cannot be drawn is not a page that stops there.
+  for(const paint of [paintInbox, paintPasswords, paintGroups, paintNodes, paintOperators,
+                      paintPickers, paintDocker, paintLog, paintJobs, paintLogNodes]){
+    try{ paint(); }catch(error){ console.error(error); }
+  }
   if(first) paintHosts(null);
   // A scan asked of a remote node answers asynchronously: its result lands in
   // ST.scans on a later poll, so the deploy tab has to redraw here.
   const stamp = scanStamp();
   if(stamp !== SCAN_AT){ SCAN_AT = stamp; HOSTS = []; paintHosts(null); }
+  // …or in a job that failed, which brings no result to wait for.
+  const scan = SCAN_RID && (ST.jobs || []).find((entry) => entry && entry.rid === SCAN_RID);
+  if(scan && scan.state !== "running"){
+    if(scan.state !== "ok") setMessage("scan-note", scanRefused(scan.detail), true);
+    SCAN_RID = null;
+  }
   if(DEPLOY_RID){
-    const job = (ST.jobs || []).find((entry) => entry.rid === DEPLOY_RID);
+    const job = (ST.jobs || []).find((entry) => entry && entry.rid === DEPLOY_RID);
     if(job && job.state !== "running"){
       setMessage("deploy-state", (job.state === "ok" ? "Done: " : "Failed: ") +
         (job.detail || job.state), job.state !== "ok");
@@ -597,7 +678,7 @@ async function poll(){
 function paintInbox(){
   const list = ST.pending_in || [];
   $("nav-pending").textContent = list.length || "";
-  setHTML("inbox", list.map((request) => {
+  setHTML("inbox", eachCard(list, (request) => {
     const have = request.have || [];
     const asked = (request.caps || []).map((cap) =>
       badge(cap, have.length && !have.includes(cap) ? "warn" : "accent")).join(" ");
@@ -613,7 +694,8 @@ function paintInbox(){
       '<div class="btn-row"><button class="primary" data-approve="' + esc(request.id) +
       '">Review &amp; accept</button><button class="danger" data-deny="' + esc(request.id) +
       '">Deny</button></div></div></article>';
-  }).join(""));
+  }, (request) => brokenCard(request, t("fleet.this_request_cannot_be_read"), "deny",
+                             t("fleet.deny"))));
 }
 // A machine provisioned from here sent the console password it generated. The
 // list says which ones did; the password itself is fetched on a click and the
@@ -656,7 +738,8 @@ function approveDialog(id){
     "what it holds afterwards" + ((request.have || []).length ? " — including what it has now." : ".") +
     '</p><div id="ap-caps" class="cap-pick"></div>' +
     '<div class="btn-row"><button id="ap-ok" class="primary" data-i18n="fleet.grant_access">Grant access</button>' +
-    '<button id="ap-no" data-i18n="common.cancel">Cancel</button></div>';
+    '<button id="ap-no" data-i18n="common.cancel">Cancel</button></div>' +
+    '<p id="ap-msg" class="msg"></p>';
   const box = $("ap-caps");
   box.innerHTML = (request.caps || []).map((cap) => {
     const known = (ST.capabilities || []).find((entry) => entry.name === cap);
@@ -664,10 +747,15 @@ function approveDialog(id){
       '<input type="checkbox" value="' + esc(cap) + '" checked><span><b>' + esc(cap) +
       "</b><br>" + esc(known ? known.description : "") + "</span></label>";
   }).join("");
-  $("ap-ok").addEventListener("click", async () => {
-    await api("/api/fleet/approve", "POST", {node:id, caps:capsOf(box)});
-    $("modal").close(); toast(t("fleet.access_granted"), "ok"); poll();
-  });
+  needsARight(box, $("ap-ok"), "ap-msg");
+  $("ap-ok").addEventListener("click", (event) => withBusy(event.target, async () => {
+    const caps = capsOf(box);
+    if(!caps.length) return;
+    const {ok, error} = await ask("/api/fleet/approve", {node:id, caps});
+    poll();
+    if(!ok){ setMessage("ap-msg", error, true); return; }
+    $("modal").close(); toast(t("fleet.access_granted"), "ok");
+  }));
   $("ap-no").addEventListener("click", () => $("modal").close());
   $("modal").showModal();
 }
@@ -702,6 +790,14 @@ function statusHTML(status){
       (host.arch ? " · " + esc(host.arch) : "") +
       (host.can_update === false ? " · <b>cannot self-update</b>" : "") + "</p>";
   return out;
+}
+// The one part of a card the machine itself wrote. What it cannot be read as is
+// said in its place, and everything around it — every button — stays.
+function statusPart(status){
+  try{ return statusHTML(status); }
+  catch(_){
+    return '<p class="small muted">' + esc(t("fleet.this_status_cannot_be_read")) + "</p>";
+  }
 }
 // An update runs for minutes. Show where it has got to, not just that a log is
 // scrolling somewhere — and keep the last outcome visible once it is over.
@@ -747,7 +843,7 @@ function paintNodes(){
     '<div class="card-body"><p class="small muted">Waiting for someone on that node to accept. ' +
     'Nothing runs until they do.</p><div class="btn-row"><button class="danger" data-revoke="' +
     esc(entry.id) + '">Cancel request</button></div></div></article>').join("");
-  html += managed.map((node) => {
+  html += eachCard(managed, (node) => {
     const caps = node.caps || [], can = (cap) => (node.allows || []).includes(cap);
     return '<article class="card node-card"><div class="card-head"><div class="grow">' +
       "<h2>" + esc(node.label || node.pseudo || shortId(node.id)) + '</h2><div class="sub mono truncate">' +
@@ -755,7 +851,7 @@ function paintNodes(){
       '<div class="card-body">' +
       '<div class="caps">' + capsList(caps) + "</div>" +
       groupChips(node.id) + stacksLine(node) + logsLine(node) +
-      updateHTML(node.id) + statusHTML(node.status) +
+      updateHTML(node.id) + statusPart(node.status) +
       '<div class="btn-row">' +
       (can("status") ? '<button data-status="' + esc(node.id) + '">Refresh</button>' : "") +
       (can("invite") ? '<button data-invite="' + esc(node.id) + '">Invite</button>' : "") +
@@ -769,7 +865,8 @@ function paintNodes(){
       '<button data-details="' + esc(node.id) + '">Details</button>' +
       '<button class="danger" data-revoke="' + esc(node.id) + '">Revoke</button>' +
       "</div></div></article>";
-  }).join("");
+  }, (node) => brokenCard(node, t("fleet.this_machine_cannot_be_read"), "revoke",
+                          t("fleet.revoke")));
   setHTML("nodes", html || emptyHTML("No node yet",
     "Ask a node to let you manage it, or install one from Discover & deploy."));
 }
@@ -808,7 +905,12 @@ function addDialog(){
 // ---- who can control this node ---------------------------------------------
 function paintOperators(){
   const operators = ST.operators || [], caps = ST.capabilities || [];
-  setHTML("operators", operators.map((operator) => {
+  // Taken off before comparing: `disabled` shows in the markup, and an operator
+  // halfway through a change would have it repainted away at every poll.
+  $$("#operators [data-caps-set]").forEach((button) => {
+    button.disabled = false; button.removeAttribute("title");
+  });
+  setHTML("operators", eachCard(operators, (operator) => {
     const held = operator.caps || [];
     return '<article class="card"><div class="card-head"><div class="grow">' +
       "<h2>" + esc(operator.label || operator.pseudo || shortId(operator.id)) + '</h2>' +
@@ -824,9 +926,22 @@ function paintOperators(){
       '">Apply rights</button><button data-details="' + esc(operator.id) +
       '">Details</button><button class="danger" data-revoke="' + esc(operator.id) +
       '">Cut off</button></div></div></article>';
-  }).join("") || emptyHTML("No node can control this one",
+  }, (operator) => brokenCard(operator, t("fleet.this_machine_cannot_be_read"), "revoke",
+                              t("fleet.cut_off"))) || emptyHTML("No node can control this one",
     "A node that asks appears here first, as a request waiting on you."));
+  operatorButtons();
 }
+// Taking the last right away is Cut off, which asks first and says what goes with
+// it. Applying nothing would be the same act without a word.
+function operatorButtons(){
+  $$("#operators [data-caps-set]").forEach((button) => {
+    const none = !capsOf(button.closest(".card-body")).length;
+    button.disabled = none || button.getAttribute("aria-busy") === "true";
+    if(none) button.title = t("fleet.to_take_every_right_away_cut_it_off");
+    else button.removeAttribute("title");
+  });
+}
+$("operators").addEventListener("change", operatorButtons);
 // Changing what *we* hold on a node we manage. The two halves are not
 // symmetric, and the dialog says so: dropping is ours to do, asking is theirs
 // to answer.
@@ -840,7 +955,8 @@ function rightsDialog(id){
     "nobody's permission. Tick one and that node raises a request; someone there has to accept " +
     "before it works.</p><div id=\"rt-caps\" class=\"cap-pick\"></div>" +
     '<div class="btn-row"><button id="rt-ok" class="primary" data-i18n="console.apply">Apply</button>' +
-    '<button id="rt-no" data-i18n="common.cancel">Cancel</button></div>';
+    '<button id="rt-no" data-i18n="common.cancel">Cancel</button></div>' +
+    '<p id="rt-msg" class="msg"></p>';
   const box = $("rt-caps");
   box.innerHTML = (ST.capabilities || []).map((cap) =>
     '<label class="check card-like"><input type="checkbox" value="' + esc(cap.name) + '"' +
@@ -849,13 +965,25 @@ function rightsDialog(id){
   $("rt-ok").addEventListener("click", (event) => withBusy(event.target, async () => {
     const want = capsOf(box);
     const drop = held.filter((cap) => !want.includes(cap));
-    const ask = want.filter((cap) => !held.includes(cap));
-    if(drop.length) await api("/api/fleet/caps-drop", "POST", {node:id, caps:drop});
-    if(ask.length) await api("/api/fleet/caps-request", "POST", {node:id, caps:ask});
+    const wish = want.filter((cap) => !held.includes(cap));
+    // With the last right goes the relationship, so that is a question of its own
+    // — and what is asked for beside it is then a first request, not an extra one.
+    const last = drop.length > 0 && drop.length === held.length;
+    if(last && !await confirmAction({title:t("fleet.give_up_the_last_right", {name: machineName(id)}),
+        body:'<p class="small">' + esc(t("fleet.giving_up_the_last_right_ends")) +
+          '</p><p class="mono tiny muted">' + esc(id) + "</p>",
+        confirmLabel:t("fleet.give_it_up"), danger:true})) return;
+    for(const [path, caps, done] of [
+        ["/api/fleet/caps-drop", drop, t("fleet.rights_given_up")],
+        [last ? "/api/fleet/enrol" : "/api/fleet/caps-request", wish,
+         t("fleet.rights_asked_for", {caps: wish.join(", ")})]]){
+      if(!caps.length) continue;
+      const {ok, error} = await ask(path, {node:id, caps, label:node.label || ""});
+      poll();
+      if(!ok){ setMessage("rt-msg", error, true); return; }
+      toast(done, caps === drop ? "ok" : "");
+    }
     $("modal").close();
-    toast(ask.length ? "Asked for " + ask.join(", ") + " — that node must accept"
-                     : "Rights given up", ask.length ? "" : "ok");
-    poll();
   }));
   $("rt-no").addEventListener("click", () => $("modal").close());
   $("modal").showModal();
@@ -864,15 +992,26 @@ function rightsDialog(id){
 // ---- pickers and activity --------------------------------------------------
 function paintPickers(){
   const managed = ST.managed || [];
-  fill($("shell-node"), managed.filter((node) => (node.allows || []).includes("shell"))
-       .map((node) => [node.id, node.label || node.pseudo || shortId(node.id)]));
+  const shells = managed.filter((node) => (node.allows || []).includes("shell"))
+       .map((node) => [node.id, node.label || node.pseudo || shortId(node.id)]);
+  // A machine whose shell is open stays named, whatever the list says now: with it
+  // gone the picker would show the next one, over a terminal still on this one.
+  const at = TERM_SESSION && TERM_SESSION.node;
+  if(at && !shells.some((pair) => pair[0] === at))
+    shells.push([at, optionName($("shell-node"), at)]);
+  fill($("shell-node"), shells);
+  if(TERM_SESSION && TERM_SESSION.ended !== $("shell-node").value) TERM_SESSION.forget();
   const dockerAble = dockerNodes();
   fill($("dk-node"), dockerAble.map(
     (node) => [node.id, node.label || node.pseudo || shortId(node.id)]));
-  if(!DK.node && dockerAble.length){ DK.node = dockerAble[0].id; $("dk-node").value = DK.node; }
+  if(dockerAble.some((node) => node.id === DK.node)) $("dk-node").value = DK.node;
+  else if(dockerPick(dockerAble.length ? dockerAble[0].id : "") && ROUTER.section === "docker")
+    dockerLoad();
+  const from = $("scan-from").value;
   fill($("scan-from"), [[ST.me, "This node (local LAN)"]].concat(
     managed.filter((node) => (node.allows || []).includes("scan"))
            .map((node) => [node.id, node.label || node.pseudo || shortId(node.id)])));
+  if(from && from !== $("scan-from").value) scanFromChanged();
 }
 // Rewritten only when the options actually differ. This runs on every poll, and
 // replacing the options of a `<select>` closes it — so a dropdown opened to pick
@@ -1115,7 +1254,7 @@ function notifications(){
     at: request.at || 0,
     tab: "access",
   }));
-  (ST.jobs || []).slice(-NOTIF_MAX).forEach((job) => items.push({
+  (ST.jobs || []).filter((job) => job && typeof job === "object").slice(-NOTIF_MAX).forEach((job) => items.push({
     key: job.rid + ":" + job.state,
     kind: job.state === "running" ? "" : (job.state === "ok" ? "ok" : "danger"),
     title: job.kind + " · " + managedLabel(job.node),
@@ -1174,21 +1313,30 @@ function managedLabel(id){
 }
 
 // ---- discovery -------------------------------------------------------------
+const scanRefused = (reason) => reason
+  ? t("fleet.scan_refused_because", {reason: String(reason)}) : t("fleet.scan_failed");
 async function runScan(event){
   const from = $("scan-from").value;
   const targets = $("scan-nets").value.split(",").map((part) => part.trim()).filter(Boolean);
   await withBusy(event ? event.target : $("scan-btn"), async () => {
     setMessage("scan-note", t("fleet.scanning_this_takes_a_moment"));
-    try{
-      const {data} = await apiJson("/api/fleet/scan", "POST", {node:from, targets});
-      if(data.hosts){ HOSTS = data.hosts; KEYS = data.keys || []; SCAN_AT = null; paintHosts(data); }
-      else{
-        // Remote: the answer comes back through the poll, so arm the watcher.
-        SCAN_AT = scanStamp(); HOSTS = [];
-        setMessage("scan-note", t("fleet.scan_running_on_the_remote_node"));
-      }
-    }catch(_){ setMessage("scan-note", t("fleet.scan_failed"), true); }
+    const {ok, data, error} = await ask("/api/fleet/scan", {node:from, targets}, t("fleet.scan_failed"));
+    // Another machine is chosen by now: these hosts are not the ones it can reach.
+    if($("scan-from").value !== from) return;
+    if(!ok){
+      setMessage("scan-note", data.error ? scanRefused(data.error) : error, true);
+    }else if(Array.isArray(data.hosts)){
+      HOSTS = data.hosts; KEYS = data.keys || []; SCAN_AT = null; SCAN_RID = null; paintHosts(data);
+    }else if(data.rid){
+      // Remote: the answer comes back through the poll, so arm the watcher.
+      SCAN_AT = scanStamp(); SCAN_RID = data.rid; HOSTS = [];
+      paintHosts(null);
+      setMessage("scan-note", t("fleet.scan_running_on_the_remote_node"));
+    }else setMessage("scan-note", t("fleet.scan_failed"), true);
   });
+}
+function scanFromChanged(){
+  HOSTS = []; PICKED = {}; SCAN_RID = null; SCAN_AT = scanStamp(); paintHosts(null);
 }
 function scanStamp(){
   const entry = (ST.scans || {})[$("scan-from").value];
@@ -1205,12 +1353,15 @@ function paintHosts(meta){
   // snapshot. Either way the stored result is the source of truth.
   const stored = (ST.scans || {})[$("scan-from").value] || {};
   if(!HOSTS.length) HOSTS = (meta && meta.hosts) || stored.hosts || [];
-  paintNets((meta && meta.networks) || stored.networks || []);
+  // Another machine's scan is another machine's word: rows, or nothing.
+  HOSTS = asRows(HOSTS).map((host) =>
+    Object.assign(asFields(host, ["ip", "port", "banner"]), {keys:asRows(host.keys)}));
+  paintNets(asRows((meta && meta.networks) || stored.networks));
   const notes = [];
   if(meta && meta.ssh_client === false) notes.push("That node has no ssh client, so it cannot deploy.");
   else if(HOSTS.length) notes.push(HOSTS.length + " SSH host(s) found.");
   else if(SCAN_AT || meta) notes.push("No SSH hosts found.");
-  const rejected = (meta && meta.rejected) || stored.rejected || [];
+  const rejected = asTexts((meta && meta.rejected) || stored.rejected);
   if(rejected.length) notes.push("Could not understand: " + rejected.join(", ") + ".");
   const cut = (meta && meta.truncated) || stored.truncated || 0;
   if(cut) notes.push(cut + " result(s) dropped — the reply did not fit one frame; " +
@@ -1240,8 +1391,13 @@ function updateCount(){
   const count = Object.keys(PICKED).length;
   $("deploy-count").textContent = count;
   $("deploy-count-2").textContent = count;
-  $("deploy-btn").disabled = count === 0;
+  // Sent with no right at all, the far side would fall back on its own default —
+  // the opposite of what nothing ticked says.
+  const none = !capsOf($("deploy-caps")).length;
+  $("deploy-btn").disabled = count === 0 || none;
+  setMessage("deploy-caps-msg", none ? t("fleet.tick_at_least_one_right") : "");
 }
+$("deploy-caps").addEventListener("change", updateCount);
 
 // ---- ssh keys --------------------------------------------------------------
 function keyLabel(key){
@@ -1303,7 +1459,7 @@ async function deploy(event){
     return {ip:host.ip, port:host.port, label:host.ip,
             known_hosts:(host.keys || []).map((key) => key.line).filter(Boolean)};
   });
-  if(!targets.length) return;
+  if(!targets.length || !capsOf($("deploy-caps")).length) return;
   const body = {
     node:$("scan-from").value, targets,
     username:$("ssh-user").value.trim(),
@@ -1341,23 +1497,23 @@ async function deploy(event){
   }
   await withBusy(event ? event.target : $("deploy-btn"), async () => {
     setMessage("deploy-state", t("fleet.deploying_watch_activity"));
-    try{
-      const {data} = await apiJson("/api/fleet/provision", "POST", body);
-      if(data.results){
-        const good = data.results.filter((result) => result.ok).length;
-        setMessage("deploy-state", t("fleet.done_succeeded", {good, length: data.results.length}),
-                   good !== data.results.length);
-      }else{
-        // Remote: the outcome arrives through the polled job list.
-        DEPLOY_RID = data.rid || null;
-        setMessage("deploy-state", t("fleet.running_on_the_remote_node"));
-      }
-    }catch(_){ setMessage("deploy-state", t("fleet.deployment_failed_to_start"), true); }
-    finally{
-      // Drop the secrets from the DOM as soon as the run has been handed over.
-      $("ssh-pass").value = ""; $("ssh-kpass").value = "";
-      poll();
-    }
+    const {ok, data, error} = await ask("/api/fleet/provision", body,
+                                        t("fleet.deployment_failed_to_start"));
+    // Drop the secrets from the DOM as soon as the run has been handed over.
+    $("ssh-pass").value = ""; $("ssh-kpass").value = "";
+    if(!ok){
+      setMessage("deploy-state", data.error
+        ? t("fleet.deployment_refused_because", {reason: error}) : error, true);
+    }else if(Array.isArray(data.results)){
+      const good = data.results.filter((result) => result.ok).length;
+      setMessage("deploy-state", t("fleet.done_succeeded", {good, length: data.results.length}),
+                 good !== data.results.length);
+    }else if(data.rid){
+      // Remote: the outcome arrives through the polled job list.
+      DEPLOY_RID = data.rid;
+      setMessage("deploy-state", t("fleet.running_on_the_remote_node"));
+    }else setMessage("deploy-state", t("fleet.deployment_failed_to_start"), true);
+    poll();
   });
 }
 
@@ -1462,64 +1618,116 @@ function nodeGroupsDialog(id){
 
 const DK = {node:"", overview:null, stacks:null, containers:null, images:null,
             volumes:null, networks:null, stats:{}, check:null, checkedAt:0,
-            running:{}, results:{}, scope:"all", probe:null, error:"", loading:false};
+            running:{}, results:{}, scope:"all", probe:null, error:"", loading:false, turn:0};
 
 function dockerNodes(){
   return (ST.managed || []).filter((node) => (node.allows || []).includes("docker"));
 }
-async function dockerCall(op, extra, node){
-  const target = node || DK.node;
-  if(!target) throw new Error("pick a machine first");
+// The machine is an argument to everything below, taken when the operator acted.
+// `DK.node` is only what the panel shows, and by the time an answer is in — or a
+// question answered — it can be another one.
+async function dockerCall(node, op, extra){
+  if(!node) throw new Error("pick a machine first");
   const answer = await apiJson("/api/fleet/docker", "POST",
-                               Object.assign({node:target, op}, extra || {}));
+                               Object.assign({node, op}, extra || {}));
   if(!answer.ok) throw new Error((answer.data && answer.data.error) || "that was refused");
-  return answer.data;
+  return dockerAnswer(op, answer.data);
+}
+// What a machine answered, in the shapes the panel draws.
+const DOCKER_ROW = {
+  stacks: (row) => Object.assign(asFields(row, ["name", "why", "owner"], ["files"]),
+    {services: asRows(row.services).map((entry) => asFields(entry,
+      ["service", "name", "image", "container", "state", "status"]))}),
+  containers: (row) => asFields(row, ["id", "name", "image", "image_id", "project", "state"], ["ports"]),
+  images: (row) => asFields(row, ["id"], ["tags"]),
+  volumes: (row) => asFields(row, ["name", "driver"]),
+  networks: (row) => asFields(row, ["name", "driver", "subnet", "attached"]),
+};
+function dockerAnswer(op, data){
+  const answer = Object.assign({}, asRecord(data));
+  answer.info = asRecord(answer.info);
+  answer.items = asRows(answer.items).map(DOCKER_ROW[op] || ((row) => row));
+  if(op === "overview" && answer.info.portainer !== undefined){
+    const held = asFields(asRecord(answer.info.portainer), ["url"]);
+    if(held.server) held.server = asFields(asRecord(held.server),
+      ["id", "name", "image", "edition", "url", "state"]);
+    answer.info.portainer = held;
+  }
+  return answer;
 }
 // A slow operation: started, then asked about every two seconds until the node
 // has answered. Thirty minutes is the far side's own ceiling on a compose run.
-async function dockerSlow(op, extra){
-  const node = DK.node;
-  const started = await dockerCall(op, extra, node);
+async function dockerSlow(node, op, extra){
+  const started = await dockerCall(node, op, extra);
   if(!started.rid) return started;
   for(let tries = 0; tries < 900; tries++){
     await new Promise((resolve) => setTimeout(resolve, 2000));
-    const answer = await dockerCall("answer", {rid:started.rid}, node);
+    const answer = await dockerCall(node, "answer", {rid:started.rid});
     if(!answer.pending) return answer;
   }
   throw new Error("that machine stopped answering about it");
 }
 // Something long running, drawn as running wherever it shows, for as long as
-// it runs — and only on the machine it was started on.
-async function dockerRun(key, label, op, extra){
-  const node = DK.node;
-  DK.running[key] = {label, since:Date.now(), node};
+// it runs — and only on the machine it was started on. Two machines have a stack
+// of the same name as often as not, so what runs and how it ended are kept under
+// both.
+const dkOn = (node, key) => node + " " + key;
+async function dockerRun(node, key, label, op, extra){
+  DK.running[dkOn(node, key)] = {label, since:Date.now()};
   paintDocker();
-  try{ return await dockerSlow(op, extra); }
-  finally{ delete DK.running[key]; paintDocker(); }
+  try{ return await dockerSlow(node, op, extra); }
+  finally{ delete DK.running[dkOn(node, key)]; paintDocker(); }
 }
-function dockerBusy(key){
-  const job = DK.running[key];
-  return job && job.node === DK.node ? job : null;
+function dockerBusy(key){ return DK.running[dkOn(DK.node, key)] || null; }
+// How the end of something is announced: with the machine's name once the panel
+// has moved on to another.
+function dockerSay(node, text, kind, detail){
+  toast(node === DK.node ? text : machineName(node) + " · " + text, kind, detail);
 }
+// The line a confirmation carries, so that a yes is a yes about one machine.
+const dockerOn = (node) =>
+  '<p class="small"><b>' + esc(t("fleet.on_machine", {name: machineName(node)})) + "</b></p>";
 
+// The panel is about one machine at a time. Moving to another drops everything
+// read from the last, and `turn` is what lets an answer still on its way find out
+// that it has been dropped too.
+function dockerPick(node){
+  if(node === DK.node) return false;
+  DK.node = node;
+  Object.assign(DK, {overview:null, stacks:null, containers:null, images:null,
+                     volumes:null, networks:null, stats:{}, check:null, checkedAt:0,
+                     probe:null, error:"", loading:false, turn:DK.turn + 1});
+  $("dk-node").value = node;
+  paintDocker();
+  return true;
+}
+// Read again after something was done to a machine, if it is still the one shown.
+async function dockerAgain(node){ if(node === DK.node) await dockerLoad(); }
 async function dockerLoad(){
-  if(!DK.node || DK.loading) return;
+  const node = DK.node, turn = DK.turn;
+  if(!node || DK.loading) return;
   DK.loading = true;
   DK.error = "";
   paintDocker();
+  let read = null, problem = "";
   try{
-    DK.overview = (await dockerCall("overview")).info || {};
-    if(DK.overview.engine){
+    read = {overview:(await dockerCall(node, "overview")).info, stacks:[], containers:[]};
+    if(turn === DK.turn) DK.overview = read.overview;
+    if(read.overview.engine){
       const [stacks, containers] = await Promise.all(
-        [dockerCall("stacks"), dockerCall("containers")]);
-      DK.stacks = stacks.items || [];
-      DK.containers = containers.items || [];
-      if(stacks.info && stacks.info.portainer_problem)
-        toast(t("fleet.portainer_did_not_answer"), "warn", stacks.info.portainer_problem);
-    }else{ DK.stacks = []; DK.containers = []; }
+        [dockerCall(node, "stacks"), dockerCall(node, "containers")]);
+      read.stacks = stacks.items;
+      read.containers = containers.items;
+      problem = stacks.info.portainer_problem || "";
+    }
   }catch(error){
-    DK.error = String(error.message || error);
-  }finally{ DK.loading = false; }
+    if(turn === DK.turn) DK.error = String(error.message || error);
+    read = null;
+  }
+  if(turn !== DK.turn) return;
+  DK.loading = false;
+  if(read) Object.assign(DK, read);
+  if(problem) toast(t("fleet.portainer_did_not_answer"), "warn", problem);
   paintDocker();
   if(DK.overview && DK.overview.engine){
     dockerSample();
@@ -1529,31 +1737,30 @@ async function dockerLoad(){
 // Usage figures take about a second a container to read, so the list is shown
 // first and they join it when they arrive.
 async function dockerSample(){
-  const node = DK.node;
+  const turn = DK.turn;
   try{
-    const answer = await dockerCall("stats");
-    if(node === DK.node){ DK.stats = answer.info || {}; paintDocker(); }
+    const answer = await dockerCall(DK.node, "stats");
+    if(turn === DK.turn){ DK.stats = answer.info; paintDocker(); }
   }catch(_){ /* the list stands without them */ }
 }
 // The lists only one tab needs are read when that tab is opened, not on every
 // refresh of the panel: each is a round trip to somebody else's machine.
 async function dockerLoadTab(sub, force){
   if(!DK.node || !DK.overview || !DK.overview.engine) return;
-  const node = DK.node;
+  const node = DK.node, turn = DK.turn;
   const wanted = {images:["images"], storage:["volumes", "networks"]}[sub] || [];
   for(const op of wanted){
     if(DK[op] !== null && !force) continue;
     try{
-      const items = (await dockerCall(op)).items || [];
-      if(node === DK.node) DK[op] = items;
-    }catch(error){ toast(String(error.message || error), "danger"); }
+      const items = (await dockerCall(node, op)).items;
+      if(turn !== DK.turn) return;
+      DK[op] = items;
+    }catch(error){
+      if(turn !== DK.turn) return;
+      toast(String(error.message || error), "danger");
+    }
   }
   paintDocker();
-}
-function dockerReset(){
-  Object.assign(DK, {overview:null, stacks:null, containers:null, images:null,
-                     volumes:null, networks:null, stats:{}, check:null, checkedAt:0,
-                     probe:null, error:""});
 }
 
 // ---- what is drawn -----------------------------------------------------------
@@ -1568,10 +1775,13 @@ function stat(value, key, tone){
   return '<div class="stat' + (tone ? " " + tone : "") + '"><span class="v">' +
     esc(String(value)) + '</span><span class="k">' + esc(key) + "</span></div>";
 }
+// A word a machine sent, looked up here: only our own entries count, or one named
+// `constructor` finds something that is not a colour.
+const known = (table, word) => Object.prototype.hasOwnProperty.call(table, word);
 function stateBadge(state){
-  const tone = {running:"ok", restarting:"warn", paused:"warn", created:"",
-                exited:"danger", dead:"danger"}[state];
-  return badge(state || "unknown", tone === undefined ? "" : tone);
+  const tones = {running:"ok", restarting:"warn", paused:"warn", created:"",
+                 exited:"danger", dead:"danger"};
+  return badge(state || "unknown", known(tones, state) ? tones[state] : "");
 }
 // What a check said about one container, as a word and a colour.
 const UPDATE_WORDS = {
@@ -1582,7 +1792,7 @@ const UPDATE_WORDS = {
 function updateBadge(id){
   const state = DK.check && DK.check.containers && DK.check.containers[id];
   if(!state) return "";
-  const [word, tone] = UPDATE_WORDS[state] || [state, ""];
+  const [word, tone] = known(UPDATE_WORDS, state) ? UPDATE_WORDS[state] : [state, ""];
   return badge(word, tone);
 }
 function stackNeedsUpdate(stack){
@@ -1599,7 +1809,7 @@ function portainerWord(info){
 }
 function useText(id){
   const use = DK.stats[id];
-  return use ? use.cpu.toFixed(1) + "% · " + fmtBytes(use.memory) : "";
+  return use && Number.isFinite(use.cpu) ? use.cpu.toFixed(1) + "% · " + fmtBytes(use.memory) : "";
 }
 
 function paintDockerSummary(){
@@ -1687,7 +1897,7 @@ function stackCard(stack){
   const name = esc(stack.name);
   const running = stack.running > 0;
   const off = busy ? " disabled" : "";
-  const result = DK.results[stack.name];
+  const result = DK.results[dkOn(DK.node, stack.name)];
   const chosen = dockerChosen().has(stack.name);
   return '<article class="card"><div class="card-head"><div class="grow">' +
     '<h2 class="row wrap">' + name + " " + stackOwner(stack) + " " + stackStateBadge(stack) +
@@ -1807,7 +2017,7 @@ function paintDockerStorage(){
       '<th class="num" data-i18n="fleet.containers">Containers</th></tr></thead><tbody>' +
       DK.networks.map((network) => "<tr><td><b>" + esc(network.name) + "</b></td><td>" +
         esc(network.driver) + '</td><td class="mono tiny">' + esc(network.subnet || "—") +
-        '</td><td class="num">' + network.attached + "</td></tr>").join("") +
+        '</td><td class="num">' + esc(network.attached) + "</td></tr>").join("") +
       "</tbody></table></div>"
     : emptyHTML("No network"));
 }
@@ -1872,7 +2082,7 @@ function paintDockerPortainer(){
       '<button class="ghost" data-dk="pt-probe" data-i18n="fleet.read_its_certificate">Read its certificate</button></div>' +
       (probe ? '<div class="notice ok"><span class="grow">Portainer ' + esc(probe.version) +
         " answers there." + (probe.fingerprint ? ' Its certificate: <span class="mono fp">' +
-        esc(probe.fingerprint.match(/../g).join(":")) + "</span>" : "") + "</span></div>" +
+        esc((probe.fingerprint.match(/../g) || []).join(":")) + "</span>" : "") + "</span></div>" +
         (probe.fingerprint ? '<label class="check"><input id="pt-pin" type="checkbox" checked>' +
           "<span>Trust this certificate (pin it). Compare it with the one your browser shows " +
           "for Portainer if the address is not this machine's own.</span></label>" : "") : "") +
@@ -1924,106 +2134,112 @@ function stackByName(name){
   return (DK.stacks || []).find((stack) => stack.name === name);
 }
 // Updating is the one act here that restarts services, so it says what it will
-// do before doing it: through whom, and which containers.
-async function updateStack(name, quiet){
-  const stack = stackByName(name);
+// do before doing it: on which machine, through whom, and which containers.
+async function updateStack(node, stack, quiet){
   if(!stack) return false;
+  const name = stack.name;
   if(!quiet){
     const services = (stack.services || []).map((row) =>
       "<li><b>" + esc(row.service || row.name) + '</b> <span class="mono tiny">' +
       esc(row.image) + "</span></li>").join("");
     const agreed = await confirmAction({title:"Update " + name + "?",
-      body:'<p class="small">' + esc(stack.why || "") + ".</p>" +
+      body:dockerOn(node) + '<p class="small">' + esc(stack.why || "") + ".</p>" +
         (services ? '<ul class="small">' + services + "</ul>" : "") +
         '<p class="muted small">A container whose image changed is recreated, so its service ' +
         "is down for a few seconds. Volumes are kept.</p>",
       confirmLabel:"Update"});
     if(!agreed) return false;
   }
+  const key = dkOn(node, name);
   try{
-    const answer = await dockerRun("stack:" + name, "Updating", "stack",
+    const answer = await dockerRun(node, "stack:" + name, "Updating", "stack",
                                    {stack:name, action:"update"});
-    const info = answer.info || {};
-    const steps = info.steps || [];
+    const info = answer.info;
+    const steps = asRows(info.steps);
     const text = info.through === "engine"
       ? (info.updated ? plural(info.updated, "container") + " recreated on a newer image"
                       : "Already on the newest images — nothing recreated")
       : info.through === "portainer" ? "Redeployed by Portainer, images pulled"
       : "Pulled and brought up with compose";
-    DK.results[name] = {ok:true, text, output:info.output ||
+    DK.results[key] = {ok:true, text, output:info.output ||
       steps.map((step) => step.service + ": " + step.result).join("\n")};
-    if(!quiet) toast(name + ": " + text, "ok");
+    if(!quiet) dockerSay(node, name + ": " + text, "ok");
     return true;
   }catch(error){
-    DK.results[name] = {ok:false, text:String(error.message || error), output:""};
-    toast(t("fleet.could_not_be_updated", {name}), "danger", String(error.message || error));
+    DK.results[key] = {ok:false, text:String(error.message || error), output:""};
+    dockerSay(node, t("fleet.could_not_be_updated", {name}), "danger", String(error.message || error));
     return false;
   }finally{
-    await dockerLoad();
-    if(DK.check) checkUpdates(true);
+    await dockerAgain(node);
+    if(node === DK.node && DK.check) checkUpdates(true);
   }
 }
 async function updateAll(){
-  const names = (DK.stacks || []).filter(stackNeedsUpdate).map((stack) => stack.name);
-  const agreed = await confirmAction({title:"Update " + plural(names.length, "stack") + "?",
-    body:'<p class="small">One after the other, each the way its owner would: ' +
-      esc(names.join(", ")) + ".</p>" +
+  const node = DK.node;
+  const behind = (DK.stacks || []).filter(stackNeedsUpdate);
+  const agreed = await confirmAction({title:"Update " + plural(behind.length, "stack") + "?",
+    body:dockerOn(node) + '<p class="small">One after the other, each the way its owner would: ' +
+      esc(behind.map((stack) => stack.name).join(", ")) + ".</p>" +
       '<p class="muted small" data-i18n="fleet.each_container_whose_image_changed">Each container whose image changed is recreated.</p>',
     confirmLabel:"Update all"});
   if(!agreed) return;
   let done = 0;
-  for(const name of names){ if(await updateStack(name, true)) done++; }
-  toast(plural(done, "stack") + " of " + names.length + " updated",
-        done === names.length ? "ok" : "warn");
+  for(const stack of behind){ if(await updateStack(node, stack, true)) done++; }
+  dockerSay(node, plural(done, "stack") + " of " + behind.length + " updated",
+            done === behind.length ? "ok" : "warn");
 }
 async function checkUpdates(quiet){
+  const node = DK.node, turn = DK.turn;
   try{
-    const answer = await dockerRun("check", "Checking", "check", {});
-    DK.check = answer.info || {containers:{}, images:{}};
-    DK.checkedAt = Date.now();
+    const answer = await dockerRun(node, "check", "Checking", "check", {});
+    const found = {containers:asRecord(answer.info.containers)};
+    if(turn === DK.turn){ DK.check = found; DK.checkedAt = Date.now(); }
     if(!quiet){
-      const behind = Object.values(DK.check.containers || {})
+      const behind = Object.values(found.containers)
         .filter((state) => state === "outdated" || state === "pulled").length;
-      toast(behind ? plural(behind, "container") + " can be updated" : "Everything is up to date",
-            behind ? "warn" : "ok");
+      dockerSay(node, behind ? plural(behind, "container") + " can be updated"
+                             : "Everything is up to date", behind ? "warn" : "ok");
     }
-  }catch(error){ if(!quiet) toast(String(error.message || error), "danger"); }
+  }catch(error){ if(!quiet) dockerSay(node, String(error.message || error), "danger"); }
   paintDocker();
 }
 async function stackAct(name, action, button){
+  const node = DK.node;
   return withBusy(button, async () => {
     try{
-      await dockerCall("stack", {stack:name, action});
-      toast(name + ": " + ({start:"started", stop:"stopped", restart:"restarted"}[action] || action), "ok");
-    }catch(error){ toast(String(error.message || error), "danger"); }
-    await dockerLoad();
+      await dockerCall(node, "stack", {stack:name, action});
+      dockerSay(node, name + ": " + ({start:"started", stop:"stopped", restart:"restarted"}[action] || action), "ok");
+    }catch(error){ dockerSay(node, String(error.message || error), "danger"); }
+    await dockerAgain(node);
   });
 }
 async function containerAct(id, action, label, button){
+  const node = DK.node;
   if(action === "remove"){
     const agreed = await confirmAction({title:"Remove " + (label || "this container") + "?",
-      body:'<p class="muted small">It is stopped and deleted. Anything it wrote outside a ' +
-        "volume goes with it.</p>", confirmLabel:"Remove", danger:true});
+      body:dockerOn(node) + '<p class="muted small">It is stopped and deleted. Anything it wrote ' +
+        "outside a volume goes with it.</p>", confirmLabel:"Remove", danger:true});
     if(!agreed) return;
   }
   return withBusy(button, async () => {
-    try{ await dockerCall("act", {id, action}); }
-    catch(error){ toast(String(error.message || error), "danger"); }
-    await dockerLoad();
+    try{ await dockerCall(node, "act", {id, action}); }
+    catch(error){ dockerSay(node, String(error.message || error), "danger"); }
+    await dockerAgain(node);
   });
 }
 async function recreateContainer(id, label){
+  const node = DK.node;
   const agreed = await confirmAction({title:"Update " + (label || "this container") + "?",
-    body:'<p class="small">Its image is pulled again. If the registry has a newer one, the ' +
-      "container is recreated from it with the settings it runs with, and put back as it " +
+    body:dockerOn(node) + '<p class="small">Its image is pulled again. If the registry has a newer ' +
+      "one, the container is recreated from it with the settings it runs with, and put back as it " +
       "was if the new one does not stay up.</p>", confirmLabel:"Update"});
   if(!agreed) return;
   try{
-    const info = (await dockerRun("ct:" + id, "Updating", "recreate", {id})).info || {};
-    toast((label || "Container") + ": " + (info.result === "updated" ? "recreated on a newer image"
+    const info = (await dockerRun(node, "ct:" + id, "Updating", "recreate", {id})).info;
+    dockerSay(node, (label || "Container") + ": " + (info.result === "updated" ? "recreated on a newer image"
       : info.result === "pinned" ? "pinned to a digest, nothing to pull" : "already up to date"), "ok");
-  }catch(error){ toast(String(error.message || error), "danger"); }
-  await dockerLoad();
+  }catch(error){ dockerSay(node, String(error.message || error), "danger"); }
+  await dockerAgain(node);
 }
 function textDialog(title, sub, text){
   $("modal-title").textContent = title;
@@ -2036,37 +2252,45 @@ function textDialog(title, sub, text){
   $("modal").showModal();
 }
 async function dockerLogs(id, label){
+  const node = DK.node;
   $("modal-title").textContent = t("fleet.logs_2", {id: (label || shortId(id))});
   $("modal-body").innerHTML = '<pre class="term" id="dk-log">Reading…</pre>' +
     '<div class="btn-row"><button id="dk-log-more" class="ghost" data-i18n="fleet.reload">Reload</button></div>';
   $("modal").showModal();
+  // This dialog's own box: a slow answer must not land in the one opened after it.
+  const box = $("dk-log");
   const read = async () => {
     try{
-      const answer = await dockerCall("logs", {id, tail:400});
-      $("dk-log").textContent = answer.text || "(nothing)";
-      $("dk-log").scrollTop = $("dk-log").scrollHeight;
-    }catch(error){ $("dk-log").textContent = String(error.message || error); }
+      const answer = await dockerCall(node, "logs", {id, tail:400});
+      box.textContent = answer.text || "(nothing)";
+      box.scrollTop = box.scrollHeight;
+    }catch(error){ box.textContent = String(error.message || error); }
   };
   $("dk-log-more").addEventListener("click", read);
   await read();
 }
 async function stackFile(name){
+  const node = DK.node;
   try{
-    const info = (await dockerCall("stack_file", {stack:name})).info || {};
-    textDialog(name + " · compose file", info.path || "", info.text || "");
-  }catch(error){ toast(String(error.message || error), "danger"); }
+    const info = (await dockerCall(node, "stack_file", {stack:name})).info;
+    if(node === DK.node) textDialog(name + " · compose file", info.path || "", asText(info.text));
+  }catch(error){ dockerSay(node, String(error.message || error), "danger"); }
 }
 async function portainerProbe(button){
   const url = $("pt-url").value.trim();
   if(!url){ setMessage("pt-msg", t("fleet.an_address_is_needed"), true); return; }
+  const node = DK.node, turn = DK.turn;
   return withBusy(button, async () => {
     try{
-      DK.probe = (await dockerCall("portainer_probe", {url})).info || null;
+      const {info} = await dockerCall(node, "portainer_probe", {url});
+      if(turn !== DK.turn) return;
+      DK.probe = asFields(info, ["url", "version", "fingerprint"]);
       paintDocker();
-    }catch(error){ setMessage("pt-msg", String(error.message || error), true); }
+    }catch(error){ if(turn === DK.turn) setMessage("pt-msg", String(error.message || error), true); }
   });
 }
 async function portainerConnect(button){
+  const node = DK.node, turn = DK.turn;
   const url = $("pt-url").value.trim();
   const token = $("pt-token").value;
   if(!url || !token){ setMessage("pt-msg", t("fleet.an_address_and_a_token_are_needed"), true); return; }
@@ -2074,31 +2298,39 @@ async function portainerConnect(button){
     ? DK.probe.fingerprint : "";
   return withBusy(button, async () => {
     try{
-      const answer = await dockerCall("portainer", {url, token, fingerprint:pin});
+      const answer = await dockerCall(node, "portainer", {url, token, fingerprint:pin});
+      dockerSay(node, t("fleet.portainer_connected_environments", {count: answer.items.length}), "ok");
+      if(turn !== DK.turn) return;
       // Never echoed back: the token now lives in that node's drawer.
-      $("pt-token").value = "";
+      if($("pt-token")) $("pt-token").value = "";
       DK.probe = null;
-      toast(t("fleet.portainer_connected_environments", {count: (answer.items || []).length}), "ok");
       await dockerLoad();
-    }catch(error){ setMessage("pt-msg", String(error.message || error), true); }
+    }catch(error){
+      if(turn === DK.turn) setMessage("pt-msg", String(error.message || error), true);
+      else dockerSay(node, String(error.message || error), "danger");
+    }
   });
 }
 async function portainerForget(button){
+  const node = DK.node;
   const agreed = await confirmAction({title:"Forget that Portainer?",
-    body:'<p class="muted small">The address and token are deleted from that node\'s drawer. ' +
+    body:dockerOn(node) + '<p class="muted small">The address and token are deleted from that node\'s drawer. ' +
       "Its stacks keep running; they are then updated by recreating their containers " +
       "instead of through Portainer.</p>", confirmLabel:"Forget", danger:true});
   if(!agreed) return;
   return withBusy(button, async () => {
-    try{ await dockerCall("portainer", {clear:true}); toast(t("fleet.portainer_forgotten")); }
-    catch(error){ toast(String(error.message || error), "danger"); }
-    await dockerLoad();
+    try{
+      await dockerCall(node, "portainer", {clear:true});
+      dockerSay(node, t("fleet.portainer_forgotten"));
+    }catch(error){ dockerSay(node, String(error.message || error), "danger"); }
+    await dockerAgain(node);
   });
 }
 
 function runDialog(){
+  const node = DK.node;
   $("modal-title").textContent = t("fleet.run_a_container");
-  $("modal-body").innerHTML =
+  $("modal-body").innerHTML = dockerOn(node) +
     '<div class="form-grid">' +
     '<label class="field"><span data-i18n="fleet.name">Name</span><input id="rn-name" class="mono" ' +
     'placeholder="my-service" autocomplete="off" spellcheck="false"></label>' +
@@ -2139,12 +2371,12 @@ function runDialog(){
     });
     $("modal").close();
     try{
-      await dockerRun("run", "Starting " + image, "deploy", {spec:{
+      await dockerRun(node, "run", "Starting " + image, "deploy", {spec:{
         name:$("rn-name").value.trim(), image, ports, volumes, env,
         restart:$("rn-restart").value}});
-      toast(t("fleet.is_running", {image}), "ok");
-    }catch(error){ toast(String(error.message || error), "danger"); }
-    await dockerLoad();
+      dockerSay(node, t("fleet.is_running", {image}), "ok");
+    }catch(error){ dockerSay(node, String(error.message || error), "danger"); }
+    await dockerAgain(node);
   }));
   $("rn-no").addEventListener("click", () => $("modal").close());
   $("modal").showModal();
@@ -2152,10 +2384,11 @@ function runDialog(){
 }
 
 function stackDialog(){
+  const node = DK.node;
   const connected = !!(DK.overview && DK.overview.portainer && DK.overview.portainer.connected);
   const compose = !!(DK.overview && DK.overview.compose);
   $("modal-title").textContent = t("fleet.deploy_a_stack");
-  $("modal-body").innerHTML =
+  $("modal-body").innerHTML = dockerOn(node) +
     (connected ? '<div class="segmented" role="group" aria-label="Deployed by" data-i18n-attr="aria-label:fleet.deployed_by">' +
       '<button data-sk-through="compose" aria-selected="' + (compose ? "true" : "false") +
       '"' + (compose ? "" : " disabled") + ">Compose, on that machine</button>" +
@@ -2192,11 +2425,11 @@ function stackDialog(){
     }
     $("modal").close();
     try{
-      await dockerRun("deploy:" + name, "Deploying " + name, "deploy_stack",
+      await dockerRun(node, "deploy:" + name, "Deploying " + name, "deploy_stack",
                       {stack:name, compose:body, portainer:through === "portainer"});
-      toast(t("fleet.stack_deployed", {name}), "ok");
-    }catch(error){ toast(t("fleet.stack_failed", {name}), "danger", String(error.message || error)); }
-    await dockerLoad();
+      dockerSay(node, t("fleet.stack_deployed", {name}), "ok");
+    }catch(error){ dockerSay(node, t("fleet.stack_failed", {name}), "danger", String(error.message || error)); }
+    await dockerAgain(node);
   }));
   $("sk-no").addEventListener("click", () => $("modal").close());
   $("modal").showModal();
@@ -2211,7 +2444,9 @@ let TERM_SESSION = null;
 
 async function openShell(){
   const node = $("shell-node").value;
-  if(!TERM_SESSION) TERM_SESSION = new ShellSession($("term"), {});
+  if(!TERM_SESSION) TERM_SESSION = new ShellSession($("term"), {
+    state: (session) => paintShellState(session, $("shell-node"), $("shell-state")),
+  });
   if(!node){ TERM_SESSION.say("No node has granted you a shell."); return; }
   if(await TERM_SESSION.open(node)) TERM_SESSION.focus();
 }
@@ -2228,9 +2463,11 @@ document.body.addEventListener("click", async (event) => {
     const box = document.querySelector('[data-ops="' + data.capsSet + '"]');
     if(!box) return;
     await withBusy(button, async () => {
-      const {ok} = await apiJson("/api/fleet/caps-set", "POST",
-        {node:data.capsSet, caps:capsOf(box)});
-      toast(ok ? "Rights updated" : "That change was refused", ok ? "ok" : "danger");
+      const caps = capsOf(box);
+      if(!caps.length) return;
+      const {ok, error} = await ask("/api/fleet/caps-set", {node:data.capsSet, caps});
+      if(ok) toast(t("fleet.rights_updated"), "ok");
+      else toast(t("fleet.that_change_was_refused"), "danger", error);
       poll();
     });
     return;
@@ -2240,8 +2477,9 @@ document.body.addEventListener("click", async (event) => {
       body:'<p class="muted small">Nothing is granted and the request disappears. They can ask ' +
         "again.</p>", confirmLabel:"Deny", danger:true});
     if(!agreed) return;
-    await api("/api/fleet/deny", "POST", {node:data.deny});
-    toast(t("fleet.request_denied"));
+    const {ok, error} = await ask("/api/fleet/deny", {node:data.deny});
+    if(ok) toast(t("fleet.request_denied"));
+    else toast(t("fleet.that_change_was_refused"), "danger", error);
     return poll();
   }
   if(data.revoke){
@@ -2251,8 +2489,9 @@ document.body.addEventListener("click", async (event) => {
         '<p class="mono small">' + esc(data.revoke) + "</p>",
       confirmLabel:"Revoke", danger:true});
     if(!agreed) return;
-    await api("/api/fleet/revoke", "POST", {node:data.revoke});
-    toast(t("fleet.relationship_revoked"));
+    const {ok, error} = await ask("/api/fleet/revoke", {node:data.revoke});
+    if(ok) toast(t("fleet.relationship_revoked"));
+    else toast(t("fleet.that_change_was_refused"), "danger", error);
     return poll();
   }
   if(data.copy) return void copyText(data.copy);
@@ -2282,18 +2521,19 @@ document.body.addEventListener("click", async (event) => {
     return;
   }
   if(data.scan){
-    $("scan-from").value = data.scan; HOSTS = [];
+    $("scan-from").value = data.scan;
+    scanFromChanged();
     ROUTER.go("deploy");
     return runScan();
   }
   if(data.shell){
-    $("shell-node").value = data.shell;
     ROUTER.go("shell");
+    if(TERM_SESSION && TERM_SESSION.node === data.shell) return TERM_SESSION.focus();
+    if(!await switchShell(TERM_SESSION, $("shell-node"), data.shell)) return;
     return openShell();
   }
   if(data.docker){
-    if(DK.node !== data.docker){ DK.node = data.docker; dockerReset(); }
-    $("dk-node").value = data.docker;
+    dockerPick(data.docker);
     ROUTER.go("docker");
     return dockerLoad();
   }
@@ -2323,8 +2563,7 @@ document.body.addEventListener("click", async (event) => {
 // Shown once. The console holds it until the page collects it and then forgets
 // it — a code re-served to every poll is a code sitting on the screen of
 // whoever opens this page next.
-const INVITE_WINDOWS = [["300", "5 minutes"], ["3600", "1 hour"],
-                        ["21600", "6 hours"]];
+const INVITE_WINDOWS = [["300", "5 minutes"], ["3600", "1 hour"]];
 
 function inviteDialog(id){
   const who = managedLabel(id);
@@ -2367,7 +2606,7 @@ function inviteHTML(invite){
     (invite.ticket ? '<div class="copyable"><code class="mono">' + esc(invite.ticket) +
       '</code><button class="sm" data-copy="' + esc(invite.ticket) +
       '">Copy invitation</button></div>' : "") +
-    (invite.qr_svg ? '<div class="qr-holder">' + invite.qr_svg + "</div>" : "") +
+    qrHTML(invite.qr_svg) +
     (uris ? '<p class="small muted" data-i18n="fleet.reachable_at">Reachable at</p>' + uris : "");
 }
 
@@ -2386,9 +2625,7 @@ function nodeDialog(id){
 }
 $("add-open").addEventListener("click", addDialog);
 $("modal-close").addEventListener("click", () => $("modal").close());
-$("scan-from").addEventListener("change", () => {
-  HOSTS = []; PICKED = {}; SCAN_AT = scanStamp(); paintHosts(null);
-});
+$("scan-from").addEventListener("change", scanFromChanged);
 $("scan-btn").addEventListener("click", runScan);
 $("key-add").addEventListener("click", () => $("key-file").click());
 $("key-file").addEventListener("change", (event) => {
@@ -2402,8 +2639,7 @@ $("ssh-key").addEventListener("change", paintKeys);
 
 $("group-new").addEventListener("click", () => groupDialog(""));
 $("dk-node").addEventListener("change", () => {
-  DK.node = $("dk-node").value;
-  dockerReset();
+  dockerPick($("dk-node").value);
   dockerLoad();
 });
 $("dk-refresh").addEventListener("click", (event) => withBusy(event.target, async () => {
@@ -2425,11 +2661,11 @@ $("panel-docker").addEventListener("click", (event) => {
   if(!button) return;
   const data = button.dataset;
   const act = {
-    update: () => updateStack(data.stack),
+    update: () => updateStack(DK.node, stackByName(data.stack)),
     stack: () => stackAct(data.stack, data.action, button),
     file: () => stackFile(data.stack),
     output: () => {
-      const result = DK.results[data.stack];
+      const result = DK.results[dkOn(DK.node, data.stack)];
       if(result) textDialog(data.stack + " · last update", "", result.output || result.text);
     },
     logs: () => dockerLogs(data.id, data.label),
@@ -2465,29 +2701,33 @@ $("dk-pull-form").addEventListener("submit", async (event) => {
   const image = $("dk-pull").value.trim();
   if(!image) return;
   $("dk-pull").value = "";
+  const node = DK.node;
   toast(t("fleet.pulling", {image}));
   try{
-    const info = (await dockerRun("pull", "Pulling " + image, "pull", {image})).info || {};
-    toast(t("fleet.pulled", {image: (info.image || image)}), "ok");
-  }catch(error){ toast(String(error.message || error), "danger"); }
-  await dockerLoadTab("images", true);
+    const info = (await dockerRun(node, "pull", "Pulling " + image, "pull", {image})).info;
+    dockerSay(node, t("fleet.pulled", {image: (info.image || image)}), "ok");
+  }catch(error){ dockerSay(node, String(error.message || error), "danger"); }
+  if(node === DK.node) await dockerLoadTab("images", true);
 });
 async function removeImage(image, button){
+  const node = DK.node;
   const agreed = await confirmAction({title:"Remove this image?",
-    body:'<p class="mono small">' + esc(image) + "</p>" +
+    body:dockerOn(node) + '<p class="mono small">' + esc(image) + "</p>" +
       '<p class="muted small" data-i18n="fleet.the_daemon_refuses_while_a_container">The daemon refuses while a container uses it.</p>',
     confirmLabel:"Remove", danger:true});
   if(!agreed) return;
   return withBusy(button, async () => {
-    try{ await dockerCall("remove_image", {image}); }
-    catch(error){ toast(String(error.message || error), "danger"); }
-    await dockerLoadTab("images", true);
+    try{ await dockerCall(node, "remove_image", {image}); }
+    catch(error){ dockerSay(node, String(error.message || error), "danger"); }
+    if(node === DK.node) await dockerLoadTab("images", true);
   });
 }
 
 $("ssh-sudo").addEventListener("change", syncSudoFields);
 $("deploy-btn").addEventListener("click", deploy);
 $("shell-open").addEventListener("click", openShell);
+$("shell-node").addEventListener("change", () =>
+  switchShell(TERM_SESSION, $("shell-node"), $("shell-node").value));
 $("shell-full").addEventListener("click", () => {
   // A tab, never a window: this button exists because a terminal in a panel is
   // a terminal in a box, and a 700px pop-up is the same box with a title bar.
@@ -2566,18 +2806,11 @@ $("login-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   setMessage("err", "");
   await withBusy(event.submitter || $("login-form").querySelector("button"), async () => {
-    try{
-      const response = await fetch("/api/login", {method:"POST",
-        headers:{"Content-Type":"application/json"},
-        body:JSON.stringify({password:$("password").value})});
-      if(!response.ok){
-        const data = await response.json().catch(() => ({}));
-        setMessage("err", data.error || "Login failed", true);
-        return;
-      }
-      $("password").value = "";
-      await enter((await response.json()).token);
-    }catch(_){ setMessage("err", t("console.console_is_not_reachable"), true); }
+    const {token, error} = await signIn($("password").value);
+    if(!token){ setMessage("err", error, true); return; }
+    $("password").value = "";
+    try{ await enter(token); }
+    catch(_){ setMessage("err", t("login.unreachable"), true); }
   });
 });
 (function boot(){

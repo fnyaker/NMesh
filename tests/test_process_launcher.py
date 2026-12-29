@@ -6,6 +6,7 @@ connector coordinates, bad commands are rejected, children are terminated on
 stop, and a launched child can actually reach the mesh through the connector.
 """
 import asyncio
+import json
 import os
 import sys
 import tempfile
@@ -38,6 +39,44 @@ class TestLauncher:
             await asyncio.wait_for(lp.process.wait(), timeout=15)
             assert open(out).read() == "the-token|8790"
         await launcher.stop_all()
+
+    async def test_kill_now_leaves_nothing(self, tmp_path):
+        launcher = ProcessLauncher(_Conn())
+        ready = tmp_path / "ready"
+        lp = await launcher.launch([sys.executable, "-c", (
+            "import signal,sys,time; signal.signal(15, signal.SIG_IGN);"
+            "open(sys.argv[1],'w').close(); time.sleep(100)"), str(ready)])
+        while not ready.exists():
+            await asyncio.sleep(0.02)
+        launcher.kill_now()
+        await asyncio.wait_for(lp.process.wait(), timeout=5)
+        await launcher.stop_all()
+        assert launcher.processes == []
+
+    async def test_the_nodes_secrets_stay_with_the_node(self, tmp_path, monkeypatch):
+        """The console password is given through the environment so that it is
+        not in `ps`; a launched program was then handed it, and with it the
+        whole console, whatever its permissions."""
+        monkeypatch.setenv("NMESH_CONSOLE_PASSWORD", "the-password")
+        monkeypatch.setenv("NMESH_MCP_TOKEN", "a-token")
+        monkeypatch.setenv("NMESH_SOMETHING_NEW", "a-secret-nobody-listed")
+        monkeypatch.setenv("NMESH_ATTENDED", "0")
+        monkeypatch.setenv("NMESH_APP_ID", "a1b2c3d4e5f60718")
+        monkeypatch.setenv("SOMETHING_ELSE", "kept")
+        launcher = ProcessLauncher(_Conn())
+        out = tmp_path / "env.json"
+        child = "import json,os,sys;json.dump(dict(os.environ),open(sys.argv[1],'w'))"
+        lp = await launcher.launch([sys.executable, "-c", child, str(out)],
+                                   env={"NMESH_GIVEN": "on purpose"})
+        await asyncio.wait_for(lp.process.wait(), timeout=15)
+        await launcher.stop_all()
+        env = json.loads(out.read_text())
+        assert {name for name in env if name.startswith("NMESH_")} == {
+            "NMESH_CONNECTOR_HOST", "NMESH_CONNECTOR_PORT",
+            "NMESH_CONNECTOR_TOKEN", "NMESH_NODE_ID",
+            "NMESH_ATTENDED", "NMESH_APP_ID", "NMESH_GIVEN"}
+        assert env["SOMETHING_ELSE"] == "kept"
+        assert os.environ["NMESH_CONSOLE_PASSWORD"] == "the-password"
 
     async def test_bad_command_rejected(self):
         launcher = ProcessLauncher(_Conn())

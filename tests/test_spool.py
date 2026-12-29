@@ -11,6 +11,8 @@ import os
 import random
 import struct
 import tempfile
+import threading
+import time
 
 import pytest
 
@@ -178,6 +180,59 @@ class TestSpoolTransport:
 
             await client.close()
             await server.close()
+
+    async def test_a_slow_write_is_not_overtaken_by_the_next(self, monkeypatch):
+        """An end-to-end answer and the first message it unlocks leave back to
+        back; the message arriving first cannot be opened, and is lost."""
+        real = SpoolTransport._write_record
+        first = threading.Event()
+
+        def slow_first(self, record):
+            if not first.is_set():
+                first.set()
+                time.sleep(0.3)
+            real(self, record)
+        monkeypatch.setattr(SpoolTransport, "_write_record", slow_first)
+        with tempfile.TemporaryDirectory() as link:
+            client = SpoolTransport()
+            await client.connect(link)
+            server = SpoolTransport()
+            server._bind_server(os.path.join(link, os.listdir(link)[0]))
+            await asyncio.gather(*(
+                client.send(Packet.create(0x01, os.urandom(20), os.urandom(20), body))
+                for body in (b"answer", b"message")))
+            assert [(await server.receive()).payload for _ in range(2)] \
+                == [b"answer", b"message"]
+            await client.close()
+            await server.close()
+
+    async def test_closing_waits_for_no_write_and_cuts_none(self, monkeypatch):
+        """The descriptor's number goes to the next file opened, so it is never
+        closed under a write; and a stalled medium does not hold the loop."""
+        real, writing, go_on = os.write, threading.Event(), threading.Event()
+
+        def stalled(fd, view):
+            writing.set()
+            assert go_on.wait(5)
+            return real(fd, view)
+        with tempfile.TemporaryDirectory() as link:
+            client = SpoolTransport()
+            await client.connect(link)
+            fd = client._out_fd
+            monkeypatch.setattr("src.transports.spool.os.write", stalled)
+            sending = asyncio.ensure_future(client.send(
+                Packet.create(0x01, os.urandom(20), os.urandom(20), b"whole")))
+            await asyncio.to_thread(writing.wait, 5)
+            await asyncio.wait_for(client.close(), 1)
+            os.fstat(fd)                    # still open: the write is not done
+            go_on.set()
+            await sending
+            for _ in range(200):
+                if client._out_fd is None:
+                    break
+                await asyncio.sleep(0.01)
+            with pytest.raises(OSError):
+                os.fstat(fd)
 
     async def test_survives_corruption_between_valid(self):
         with tempfile.TemporaryDirectory() as link:

@@ -52,6 +52,34 @@ class TestTheRecordSaysOnlyWhatWasSigned:
         doc = pkg_dir.parse_record(_record(signer), signer.verify)
         assert doc["node_id"] == pkg_dir.identity_id(signer.dsa_public_key)
 
+    @pytest.mark.parametrize("what, honest, tampered", [
+        ("name", b"Chat Deluxe", b"Chat Deluxo"),
+        ("version", b"1.2.3", b"1.2.4"),
+        ("notes", b"a chat client", b"a chat cliend"),
+        ("release", b"\x11" * 20, b"\x11" * 19 + b"\x12"),
+        ("src", b"\x22" * 32, b"\x22" * 31 + b"\x23"),
+        ("ts", struct.pack("!Q", 1_700_000_000), struct.pack("!Q", 1_700_000_001)),
+    ], ids=["name", "version", "notes", "release", "src", "ts"])
+    def test_every_field_is_covered_by_the_signature(self, signer, what, honest,
+                                                     tampered):
+        """One field changed and the signature left alone. The altered record is
+        as well formed as the real one, which `verify` answering yes shows, so
+        the signature is the only thing that can refuse it."""
+        raw = _record(signer, notes="a chat client", ts=1_700_000_000)
+        assert raw.count(honest) == 1
+        altered = raw.replace(honest, tampered)
+        before = pkg_dir.parse_record(raw, signer.verify)
+        after = pkg_dir.parse_record(altered, lambda *_: True)
+        assert before is not None and after[what] != before[what]
+        assert pkg_dir.parse_record(altered, signer.verify) is None
+
+    def test_the_kind_is_covered_by_the_signature(self, signer):
+        """An app's record turned into one for the node's own software."""
+        raw = bytearray(_record(signer, kind=pkg_dir.KIND_APP))
+        raw[1] = pkg_dir.KIND_CORE
+        assert pkg_dir.parse_record(bytes(raw), lambda *_: True) is not None
+        assert pkg_dir.parse_record(bytes(raw), signer.verify) is None
+
     def test_a_flipped_byte_is_refused(self, signer):
         raw = bytearray(_record(signer))
         raw[-1] ^= 0xFF

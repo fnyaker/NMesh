@@ -72,12 +72,13 @@ class AppsModule:
                    param("action", "choice",
                          choices=("install", "enable", "disable", "uninstall"))],
                   changes=True, remote=True, timeout=_LIFECYCLE),
+        # `permit` under its older name, so it asks for what `permit` asks for.
         operation("grant", "Give or take back one grant from a built-in app",
                   [param("app", "text"),
                    param("capability", "choice",
                          choices=tuple(grant["name"] for grant in GRANTS)),
                    param("granted", "flag")],
-                  changes=True, remote=True, timeout=_LIFECYCLE),
+                  changes=True, govern=True, timeout=_LIFECYCLE),
         operation("permissions", "What each app asked for, and what it holds",
                   remote=True, timeout=_READ),
         # What an app may do on this node is a decision about trust, like a

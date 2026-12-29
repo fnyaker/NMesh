@@ -2,7 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [ main ]
+    # `version-1` gathers the repairs before they reach main. Nothing is published
+    # from it: every push step below asks for main by name.
+    branches: [ main, version-1 ]
   pull_request:
 
 permissions: {}

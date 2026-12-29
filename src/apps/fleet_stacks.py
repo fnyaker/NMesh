@@ -27,6 +27,11 @@ configuration — less what the old image supplied, so the new image's defaults
 apply — and put the old one back if the new one does not stay up. It needs no
 file and no credential, which is why it is the fallback rather than a guess.
 
+Two things are refused or repaired rather than left to luck: a node running in
+a container never touches **its own** (stopping it stops this program before the
+replacement exists), and a container left aside by an update that was
+interrupted is put back at the next start (:func:`recover`).
+
 Everything from an operator is a name checked against a charset; everything
 from the daemon is read field by field. Nothing here builds a shell command:
 every process is an argv.
@@ -36,8 +41,10 @@ from __future__ import annotations
 import asyncio
 import os
 import re
+import socket
 import time
 
+from ..process_launcher import inherited_env
 from . import fleet_docker as docker
 from . import fleet_ssh
 from .fleet_docker import DockerError
@@ -70,6 +77,10 @@ _PORTAINER_IMAGE = re.compile(r"(?:\A|/)portainer/portainer(?:-ce|-ee)?(?::|@|\Z
 _AGENT_IMAGE = re.compile(r"(?:\A|/)portainer/agent(?::|@|\Z)")
 _VERSION_RE = re.compile(r"(\d{1,3})\.(\d{1,3})")
 _HEX64 = re.compile(r"\A[0-9a-f]{64}\Z")
+# The name a container waits under while its replacement is tried. The id in it
+# is the container's own, which is what proves that this program gave it; the
+# ending says that it was not running, and so is not to be started again.
+_SPARE_RE = re.compile(r"\A(.{1,100})-nmesh-old-([0-9a-f]{8})(-stopped)?\Z")
 
 
 def _short(value, limit: int = 200) -> str:
@@ -133,6 +144,7 @@ async def run(argv: list[str], *, cwd: str | None = None,
     try:
         proc = await asyncio.create_subprocess_exec(
             *argv, cwd=cwd or None,
+            env=inherited_env(),
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
             stdin=asyncio.subprocess.DEVNULL)
     except (OSError, ValueError) as exc:
@@ -162,6 +174,86 @@ async def run(argv: list[str], *, cwd: str | None = None,
         await fleet_ssh.kill_and_reap(proc)
         raise DockerError("that took too long and was stopped") from None
     return proc.returncode or 0, "\n".join(collected)[-MAX_OUTPUT:]
+
+
+# ---------------------------------------------------------------------------
+# The container this node runs in
+# ---------------------------------------------------------------------------
+
+_MOUNTINFO = "/proc/self/mountinfo"
+_CGROUP = "/proc/self/cgroup"
+_CONTAINER_MARKS = ("/.dockerenv", "/run/.containerenv")
+# Files the runtime mounts into every container from that container's own
+# directory. Only these are read: on a machine that *hosts* containers, other
+# mounts carry the ids of others.
+_RUNTIME_FILES = ("/etc/hostname", "/etc/hosts", "/etc/resolv.conf")
+_ID_IN_PATH = re.compile(r"/(?:containers|overlay-containers)/([0-9a-f]{64})(?:/|\Z)")
+_ID_IN_CGROUP = re.compile(r"(?:/|docker-|libpod-|crio-|containerd-)([0-9a-f]{64})"
+                           r"(?:\.scope)?(?:/|\Z)")
+
+
+def _lines(path: str) -> list[str]:
+    try:
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            return handle.read(256 * 1024).splitlines()
+    except OSError:
+        return []
+
+
+def own_ids() -> tuple[set[str], str]:
+    """The ids that may be this program's own container, and, when nothing
+    names one, the hostname to look for instead. ``(set(), "")`` outside a
+    container."""
+    ids: set[str] = set()
+    for line in _lines(_MOUNTINFO):
+        fields = line.split()
+        if len(fields) > 4 and fields[4] in _RUNTIME_FILES:
+            ids.update(_ID_IN_PATH.findall(fields[3]))
+    for line in _lines(_CGROUP):
+        # The last one: a container inside a container names both.
+        ids.update(_ID_IN_CGROUP.findall(line.partition(":")[2])[-1:])
+    if ids or not any(os.path.exists(mark) for mark in _CONTAINER_MARKS):
+        return ids, ""
+    try:
+        return ids, socket.gethostname()
+    except OSError:
+        return ids, ""
+
+
+def is_own(raw: dict) -> bool:
+    """Whether this inspected container is the one this program runs in.
+
+    One sharing the network of ours counts too: the runtime's files are then
+    the *other* container's, so which of the two we are cannot be told, and
+    the wrong guess stops the node."""
+    ids, hostname = own_ids()
+    ident = _short(raw.get("Id"), 64)
+    if ids:
+        mode = _short(_dict(raw.get("HostConfig")).get("NetworkMode"), 256)
+        return ident in ids or mode.partition("container:")[2] in ids
+    return bool(hostname) and (
+        _dict(raw.get("Config")).get("Hostname") == hostname
+        or (len(hostname) >= 12 and ident.startswith(hostname)))
+
+
+_OWN = ("this node itself runs in {}, and changing it would stop the node half "
+        "way: do it on the machine, with docker compose pull && docker compose "
+        "up -d")
+
+
+async def refuse_own_stack(name: str) -> None:
+    """Raise when this node's own container belongs to that project."""
+    if not any(own_ids()):
+        return
+    for entry in await docker.raw_containers(True):
+        if _labels(entry).get(LABEL_PROJECT) != name:
+            continue
+        try:
+            raw = await docker.container_raw(_short(entry.get("Id"), 64))
+        except DockerError:
+            raw = entry                   # gone meanwhile, or half described
+        if is_own(raw):
+            raise DockerError(_OWN.format(f"the stack {name}"))
 
 
 # ---------------------------------------------------------------------------
@@ -536,7 +628,9 @@ async def recreate(container: str, *, pull: bool = True, entries=None,
     from. ``updated``, ``current`` (nothing newer), or ``pinned``.
 
     A replacement that does not stay up puts the old container back, so a bad
-    image costs a few seconds of downtime rather than the service."""
+    image costs a few seconds of downtime rather than the service. So does
+    being cancelled half way; a node killed outright does it at its next start
+    (:func:`recover`)."""
     say = say or (lambda _line: None)
     raw = await docker.container_raw(container)
     ident = _short(raw.get("Id"), 64)
@@ -545,6 +639,8 @@ async def recreate(container: str, *, pull: bool = True, entries=None,
     result = {"container": ident, "name": name, "image": reference}
     if not docker.clean_id(name) or not docker.clean_id(ident):
         raise DockerError("the daemon named that container in no usable way")
+    if is_own(raw):
+        raise DockerError(_OWN.format(f"the container {name}"))
     if not docker.clean_image(reference) or reference.startswith("sha256:") \
             or docker.split_reference(reference)[2]:
         return dict(result, result="pinned")
@@ -569,12 +665,14 @@ async def recreate(container: str, *, pull: bool = True, entries=None,
     body, later = recreate_body(raw, old_image, new_id)
     state = _dict(raw.get("State"))
     was_running = bool(state.get("Running") or state.get("Restarting"))
-    spare = docker.clean_id(f"{name[:100]}-nmesh-old-{ident[:8]}")
+    spare = docker.clean_id(f"{name[:100]}-nmesh-old-{ident[:8]}"
+                            + ("" if was_running else "-stopped"))
     say(f"recreating {name}")
-    await docker.call("POST", f"/containers/{ident}/stop?t=10", timeout=120.0)
-    await docker.call("POST", f"/containers/{ident}/rename?name={spare}")
+    _changing.add(ident)
     fresh_id = ""
     try:
+        await docker.call("POST", f"/containers/{ident}/stop?t=10", timeout=120.0)
+        await docker.call("POST", f"/containers/{ident}/rename?name={spare}")
         answer = await docker.call("POST", f"/containers/create?name={name}",
                                    body=body, timeout=90.0)
         fresh_id = _short(_dict(answer).get("Id"), 64)
@@ -592,19 +690,110 @@ async def recreate(container: str, *, pull: bool = True, entries=None,
             if not check_state.get("Running"):
                 raise DockerError(
                     f"the new {name} stopped with code {check_state.get('ExitCode')}")
-    except DockerError as exc:
+    except BaseException as exc:
+        # Cancelled as much as failed: the app stopping half way is what used
+        # to leave the old one stopped under a name nobody looks for.
         say(f"putting the old {name} back")
-        if fresh_id:
-            try:
-                await docker.call("DELETE", f"/containers/{fresh_id}?force=1")
-            except DockerError:
-                pass
-        await docker.call("POST", f"/containers/{ident}/rename?name={name}")
-        if was_running:
-            await docker.call("POST", f"/containers/{ident}/start", timeout=90.0)
-        raise DockerError(f"{exc}; the old container was put back") from None
-    await docker.call("DELETE", f"/containers/{ident}?force=1", timeout=60.0)
+        back = asyncio.ensure_future(_put_back(ident, name, fresh_id, new_id, was_running))
+        _returning.add(back)
+        back.add_done_callback(_returning.discard)
+        # Shielded: a second cancellation stops the wait, not the work.
+        problem = await asyncio.shield(back)
+        if not isinstance(exc, DockerError):
+            raise
+        raise DockerError(
+            f"{exc}; {problem or 'the old container was put back'}") from None
+    try:
+        await docker.call("DELETE", f"/containers/{ident}?force=1", timeout=60.0)
+    finally:
+        _changing.discard(ident)
     return dict(result, result="updated", container=fresh_id)
+
+
+# Containers being replaced right now, which :func:`recover` must not touch,
+# and the returns still running.
+_changing: set[str] = set()
+_returning: set = set()
+
+
+async def _put_back(ident: str, name: str, fresh_id: str, image_id: str,
+                    start: bool) -> str:
+    """Give the old container its name back and start it. Returns what could
+    not be done, or ``""``. Never raises: it is the way out."""
+    problem = ""
+    try:
+        for attempt in range(3):
+            if not fresh_id:
+                # Interrupted before the daemon said what it had created, if it
+                # had: whatever holds the name now, from the image we asked for.
+                try:
+                    holder = await docker.container_raw(name)
+                except DockerError:
+                    holder = {}
+                if holder.get("Id") != ident and holder.get("Image") == image_id:
+                    fresh_id = docker.clean_id(holder.get("Id"))
+            if fresh_id:
+                try:
+                    await docker.call("DELETE", f"/containers/{fresh_id}?force=1")
+                except DockerError:
+                    pass
+            try:
+                await docker.call("POST", f"/containers/{ident}/rename?name={name}")
+                problem = ""
+                break
+            except DockerError as exc:
+                try:
+                    held = _short((await docker.container_raw(ident)).get("Name"), 128)
+                except DockerError:
+                    held = ""
+                if held.lstrip("/") == name:
+                    problem = ""          # it never lost it
+                    break
+                problem = f"the old container could not take its name back ({exc})"
+                await asyncio.sleep(attempt * SETTLE / 5)
+        if start:
+            await docker.call("POST", f"/containers/{ident}/start", timeout=90.0)
+    except DockerError as exc:
+        problem = f"the old container could not be started again ({exc})"
+    finally:
+        _changing.discard(ident)
+    return problem
+
+
+async def recover(*, say=None) -> list[str]:
+    """Put back the containers an interrupted update left aside.
+
+    Called once when the app starts. Only a container this program renamed,
+    whose replacement does not exist or was created and never started, is
+    touched: where the replacement ran, the update had succeeded and the old
+    one is only left over. Returns the names put back."""
+    say = say or (lambda _line: None)
+    entries = await docker.raw_containers(True)
+    named = {}
+    for entry in entries:
+        for name in _list(entry.get("Names"))[:16]:
+            if isinstance(name, str):
+                named[name.lstrip("/")] = entry
+    done = []
+    for spare, entry in named.items():
+        match = _SPARE_RE.match(spare)
+        ident = docker.clean_id(entry.get("Id"))
+        if not match or not ident.startswith(match.group(2)) or ident in _changing:
+            continue
+        name, stopped = docker.clean_id(match.group(1)), bool(match.group(3))
+        replacement = named.get(name)
+        if not name or (
+                replacement is not None
+                and (stopped or replacement.get("State") != "created")):
+            continue
+        fresh_id = docker.clean_id(replacement.get("Id")) if replacement else ""
+        say(f"putting {name} back: its update was interrupted")
+        problem = await _put_back(ident, name, fresh_id, "", not stopped)
+        if problem:
+            say(problem)
+        else:
+            done.append(name)
+    return done
 
 
 def _order(services: list[dict], entries: list[dict]) -> list[dict]:
@@ -634,6 +823,7 @@ async def engine_update(stack: dict, *, say=None) -> dict:
     """Pull every image a stack's containers came from, once each, then
     recreate the containers whose image moved."""
     say = say or (lambda _line: None)
+    await refuse_own_stack(stack["name"])
     entries = await docker.raw_containers(True)
     ours = [entry for entry in entries
             if _labels(entry).get(LABEL_PROJECT) == stack["name"]]
@@ -695,6 +885,7 @@ async def compose_update(stack: dict, *, say=None) -> dict:
         raise DockerError("this machine has no docker compose")
     if not stack.get("files_ok"):
         raise DockerError("that stack's compose file is not readable here")
+    await refuse_own_stack(stack["name"])
     pull = ["pull"] + (["--ignore-buildable"] if _at_least(version, 2, 15) else [])
     code, text = await run(_compose_argv(argv, stack, *pull), on_output=say)
     if code != 0:
@@ -710,6 +901,8 @@ async def compose_act(stack: dict, action: str, *, say=None) -> dict:
     argv, _version = await compose()
     if argv is None or not stack.get("files_ok"):
         raise DockerError("that needs the stack's compose file and docker compose")
+    if action != "start":
+        await refuse_own_stack(stack["name"])
     code, text = await run(_compose_argv(argv, stack, action), on_output=say)
     if code != 0:
         raise DockerError(f"that stack refused to {action}: {text[-300:]}")
@@ -722,6 +915,8 @@ async def engine_act(stack: dict, action: str) -> dict:
     without the file. Dependencies start first and stop last."""
     if action not in ("start", "stop", "restart"):
         raise DockerError("that needs the stack's compose file")
+    if action != "start":
+        await refuse_own_stack(stack["name"])
     entries = await docker.raw_containers(True)
     ours = [entry for entry in entries
             if _labels(entry).get(LABEL_PROJECT) == stack["name"]]
@@ -808,6 +1003,7 @@ async def deploy(project: str, content: str, *, root: str = "", say=None) -> dic
     argv, _version = await compose()
     if argv is None:
         raise DockerError("this machine has no docker compose")
+    await refuse_own_stack(name)
     directory = os.path.join(stack_dir(root), name)
     os.makedirs(directory, mode=0o700, exist_ok=True)
     path = os.path.join(directory, "docker-compose.yml")

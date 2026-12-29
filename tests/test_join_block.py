@@ -18,6 +18,7 @@ from src.packet import Packet
 from tests.conftest import (
     make_manager, make_node, ConnectableFakeTransportManager, FakeUDPServer,
 )
+from tests.refusal_kit import Person, punch_datagram
 
 
 def _make_block(code, uris, v=1) -> str:
@@ -161,10 +162,22 @@ class TestPunchControl:
         assert node._punch_pending == {}
 
     async def test_disable_ignores_raw_punch_datagrams(self):
+        """A probe this node would answer, and does as soon as punching is
+        back on: only the switch stands between the two."""
         node = MeshNode(transport_manager=make_manager())
+        node._udp_server = FakeUDPServer()
+        prober = Person()
+        node._routing.add(prober.id, [], prober.pub)
+        probe = punch_datagram("probe", prober, node.id)
+        addr = ("198.51.100.9", 40001)
+
         node.console_set_punch_enabled(False)
-        # Must be a silent no-op, even with no UDP server at all
-        node.handle_udp_datagram(b"NPPB" + b"\x00" * 100, ("198.51.100.9", 1))
+        node.handle_udp_datagram(probe, addr)
+        assert node._udp_server.sent == []
+
+        node.console_set_punch_enabled(True)
+        node.handle_udp_datagram(probe, addr)
+        assert [to for _data, to in node._udp_server.sent] == [addr]
 
     async def test_disable_clears_pending_attempts(self):
         from src.node import _PunchState

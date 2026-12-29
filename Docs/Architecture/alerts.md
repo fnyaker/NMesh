@@ -31,6 +31,21 @@ Every axis a caller supplies is bounded (`MAX_SUMMARY`, `MAX_DETAIL`,
 receive loops and handlers, where an exception is a dropped packet or a dead
 loop.
 
+### An app fills only its own places
+
+Severity is the caller's word, so "the worst survives" protects nothing from an
+app: errors under fresh keys used to empty the board of the node's own lines. A
+line whose source is `app:<id>` is therefore counted twice over:
+
+* one app holds at most `MAX_PER_APP` lines;
+* all apps together leave `RESERVED_FOR_NODE` places to the node — together,
+  because a local process may claim many app ids.
+
+Room for an app's line is made by dropping the least of **that app's** lines,
+never another's and never the node's; an app with none to give up is refused
+(`raise_alert` answers `None`). The node's own lines may use every place the
+apps have not taken.
+
 ## Seen is not gone
 
 `acknowledge` marks an entry read and leaves it on the board. "Is it still
@@ -52,6 +67,10 @@ a peer is the reputation book, fed by what this node **saw itself**
   standing crossed (so a peer this node has stopped enduring is a sentence an
   operator gets without having started a recording), and every failure a guard
   swallows (`src/faults.py`), keyed by where it happened.
+* **The launcher**, for what it could not open and is still trying to: the
+  console's address, a listener, the connector's port, a program to launch, a
+  damaged console file (`launcher.*`, `console.*`). The entry is dropped when the
+  thing opens.
 * **An app**, over the connector (`_NOTIFY`, and `ConnectorClient.notify`). Only
   chat knows what "too many failed uploads" means for chat, exactly as only chat
   knows what abuse means for chat. The node attributes the notice — the key is

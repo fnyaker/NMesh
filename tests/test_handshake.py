@@ -3,11 +3,10 @@ import os
 import time
 import pytest
 from src.node import (MeshNode, HANDSHAKE, HANDSHAKE_ACK, _Peer,
-                      _encode_handshake, _decode_handshake,
+                      _decode_handshake,
                       _decode_handshake_ack)
 from src.node_id import NodeID
 from src.packet import Packet
-from src.crypto import CryptoIdentity
 from tests.conftest import FakeTransport, make_node
 
 
@@ -192,18 +191,29 @@ class TestHandleHandshake:
         await node_b.stop()
 
     async def test_invalid_signature_ignored(self):
+        """Everything else about this handshake is good: a pending challenge,
+        an id that is the hash of its key, an accepted invitation. The same
+        packet unspoiled is answered on the same link right after, so the
+        signature is what refused the first one."""
+        node_a, fake_a = await make_node()
         node_b, fake_b = await make_node()
-        identity = CryptoIdentity()
-        kem_pub, _ = identity.generate_kem_keypair()
-        dsa_pub = identity.dsa_public_key
-        bad_sig = bytes(len(identity.sign(kem_pub + dsa_pub)))
-        payload = _encode_handshake(kem_pub, dsa_pub, [], bad_sig)
-        pkt = Packet.create(HANDSHAKE, NodeID.generate().raw, node_b.id.raw, payload)
-        fake_b.inject(pkt)
-        await asyncio.sleep(0.1)
-        await node_b.stop()
+        node_b._peers[0].invite_accepted = True
+        _setup_challenge_pair(node_a, node_b)
+        await node_a.initiate_handshake(node_a._peers[0])
+        good = fake_a.sent[0]
+        spoiled = bytearray(good.payload)
+        spoiled[-1] ^= 0xFF                    # the signature is the tail
+        await node_b._handle_packet(node_b._peers[0], Packet.create(
+            HANDSHAKE, good.src_id, good.dst_id, bytes(spoiled)))
         assert node_b.session is None
         assert not any(p.type == HANDSHAKE_ACK for p in fake_b.sent)
+        assert [row["reason"] for row in node_b.handshake_refusals()] == [
+            "the signature did not match our challenge"]
+        await node_b._handle_packet(node_b._peers[0], good)
+        assert node_b.session is not None
+        assert any(p.type == HANDSHAKE_ACK for p in fake_b.sent)
+        await node_a.stop()
+        await node_b.stop()
 
 
 class TestFullHandshakeRoundtrip:

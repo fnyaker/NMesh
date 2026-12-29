@@ -6,31 +6,47 @@ here, at build time.
 """
 import pathlib
 import re
-import shutil
-import subprocess
-import tempfile
 
 import pytest
 
 from src import webassets
 from src.webassets import terminal
 from src.webassets import ui
+from tests.tools.js import needs_node, run_node
 
-NODE = shutil.which("node")
+# What the package exports is what is checked: a list kept by hand here left two
+# pages out, and a syntax error in either passed.
+SCRIPTS = tuple(name for name in webassets.__all__ if name.endswith("_JS"))
+MARKUP = tuple(name for name in webassets.__all__ if name.endswith("_HTML"))
+SHEETS = tuple(name for name in webassets.__all__ if name.endswith("_CSS"))
 
-SCRIPTS = ("APP_JS", "CHAT_JS", "FLEET_JS", "NODE_JS", "TERM_JS")
+# Each page's markup and the script it loads.
+PAGES = {"INDEX_HTML": "APP_JS"} | {
+    name: name.removesuffix("_HTML") + "_JS" for name in MARKUP if name != "INDEX_HTML"}
 
 
-@pytest.mark.skipif(NODE is None, reason="node is needed to parse the JS")
-@pytest.mark.parametrize("name", SCRIPTS)
-def test_the_script_parses(name):
-    source = getattr(webassets, name)
-    with tempfile.NamedTemporaryFile("w", suffix=".js", encoding="utf-8") as handle:
-        handle.write(source)
-        handle.flush()
-        result = subprocess.run([NODE, "--check", handle.name],
-                                capture_output=True, text=True, timeout=60)
-    assert result.returncode == 0, result.stderr
+def test_every_asset_the_console_serves_is_checked_here():
+    """Read from the table that answers the browser, so a page added there and
+    not exported cannot be left out of the checks below."""
+    from src import webconsole
+    exported = {id(getattr(webassets, name)) for name in SCRIPTS + MARKUP + SHEETS}
+    served = {name for name, value in vars(webconsole).items()
+              if re.search(r"_(JS|HTML|CSS)$", name) and isinstance(value, str)}
+    # The bootstrap every page loads before its first paint, checked by name.
+    assert "THEME_JS" in served
+    left_out = {name for name in served - {"THEME_JS"}
+                if id(getattr(webconsole, name)) not in exported}
+    assert len(served) > 15 and not left_out
+    assert set(PAGES.values()) == set(SCRIPTS)
+
+
+@needs_node
+@pytest.mark.parametrize("name", SCRIPTS + ("THEME_JS",))
+def test_the_script_parses(name, tmp_path):
+    source = tmp_path / "page.js"
+    source.write_text(ui.THEME_JS if name == "THEME_JS" else getattr(webassets, name),
+                      encoding="utf-8")
+    run_node("--check", source)
 
 
 # XML namespace URIs (`http://www.w3.org/...`) are identifiers, not addresses to
@@ -38,7 +54,7 @@ def test_the_script_parses(name):
 _NAMESPACE_URIS = ("http://www.w3.org/", "http://www.w3.org/1999/xhtml")
 
 
-@pytest.mark.parametrize("name", SCRIPTS)
+@pytest.mark.parametrize("name", MARKUP + SCRIPTS + SHEETS)
 def test_no_external_resource_is_pulled_in(name):
     """The console is offline by construction: nothing may be loaded from a
     third party — no script, no font, no image."""
@@ -53,9 +69,7 @@ def test_every_element_the_scripts_reach_for_exists():
     """A `$("id")` that matches nothing throws at load and takes the rest of the
     script with it."""
     import re
-    pages = {"APP_JS": "INDEX_HTML", "CHAT_JS": "CHAT_HTML",
-             "FLEET_JS": "FLEET_HTML", "NODE_JS": "NODE_HTML"}
-    for script_name, html_name in pages.items():
+    for html_name, script_name in PAGES.items():
         html = getattr(webassets, html_name)
         # Only the page's own part: the shared runtime keeps every access behind
         # an `if(element)`, precisely because not every page carries the whole
@@ -92,45 +106,31 @@ def _terminal_source() -> str:
     return "// ---- a small terminal" + body.split("// ---- the screen")[0]
 
 
-@pytest.mark.skipif(NODE is None, reason="node is needed to run the JS")
+@needs_node
 def test_the_terminal_reads_back_what_a_shell_writes(tmp_path):
     source = tmp_path / "term.js"
     source.write_text(_terminal_source(), encoding="utf-8")
-    result = subprocess.run([NODE, str(TERM_SUITE), str(source)],
-                            capture_output=True, text=True, timeout=120)
-    assert result.returncode == 0, result.stdout + result.stderr
+    run_node(TERM_SUITE, source)
 
 
-# The shared layer is what every page repaints through. Two of its contracts are
+# The shared layer is what every page repaints through. Its contracts are
 # invisible until they break, and when they break they break quietly — a page
 # that still works, but replaces what it did not change, or wires itself twice.
 
-def test_set_html_compares_what_the_element_would_hold():
-    """`innerHTML` hands back what the browser *serialised*, not the string we
-    built: `esc()` writes `&#39;` where the serialiser writes `'`. Comparing the
-    two made setHTML a no-op only for markup with no apostrophe in it — which is
-    almost none of the copy here — so it quietly became `innerHTML` and replaced
-    live nodes twice a second."""
-    source = webassets.ui.JS
-    body = source.split("function setHTML(")[1].split("\nfunction ")[0]
-    assert "HTML_PROBE" in body, "the candidate has to be parsed before it is compared"
-    assert "element.innerHTML === wanted" in body
-    assert "element.innerHTML === html" not in body
+SHELL_SUITE = pathlib.Path(__file__).with_name("shell_test.js")
 
 
-@pytest.mark.parametrize("mount,guard", [
-    ("function mountShell(", "SHELL_MOUNTED"),
-    ("  mount(job){", "this.mounted"),
-    ("  start(onChange){", "this.started"),
-])
-def test_the_shared_mounts_are_idempotent(mount, guard):
-    """An app calls these from the function that runs after signing in — which
-    runs again when a session is lost and taken up again. Without a guard every
-    listener is registered twice: the theme button toggles twice and looks dead,
-    the palette moves two rows per arrow press, a subtab routes twice."""
-    source = webassets.ui.JS
-    body = source.split(mount)[1][:1200]
-    assert guard in body, f"{mount.strip()} can be called twice; it needs a guard"
+@needs_node
+def test_the_shared_runtime_repaints_and_mounts_once(tmp_path):
+    """Run on the code the pages ship: markup that has not changed is not
+    written again (an apostrophe once made every string differ from itself, and
+    live nodes were replaced twice a second); a table row painted through
+    `setHTML` stays a row; signing in again wires nothing a second time (the
+    theme button toggled twice and looked dead); the refresh interval keeps to
+    its bounds, typed or stored."""
+    source = tmp_path / "ui.js"
+    source.write_text(webassets.ui.JS, encoding="utf-8")
+    run_node(SHELL_SUITE, source)
 
 
 def test_no_page_paints_a_live_container_with_raw_innerhtml():
@@ -154,43 +154,13 @@ def test_no_page_paints_a_live_container_with_raw_innerhtml():
             f"{element} is repainted on a timer: paint it through setHTML/paintLive"
 
 
-def test_the_markup_probe_can_hold_a_table_row():
-    """`setHTML` parses the candidate into a detached element and writes *that
-    element's* readback into the page.
-
-    A `<div>` cannot contain a `<tr>`, so the parser drops every `<tr>` and
-    `<td>` and keeps only what was inside the cells — and since the readback is
-    what gets written, every table on these pages was painted as a run of loose
-    text. The releases list read "…13m agopublisher not pinned": two cells, with
-    the boundary that separated them gone. A `<template>` parses its contents in
-    a mode that keeps table markup, which is what it exists for. Checked against
-    Chromium: for `<li>`, `<option>`, `<div>` and `<img>` the two agree exactly;
-    for `<tr>` only the template is right."""
-    probe = webassets.ui.JS.split(
-        "const HTML_PROBE = document.createElement(")[1].split(")")[0]
-    assert probe == '"template"', (
-        f"the markup probe is a {probe}: every table row painted through "
-        "setHTML would be flattened into text")
-
-
-def test_the_probe_is_cleared_in_a_way_that_reaches_a_template():
-    """A template's parsed nodes live in its `.content` fragment, which
-    `textContent` does not reach — clearing it that way would leave the last row
-    in the probe for ever, and the next comparison would be against it."""
-    body = webassets.ui.JS.split("function setHTML(")[1].split("\n}")[0]
-    assert "HTML_PROBE.textContent" not in body
-    assert 'HTML_PROBE.innerHTML = ""' in body
-
-
 def test_every_status_line_a_script_writes_to_exists():
     """`setMessage` on an id that matches nothing fails silently — the console
     keeps working and the operator is simply never told anything. Splitting one
     status line shared by ten unrelated actions into two is exactly the change
     that leaves a handler writing into nowhere."""
     import re
-    pages = {"APP_JS": "INDEX_HTML", "CHAT_JS": "CHAT_HTML",
-             "FLEET_JS": "FLEET_HTML", "NODE_JS": "NODE_HTML"}
-    for script_name, html_name in pages.items():
+    for html_name, script_name in PAGES.items():
         html = getattr(webassets, html_name)
         source = getattr(webassets, script_name)[len(webassets.ui.JS):]
         # Only whole literals: `setMessage("opt-msg-" + scheme, …)` names an
@@ -345,10 +315,7 @@ def test_no_page_gates_an_action_on_the_ticked_list():
 STYLE_ATTRIBUTE = re.compile(r"""style\s*=\s*["']""")
 
 
-@pytest.mark.parametrize("name", ["INDEX_HTML", "CHAT_HTML", "FLEET_HTML",
-                                  "NODE_HTML", "APP_JS", "CHAT_JS", "FLEET_JS",
-                                  "NODE_JS", "STYLE_CSS", "CHAT_CSS",
-                                  "FLEET_CSS", "NODE_CSS"])
+@pytest.mark.parametrize("name", MARKUP + SCRIPTS + SHEETS)
 def test_no_inline_style_attribute_anywhere(name):
     source = getattr(webassets, name)
     # The comment explaining the rule is allowed to quote it.
@@ -409,10 +376,6 @@ def test_the_console_renders_whatever_a_transport_reports():
 # ── narrow navigation and the menus ─────────────────────────────────────────
 # Each of these tests matches a bug really met in a real browser: they are here
 # so it does not come back.
-
-PAGES = {"INDEX_HTML": "APP_JS", "CHAT_HTML": "CHAT_JS", "FLEET_HTML": "FLEET_JS",
-         "NODE_HTML": "NODE_JS"}
-
 
 @pytest.mark.parametrize("html_name", list(PAGES))
 def test_every_menu_starts_closed(html_name):
@@ -1075,7 +1038,7 @@ def _tracks(value: str):
     return out
 
 
-@pytest.mark.parametrize("name", ["STYLE_CSS", "CHAT_CSS", "FLEET_CSS", "NODE_CSS"])
+@pytest.mark.parametrize("name", SHEETS)
 def test_no_grid_track_takes_its_minimum_from_its_content(name):
     """A bare `1fr` track is sized `minmax(auto,1fr)`, and that `auto` minimum is
     the content's *min-content* width. One pasted URL in such a track is one very
@@ -1154,9 +1117,8 @@ def _emoji_in(text: str) -> set:
             or 0x1F1E6 <= ord(ch) <= 0x1F1FF or ord(ch) in (0xFE0F, 0x2B50)}
 
 
-@pytest.mark.parametrize("name", ["INDEX_HTML", "CHAT_HTML", "FLEET_HTML", "NODE_HTML",
-                                  "STYLE_CSS", "CHAT_CSS", "FLEET_CSS", "NODE_CSS",
-                                  "APP_JS", "FLEET_JS", "NODE_JS"])
+@pytest.mark.parametrize("name", [name for name in MARKUP + SHEETS + SCRIPTS
+                                  if name != "CHAT_JS"])
 def test_no_emoji_in_the_interface(name):
     """An emoji is a different picture on every platform, nothing at all to a
     screen reader, and it makes a product look cheap. Icons are SVG, from the one
@@ -1233,11 +1195,8 @@ def test_the_refresh_interval_is_a_number_here_and_a_list_there():
     assert ".refresh select{display:block}" in narrow
 
 
-def test_the_interval_is_clamped_and_remembered_in_the_browser():
-    source = webassets.ui.JS
-    assert 'localStorage.getItem("nmesh_refresh")' in source
-    assert "Math.min(this.MAX, Math.max(0, seconds))" in source
-    assert "/api/refresh" not in webassets.APP_JS      # not a setting of the node
+def test_the_interval_is_the_browsers_and_not_a_setting_of_the_node():
+    assert "/api/refresh" not in webassets.APP_JS
 
 
 def test_a_refresh_repaints_values_without_rebuilding_what_is_open():
@@ -1466,7 +1425,8 @@ def test_transport_facts_left_the_node_card():
 def test_a_transport_opens_on_its_status_then_its_settings():
     source = webassets.APP_JS
     assert 'data-view="status"' in source and 'data-view="settings"' in source
-    assert 'data-panel="status"' in source and 'data-panel="settings"' in source
+    assert ('data-view-panel="status"' in source
+            and 'data-view-panel="settings"' in source)
     # The chosen view survives a redraw, like the fold.
     assert "views[scheme] || \"status\"" in source
 
@@ -1475,7 +1435,7 @@ def test_a_transport_opens_on_its_status_then_its_settings():
 CHANNEL_SUITE = pathlib.Path(__file__).with_name("channel_test.js")
 
 
-@pytest.mark.skipif(NODE is None, reason="node is needed to run the JS")
+@needs_node
 def test_the_channel_keeps_one_poll_and_survives_a_restart(tmp_path):
     """Driving another node: a poll that outlived its `stop()` ran twice, then
     three times, against a node that counts every frame; a node restarting was
@@ -1483,15 +1443,13 @@ def test_the_channel_keeps_one_poll_and_survives_a_restart(tmp_path):
     node that was back seconds later. Run on the code the pages ship."""
     source = tmp_path / "channel.js"
     source.write_text(webassets.channel.JS, encoding="utf-8")
-    result = subprocess.run([NODE, str(CHANNEL_SUITE), str(source)],
-                            capture_output=True, text=True, timeout=120)
-    assert result.returncode == 0, result.stdout + result.stderr
+    run_node(CHANNEL_SUITE, source)
 
 
 EVENTS_SUITE = pathlib.Path(__file__).with_name("events_test.js")
 
 
-@pytest.mark.skipif(NODE is None, reason="node is needed to run the JS")
+@needs_node
 def test_the_change_stream_repaints_after_a_gap_and_reopens_after_a_refusal(tmp_path):
     """What moved while the stream was down was told to nobody, so coming back
     repaints everything; and a stream the browser gave up on (a 503, a 401) is
@@ -1500,9 +1458,7 @@ def test_the_change_stream_repaints_after_a_gap_and_reopens_after_a_refusal(tmp_
     events = "const EVENTS = {" + events.split("// ---- the statistics cadence")[0]
     source = tmp_path / "events.js"
     source.write_text(events, encoding="utf-8")
-    result = subprocess.run([NODE, str(EVENTS_SUITE), str(source)],
-                            capture_output=True, text=True, timeout=120)
-    assert result.returncode == 0, result.stdout + result.stderr
+    run_node(EVENTS_SUITE, source)
 
 
 # ── the node's own log, live ────────────────────────────────────────────────

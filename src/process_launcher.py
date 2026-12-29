@@ -4,14 +4,15 @@ mesh's data connector.
 
 When you launch a NMesh node you can declare programs to run alongside it. The
 launcher starts each one and injects, via the environment, the coordinates of
-the local data connector (host, port, and its bearer token). The child then uses
+the local data connector (host, port, and a bearer token of the child's own). The child then uses
 ``ConnectorClient.from_env()`` to join the mesh — so the node becomes the network
 bridge for the app, and the app never has to know how the mesh works.
 
 Security (see AGENTS.md): commands are operator-declared configuration, not
 network input; they are executed with ``exec`` (never a shell), so there is no
 command-injection surface. The token is passed only through the child's
-environment. The number of children is bounded, and all of them are terminated
+environment, and the node's own `NMESH_*` settings — its console password among
+them — are not. The number of children is bounded, and all of them are terminated
 when the node stops.
 """
 from __future__ import annotations
@@ -22,11 +23,27 @@ import os
 _MAX_PROCS = 64
 _TERM_GRACE = 5.0   # seconds to wait after SIGTERM before SIGKILL
 
+# What a child inherits of the node's own `NMESH_*` settings: how it declares
+# itself, and nothing else. The console password arrives in that namespace, and
+# with it a launched program drove the whole node whatever its permissions.
+# Kept as the exception rather than listing the secrets, so that the next one
+# added is not leaked by default.
+_OWN_PREFIX = "NMESH_"
+_INHERITED = frozenset({"NMESH_APP_ID", "NMESH_ATTENDED"})
+
+
+def inherited_env() -> dict[str, str]:
+    """The node's environment without what is the node's alone."""
+    return {name: value for name, value in os.environ.items()
+            if not name.upper().startswith(_OWN_PREFIX) or name in _INHERITED}
+
 
 class LaunchedProcess:
-    def __init__(self, name: str, process: asyncio.subprocess.Process) -> None:
+    def __init__(self, name: str, process: asyncio.subprocess.Process,
+                 token: str | None = None) -> None:
         self.name = name
         self.process = process
+        self.token = token
 
     @property
     def pid(self) -> int:
@@ -43,12 +60,13 @@ class ProcessLauncher:
         self._node_id = node_id
         self._procs: list[LaunchedProcess] = []
 
-    def connection_env(self) -> dict[str, str]:
-        """Environment variables an ``exec``'d child reads to reach the mesh."""
+    def connection_env(self, token: str | None = None) -> dict[str, str]:
+        """Environment variables an ``exec``'d child reads to reach the mesh:
+        with ``token``, or the connector's shared one."""
         return {
             "NMESH_CONNECTOR_HOST": self._connector.host,
             "NMESH_CONNECTOR_PORT": str(self._connector.port),
-            "NMESH_CONNECTOR_TOKEN": self._connector.token,
+            "NMESH_CONNECTOR_TOKEN": self._connector.token if token is None else token,
             "NMESH_NODE_ID": self._node_id.raw.hex() if self._node_id else "",
         }
 
@@ -73,12 +91,25 @@ class ProcessLauncher:
             raise ValueError("command arguments must be strings")
         if len(self._procs) >= _MAX_PROCS:
             raise RuntimeError("process launcher at capacity")
-        child_env = dict(os.environ)
-        child_env.update(self.app_env(app_id) if app_id else self.connection_env())
+        child_env = inherited_env()
+        # Its own token either way, never the shared one: its app's when the
+        # caller says which app it is, else one good for whichever single
+        # section it opens first (`DataConnector.launch_token`).
+        token = None
+        if app_id:
+            child_env.update(self.app_env(app_id))
+        else:
+            issue = getattr(self._connector, "launch_token", None)
+            token = issue() if issue is not None else None
+            child_env.update(self.connection_env(token))
         if env:
             child_env.update(env)
-        proc = await asyncio.create_subprocess_exec(*command, env=child_env, cwd=cwd)
-        lp = LaunchedProcess(name or os.path.basename(command[0]), proc)
+        try:
+            proc = await asyncio.create_subprocess_exec(*command, env=child_env, cwd=cwd)
+        except BaseException:
+            self._revoke(token)
+            raise
+        lp = LaunchedProcess(name or os.path.basename(command[0]), proc, token)
         self._procs.append(lp)
         return lp
 
@@ -86,7 +117,11 @@ class ProcessLauncher:
     def processes(self) -> list[LaunchedProcess]:
         return list(self._procs)
 
-    async def _terminate(self, lp: LaunchedProcess) -> None:
+    def _revoke(self, token: str | None) -> None:
+        if token is not None:
+            self._connector.revoke_launch_token(token)
+
+    async def _terminate(self, lp: LaunchedProcess, grace: float) -> None:
         if lp.process.returncode is not None:
             return
         try:
@@ -94,7 +129,7 @@ class ProcessLauncher:
         except ProcessLookupError:
             return
         try:
-            await asyncio.wait_for(lp.process.wait(), _TERM_GRACE)
+            await asyncio.wait_for(lp.process.wait(), grace)
         except asyncio.TimeoutError:
             try:
                 lp.process.kill()
@@ -105,7 +140,19 @@ class ProcessLauncher:
             except Exception:
                 pass
 
-    async def stop_all(self) -> None:
-        await asyncio.gather(*(self._terminate(lp) for lp in list(self._procs)),
+    async def stop_all(self, grace: float = _TERM_GRACE) -> None:
+        await asyncio.gather(*(self._terminate(lp, grace) for lp in list(self._procs)),
                              return_exceptions=True)
-        self._procs.clear()
+        for lp in self._procs:
+            self._revoke(lp.token)
+        self._procs = [lp for lp in self._procs if lp.returncode is None]
+
+    def kill_now(self) -> None:
+        """Whatever is still there, without waiting and from any thread: the
+        process that would start these again is about to replace this one."""
+        for lp in list(self._procs):
+            if lp.returncode is None:
+                try:
+                    lp.process.kill()
+                except (ProcessLookupError, OSError):
+                    pass

@@ -10,6 +10,7 @@ We source install.sh in library mode (NMESH_INSTALL_LIB=1): nothing is
 installed, nothing is launched.
 """
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -429,21 +430,60 @@ class TestTreeCopy:
 
 
 class TestOrdering:
-    """The config file is written 0600 by whoever runs the installer. Written
-    *after* the lock-down, it stayed root:root and the node's account could not
-    read it at all — the node fell back on its defaults and every setting in the
-    file was silently ignored."""
+    """The tree and the config file are written *by* the node's account. Written
+    by root and handed over afterwards, each of those writes followed whatever
+    that account had put in the way — and a file forgotten by the hand-over was
+    unreadable to the node, which then ran on its defaults."""
 
-    def test_the_config_is_written_before_the_lock_down(self):
-        text = INSTALL.read_text()
-        config_write = text.index('CONFIG_FILE="$INSTALL_DIR/')
-        lock = text.index('lock_down "$INSTALL_DIR"')
-        assert config_write < lock
+    def test_the_account_exists_before_a_file_is_placed(self):
+        main = INSTALL.read_text().split("─ MAIN ─", 1)[1]
+        account = main.index('create_service_user "$RUN_USER"')
+        assert account < main.index('own_dir "$INSTALL_DIR"') < main.index("copy_tree ")
 
-    def test_the_lock_down_covers_the_install_directory(self):
-        """It is that `chown -R` that catches the config file."""
-        text = INSTALL.read_text()
-        assert 'chown -R "$OWNER"' in text
+    def test_the_config_is_written_by_the_account(self):
+        main = INSTALL.read_text().split("─ MAIN ─", 1)[1]
+        assert re.search(r'as_account \S+ "\$INSTALL_DIR/scripts/nmesh_config.py"', main)
+
+
+class TestAsAccount:
+    """What runs a command as the node's account, and with what."""
+
+    _ROOT = ("id", '#!/bin/sh\n[ "$*" = -u ] && { echo 0; exit; }\n'
+                   'case "$2" in nmesh) echo 996;; *) echo 0;; esac\n')
+    _RUNUSER = ("runuser", '#!/bin/sh\necho "[$*]"\n')
+
+    def _run(self, tmp_path, snippet, *fakes, **env):
+        return run_snippet(
+            tmp_path, f'RUN_USER=nmesh; INSTALL_DIR=/i; SYSTEM_PATH=/s; {snippet}',
+            fake_bins=[self._ROOT, *fakes], env=env).stdout.strip()
+
+    def test_it_changes_account_and_keeps_only_the_way_out(self, tmp_path):
+        out = self._run(tmp_path, "as_account do it", self._RUNUSER,
+                        HTTPS_PROXY="http://192.0.2.1:3128", GH_TOKEN="secret")
+        assert out.startswith("[-u nmesh -- env -i PATH=/s HOME=/i ")
+        assert out.endswith("HTTPS_PROXY=http://192.0.2.1:3128 do it]")
+        assert "secret" not in out
+
+    def test_it_says_when_the_command_failed(self, tmp_path):
+        out = self._run(tmp_path, "as_account x && echo OK || echo FAILED",
+                        ("runuser", "#!/bin/sh\nexit 3\n"))
+        assert out == "FAILED"
+
+    def test_it_passes_its_input_on(self, tmp_path):
+        out = self._run(tmp_path, "echo through | as_account cat",
+                        ("runuser", "#!/bin/sh\nexec cat\n"))
+        assert out == "through"
+
+    def test_an_account_of_one_s_own_changes_nothing(self, tmp_path):
+        out = run_snippet(tmp_path, 'RUN_USER="$(id -un)"; as_account echo direct',
+                          fake_bins=[self._RUNUSER]).stdout.strip()
+        assert out == "direct"
+
+    def test_quoting_survives_a_shell(self, tmp_path):
+        """`su -c` takes one string, where runuser takes the arguments."""
+        out = run_snippet(
+            tmp_path, """sh -c "printf '<%s>' $(shell_quote "it's" 'a b' '$HOME' '')" """)
+        assert out.stdout == "<it's><a b><$HOME><>"
 
 
 class TestPasswordReset:
@@ -468,7 +508,8 @@ class TestHelp:
                                 capture_output=True, text=True, timeout=30,
                                 cwd=str(ROOT))
         assert result.returncode == 0
-        for expected in ("--uninstall", "--prefix", "--purge", "start.sh"):
+        for expected in ("--uninstall", "--prefix", "--purge", "start.sh",
+                         "NMESH_PREFIX"):
             assert expected in result.stdout
 
     def test_the_script_parses(self):
@@ -645,35 +686,12 @@ class TestEscalation:
             env={"PREFIX": str(prefix)})
         assert "SUDO=[]" in result.stdout
 
-    def test_a_writable_target_is_not_escalated(self, tmp_path):
-        """Writing a file we own is not a privileged operation, on any system.
-        Through sudo it is a password prompt for nothing."""
-        marker = tmp_path / "escalated"
-        result = run_snippet(
-            tmp_path,
-            f'SUDO=sudo; run_owning "{tmp_path}" echo DONE',
-            fake_bins=[("sudo", f'#!/bin/sh\ntouch "{marker}"\nexec "$@"\n')])
-        assert "DONE" in result.stdout
-        assert not marker.exists()
-
-    @pytest.mark.skipif(os.geteuid() == 0,
-                        reason="root can write anywhere, so nothing is unwritable")
-    def test_an_unwritable_target_still_escalates(self, tmp_path):
-        locked = tmp_path / "locked"
-        locked.mkdir()
-        locked.chmod(0o500)
-        marker = tmp_path / "escalated"
-        result = run_snippet(
-            tmp_path,
-            f'SUDO=sudo; run_owning "{locked}" echo DONE',
-            fake_bins=[("sudo", f'#!/bin/sh\ntouch "{marker}"\nexec "$@"\n')])
-        assert "DONE" in result.stdout
-        assert marker.exists()
-
-    def test_the_credential_is_written_without_escalating(self):
+    def test_state_that_is_somebody_else_s_is_said_not_escalated(self):
         text = INSTALL.read_text()
-        assert 'run_owning "$DATA" "$PYTHON_BIN" "$SCRIPT"' in text
-        assert 'run_priv "$PYTHON_BIN"' not in text
+        reset = text[text.index('if [ "$RESET_PASSWORD" = true ]; then'):]
+        reset = reset[:reset.index("New console password")]
+        assert "run_priv" not in reset
+        assert 'as_account "$PYTHON_BIN" "$SCRIPT" "$DATA"' in reset
 
 
 class TestTheUpdateGrantIsTheDefault:

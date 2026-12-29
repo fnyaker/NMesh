@@ -30,6 +30,7 @@ not something this node should still have after a restart.
 """
 from __future__ import annotations
 
+import math
 import threading
 import time
 
@@ -174,4 +175,6 @@ def _number(raw) -> float | None:
         value = float(raw)
     except (TypeError, ValueError):
         return None
-    return round(value, 1) if value == value else None
+    # Neither NaN nor an infinity: a document holding one is not JSON, and the
+    # page reading it draws no map at all.
+    return round(value, 1) if math.isfinite(value) else None

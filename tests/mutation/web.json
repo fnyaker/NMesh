@@ -1,0 +1,313 @@
+[
+  {
+    "id": "T9",
+    "what": "A browser session past its idle lifetime is no longer refused.",
+    "file": "src/webconsole.py",
+    "old": "            if deadline < now:\n                self._tokens.pop(handle, None)\n                return False\n",
+    "new": "",
+    "tests": [
+      "tests/test_console_sessions.py::TestTheConsoleKeepsThem::test_a_browser_session_left_idle_ends"
+    ]
+  },
+  {
+    "id": "T9-sliding",
+    "what": "Using a browser session no longer moves its end.",
+    "file": "src/webconsole.py",
+    "old": "            self._tokens[handle] = (stored, now + _TOKEN_TTL)  # sliding expiry\n",
+    "new": "",
+    "tests": [
+      "tests/test_console_sessions.py::TestTheConsoleKeepsThem::test_a_browser_session_left_idle_ends"
+    ]
+  },
+  {
+    "id": "T9-forgotten",
+    "what": "Signing in no longer clears the browser sessions that ended.",
+    "file": "src/webconsole.py",
+    "old": "            self._gc_tokens()\n        return token",
+    "new": "        return token",
+    "tests": [
+      "tests/test_console_sessions.py::TestTheConsoleKeepsThem::test_sessions_nobody_came_back_to_are_forgotten"
+    ]
+  },
+  {
+    "id": "T13",
+    "what": "A missing node is skipped in CI instead of failing.",
+    "file": "tests/tools/js.py",
+    "old": "skipif(NODE is None and not IN_CI,",
+    "new": "skipif(NODE is None,",
+    "tests": [
+      "tests/test_tools_smoke.py::TestAMissingNode::test_is_a_failure_in_ci"
+    ]
+  },
+  {
+    "id": "T15-issued-certificate",
+    "what": "An invited node no longer keeps the certificate it was issued.",
+    "file": "src/node.py",
+    "old": "            self._cert_add(issued_cert)\n            # On disk",
+    "new": "            # On disk",
+    "tests": [
+      "tests/test_cert.py::TestNodeHandshakeCertIntegration::test_handshake_with_invite_accepted_issues_cert"
+    ]
+  },
+  {
+    "id": "TF13",
+    "what": "A handshake whose chain reaches no trusted root is accepted without an invitation.",
+    "file": "src/node.py",
+    "old": "            anchor = self._cert_store.verify_chain_of(claimed_id, chain)\n            if anchor is None:",
+    "new": "            anchor = self._cert_store.verify_chain_of(claimed_id, chain)\n            if False:",
+    "tests": [
+      "tests/test_cert.py::TestNodeHandshakeCertIntegration::test_a_stranger_gets_a_link_only_by_invitation"
+    ]
+  },
+  {
+    "id": "T19-api-fuzz",
+    "what": "The console answers its state to a request with no session.",
+    "file": "src/webconsole.py",
+    "old": "if not console._valid_token(self._session_token()):",
+    "new": "if False:",
+    "tests": [
+      "tests/test_tools_smoke.py::TestTheConsoleFuzzer::test_a_run_against_a_real_console"
+    ]
+  },
+  {
+    "id": "T19-ui-walk",
+    "what": "The sign-in field the page walk types into changes its id.",
+    "file": "src/webassets/console.py",
+    "old": "<input id=\"password\" type=\"password\"",
+    "new": "<input id=\"passphrase\" type=\"password\"",
+    "tests": [
+      "tests/test_tools_smoke.py::TestThePageWalk::test_what_it_types_into_is_on_the_page"
+    ]
+  },
+  {
+    "id": "T19-mesh-sim",
+    "what": "The simulator loses a name it imports from the node.",
+    "file": "src/__init__.py",
+    "old": "from .node import MeshNode\n",
+    "new": "from .node import MeshNode as Node\n",
+    "tests": [
+      "tests/test_tools_smoke.py::TestTheSimulator::test_a_mesh_of_four_nodes_delivers"
+    ]
+  },
+  {
+    "id": "T20",
+    "what": "The liboqs build accepts an archive that does not hash to the lock.",
+    "file": "scripts/build_liboqs.sh",
+    "old": "    [ \"$seen\" = \"$DIGEST\" ] \\\n",
+    "new": "    true \\\n",
+    "tests": [
+      "tests/test_liboqs_lock.py::TestTheBuildRefuses::test_an_archive_that_does_not_hash_to_the_lock"
+    ]
+  },
+  {
+    "id": "TA3",
+    "what": "An update installs whatever the release ships, data/ and .venv/ included.",
+    "file": "src/updater.py",
+    "old": "    incoming = [entry for entry in REPLACE_ENTRIES\n",
+    "new": "    incoming = [entry for entry in os.listdir(source)\n",
+    "tests": [
+      "tests/test_updater.py::TestApply::test_never_touches_state_or_the_virtualenv",
+      "tests/test_updater.py::TestApplyingVerifiedFiles::test_state_and_the_virtualenv_are_untouched"
+    ]
+  },
+  {
+    "id": "TA4-needs",
+    "what": "The image published as latest no longer waits for the suite.",
+    "file": ".github/workflows/ci.yml",
+    "old": "    needs: test\n",
+    "new": "",
+    "tests": [
+      "tests/test_workflows_pinned.py::test_nothing_is_published_before_the_suite_passed"
+    ]
+  },
+  {
+    "id": "TA4-scan",
+    "what": "The scan that blocks a vulnerable image is gone from ci.yml.",
+    "file": ".github/workflows/ci.yml",
+    "old": "          docker run --rm -v \"$RUNNER_TEMP/scan:/scan\" \\\n            aquasec/trivy@sha256:af6acf9a6b85dfe389a1941505c0ce9efef52a4719635e1a962f022a3d855daa \\\n            image --input /scan/image.tar --cache-dir /scan/cache --scanners vuln,secret \\\n            --severity HIGH,CRITICAL --ignore-unfixed \\\n            --exit-code 1 --no-progress\n",
+    "new": "",
+    "tests": [
+      "tests/test_workflows_pinned.py::test_every_job_that_pushes_an_image_scans_it_first"
+    ]
+  },
+  {
+    "id": "TA4-scan-swallowed",
+    "what": "The scan of the image published as latest no longer fails the build.",
+    "file": ".github/workflows/ci.yml",
+    "old": "            --exit-code 1 --no-progress\n",
+    "new": "            --exit-code 1 --no-progress || true\n",
+    "tests": [
+      "tests/test_workflows_pinned.py::test_every_job_that_pushes_an_image_scans_it_first"
+    ]
+  },
+  {
+    "id": "TA7",
+    "what": "A French sentence loses the name it was given.",
+    "file": "src/locales/fr.json",
+    "old": "\"{name} est maintenant dans vos contacts.\"",
+    "new": "\"Maintenant dans vos contacts.\"",
+    "tests": [
+      "tests/test_i18n.py::TestTheLanguagesWeShip::test_a_translation_keeps_the_parameters_of_english"
+    ]
+  },
+  {
+    "id": "TC6",
+    "what": "The address guard misses an address that ends a sentence.",
+    "file": "tests/test_no_live_addresses.py",
+    "old": "(?!\\.?\\d)\")",
+    "new": "(?![\\d.])\")",
+    "tests": [
+      "tests/test_no_live_addresses.py::test_an_address_is_found_wherever_the_sentence_puts_it"
+    ]
+  },
+  {
+    "id": "TE9-contacts",
+    "what": "The contacts page script has a syntax error.",
+    "file": "src/webassets/contacts.py",
+    "old": "bind();\n(function(){\n",
+    "new": "bind(;\n(function(){\n",
+    "tests": [
+      "tests/test_webassets.py::test_the_script_parses[CONTACTS_JS]"
+    ]
+  },
+  {
+    "id": "TE9-package",
+    "what": "The package page script has a syntax error.",
+    "file": "src/webassets/packages.py",
+    "old": "function packageId(){\n",
+    "new": "function packageId({\n",
+    "tests": [
+      "tests/test_webassets.py::test_the_script_parses[PKG_JS]"
+    ]
+  },
+  {
+    "id": "T16-repaint",
+    "what": "A repaint that changes nothing replaces the live elements.",
+    "file": "src/webassets/ui.py",
+    "old": "  if(element.innerHTML === wanted) return element;\n",
+    "new": "",
+    "tests": [
+      "tests/test_webassets.py::test_the_shared_runtime_repaints_and_mounts_once"
+    ]
+  },
+  {
+    "id": "T16-table-row",
+    "what": "The markup probe is an element that drops table rows.",
+    "file": "src/webassets/ui.py",
+    "old": "document.createElement(\"template\")",
+    "new": "document.createElement(\"div\")",
+    "tests": [
+      "tests/test_webassets.py::test_the_shared_runtime_repaints_and_mounts_once"
+    ]
+  },
+  {
+    "id": "T16-shell-twice",
+    "what": "Signing in again wires the page chrome a second time.",
+    "file": "src/webassets/ui.py",
+    "old": "  SHELL_MOUNTED = true;\n",
+    "new": "",
+    "tests": [
+      "tests/test_webassets.py::test_the_shared_runtime_repaints_and_mounts_once"
+    ]
+  },
+  {
+    "id": "T16-router-twice",
+    "what": "Signing in again routes every change twice.",
+    "file": "src/webassets/ui.py",
+    "old": "      this.started = true;\n",
+    "new": "",
+    "tests": [
+      "tests/test_webassets.py::test_the_shared_runtime_repaints_and_mounts_once"
+    ]
+  },
+  {
+    "id": "T16-refresh-twice",
+    "what": "Signing in again wires the refresh controls a second time.",
+    "file": "src/webassets/ui.py",
+    "old": "      this.mounted = true;\n",
+    "new": "",
+    "tests": [
+      "tests/test_webassets.py::test_the_shared_runtime_repaints_and_mounts_once"
+    ]
+  },
+  {
+    "id": "T16-interval",
+    "what": "A stored refresh interval is no longer held to its bounds.",
+    "file": "src/webassets/ui.py",
+    "old": "return Math.min(this.MAX, Math.max(0, stored));",
+    "new": "return stored;",
+    "tests": [
+      "tests/test_webassets.py::test_the_shared_runtime_repaints_and_mounts_once"
+    ]
+  },
+  {
+    "id": "S18-foreign-page",
+    "what": "A page from another origin posts with the operator's cookie.",
+    "file": "src/webconsole.py",
+    "old": "return site.strip().lower() != \"same-origin\"",
+    "new": "return False",
+    "tests": [
+      "tests/test_console_origin.py"
+    ]
+  },
+  {
+    "id": "S18-origin-host",
+    "what": "Without Sec-Fetch-Site, the origin is not compared with the host.",
+    "file": "src/webconsole.py",
+    "old": "return not any(\n                _same_origin(",
+    "new": "return False and not any(\n                _same_origin(",
+    "tests": [
+      "tests/test_console_origin.py"
+    ]
+  },
+  {
+    "id": "S17-one-address",
+    "what": "A wrong password from anywhere makes the owner wait.",
+    "file": "src/console_throttle.py",
+    "old": "return key + (\"/replayed\" if replayed else \"\")",
+    "new": "return \"everybody\"",
+    "tests": [
+      "tests/test_console_throttle.py"
+    ]
+  },
+  {
+    "id": "S17-no-wait",
+    "what": "Wrong passwords never make an address wait.",
+    "file": "src/console_throttle.py",
+    "old": "if over >= 0:",
+    "new": "if False:",
+    "tests": [
+      "tests/test_console_throttle.py"
+    ]
+  },
+  {
+    "id": "S12-settings",
+    "what": "`manage` alone writes the settings that need `govern`.",
+    "file": "src/control/modules/settings.py",
+    "old": "if name in MANAGED:",
+    "new": "if True:",
+    "tests": [
+      "tests/test_settings_rights.py"
+    ]
+  },
+  {
+    "id": "S12-old-routes",
+    "what": "`manage` alone reaches the older routes that need `govern`.",
+    "file": "src/webconsole.py",
+    "old": "if path in _GOVERN_ROUTES and not control.reaches(",
+    "new": "if False and not control.reaches(",
+    "tests": [
+      "tests/test_console_origin.py"
+    ]
+  },
+  {
+    "id": "S10-separator",
+    "what": "A value holding a line separator is written to the configuration.",
+    "file": "src/config.py",
+    "old": "    if _CONTROL_RE.search(text):",
+    "new": "    if False:",
+    "tests": [
+      "tests/test_settings_rights.py"
+    ]
+  }
+]

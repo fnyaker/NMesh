@@ -8,6 +8,7 @@ venv/
 
 # A node started from this tree writes its configuration next to it.
 /nmesh.conf
+/nmesh.conf.lock
 
 # Runtime node state (identities, cert stores, generated ids/invites)
 *.key

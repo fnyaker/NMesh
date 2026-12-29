@@ -412,10 +412,14 @@ class TestTheNodeActsOnIt:
     async def test_the_pseudo_book_pair_reaches_the_feed_too(self):
         node, other = self._node(), CryptoIdentity()
         try:
+            from src.node import PSEUDO_ANNOUNCE
+            from src.packet import Packet
             from tests.test_release_mesh import _FakePeer
             peer = _FakePeer()
             for pseudo in ("alice", "bob"):
-                node._absorb_claim(peer, _claim(other, pseudo, ts=1000))
+                node._absorb_claim(peer, Packet.create(
+                    PSEUDO_ANNOUNCE, peer.authenticated_id.raw, node.id.raw,
+                    _claim(other, pseudo, ts=1000)))
             node_id = NodeID.from_public_key(other.dsa_public_key).raw
             assert node._pseudo_book.equivocated(node_id) is not None
             assert any("contradictory" in row["text"]

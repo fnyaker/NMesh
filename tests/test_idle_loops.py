@@ -132,8 +132,7 @@ class TestTheStateWriterWaitsForAChange:
         node = _node()
         writes = []
 
-        def _write():
-            node._state_dirty = False
+        def _write(_taken):
             writes.append(1)
 
         node._write_state_now = _write

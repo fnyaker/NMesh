@@ -38,7 +38,7 @@ from ..plane import operation
 _READ = 10.0
 _CHECK = 40.0            # asking GitHub: a network round trip we do not bound
 _PUBLISH = 300.0         # packing and signing the installed tree
-_INSTALL = 400.0         # fetching a release, verifying it, replacing the tree
+_INSTALL = 1230.0        # fetching a release, verifying it, replacing the tree
 # A publisher's signing key as hex (ML-DSA-65: 1952 bytes). Bounded well above
 # that rather than exactly at it: a key size is the crypto's business, and this
 # only has to refuse a payload. The id derived from it uses the shared bound.

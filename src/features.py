@@ -84,6 +84,10 @@ RELAY = "relay"            # relayed invitation and carry
 # an invitation fit in a QR code, and a node that predates it has to keep
 # working — it simply never receives one.
 RENDEZVOUS = "rdv"
+# Answering an offer: "I hold it" or "I do not". Its own name because a relay
+# from before it stays silent either way, and silence must be told apart from an
+# answer that got lost.
+RENDEZVOUS_ANSWER = "rdvanswer"
 RENEW = "certren"          # membership renewal
 REVOKE = "revoke"          # membership revocation gossip
 ABUSE = "abuse"            # signed abuse reports
@@ -124,8 +128,8 @@ STOP_RELAY = "stoprelay"
 LINK_RELEASE = "linkrelease"
 
 SPOKEN = frozenset({CORE, KADEMLIA, E2E, DIRECTORY, PSEUDO, CATALOG, RELEASE,
-                    PUNCH, REACH, RELAY, RENDEZVOUS, RENEW, REVOKE, ABUSE,
-                    KEEPALIVE, MLO, PACKAGES, HANDOVER, SPEEDTEST,
+                    PUNCH, REACH, RELAY, RENDEZVOUS, RENDEZVOUS_ANSWER, RENEW,
+                    REVOKE, ABUSE, KEEPALIVE, MLO, PACKAGES, HANDOVER, SPEEDTEST,
                     BLAKE2B_IDS, STOP_RELAY, LINK_RELEASE})
 
 # Planes added *after* this negotiation existed. Silence about one of these is
@@ -133,6 +137,7 @@ SPOKEN = frozenset({CORE, KADEMLIA, E2E, DIRECTORY, PSEUDO, CATALOG, RELEASE,
 # and sending it the new thing is exactly what rule 2 forbids. See
 # ``MeshNode.peer_announces``, which is the predicate these are asked through.
 SINCE_NEGOTIATION = frozenset({KEEPALIVE, MLO, PACKAGES, HANDOVER, RENDEZVOUS,
+                               RENDEZVOUS_ANSWER,
                                SPEEDTEST, BLAKE2B_IDS, STOP_RELAY, LINK_RELEASE})
 
 

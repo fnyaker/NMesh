@@ -276,7 +276,16 @@ What each of the pages used to solve on its own:
   when it is gone for good;
 - `OPEN` / `openLinked` — how a link into another app opens (a window, a tab, or
   by screen size), also per browser;
-- `ROUTER` — `#section/subsection`: linkable, bookmarkable, **Back** works;
+- `ROUTER` — `#section/subsection`: linkable, bookmarkable, **Back** works. It
+  looks for `section.panel[data-panel]` and nothing else: when it asked for the
+  attribute alone, the Status / Settings pair inside a transport block (which
+  wore the same one) was taken for the Settings screen, and every settings tab
+  was dead until a reload. A view *inside* a screen has its own attribute
+  (`data-view-panel` there), never the router's;
+- `signIn(password)` — the one way a page signs in: a token, or the sentence
+  that says why not. Never through `api()`, which reads a 401 as a session that
+  ended. `loginRefusal(status, data)` words the refusal, including how long a
+  throttled caller has to wait;
 - `PALETTE` — `⌘K` / `Ctrl-K`, every section and the common actions;
 - `MENU` — the shell's dropdowns; `MENU.onShow[id]` lets a page paint its
   contents when it is looked at, not on every poll;
@@ -401,7 +410,7 @@ English inside the element beside `data-i18n`, and a test holds the two equal. S
 
 - **A section** in a page: a `<button role="tab" data-tab="x"
   data-label="Short"><span class="lbl">The long label</span></button>` in the
-  rail, a `<section data-panel="x">`, and `ROUTER` does the rest (URL, title,
+  rail, a `<section class="content panel" data-panel="x">`, and `ROUTER` does the rest (URL, title,
   Back, focus). Both labels are mandatory: the short one is what the tab bar and
   the palette use. A subsection: `data-subtab` / `data-sub`.
 - **A menu**: a `data-menu="x"` button and a `<div id="x" class="menu" hidden>`.

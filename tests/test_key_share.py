@@ -488,15 +488,18 @@ class TestTheNodeHandsOneOver:
         finally:
             await alice.stop(); await bob.stop()
 
-    async def test_a_forged_offer_is_charged_to_whoever_sent_it(self, tmp_path):
+    async def test_a_forged_offer_is_dropped_and_charged_to_no_relay(self, tmp_path):
+        """A routed packet: whoever handed it to us carried it unread, and who
+        sent it is only claimed. Nine of them had an honest relay cut off."""
         from src.packet import Packet
-        from src.node import KEY_OFFER
+        from src.node import KEY_OFFER, _DIRECT_TYPES
+        assert KEY_OFFER not in _DIRECT_TYPES
         alice, bob, _sent = self._nodes(tmp_path)
         try:
             peer = self._Peer()
             await bob._handle_key_offer(peer, Packet.create(
                 KEY_OFFER, alice.id.raw, bob.id.raw, b"not an offer"))
-            assert peer.malformed == 1
+            assert peer.malformed == 0
             assert bob.key_share_overview()["incoming"] == []
         finally:
             await alice.stop(); await bob.stop()

@@ -1,3 +1,4 @@
+import errno as _errno
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Coroutine
 from typing import Any, TYPE_CHECKING
@@ -42,6 +43,36 @@ class LinkBusy(Exception):
     only then — nothing of the packet went out. It is deliberately **not** a
     ``ConnectionError``: every place that reads one as "the link is dead" must
     not read this one that way."""
+
+
+class ListenError(OSError):
+    """A listener that could not open, said so a person can act on it.
+
+    What every built-in ``BaseServer.listen`` raises when the address cannot be
+    had: a port in use, a port that needs privileges, an address that is not
+    this machine's, a name that does not resolve. ``errno`` is the system's
+    (``EADDRINUSE``…) or None, ``address`` what was asked for. The server holds
+    nothing afterwards, and ``listen`` can be called on it again."""
+
+    def __init__(self, address: str, reason: str, errno: int | None = None) -> None:
+        super().__init__(errno, f"cannot listen on {address}: {reason}")
+        self.address = address
+
+    def __str__(self) -> str:
+        return self.strerror
+
+
+def listen_error(address: str, exc: OSError) -> ListenError:
+    """``exc``, from opening a listener, as a :class:`ListenError`."""
+    if isinstance(exc, ListenError):
+        return exc
+    code = exc.errno if isinstance(exc.errno, int) else None
+    reason = {_errno.EADDRINUSE: "the port is already in use",
+              _errno.EACCES: "this port needs privileges this node does not have",
+              _errno.EADDRNOTAVAIL: "that is not an address of this machine",
+              _errno.EAFNOSUPPORT: "this machine has no such address family",
+              }.get(code) or exc.strerror or str(exc) or type(exc).__name__
+    return ListenError(address, reason, code)
 
 
 def option(name: str, kind: str, default, help: str, *, label: str = "",
@@ -176,6 +207,15 @@ class BaseTransport(ABC):
     #: answers: a link dialled straight out (``connect``) has no listener
     #: behind it, and asking the server about it gets the wrong answer.
     SCHEME: str | None = None
+
+    #: Whether an address of this medium may be dialled when it came from the
+    #: network — a peer's announcement, a routing answer, a relayed record. An
+    #: address is then a choice made by somebody else, so a medium whose
+    #: address names something on *this* machine must say no: dialling a spool
+    #: directory creates it. Such an address is taken from this node's own
+    #: configuration and nowhere else. Asked through
+    #: ``TransportManager.dialable_from_gossip``.
+    DIAL_FROM_GOSSIP: bool = True
 
     @abstractmethod
     async def connect(self, address: str) -> None:
@@ -400,7 +440,11 @@ class BaseServer(ABC):
     @abstractmethod
     async def listen(self, address: str) -> None:
         """Bind to the given address and start accepting connections.
-        Returns immediately after binding (non-blocking)."""
+        Returns immediately after binding (non-blocking).
+
+        Raises :class:`ListenError` when the address cannot be had, and holds
+        nothing then: calling it again, once the port is free, must work.
+        ``ValueError`` is for an address that is not one."""
         ...
 
     @abstractmethod
@@ -473,6 +517,19 @@ class BaseServer(ABC):
         for the same datagrams, and the loser is a link that never authenticates.
         Returns None when this medium cannot carry such a link.
         """
+        return None
+
+    async def dial(self, address: str) -> BaseTransport | None:
+        """`adopt`, for an address as a person writes it: ``host:port``, where
+        the host may be a name.
+
+        Resolved here because only the medium knows which of a name's addresses
+        its socket can reach, and because datagrams come back from a number: a
+        link filed under the name would never be handed its own answers. None
+        when this listener cannot carry the link — no such capability, a full
+        table, another address family — and the caller dials an ordinary one.
+        Raises ``OSError`` when the name does not resolve, ``ValueError`` when
+        the address is not one."""
         return None
 
     def send_raw(self, data: bytes, remote: tuple[str, int]) -> bool:

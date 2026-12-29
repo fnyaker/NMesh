@@ -58,6 +58,7 @@ otherwise wedge interpreter shutdown (``Docs/Architecture/gotchas.md`` §2).
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import io
 import json
 import os
@@ -71,7 +72,7 @@ import time
 import urllib.error
 import urllib.request
 
-from . import boot_guard, config
+from . import boot_guard, config, safe_file
 from .version import __version__, is_newer, parse as parse_version
 
 DEFAULT_REPO = "fnyaker/NMesh"
@@ -103,6 +104,9 @@ _STAGE_DIR = ".nmesh-update"
 # small machine importing liboqs and every module cold is a few seconds; this
 # is for one that is merely slow, not one that hangs.
 PREFLIGHT_TIMEOUT = 120.0
+# How long a caller waits for an installation. Generous, because giving up does
+# not stop it: the worker goes on, holding the lock, and only the answer is lost.
+INSTALL_TIMEOUT = 900.0
 
 
 class UpdateError(Exception):
@@ -110,8 +114,8 @@ class UpdateError(Exception):
 
 
 class PreflightError(UpdateError):
-    """The new tree was put in place and would not start, so it was taken out
-    again. The node is still on the version it was running."""
+    """The new tree would not start, so it was never put in place. The node is
+    still on the version it was running."""
 
 
 # GitHub's own rules for an account and a repository name. The value is
@@ -513,72 +517,131 @@ def _tree_version(path: str, expected: str) -> None:
                           f"not {expected} — check again and re-confirm")
 
 
-def _swap_tree(source: str, root: str, version: str = "") -> str:
-    """Put ``source`` in place of the installed tree, and return the backup dir.
+@contextlib.contextmanager
+def _exclusive(root: str):
+    """One installation at a time in this tree, across threads and processes.
 
-    The previous tree is moved aside, not deleted, and restored if the swap
-    fails part-way — a half-replaced install is the one outcome worth ruling
-    out. Shared by every way of obtaining a release, so the recovery path is
-    written once: a second, weaker swap is how one route ends up less solid
-    than the other.
-
-    Two checks follow, because a tree that is in place is not yet a tree that
-    runs. The new tree must **import** (:func:`preflight`) or it is taken out
-    again before anything restarts onto it; and once it is in, it is **on
-    trial** (:mod:`src.boot_guard`) until a node started from it has stayed up,
-    so one that dies after importing is put back too."""
-    backup = os.path.join(root, _BACKUP_DIR)
-    shutil.rmtree(backup, ignore_errors=True)
-    os.makedirs(backup, exist_ok=True)
-    moved: list[str] = []
-    added: list[str] = []
+    Taken by the worker that moves the files and held until it has really
+    finished: a caller that stops waiting does not free it."""
+    lock = safe_file.FileLock(os.path.join(root, boot_guard.UPDATE_LOCK))
     try:
-        for entry in REPLACE_ENTRIES:
-            incoming = os.path.join(source, entry)
-            if not os.path.exists(incoming):
-                continue
-            current = os.path.join(root, entry)
-            if os.path.exists(current):
-                shutil.move(current, os.path.join(backup, entry))
-                moved.append(entry)
-            else:
-                added.append(entry)
-            if os.path.isdir(incoming):
-                shutil.copytree(incoming, current, symlinks=True)
-            else:
-                shutil.copy2(incoming, current)
-    except Exception as exc:
-        # Put back exactly what we took, so a failed update leaves the node
-        # running the version it was running before.
-        _restore(root, backup, moved, added)
-        raise UpdateError(f"could not replace the tree: {exc}") from exc
+        lock.acquire()
+    except safe_file.AlreadyLocked:
+        raise UpdateError("another installation is still running") from None
+    except OSError as exc:
+        raise UpdateError(f"could not lock the installation: {exc}") from exc
+    try:
+        yield
+    finally:
+        lock.release()
 
+
+def pending_version(root: str | None = None) -> str:
+    """The version in place that has not proved itself yet, or ``""``.
+
+    Installed and waiting for a restart, or restarted onto and not up for long
+    enough. Installing over it by hand is allowed; nothing unattended does."""
+    current = boot_guard.trial(root or install_root())
+    return current["version"] if current else ""
+
+
+def _sync_tree(path: str) -> None:
+    """Every byte of the new tree on the disk before anything depends on it."""
+    for directory, _dirs, names in os.walk(path):
+        for name in names:
+            full = os.path.join(directory, name)
+            if os.path.islink(full):
+                continue
+            descriptor = os.open(full, os.O_RDONLY)
+            try:
+                os.fsync(descriptor)
+            finally:
+                os.close(descriptor)
+        safe_file.sync_directory(directory)
+
+
+def _prepare(source: str, root: str) -> None:
+    """Everything that can fail or take long, beside the running tree.
+
+    Nothing installed has moved yet, so a release refused here costs nothing."""
     for script in ("start.sh", "install.sh"):
-        path = os.path.join(root, script)
+        path = os.path.join(source, script)
         if os.path.exists(path):
             os.chmod(path, 0o755)
-    _precompile(root)
-    problem = preflight(root)
+    _precompile(source, root)
+    problem = preflight(source)
     if problem:
-        _restore(root, backup, moved, added)
         raise PreflightError(f"the new version would not start: {problem}")
     try:
-        boot_guard.start_trial(root, version, __version__, added)
-    except OSError:
-        pass        # unguarded is still installed; the preflight already ran
+        _sync_tree(source)
+    except OSError as exc:
+        raise UpdateError(f"could not write the new version: {exc}") from exc
+
+
+def _swap_tree(source: str, root: str, version: str = "", *,
+               needs_link: bool = False) -> str:
+    """Put ``source`` in place of the installed tree, and return the backup dir.
+
+    Prepared first (:func:`_prepare`), written down second
+    (:func:`boot_guard.start_swap`), moved last and only by renames: a power cut
+    at any instant leaves a tree the next start can put back. Shared by every
+    way of obtaining a release, so the recovery path is written once.
+
+    **The backup is the last version that proved itself.** While a tree is on
+    trial it is that tree which is thrown away, never the good one behind it:
+    two installs before a restart used to leave nothing sound to go back to.
+
+    The new tree is then **on trial** (:mod:`src.boot_guard`) until a node
+    started from it has stayed up."""
+    _prepare(source, root)
+    backup = os.path.join(root, _BACKUP_DIR)
+    proving = boot_guard.trial(root)
+    if proving is not None and proving["state"]:
+        # A swap or a rollback that was cut short, on a node that is running
+        # all the same. What is in the backup is what worked: finish that first.
+        boot_guard.rollback(root, proving, "the installation was interrupted")
+        proving = None
+    added: list[str] = list(proving["added"]) if proving else []
+    previous = proving["previous"] if proving else __version__
+    incoming = [entry for entry in REPLACE_ENTRIES
+                if os.path.lexists(os.path.join(source, entry))]
+    try:
+        if proving is None:
+            shutil.rmtree(backup, ignore_errors=True)
+        os.makedirs(backup, exist_ok=True)
+        discard = os.path.join(root, _STAGE_DIR, "replaced")
+        os.makedirs(discard, exist_ok=True)
+        for entry in incoming:
+            if not (os.path.lexists(os.path.join(root, entry))
+                    or os.path.lexists(os.path.join(backup, entry))
+                    or entry in added):
+                added.append(entry)
+        boot_guard.start_swap(root, version, previous, added)
+    except OSError as exc:
+        raise UpdateError(f"could not prepare the installation: {exc}") from exc
+    try:
+        # What exists first, what is new last: a swap cut before its first
+        # backup has then changed nothing at all.
+        for entry in sorted(incoming, key=added.__contains__):
+            current = os.path.join(root, entry)
+            if os.path.lexists(current):
+                proven = entry not in added and not os.path.lexists(
+                    os.path.join(backup, entry))
+                shutil.move(current, os.path.join(
+                    backup if proven else discard, entry))
+            shutil.move(os.path.join(source, entry), current)
+        for directory in (backup, root):
+            safe_file.sync_directory(directory)
+        boot_guard.start_trial(root, version, previous, added,
+                               needs_link=needs_link)
+    except Exception as exc:
+        # The same way back a power cut takes, so there is only one.
+        pending = boot_guard.trial(root)
+        if pending is not None:
+            boot_guard.rollback(root, pending, "the installation failed")
+            boot_guard.take_note(root)      # said here, to whoever asked
+        raise UpdateError(f"could not replace the tree: {exc}") from exc
     return backup
-
-
-def _restore(root: str, backup: str, moved: list, added: list) -> None:
-    """Undo a swap: what was taken goes back, what was brought is removed."""
-    for entry in moved + added:
-        target = os.path.join(root, entry)
-        if os.path.isdir(target) and not os.path.islink(target):
-            shutil.rmtree(target, ignore_errors=True)
-        elif os.path.lexists(target):
-            os.unlink(target)
-    for entry in moved:
-        shutil.move(os.path.join(backup, entry), os.path.join(root, entry))
 
 
 def preflight(root: str) -> str:
@@ -602,6 +665,7 @@ def preflight(root: str) -> str:
     # Not a start: the launcher's boot guard must not count this one against
     # whatever tree is on trial.
     env["NMESH_BOOT_COUNTED"] = "1"
+    env.pop("NMESH_CONSOLE_PASSWORD", None)     # nothing here needs it
     try:
         result = subprocess.run(
             [sys.executable, script, "--help"], cwd=root, env=env,
@@ -618,7 +682,7 @@ def preflight(root: str) -> str:
     return (" / ".join(lines[-3:]) or f"exit status {result.returncode}")[:400]
 
 
-def _precompile(root: str) -> None:
+def _precompile(source: str, root: str) -> None:
     """Write the bytecode now rather than on the next start.
 
     A node that has just replaced its tree starts with an empty `__pycache__`,
@@ -630,15 +694,20 @@ def _precompile(root: str) -> None:
 
     Never fatal: a read-only tree, a stale `.pyc`, a Python that refuses — none
     of it stops the update. The node simply compiles on the way up, as it did
-    before."""
+    before.
+
+    Compiled where it is prepared, under the name it will have once moved, so a
+    traceback points at a file that exists."""
     try:
         import compileall
-        compileall.compile_dir(os.path.join(root, "src"), quiet=2, force=False)
+        compileall.compile_dir(os.path.join(source, "src"),
+                               ddir=os.path.join(root, "src"), quiet=2)
     except Exception:
         pass
 
 
-def apply_sync(tag: str, *, root: str | None = None, branch=None) -> dict:
+def apply_sync(tag: str, *, root: str | None = None, branch=None,
+               needs_link: bool = False) -> dict:
     """Download the confirmed version and put it in place. Returns what happened.
 
     ``tag`` is what the operator confirmed: a release tag, or — when this node
@@ -653,15 +722,16 @@ def apply_sync(tag: str, *, root: str | None = None, branch=None) -> dict:
     branch = update_branch() if branch is None else _validated_branch(branch)
     archive = _download_branch(branch) if branch else _download(tag)
     stage = os.path.join(root, _STAGE_DIR)
-    shutil.rmtree(stage, ignore_errors=True)
-    try:
-        source = _extract(archive, stage)
-        _verify_tree(source)
-        if branch:
-            _tree_version(source, tag)
-        backup = _swap_tree(source, root, tag)
-    finally:
+    with _exclusive(root):
         shutil.rmtree(stage, ignore_errors=True)
+        try:
+            source = _extract(archive, os.path.join(stage, "archive"))
+            _verify_tree(source)
+            if branch:
+                _tree_version(source, tag)
+            backup = _swap_tree(source, root, tag, needs_link=needs_link)
+        finally:
+            shutil.rmtree(stage, ignore_errors=True)
 
     return {
         "applied": tag,
@@ -673,8 +743,8 @@ def apply_sync(tag: str, *, root: str | None = None, branch=None) -> dict:
     }
 
 
-def apply_files_sync(files: dict, version: str, *,
-                     root: str | None = None) -> dict:
+def apply_files_sync(files: dict, version: str, *, root: str | None = None,
+                     needs_link: bool = False) -> dict:
     """Put an already-verified set of files in place of the installed tree.
 
     This is the mesh path (see :mod:`src.core_release`): the caller has fetched
@@ -690,24 +760,17 @@ def apply_files_sync(files: dict, version: str, *,
         raise UpdateError("the release is empty")
 
     stage = os.path.join(root, _STAGE_DIR)
-    shutil.rmtree(stage, ignore_errors=True)
     source = os.path.join(stage, "tree")
-    try:
-        os.makedirs(source, exist_ok=True)
-        for path, content in files.items():
-            safe = safe_relative(path)
-            if safe is None:
-                # Refused, not sanitised: a package reaching outside its own
-                # tree is not a release with one bad path in it.
-                raise UpdateError(f"the release contains an unusable path: {path!r}")
-            dest = os.path.join(source, safe)
-            os.makedirs(os.path.dirname(dest) or source, exist_ok=True)
-            with open(dest, "wb") as handle:
-                handle.write(content)
-        _verify_tree(source)
-        backup = _swap_tree(source, root, version)
-    finally:
+    with _exclusive(root):
         shutil.rmtree(stage, ignore_errors=True)
+        try:
+            _write_files(files, source)
+            _verify_tree(source)
+            backup = _swap_tree(source, root, version, needs_link=needs_link)
+        except OSError as exc:
+            raise UpdateError(f"could not write the new version: {exc}") from exc
+        finally:
+            shutil.rmtree(stage, ignore_errors=True)
 
     return {
         "applied": version,
@@ -717,6 +780,20 @@ def apply_files_sync(files: dict, version: str, *,
         "restart_required": True,
         "can_restart": restart_possible()[0],
     }
+
+
+def _write_files(files: dict, source: str) -> None:
+    os.makedirs(source, exist_ok=True)
+    for path, content in files.items():
+        safe = safe_relative(path)
+        if safe is None:
+            # Refused, not sanitised: a package reaching outside its own
+            # tree is not a release with one bad path in it.
+            raise UpdateError(f"the release contains an unusable path: {path!r}")
+        dest = os.path.join(source, safe)
+        os.makedirs(os.path.dirname(dest) or source, exist_ok=True)
+        with open(dest, "wb") as handle:
+            handle.write(content)
 
 
 def safe_relative(path) -> str | None:
@@ -738,12 +815,15 @@ async def apply(tag: str, *, root: str | None = None, branch=None) -> dict:
     """Install the version ``tag`` names. The caller is responsible for having
     asked, and for saying which branch this node follows (see :func:`check`)."""
     return await _bounded(lambda: apply_sync(tag, root=root, branch=branch),
-                          DOWNLOAD_TIMEOUT + 60)
+                          DOWNLOAD_TIMEOUT + INSTALL_TIMEOUT,
+                          what="installing the release")
 
 
-async def apply_files(files: dict, version: str, *,
-                      root: str | None = None) -> dict:
+async def apply_files(files: dict, version: str, *, root: str | None = None,
+                      needs_link: bool = False) -> dict:
     """Install verified files. The caller is responsible for having verified
     them — this only puts them in place."""
-    return await _bounded(lambda: apply_files_sync(files, version, root=root),
-                          300.0, what="installing the release")
+    return await _bounded(
+        lambda: apply_files_sync(files, version, root=root,
+                                 needs_link=needs_link),
+        INSTALL_TIMEOUT, what="installing the release")

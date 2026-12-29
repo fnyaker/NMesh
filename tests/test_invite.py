@@ -4,6 +4,7 @@ import hashlib
 from unittest.mock import patch
 import pytest
 from src.invite import time as invite_time, InviteManager, compute_response
+from src.mesh.constants import _INVITE_SOURCE_FAILURES, _INVITE_SOURCE_WINDOW
 
 
 class TestGenerateCode:
@@ -101,37 +102,42 @@ class TestExpiry:
 
 
 class TestRateLimit:
+    """Counted per source. What it means for everybody else on the node is in
+    `test_invitation_limits.py`."""
+
+    def _fail(self, manager, times, source=b"a"):
+        for _ in range(times):
+            manager.record_failure(source)
+
     def test_not_locked_initially(self):
-        assert not InviteManager().is_locked_out()
+        assert not InviteManager().is_locked_out(b"a")
 
-    def test_not_locked_after_2_failures(self):
+    def test_not_locked_just_under_the_limit(self):
         im = InviteManager()
-        im.record_failure()
-        im.record_failure()
-        assert not im.is_locked_out()
+        self._fail(im, _INVITE_SOURCE_FAILURES - 1)
+        assert not im.is_locked_out(b"a")
 
-    def test_locked_after_3_failures(self):
+    def test_locked_at_the_limit_and_nobody_else_is(self):
         im = InviteManager()
-        for _ in range(3):
-            im.record_failure()
-        assert im.is_locked_out()
+        self._fail(im, _INVITE_SOURCE_FAILURES)
+        assert im.is_locked_out(b"a")
+        assert not im.is_locked_out(b"b")
 
-    def test_lockout_expires_after_60s(self):
+    def test_lockout_expires_and_starts_over(self):
         im = InviteManager()
-        for _ in range(3):
-            im.record_failure()
+        self._fail(im, _INVITE_SOURCE_FAILURES)
         with patch('src.invite.time') as mock_time:
-            mock_time.return_value = time.time() + 61
-            assert not im.is_locked_out()
+            mock_time.return_value = time.time() + _INVITE_SOURCE_WINDOW + 1
+            assert not im.is_locked_out(b"a")
+            im.record_failure(b"a")
+            assert not im.is_locked_out(b"a")
 
-    def test_verify_rejects_when_locked(self):
+    def test_a_right_answer_is_right_whatever_others_have_sent(self):
         im = InviteManager()
         code = im.generate_code()
-        for _ in range(3):
-            im.record_failure()
+        self._fail(im, _INVITE_SOURCE_FAILURES * 10)
         challenge = im.generate_challenge()
-        response = compute_response(code, challenge)
-        assert not im.verify_response(challenge, response)
+        assert im.verify_response(challenge, compute_response(code, challenge))
 
 
 class TestExpiryIsEnforcedEverywhere:

@@ -42,15 +42,53 @@ runs:
       run: |
         .github/scripts/provide-base.sh "$BASE_NAME:latest" > "$RUNNER_TEMP/base.ref"
 
-    - name: Unit tests (in the base image — liboqs already compiled)
+    # What only the tests need (node, a browser, the network lab's tools) goes on
+    # top of the verified base, in an image that is never pushed.
+    - name: Build the test image
+      id: test
       shell: bash
       run: |
-        BASE="$(cat "$RUNNER_TEMP/base.ref")"
-        docker run --rm -v "$PWD:/app" -w /app "$BASE" \
+        docker build -f docker/Dockerfile.test \
+          --build-arg BASE_IMAGE="$(cat "$RUNNER_TEMP/base.ref")" -t nmesh-test .
+        echo "image=nmesh-test" >> "$GITHUB_OUTPUT"
+
+    # `CI` is passed on: it turns "node is missing, skipped" into a failure.
+    - name: Unit tests (liboqs already compiled)
+      shell: bash
+      env:
+        TEST_IMAGE: ${{ steps.test.outputs.image }}
+      run: |
+        docker run --rm -e CI -v "$PWD:/app" -w /app "$TEST_IMAGE" \
           sh -c "python -c 'import oqs; print(\"liboqs ready (prebuilt)\")' && pytest -q"
 
     - name: Integration tests
       shell: bash
+      env:
+        TEST_IMAGE: ${{ steps.test.outputs.image }}
       run: |
-        BASE="$(cat "$RUNNER_TEMP/base.ref")"
-        docker run --rm -v "$PWD:/app" -w /app "$BASE" pytest tests/integration -q
+        docker run --rm -e CI -v "$PWD:/app" -w /app "$TEST_IMAGE" pytest tests/integration -q
+
+    # Real nodes behind simulated boxes, in namespaces of their own (tests/lab).
+    # Laying those cables takes a privileged container; it is handed no token.
+    # The live version is unpacked from its commit: this checkout has no history.
+    - name: Network lab
+      shell: bash
+      env:
+        TEST_IMAGE: ${{ steps.test.outputs.image }}
+      run: |
+        live="$(cat tests/lab/LIVE_VERSION)"
+        git fetch --quiet --depth=1 --no-tags origin "$live"
+        mkdir -p "$RUNNER_TEMP/live"
+        git archive "$live" | tar -x -C "$RUNNER_TEMP/live"
+        docker run --rm --privileged -e CI -e NMESH_LAB_LIVE_TREE=/live \
+          -v "$RUNNER_TEMP/live:/live" -v "$PWD:/app" -w /app "$TEST_IMAGE" \
+          pytest tests/lab -q
+
+    # Every check the catalogue names is taken out in turn: a mutant no test
+    # notices fails the job (tests/mutation).
+    - name: Mutation tests
+      shell: bash
+      env:
+        TEST_IMAGE: ${{ steps.test.outputs.image }}
+      run: |
+        docker run --rm -e CI -v "$PWD:/app" -w /app "$TEST_IMAGE" python -m tests.mutation

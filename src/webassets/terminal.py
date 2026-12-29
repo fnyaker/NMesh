@@ -1434,7 +1434,9 @@ function ShellSession(box, handlers){
   this.node = null; this.sid = null; this.rid = null; this.off = 0; this.term = null;
   this.size = {cols:80, rows:24};
   this.screen = new TermScreen(box);
-  this.reading = false; this.stopped = true; this.retry = null;
+  // Every session has a turn of its own: an answer that comes back in another
+  // turn belongs to a shell — often a machine — no longer on this screen.
+  this.turn = 0; this.reading = 0; this.stopped = true; this.retry = null;
   this.pending = ""; this.sending = null; this.frame = null;
   this.decoder = null; this.lastCell = null; this.misses = 0;
   this.dragging = false; this.composing = false; this.replaying = false;
@@ -1449,6 +1451,20 @@ function ShellSession(box, handlers){
 ShellSession.prototype.say = function(text, action, onAction){
   this.screen.say(text, action, onAction);
 };
+// A new turn, at every start and every end: whatever was asked for before is no
+// longer awaited, and what was typed but not sent goes nowhere — least of all to
+// the next machine.
+ShellSession.prototype.begin = function(){
+  this.turn += 1;
+  this.pending = ""; this.sending = null;
+  return this.turn;
+};
+// "live", "opening", "ended" or "idle": what a page says about this session is
+// derived from here, never remembered beside it.
+ShellSession.prototype.state = function(){
+  return this.sid ? "live" : this.node ? "opening" : this.ended ? "ended" : "idle";
+};
+ShellSession.prototype.told = function(){ if(this.on.state) this.on.state(this); };
 ShellSession.prototype.newTerm = function(){
   const fit = this.screen.measure();
   this.size = {cols:fit.cols, rows:fit.rows};
@@ -1462,18 +1478,27 @@ ShellSession.prototype.newTerm = function(){
   this.paint(true);
 };
 ShellSession.prototype.open = async function(node){
-  await this.stop();
+  const closed = this.stop();
+  const turn = this.begin();
+  await closed;
+  if(turn !== this.turn) return false;
   this.node = node; this.sid = null; this.rid = null; this.off = 0;
   this.stopped = false; this.misses = 0; this.ended = null; this.replaying = false;
   this.newTerm();
   this.say("Opening a shell…");
+  this.told();
   let answer;
   try{
     answer = await apiJson("/api/fleet/shell", "POST",
                            {node, cols:this.size.cols, rows:this.size.rows});
   }catch(_){ answer = {ok:false, data:{}}; }
+  if(turn !== this.turn){
+    if(answer.ok && answer.data) this.discard(node, "", answer.data.rid);
+    return false;
+  }
   if(!answer.ok){
     this.node = null; this.stopped = true; this.ended = node;
+    this.told();
     this.say("Could not open a shell on that node" +
              (answer.data && answer.data.error ? ": " + answer.data.error : "."),
              "Try again", () => this.reopen());
@@ -1485,44 +1510,58 @@ ShellSession.prototype.open = async function(node){
   // tab as readily as this one.
   this.rid = (answer.data && answer.data.rid) || null;
   this.loop();
-  if(this.on.opened) this.on.opened();
   return true;
+};
+// A shell nobody is looking at any more, closed on its machine. Left while it
+// was opening it has no `sid` yet, so it is found by the request that asked.
+ShellSession.prototype.discard = async function(node, sid, rid){
+  try{
+    if(!sid && rid){
+      const answer = await apiJson("/api/fleet/shell?rid=" + encodeURIComponent(rid) +
+                                   "&offset=0&wait=1");
+      sid = answer.ok && answer.data ? answer.data.sid : "";
+    }
+    if(sid) await api("/api/fleet/close", "POST", {node, sid});
+  }catch(_){}
 };
 // Attaching rather than opening: a shell this console already holds — one this
 // tab did not start — is picked back up instead of a second one being spawned.
 ShellSession.prototype.attach = function(node){
+  this.begin();
   this.node = node; this.sid = null; this.rid = null; this.off = 0;
   this.stopped = false; this.misses = 0; this.ended = null;
   this.newTerm();
   this.replaying = true;
+  this.told();
   this.loop();
 };
 // A session that ended, opened again on the same machine — or picked back up,
 // if it never actually ended and only the link to it went.
 ShellSession.prototype.reopen = async function(){
-  const node = this.ended || this.node;
+  const node = this.ended || this.node, turn = this.turn;
   if(!node) return false;
   let answer = null;
   try{
     answer = await apiJson("/api/fleet/shell?node=" + encodeURIComponent(node) + "&offset=0");
   }catch(_){ answer = null; }
+  if(turn !== this.turn) return false;
   if(answer && answer.ok && answer.data && answer.data.open){
     this.attach(node);
-    if(this.on.opened) this.on.opened();
     return true;
   }
   return this.open(node);
 };
 ShellSession.prototype.loop = function(){
-  if(this.reading || this.stopped) return;
-  this.reading = true;
-  this.read().finally(() => {
-    this.reading = false;
-    if(this.stopped || !this.node) return;
+  const turn = this.turn;
+  if(this.reading === turn || this.stopped) return;
+  this.reading = turn;
+  this.read(turn).finally(() => {
+    if(this.reading === turn) this.reading = 0;
+    if(turn !== this.turn || this.stopped || !this.node) return;
     this.loop();
   });
 };
-ShellSession.prototype.read = async function(){
+ShellSession.prototype.read = async function(turn){
   if(!this.node) return;
   const where = this.sid ? "sid=" + encodeURIComponent(this.sid)
               : (this.rid ? "rid=" + encodeURIComponent(this.rid)
@@ -1530,7 +1569,9 @@ ShellSession.prototype.read = async function(){
   let answer;
   try{
     answer = await apiJson("/api/fleet/shell?" + where + "&offset=" + this.off + "&wait=1");
-  }catch(_){ return this.miss(); }
+  }catch(_){ return turn === this.turn ? this.miss() : undefined; }
+  // Held for as long as the shell was quiet: another may have been opened since.
+  if(turn !== this.turn) return;
   if(!answer.ok && answer.data && answer.data.failed){
     // The far node refused, or could not start one: a reason, not a delay.
     return this.end("Could not open a shell: " + (answer.data.error || "refused"));
@@ -1542,6 +1583,7 @@ ShellSession.prototype.read = async function(){
   if(!this.sid){
     this.sid = data.sid; this.off = 0; this.rid = null;
     this.say("");                              // whatever it said, it is live now
+    this.told();
   }
   if(data.data){
     if(!this.term) this.newTerm();
@@ -1564,10 +1606,11 @@ ShellSession.prototype.read = async function(){
 };
 ShellSession.prototype.end = function(message){
   this.paint(true);
+  this.begin();
   this.ended = this.node;
   this.node = null; this.sid = null; this.rid = null; this.stopped = true;
   this.say(message, "Open a new shell", () => this.reopen());
-  if(this.on.closed) this.on.closed();
+  this.told();
 };
 // A read that answered nothing. Retried, but not for ever: a session the
 // console has forgotten answers 404 as readily as one that is merely slow to
@@ -1610,13 +1653,14 @@ ShellSession.prototype.send = function(text){
     // One turn of the event loop before the first send: two keys pressed in the
     // same tick — a paste, a key repeat — then cost one request rather than
     // two, and nothing waits on a timer for it.
-    this.sending = Promise.resolve().then(() => this.drain());
+    const turn = this.turn;
+    this.sending = Promise.resolve().then(() => this.drain(turn));
   }
   return this.sending;
 };
-ShellSession.prototype.drain = async function(){
+ShellSession.prototype.drain = async function(turn){
   try{
-    while(this.pending && this.sid){
+    while(turn === this.turn && this.pending && this.sid){
       const text = this.pending;
       this.pending = "";
       try{
@@ -1624,7 +1668,7 @@ ShellSession.prototype.drain = async function(){
                   {node:this.node, sid:this.sid, data:t_b64(text)});
       }catch(_){}                               // the read will show it went
     }
-  }finally{ this.sending = null; }
+  }finally{ if(turn === this.turn) this.sending = null; }
 };
 // Something a person typed, from whichever path it came by. The sticky
 // modifiers of a page's key row apply here, once; typing takes the view back
@@ -1823,6 +1867,9 @@ ShellSession.prototype.bind = function(){
   // hands it straight to the input, which is where typing has to land.
   box.addEventListener("focus", (event) => { if(event.target === box) this.focus(); });
   input.addEventListener("focus", () => {
+    // A dialog that closes gives the focus back without a caret, and Chromium
+    // then types nowhere: every key pressed, none delivered.
+    input.setSelectionRange(input.value.length, input.value.length);
     screen.focused = true; box.classList.add("t-focus"); this.paint(true);
   });
   input.addEventListener("blur", () => {
@@ -1868,17 +1915,65 @@ ShellSession.prototype.halt = function(){
 };
 ShellSession.prototype.stop = async function(){
   this.halt();
-  const node = this.node, sid = this.sid;
+  this.begin();
+  const node = this.node, sid = this.sid, rid = this.rid;
   this.node = null; this.sid = null; this.rid = null; this.ended = null;
-  if(!sid) return;
+  this.told();
+  if(!sid){ if(rid) this.discard(node, "", rid); return; }
   this.say("Closed.");
-  try{ await api("/api/fleet/close", "POST", {node, sid}); }catch(_){}
+  await this.discard(node, sid);
+};
+// The session that ended, no longer offered again: the machine being pointed at
+// is another one by now, and Enter must not open a shell on the old one.
+ShellSession.prototype.forget = function(){
+  if(!this.ended) return;
+  this.ended = null;
+  this.say(t("term.press_open"));
+  this.told();
 };
 ShellSession.prototype.live = function(){ return !!this.sid; };
 ShellSession.prototype.copyText = function(){
   const picked = this.screen.selected();
   return picked || (this.term ? this.term.text() : "");
 };
+
+// ---- the machine shown is the machine connected ------------------------------
+// A picker beside a terminal is read as the terminal's title: whoever sees
+// `beta` there types for `beta`. So while a session is held on a machine the
+// picker names that machine, and leaving it is a question — asked before
+// anything changes, and answered by closing the shell rather than by hiding it.
+
+function optionName(select, id){
+  const option = Array.from(select.options).find((entry) => entry.value === id);
+  return option ? option.textContent : shortId(id);
+}
+// True once `select` may name `wanted`, and does.
+async function switchShell(session, select, wanted){
+  const held = session ? session.node : null;
+  if(held && held !== wanted){
+    const name = optionName(select, held), other = optionName(select, wanted);
+    select.value = held;
+    const agreed = await confirmAction({title:t("term.close_the_shell_on", {name}),
+      body:'<p class="small">' + esc(t("term.close_the_shell_to_switch", {name, other})) +
+        '</p><p class="mono tiny muted">' + esc(held) + "</p>",
+      confirmLabel:t("term.close_and_switch"), danger:true});
+    if(!agreed) return false;
+    await session.stop();
+  }
+  select.value = wanted;
+  if(session && session.ended !== wanted) session.forget();
+  return true;
+}
+// Which machine the terminal is on, in words, on the chip beside it.
+function paintShellState(session, select, chip){
+  const state = session.state();
+  const name = session.node ? optionName(select, session.node) : "";
+  chip.textContent = state === "live" ? t("term.connected_to", {name})
+    : state === "opening" ? t("term.opening_on", {name})
+    : state === "ended" ? t("term.closed") : t("term.idle");
+  chip.title = session.node || "";
+  chip.className = "badge" + (state === "live" ? " ok" : "");
+}
 
 // base64 both ways, without a callback per byte. `atob` and `btoa` are the only
 // pair in the platform that does this, and a screen `btop` draws is tens of
@@ -1950,7 +2045,7 @@ PAGE_HTML = """<!doctype html>
 <dialog id="files-dialog">
   <div class="sheet">
     <div class="sheet-head">
-      <h2 data-i18n="term.files">Files</h2>
+      <h2 id="files-title" data-i18n="term.files">Files</h2>
       <button id="files-up" class="ghost sm" data-i18n="term.up">Up</button>
       <button id="files-new" class="ghost sm" data-i18n="term.new_folder">New folder</button>
       <button id="files-send" class="ghost sm" data-i18n="term.upload">Upload</button>
@@ -1967,6 +2062,17 @@ PAGE_HTML = """<!doctype html>
       <div id="files-list" class="files"></div>
       <p id="files-msg" class="msg"></p>
     </div>
+  </div>
+</dialog>
+
+<dialog id="confirm-dialog" aria-labelledby="confirm-title">
+  <div class="sheet">
+    <header class="sheet-head"><h2 id="confirm-title"></h2></header>
+    <div class="sheet-body"><div id="confirm-body"></div></div>
+    <footer class="sheet-foot">
+      <button id="confirm-cancel" data-i18n="common.cancel">Cancel</button>
+      <button id="confirm-ok" class="primary" data-i18n="console.confirm">Confirm</button>
+    </footer>
   </div>
 </dialog>
 
@@ -2040,13 +2146,8 @@ PAGE_JS = r"""
 
 let TERM_SESSION = null;
 let NODES = [];
-const FILES = {node:"", path:"", busy:false};
-
-function setState(text, tone){
-  const chip = $("state");
-  chip.textContent = text;
-  chip.className = "badge" + (tone ? " " + tone : "");
-}
+// `asked` numbers the listings asked for: only the last one asked is drawn.
+const FILES = {node:"", path:"", parent:"", busy:false, asked:0};
 
 // ---- the node this terminal is talking to ----------------------------------
 
@@ -2067,7 +2168,7 @@ async function loadNodes(){
     esc(entry.label || entry.pseudo || shortId(entry.id)) + "</option>").join("");
   if(!NODES.length){
     select.innerHTML = '<option value="" data-i18n="term.no_node_has_granted_a_shell">No node has granted a shell</option>';
-    setState("nothing to open");
+    $("state").textContent = t("term.nothing_to_open");
     return;
   }
   if(wanted && NODES.some((entry) => entry.id === wanted)) select.value = wanted;
@@ -2165,24 +2266,20 @@ $("paste-send").addEventListener("click", async (event) => {
 
 $("open").addEventListener("click", (event) => withBusy(event.target, async () => {
   const node = currentNode();
-  if(!node) return;
-  setState("opening…");
-  const ok = await TERM_SESSION.open(node);
-  setState(ok ? "live" : "failed", ok ? "ok" : "danger");
-  if(ok){ FILES.node = node; FILES.path = ""; TERM_SESSION.focus(); }
+  if(node && await TERM_SESSION.open(node)) TERM_SESSION.focus();
 }));
 
 $("stop").addEventListener("click", async () => {
   await TERM_SESSION.stop();
-  setState("closed");
-  TERM_SESSION.say("Press Open to start a shell on that node.");
+  TERM_SESSION.say(t("term.press_open"));
 });
 
-$("node").addEventListener("change", () => {
-  if(TERM_SESSION.live()) return;                  // a live session keeps its node
-  setState("idle");
-  TERM_SESSION.say("Press Open to start a shell on that node.");
+$("node").addEventListener("change", async () => {
+  if(!TERM_SESSION || !await switchShell(TERM_SESSION, $("node"), currentNode())) return;
+  TERM_SESSION.say(t("term.press_open"));
+  filesFollow();
 });
+$("confirm-cancel").addEventListener("click", () => $("confirm-dialog").close());
 
 // The soft keyboard shrinks the *visual* viewport rather than scrolling the
 // page, so the layout follows it — otherwise the key row ends up under the
@@ -2223,16 +2320,33 @@ function fileRow(entry){
     '<span class="s">' + (kind === "dir" ? "" : fmtBytes(entry.size)) + "</span></button>";
 }
 
+// The files are those of the machine the page names, which is the one the shell
+// is on. A path belongs to its machine, so nothing of the last one is kept.
+function filesFollow(){
+  const node = currentNode();
+  if(FILES.node === node) return;
+  Object.assign(FILES, {node, path:"", parent:"", asked:FILES.asked + 1});
+  $("files-title").textContent = node
+    ? t("term.files_on", {name: optionName($("node"), node)}) : t("term.files");
+  $("files-title").title = node;
+  $("files-path").textContent = "";
+  $("files-up").disabled = true;
+  $("files-list").innerHTML = "";
+  setMessage("files-msg", "");
+}
+function readFolder(node, path){
+  return apiJson("/api/fleet/files?node=" + encodeURIComponent(node) +
+                 "&path=" + encodeURIComponent(path || ""));
+}
 async function loadFiles(path){
-  const node = FILES.node || currentNode();
+  const node = FILES.node, asked = ++FILES.asked;
   if(!node){ setMessage("files-msg", t("term.pick_a_node_first"), true); return; }
-  FILES.node = node;
   setMessage("files-msg", t("term.reading"));
   let answer;
-  try{
-    answer = await apiJson("/api/fleet/files?node=" + encodeURIComponent(node) +
-                           "&path=" + encodeURIComponent(path || ""));
-  }catch(_){ setMessage("files-msg", t("term.that_node_could_not_be_reached"), true); return; }
+  try{ answer = await readFolder(node, path); }
+  catch(_){ answer = null; }
+  if(asked !== FILES.asked) return;         // another folder, or another machine
+  if(!answer){ setMessage("files-msg", t("term.that_node_could_not_be_reached"), true); return; }
   if(!answer.ok){
     setMessage("files-msg", answer.data.error || "That directory could not be read.", true);
     return;
@@ -2251,6 +2365,7 @@ async function loadFiles(path){
 }
 
 $("files-open").addEventListener("click", async () => {
+  filesFollow();
   $("files-dialog").showModal();
   await loadFiles(FILES.path);
 });
@@ -2315,12 +2430,15 @@ $("files-send").addEventListener("click", () => $("files-file").click());
 $("files-file").addEventListener("change", async (event) => {
   const files = Array.from(event.target.files || []);
   event.target.value = "";
+  // Where they go is settled now: the page may have moved on before they arrive.
+  const {node, path} = FILES;
+  if(!files.length || !node || !await mayReplace(node, path, files)) return;
   for(const file of files){
     setMessage("files-msg", t("term.sending", {name: file.name}));
     let answer;
     try{
       answer = await apiJson("/api/fleet/upload", "POST", {
-        node:FILES.node, path:FILES.path, name:file.name,
+        node, path, name:file.name,
         data:await base64Of(file)});
     }catch(_){
       setMessage("files-msg", t("term.that_upload_could_not_be_sent"), true);
@@ -2331,9 +2449,35 @@ $("files-file").addEventListener("change", async (event) => {
       return;
     }
   }
-  await loadFiles(FILES.path);
+  if(FILES.node === node) await loadFiles(FILES.path);
   toast(plural(files.length, "file") + " sent");
 });
+// An upload replaces a file of the same name, and nothing brings the old one
+// back. So the folder is read again first — not the listing on screen, which may
+// be old — and what would be replaced is named, with the machine it is on. A
+// listing cut short cannot say a name is free, so it asks as well.
+async function mayReplace(node, path, files){
+  let answer;
+  try{ answer = await readFolder(node, path); }
+  catch(_){ answer = null; }
+  if(!answer || !answer.ok){
+    setMessage("files-msg", (answer && answer.data.error) ||
+               t("term.that_node_could_not_be_reached"), true);
+    return false;
+  }
+  const there = new Set((answer.data.entries || []).map((entry) => entry.name));
+  const cut = !!answer.data.truncated;
+  const taken = cut ? files : files.filter((file) => there.has(file.name));
+  if(!taken.length) return true;
+  const machine = optionName($("node"), node);
+  const agreed = await confirmAction({title:t("term.replace_what_is_there"),
+    body:'<p class="small">' + esc(t(cut ? "term.these_may_be_replaced"
+      : "term.these_will_be_replaced", {machine, path})) + "</p><ul>" +
+      taken.map((file) => '<li class="mono tiny">' + esc(file.name) + "</li>").join("") + "</ul>",
+    confirmLabel:t("term.replace"), danger:true});
+  if(!agreed) setMessage("files-msg", t("term.nothing_was_sent"));
+  return agreed;
+}
 
 // Base64 in slices: `String.fromCharCode(...bytes)` on a whole file blows the
 // argument limit somewhere around a megabyte, which is exactly the size a file
@@ -2371,8 +2515,7 @@ async function enter(token){
   }catch(_){}
   await loadNodes();
   TERM_SESSION = new ShellSession($("term"), {
-    opened: () => setState("live", "ok"),
-    closed: () => setState("closed"),
+    state: (session) => paintShellState(session, $("node"), $("state")),
     sticky: () => paintKeys(),
   });
   paintKeys();
@@ -2385,13 +2528,8 @@ async function enter(token){
                                  "&offset=0").catch(() => ({ok:false}));
     if(answer.ok && answer.data && answer.data.open){
       TERM_SESSION.attach(node);
-      FILES.node = node;
-      setState("live", "ok");
       TERM_SESSION.focus();
-    }else{
-      TERM_SESSION.say("Press Open to start a shell on that node.");
-      setState("idle");
-    }
+    }else TERM_SESSION.say(t("term.press_open"));
   }
   return true;
 }
@@ -2407,18 +2545,11 @@ $("login-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   setMessage("err", "");
   await withBusy(event.submitter || $("login-form").querySelector("button"), async () => {
-    try{
-      const response = await fetch("/api/login", {method:"POST",
-        headers:{"Content-Type":"application/json"},
-        body:JSON.stringify({password:$("password").value})});
-      if(!response.ok){
-        const data = await response.json().catch(() => ({}));
-        setMessage("err", data.error || "Login failed", true);
-        return;
-      }
-      $("password").value = "";
-      await enter((await response.json()).token);
-    }catch(_){ setMessage("err", t("console.console_is_not_reachable"), true); }
+    const {token, error} = await signIn($("password").value);
+    if(!token){ setMessage("err", error, true); return; }
+    $("password").value = "";
+    try{ await enter(token); }
+    catch(_){ setMessage("err", t("login.unreachable"), true); }
   });
 });
 

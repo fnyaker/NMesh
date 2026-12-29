@@ -292,7 +292,10 @@ class TestMultiPort:
 # ---------------------------------------------------------------------------
 
 class TestObservedAddress:
-    async def test_guest_learns_observed_ip(self):
+    async def test_guest_learns_observed_ip(self, monkeypatch):
+        # Loopback is nobody's public address and is refused as one; it is all a
+        # test has, so here it counts as an address the internet routes.
+        monkeypatch.setattr("src.own_addresses.is_global_ip", lambda ip: ip == "127.0.0.1")
         host = make_node()
         guest = make_node()
         code = host.generate_invite()
@@ -305,9 +308,9 @@ class TestObservedAddress:
         # The host saw the guest connect from loopback and told it so.
         loop = asyncio.get_event_loop()
         deadline = loop.time() + 5.0
-        while loop.time() < deadline and "127.0.0.1" not in guest._extra_addrs:
+        while loop.time() < deadline and "127.0.0.1" not in guest._own.external():
             await asyncio.sleep(0.05)
-        assert "127.0.0.1" in guest._extra_addrs
+        assert "127.0.0.1" in guest._own.external()
 
         # Learned is not announced. An observed IP is where somebody saw us
         # *come from*; pairing it with our own listening port is a claim that
@@ -317,8 +320,11 @@ class TestObservedAddress:
         # off over it (see Docs/Architecture/transports.md).
         assert "tcp://127.0.0.1:19211" not in guest.advertised_uris()
 
-        # …and once it is proved, it is announced, on that transport only.
+        # …and once it is proved, and somebody besides that one peer says it is
+        # ours, it is announced, on that transport only.
         guest._note_public_scheme("tcp")
+        assert "tcp://127.0.0.1:19211" not in guest.advertised_uris()
+        guest._own.learn("127.0.0.1", "http")
         assert "tcp://127.0.0.1:19211" in guest.advertised_uris()
 
         await guest.stop()

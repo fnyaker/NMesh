@@ -12,8 +12,14 @@ import os
 import stat
 import tempfile
 import time
+import types
+
+import pytest
+
+import pytest
 
 from src import console_sessions as cs
+from src import webconsole
 from src.node import MeshNode
 from src.webconsole import WebConsole
 from tests.conftest import make_manager
@@ -79,6 +85,34 @@ class TestLastingSessions:
             with open(path, "wb") as handle:
                 handle.write(content)
             assert cs.LastingSessions(path).overview() == []
+
+    @pytest.mark.parametrize("made", ["yesterday", [], True, 10 ** 400,
+                                      float("nan"), None])
+    def test_an_unreadable_date_costs_the_date_only(self, tmp_path, made):
+        """`float()` on it used to raise out of the constructor, and the node
+        with it."""
+        path = str(tmp_path / cs.FILENAME)
+        token, _ = cs.LastingSessions(path).issue(3600)
+        rows = json.load(open(path))
+        rows[0]["made"] = made
+        json.dump(rows, open(path, "w"))
+        held = cs.LastingSessions(path)
+        assert held.valid(token) and held.overview()[0]["made"] > 0
+
+    @pytest.mark.parametrize("until", [float("nan"), float("inf"), 10 ** 400, True])
+    def test_a_deadline_that_is_no_instant_is_no_session(self, tmp_path, until):
+        """NaN is neither past nor future: it passed both bounds, for ever."""
+        path = str(tmp_path / cs.FILENAME)
+        token, _ = cs.LastingSessions(path).issue(3600)
+        rows = json.load(open(path))
+        rows[0]["until"] = until
+        json.dump(rows, open(path, "w"))
+        assert not cs.LastingSessions(path).valid(token)
+
+    def test_a_file_nested_past_the_parser_is_read_as_nothing(self, tmp_path):
+        path = tmp_path / cs.FILENAME
+        path.write_text("[" * 60000)
+        assert cs.LastingSessions(str(path)).overview() == []
 
     def test_a_deadline_no_login_could_have_asked_for_is_not_believed(self, tmp_path):
         """A file edited to keep somebody signed in for a year: the bound is
@@ -196,6 +230,65 @@ class TestTheConsoleKeepsThem:
             finally:
                 console.stop()
                 await node.stop()
+
+    @pytest.fixture
+    def clock(self, monkeypatch):
+        """The console's own monotonic clock, moved by hand."""
+        class Clock:
+            ahead = 0.0
+
+            def monotonic(self):
+                return time.monotonic() + self.ahead
+
+        clock = Clock()
+        stand_in = types.SimpleNamespace(**{
+            name: getattr(time, name) for name in dir(time) if name[0] != "_"})
+        stand_in.monotonic = clock.monotonic
+        monkeypatch.setattr(webconsole, "time", stand_in)
+        return clock
+
+    async def _browser(self, console):
+        status, _, _, body = await asyncio.to_thread(
+            _request, console, "POST", "/api/login", None, {"password": PW})
+        assert status == 200
+        return body["token"]
+
+    async def _reads(self, console, token):
+        return (await asyncio.to_thread(
+            _request, console, "GET", "/api/state", token))[0]
+
+    async def test_a_browser_session_left_idle_ends(self, clock):
+        node, console = await _console(None)
+        try:
+            token = await self._browser(console)
+            clock.ahead += webconsole._TOKEN_TTL - 60
+            assert await self._reads(console, token) == 200
+            # Using it moved its end: idle is counted from the last request.
+            clock.ahead += webconsole._TOKEN_TTL - 60
+            assert await self._reads(console, token) == 200
+            clock.ahead += webconsole._TOKEN_TTL + 1
+            assert await self._reads(console, token) == 401
+            # Ended, not suspended: a clock put back does not bring it back.
+            clock.ahead -= webconsole._TOKEN_TTL
+            assert await self._reads(console, token) == 401
+        finally:
+            console.stop()
+            await node.stop()
+
+    async def test_sessions_nobody_came_back_to_are_forgotten(self, clock):
+        """Each sign-in clears the ones that ended: a browser that never signs
+        out must not leave an entry for the life of the process."""
+        node, console = await _console(None)
+        try:
+            for _ in range(3):
+                await self._browser(console)
+            clock.ahead += webconsole._TOKEN_TTL + 1
+            token = await self._browser(console)
+            assert len(console._tokens) == 1
+            assert await self._reads(console, token) == 200
+        finally:
+            console.stop()
+            await node.stop()
 
     async def test_the_wrong_password_buys_no_lasting_session(self):
         with tempfile.TemporaryDirectory() as state:
