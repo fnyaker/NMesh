@@ -1,7 +1,7 @@
 """
 Proving our own public address instead of guessing it.
 
-`_extra_addrs` holds IPs somebody reported seeing us at — an HTTPS probe, a
+`OwnAddresses` holds IPs somebody reported seeing us at — an HTTPS probe, a
 peer's `OBSERVED_ADDR`, a STUN reflexive address. `advertised_uris` paired each
 of them with the **local listener port** and announced the result, which is not
 an address: it is a claim that the NAT in front of this machine forwards that
@@ -27,6 +27,7 @@ import time
 import pytest
 
 from src.ip_utils import ip_reachability, is_global_ip
+from src.own_addresses import HTTP
 from src.node import (MeshNode, NodeID, _Peer, _AUTONAT_RETRY_MAX,
                       _AUTONAT_RETRY_MIN)
 from tests.conftest import FakeTransport, make_manager
@@ -75,14 +76,14 @@ class TestWhatMayBeAnnounced:
         node = _node()
         node._addresses = ["tcp://0.0.0.0:9000"]
         node._local_ips = ["192.168.1.20"]
-        node._extra_addrs = ["93.184.216.33"]
+        node._own.learn("93.184.216.33", HTTP)
         assert "tcp://93.184.216.33:9000" not in node.advertised_uris()
 
     def test_and_is_announced_once_the_listener_is_proved(self):
         node = _node()
         node._addresses = ["tcp://0.0.0.0:9000"]
         node._local_ips = ["192.168.1.20"]
-        node._extra_addrs = ["93.184.216.33"]
+        node._own.learn("93.184.216.33", HTTP)
         node._note_public_scheme("tcp")
         assert "tcp://93.184.216.33:9000" in node.advertised_uris()
 
@@ -91,7 +92,7 @@ class TestWhatMayBeAnnounced:
         node = _node()
         node._addresses = ["tcp://0.0.0.0:9000", "udp://0.0.0.0:9000"]
         node._local_ips = []
-        node._extra_addrs = ["93.184.216.33"]
+        node._own.learn("93.184.216.33", HTTP)
         node._note_public_scheme("tcp")
         assert node.advertised_uris() == ["tcp://93.184.216.33:9000"]
 
@@ -131,7 +132,7 @@ class TestWhatCountsAsProof:
     def test_proving_it_announces_the_new_set(self):
         node = _node()
         node._addresses = ["tcp://0.0.0.0:9000"]
-        node._extra_addrs = ["93.184.216.33"]
+        node._own.learn("93.184.216.33", HTTP)
         sent: list[str] = []
         node._announce_addresses_soon = lambda reason: sent.append(reason)
         node._note_public_scheme("tcp")
@@ -177,8 +178,8 @@ class TestTheProofIsProduced:
         node = _node()
         self._listening(node, ["tcp://0.0.0.0:9000"])
         assert node._autonat_due() is True
-        node._public_schemes = {"tcp"}
-        node._autonat_at = time.monotonic()
+        node._addresses = ["tcp://0.0.0.0:9000"]
+        node._note_public_scheme("tcp")
         assert node._autonat_due() is False
 
     def test_a_proof_is_re_established_before_it_can_rot(self):
@@ -188,8 +189,10 @@ class TestTheProofIsProduced:
         from src.node import _AUTONAT_REFRESH
         node = _node()
         self._listening(node, ["tcp://0.0.0.0:9000"])
-        node._public_schemes = {"tcp"}
-        node._autonat_at = time.monotonic() - _AUTONAT_REFRESH - 1
+        node._addresses = ["tcp://0.0.0.0:9000"]
+        node._note_public_scheme("tcp")
+        now = time.monotonic()
+        node._own._clock = lambda: now + _AUTONAT_REFRESH + 1
         assert node._autonat_due() is True
 
     async def test_a_round_asks_and_backs_off_when_it_proves_nothing(self):
@@ -218,8 +221,10 @@ class TestTheProofIsProduced:
         self._listening(node, ["tcp://0.0.0.0:9000", "udp://0.0.0.0:9000"])
         _link(node, "93.184.216.33")
 
+        node._addresses = ["tcp://0.0.0.0:9000", "udp://0.0.0.0:9000"]
+
         async def _probe():
-            node._public_schemes.add("tcp")
+            node._note_public_scheme("tcp")
             return 1
 
         node.probe_reachability = _probe
@@ -264,10 +269,13 @@ class TestTheProofIsProduced:
     async def test_addressing_moving_withdraws_the_proof(self):
         """It was proved about an address we no longer have."""
         node = _node()
-        node._public_schemes = {"tcp"}
+        node._addresses = ["tcp://0.0.0.0:9000"]
+        node._local_ips = ["10.0.0.2"]
+        node._own.learn("93.184.216.33", HTTP)
+        node._note_public_scheme("tcp")
         node._on_network_change({"local_ips": ["10.0.0.9"]},
-                                {"local_ips": ([], ["10.0.0.9"])})
-        assert node._public_schemes == set()
+                                {"local_ips": (["10.0.0.2"], ["10.0.0.9"])})
+        assert node.advertised_uris() == ["tcp://10.0.0.9:9000"]
 
 
 class TestNamingTheCollision:
@@ -275,7 +283,7 @@ class TestNamingTheCollision:
         """"It answers as somebody else" is true and tells an operator
         nothing."""
         node = _node()
-        node._extra_addrs = ["93.184.216.33"]
+        node._own.learn("93.184.216.33", HTTP)
         detail = node._wrong_node_detail("tcp://93.184.216.33:9000", TARGET)
         assert "93.184.216.33" in detail and "one port" in detail
 

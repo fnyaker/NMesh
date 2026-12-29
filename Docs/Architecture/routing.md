@@ -776,13 +776,11 @@ B↔C is Wi-Fi…").
 
 ### What exists today
 
-- `advertised_uris()` = every listening URI expanded over `_local_ips`, and
-  over `_extra_addrs` (the discovered public IP, observed addresses) **only on a
-  transport somebody off our own networks has actually reached us on**. A public
-  IP paired with our own listener port is a claim about somebody else's NAT, and
-  two nodes behind one public IP used to make the same claim and then tear each
-  other's entry down over it — see
-  [`transports.md`](transports.md#our-own-public-address-is-proved-not-guessed).
+- `advertised_uris()` = every listening URI expanded over the `_local_ips` of the
+  families it listens on, over a discovered address **only while a live proof
+  covers that address on that port**, and over what the operator declared
+  (`public_address`) — see
+  [`transports.md`](transports.md#which-addresses-are-ours-own_addressespy).
   **Link-local addresses are never expanded** (`fe80::/10`, `169.254/16`): one
   means something only with this machine's zone id, so a peer handed it could
   only fail to dial — once per address, and a host running containers has one
@@ -815,7 +813,8 @@ B↔C is Wi-Fi…").
   below). `FOUND_NODE` also propagates known addresses. The PING doubles as an
   **RTT** measurement (see `_handle_pong`, surfaced in the console).
 - Address discovery: `OBSERVED_ADDR` (a peer tells us the IP it sees us from),
-  STUN, the public IP over HTTP → they feed `_extra_addrs`, then `_poke_net`.
+  STUN, the public IP over HTTP → they feed `own_addresses.OwnAddresses`, one
+  slot per source, then `_poke_net`.
 
 ### Address gossip on change (implemented)
 

@@ -403,6 +403,29 @@ def _settle_the_trial(node) -> None:
     asyncio.get_running_loop().call_later(guard.HEALTHY_AFTER, healthy)
 
 
+def _listener_lines(node) -> list:
+    """What the node listens on, as it answers itself — never what it was asked
+    to. A port that was taken left this banner saying "listening" over a machine
+    nobody could reach."""
+    lines = [f"  Listening     : {uri}" for uri in node.listening_uris()]
+    if not lines:
+        lines.append("  Listening     : nothing — this node can call others, "
+                     "nobody can call it")
+    for row in node.listen_failures():
+        again = "will try again" if row["retrying"] else "will not try again"
+        lines.append(f"  NOT LISTENING : {row['uri']} — {row['reason']} ({again})")
+    return lines
+
+
+async def _start_udp(node, port: int) -> None:
+    """A UDP port somebody else holds is a missing listener, not a node that
+    does not start. The node keeps the reason and goes on trying."""
+    try:
+        await node.start_udp(port, keep_trying=True)
+    except Exception:           # noqa: BLE001 — recorded by the node, see above
+        pass
+
+
 async def main() -> None:
     fd_limit.raise_soft_limit()
     ap = argparse.ArgumentParser()
@@ -412,6 +435,10 @@ async def main() -> None:
                     help=f"configuration file (default: {config.FILENAME} next "
                          "to the install, or $NMESH_CONFIG)")
     ap.add_argument("--listen", default=None, help="node TCP listen addr")
+    ap.add_argument("--public-address", default=None, metavar="HOST[:PORT]",
+                    help="address other nodes reach this one at, when it cannot "
+                         "see it itself (Docker, port forwarding); several "
+                         "separated by commas")
     ap.add_argument("--udp", default=None, type=int,
                     help="UDP listen port for hole punching (default 9001)")
     ap.add_argument("--no-udp", action="store_true", default=None,
@@ -527,6 +554,13 @@ async def main() -> None:
     # other address in this project uses, so it gets typed here too. Accept it
     # rather than building "tcp://tcp://…", which binds but prints an address
     # nobody can connect to.
+    if args.public_address:
+        # A flag has not been through the file's parser.
+        try:
+            node.set_public_addresses(
+                config.validate("public_address", args.public_address))
+        except config.ConfigError as exc:
+            config_problems.append(f"public_address — {exc} — ignored")
     listen_addr = args.listen.removeprefix("tcp://")
     listen_uris = [f"tcp://{listen_addr}"]
     if args.spool:
@@ -540,7 +574,7 @@ async def main() -> None:
     # Discover public IP before printing so advertised URIs include it
     pub_ip = await node.discover_public_ip()
     if args.udp is not None and not args.no_udp:
-        await node.start_udp(args.udp)
+        await _start_udp(node, args.udp)
         if args.punch_keepalive:
             node.console_set_punch_keepalive(True)
     if args.transport_balance is not None:
@@ -650,7 +684,9 @@ async def main() -> None:
                               console.generated_password)
 
     print("=" * 60)
-    print(f"  NMesh node    : {node.id.raw.hex()[:16]}…  listening tcp://{listen_addr}")
+    print(f"  NMesh node    : {node.id.raw.hex()[:16]}…")
+    for line in _listener_lines(node):
+        print(line)
     print(f"  Config        : {config_path}")
     # An ignored configuration file is how a node ends up running settings
     # nobody chose. Say it here, where the operator is already looking, not in a
@@ -664,12 +700,6 @@ async def main() -> None:
         print(f"  Public IP     : {pub_ip}   (self-discovered)")
     for uri in node.advertised_uris():
         print(f"  Advertised    : {uri}")
-    if args.veil and f"veil://{args.veil.removeprefix('veil://')}" in listen_uris:
-        print(f"  Veil link     : veil://{args.veil.removeprefix('veil://')}   (no fixed bytes on the wire)")
-    if args.spool:
-        print(f"  Spool link    : spool://{args.spool}   (store-and-forward)")
-    if args.udp is not None and not args.no_udp:
-        print(f"  UDP listener  : udp://0.0.0.0:{args.udp}   (NAT hole punching)")
     print(f"  Web console   : {console.url}")
     for app in (host.overview() if host is not None else []):
         if app["running"]:

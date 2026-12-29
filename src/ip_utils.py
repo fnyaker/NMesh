@@ -87,6 +87,34 @@ def is_wildcard(host: str) -> bool:
     return host in _WILDCARD
 
 
+def listen_families(host: str) -> tuple:
+    """The address families a listener bound to ``host`` answers on.
+
+    ``0.0.0.0`` is every IPv4 address and no IPv6 one, and ``::`` the reverse:
+    asyncio opens an IPv6 stream socket with ``IPV6_V6ONLY``. A UDP socket on
+    ``::`` may take IPv4 as well, and saying less than that costs an address
+    where saying more costs whoever dials it a timeout."""
+    if host == "0.0.0.0":
+        return (4,)
+    if host == "::":
+        return (6,)
+    try:
+        return (ipaddress.ip_address(host).version,)
+    except ValueError:
+        return (4, 6)               # empty, or a name: both
+
+
+def _in_families(ips, families) -> list[str]:
+    out = []
+    for ip in ips:
+        try:
+            if ipaddress.ip_address(ip.split("%", 1)[0]).version in families:
+                out.append(ip)
+        except ValueError:
+            continue
+    return out
+
+
 def local_ip_addresses(include_loopback: bool = False) -> list[str]:
     """Best-effort list of the host's own IP addresses (v4 and v6).
 
@@ -320,8 +348,9 @@ def _networks_from_guess() -> list[dict]:
 def expand_listen_uri(uri: str, local_ips: list[str], extra: list[str] = ()) -> list[str]:
     """Expand a listen URI into advertisable URIs.
 
-    A wildcard host becomes one URI per local address (plus ``extra``, e.g. a
-    discovered public address). A concrete host is returned unchanged.
+    A wildcard host becomes one URI per local address **of the families it
+    listens on** (plus ``extra``, e.g. a discovered public address). A concrete
+    host is returned unchanged.
 
     Only `advertisable_ips`: a peer handed ``tcp://[fe80::…]`` can only fail
     to connect — once per address, and a host running containers has one per
@@ -338,7 +367,8 @@ def expand_listen_uri(uri: str, local_ips: list[str], extra: list[str] = ()) -> 
         return [uri]
     out: list[str] = []
     seen: set[str] = set()
-    for ip in advertisable_ips(list(local_ips) + list(extra)):
+    for ip in _in_families(advertisable_ips(list(local_ips) + list(extra)),
+                           listen_families(host)):
         u = f"{scheme}://{_fmt_host(ip)}:{port}"
         if u not in seen:
             seen.add(u)
@@ -410,9 +440,11 @@ def is_global_ip(ip: str) -> bool:
     came from off our own networks (`node._off_our_networks`). One answer, so
     "public" cannot mean two things one module apart."""
     try:
-        return ipaddress.ip_address(ip).is_global
+        address = ipaddress.ip_address(ip)
     except ValueError:
         return False
+    # The standard library counts multicast as global; it is nobody's address.
+    return address.is_global and not address.is_multicast
 
 
 # The private spelling the rest of this module already used.
@@ -462,6 +494,16 @@ def ip_reachability(scheme: str, uri: str, local_ips: list[str],
         except ValueError:
             local_ips = []
     anchor = next((a for a in public_addrs if _is_global_ip(a)), "")
+    # An address the listener does not answer on is nobody's way in, and a
+    # loopback listener has none at all.
+    families = listen_families(bound)
+    local_ips = _in_families(local_ips, families)
+    public_addrs = _in_families(public_addrs, families)
+    try:
+        if ipaddress.ip_address(bound).is_loopback:
+            public_addrs = []
+    except ValueError:
+        pass
     out: list[dict] = []
     seen: set[tuple[str, str]] = set()
 

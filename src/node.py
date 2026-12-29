@@ -47,8 +47,10 @@ from .transports.manager import TransportManager
 from .metrics import NodeMetrics, Counters, LinkQuality
 from .dht import ContentStore
 from .ip_utils import (local_ip_addresses, expand_listen_uri, announcement_order,
-                       split_host_port, is_global_ip)
+                       split_host_port, is_global_ip, listen_families, _fmt_host)
 from .net_monitor import NetMonitor
+from . import own_addresses
+from .own_addresses import OwnAddresses, family_of, network_of, plain_ip
 from .app_package import (
     build as _app_build, parse_manifest as _app_parse_manifest,
     reassemble as _app_reassemble, chunk_keys as _app_chunk_keys,
@@ -202,21 +204,22 @@ class MeshNode:
         self._routing = RoutingTable(self._id)
         self._addresses: list[str] = []      # configured listen URIs (may be wildcard)
         self._local_ips: list[str] = []      # cached host addresses (for expansion)
-        self._extra_addrs: list[str] = []    # externally-discovered (e.g. public IP)
+        # Every address of ours that is not an interface's: who told us, and
+        # what proves it (`own_addresses.py`).
+        self._own = OwnAddresses()
         # Transports on which we have accepted an inbound authenticated
         # connection — passive, zero-cost proof of reachability (relay-capable).
         self._inbound_schemes: set[str] = set()
-        # …and the stricter set: schemes somebody reached us on **from off our
-        # own networks**. `_inbound_schemes` answers "does this listener work",
-        # which is what relay-capability turns on; this answers "is this
-        # listener reachable from the open internet", which is the only thing
-        # that can justify advertising a public IP with our own port on it.
-        self._public_schemes: set[str] = set()
+        # When a listener last accepted anything, and last accepted something
+        # from off our networks: {scheme: (any, off)}. What an answer to a
+        # reachability probe is held against — see `_reach_witnessed`.
+        self._inbound_at: dict[str, tuple[float, float]] = {}
         self._autonat_task: asyncio.Task | None = None
         self._autonat_wakeup = asyncio.Event()
         self._autonat_next: float = 0.0
         self._autonat_rounds: int = 0
-        self._autonat_at: float = 0.0
+        self._autonat_at: float = float("-inf")
+        self._autonat_asked: OrderedDict[bytes, float] = OrderedDict()
         # Relayed-invitation state (INVITE_SEEK). All bounded.
         self._rdv: OrderedDict[bytes, tuple] = OrderedDict()      # seeker_id -> (peer, exp)
         self._seek_rate: OrderedDict[bytes, tuple] = OrderedDict()  # _rate_key(peer) -> (count, window)
@@ -231,9 +234,12 @@ class MeshNode:
         self._lan_discovery = None                    # LanDiscovery answerer (opt-in)
         self._reach_probe_rate: OrderedDict[bytes, tuple] = OrderedDict()  # _rate_key(peer)->(n,win)
         self._reach_dials_active = 0                   # concurrent dial-backs (bounded)
-        # (peer id, scheme) -> expiry: probes we sent and are still willing to
-        # believe an answer to. See _note_reach_probe.
-        self._reach_pending: OrderedDict[tuple, float] = OrderedDict()
+        # (peer id, scheme) -> (expiry, port, asked at): probes we sent and are
+        # still willing to believe an answer to. See _note_reach_probe.
+        self._reach_pending: OrderedDict[tuple, tuple] = OrderedDict()
+        # Listeners that were asked for and did not start: uri -> why.
+        self._listen_failures: OrderedDict[str, dict] = OrderedDict()
+        self._listen_retry_task: asyncio.Task | None = None
         self._running = False
         self._peers: list[_Peer] = []
         # remote address -> until: see _end_double_accept.
@@ -722,8 +728,9 @@ class MeshNode:
             try:
                 await self._transport_manager.listen(uri)
                 self._addresses.append(uri)
-            except Exception:
-                pass
+            except Exception as exc:        # noqa: BLE001 — a node still runs
+                if uri not in self._transport_manager.listening_uris():
+                    self._note_listen_failure(uri, exc)
         self._local_ips = local_ip_addresses()
         # Background monitor: re-verifies local/public IPs on triggers
         # (interface change, suspend/resume, peer events) and periodically.
@@ -751,26 +758,22 @@ class MeshNode:
         self._announce_own_pseudo()   # peers that were already up learn our name
 
     def _on_network_change(self, status: dict, changes: dict) -> None:
-        """Applied when the monitor sees our addressing move: refresh the
-        addresses we advertise and drop a stale public IP."""
+        """Applied when the monitor sees our addressing move.
+
+        What was proved falls with the address it was proved about, and with
+        nothing else. A bridge coming up, a monitor that found the internet
+        again or a STUN answer from another port changes none of it, and
+        clearing the proof for any of them left the node naming its LAN address
+        in the invitations it made meanwhile."""
         if "local_ips" in changes:
+            before = self._local_ips
             self._local_ips = list(status["local_ips"])
-        if "public_ip" in changes:
-            old, new = changes["public_ip"]
-            if old in self._extra_addrs:
-                self._extra_addrs.remove(old)
-            if (new and new not in self._extra_addrs
-                    and new not in self._local_ips
-                    and len(self._extra_addrs) < _MAX_EXTRA_ADDRS):
-                self._extra_addrs.append(new)
+            self._own.interfaces_changed(before, self._local_ips)
+        if "public_ip" in changes and changes["public_ip"][1]:
+            self._own.learn(changes["public_ip"][1], own_addresses.HTTP)
         self._announce_addresses_soon("network-change")
-        # Our addressing moved, so whatever was proved about it was proved
-        # about the old one. Re-ask rather than keep announcing a public
-        # endpoint that was confirmed against an address we no longer have.
-        self._public_schemes.clear()
-        self._autonat_rounds = 0
-        self._autonat_next = time.monotonic()
-        self._wake_autonat()
+        if self._autonat_due():
+            self._ask_autonat_soon()
         self._note_change("reach")
 
     def _poke_net(self, reason: str, *, urgent: bool = False) -> None:
@@ -789,11 +792,15 @@ class MeshNode:
         when a UDP listener is up for hole punching."""
         if self._udp_server is None:
             return None
-        return await self.discover_public_udp_addr()
+        found = await self.discover_public_udp_addr()
+        if found is not None:
+            self._own.learn(found[0], own_addresses.STUN)
+        return found
 
     async def add_listen(self, uri: str) -> None:
         """Start listening on another address at runtime (e.g. add a port)."""
         await self._transport_manager.listen(uri)
+        self._forget_listen_failure(uri)
         if uri not in self._addresses:
             self._addresses.append(uri)
         self._running = True
@@ -804,22 +811,41 @@ class MeshNode:
     async def remove_listen(self, uri: str) -> bool:
         """Stop listening on an address at runtime."""
         ok = await self._transport_manager.stop_listen(uri)
+        # One that never started is not wanted any more either.
+        ok = self._forget_listen_failure(uri) or ok
         if uri in self._addresses:
             self._addresses.remove(uri)
+        self._own.keep_only(self._proof_targets())
         if ok:
             await self._announce_addresses("listener-removed")
         return ok
 
-    async def start_udp(self, port: int, host: str = "0.0.0.0") -> None:
-        """Start a UDP listener for hole-punching and direct UDP links."""
+    async def start_udp(self, port: int, host: str = "0.0.0.0", *,
+                        keep_trying: bool = False) -> None:
+        """Start a UDP listener for hole-punching and direct UDP links.
+
+        Raises when the port cannot be had, and nothing is kept of the attempt:
+        the next call starts afresh. ``keep_trying`` is for a listener the
+        configuration asks for — the failure is recorded where an operator
+        looks and the node goes on trying (`_note_listen_failure`)."""
         from .transports.udp import UDPServer
         uri = f"udp://{host}:{port}"
         if self._udp_server is not None:
             return  # already listening
-        self._udp_server = UDPServer()
-        self._udp_server.on_new_connection = self._on_new_transport
-        self._udp_server.on_raw_datagram = self.handle_udp_datagram
-        await self._udp_server.listen(f"{host}:{port}")
+        server = UDPServer()
+        server.on_new_connection = self._on_new_transport
+        server.on_raw_datagram = self.handle_udp_datagram
+        try:
+            await server.listen(f"{host}:{port}")
+        except Exception as exc:
+            if keep_trying:
+                self._note_listen_failure(uri, exc)
+            raise
+        if self._udp_server is not None:    # somebody else's attempt won
+            await server.close()
+            return
+        self._udp_server = server
+        self._forget_listen_failure(uri)
         self._udp_listen_uri = uri
         if uri not in self._addresses:
             self._addresses.append(uri)
@@ -833,6 +859,8 @@ class MeshNode:
         await self._stop_punch_keepalive()
         self._cancel_manual_holes()
         self._observed_udp_addr = None
+        for uri in [u for u in self._listen_failures if uri_scheme(u) == "udp"]:
+            self._forget_listen_failure(uri)
         if self._udp_server is None:
             return
         await self._udp_server.close()
@@ -840,6 +868,86 @@ class MeshNode:
         if self._udp_listen_uri and self._udp_listen_uri in self._addresses:
             self._addresses.remove(self._udp_listen_uri)
         self._udp_listen_uri = None
+        self._own.keep_only(self._proof_targets())
+
+    # -- listeners that would not start -------------------------------------
+
+    def listening_uris(self) -> list[str]:
+        """What this node really listens on — asked of the listeners."""
+        return (self._transport_manager.listening_uris()
+                + ([self._udp_listen_uri] if self._udp_listen_uri else []))
+
+    def listen_failures(self) -> list[dict]:
+        """The listeners that were asked for and are not up, each with why."""
+        now = time.monotonic()
+        return [{"uri": uri, "reason": row["reason"], "retrying": row["retry"],
+                 "age": now - row["at"]}
+                for uri, row in self._listen_failures.items()]
+
+    def _note_listen_failure(self, uri: str, exc: BaseException) -> None:
+        """A listener that is not there is said out loud, once, and tried again.
+
+        Starting without it is right — a node with no open port still dials out,
+        relays and answers its console — and starting without saying so is not:
+        nobody can reach the machine and nothing on it says why."""
+        reason = (os.strerror(exc.errno) if isinstance(exc, OSError) and exc.errno
+                  else str(exc) or type(exc).__name__)[:120]
+        known = self._listen_failures.pop(uri, None)
+        while len(self._listen_failures) >= _LISTEN_FAILURES_MAX:
+            self._listen_failures.popitem(last=False)
+        self._listen_failures[uri] = {
+            "reason": reason, "retry": isinstance(exc, OSError),
+            "at": known["at"] if known is not None else time.monotonic()}
+        if known is None or known["reason"] != reason:
+            self.alert(f"listen:{uri}", f"not listening on {uri}",
+                       level=alerts.ERROR, source="network", detail=reason)
+            self.log("a listener did not start", source="network",
+                     level=logbook.ERROR, topic="listen", address=uri[:96],
+                     detail=reason)
+            self._note_change("reach")
+        if (self._listen_failures[uri]["retry"]
+                and (self._listen_retry_task is None
+                     or self._listen_retry_task.done())):
+            self._listen_retry_task = asyncio.create_task(self._listen_retry_loop())
+
+    def _forget_listen_failure(self, uri: str) -> bool:
+        """It is up, or nobody wants it any more: no problem left to show."""
+        if self._listen_failures.pop(uri, None) is None:
+            return False
+        self.alerts.drop(f"listen:{uri}")
+        return True
+
+    async def _listen_retry_loop(self) -> None:
+        """Try the missing listeners again until none is left, then end."""
+        job = self._activity.register(
+            "listen-retry", "tries a listener again whose port was taken",
+            "a listener did not start")
+        delay = _LISTEN_RETRY_MIN
+        while self._running and any(
+                row["retry"] for row in self._listen_failures.values()):
+            await asyncio.sleep(delay)
+            delay = min(_LISTEN_RETRY_MAX, delay * 2)
+            job.ran()
+            await self.retry_listeners()
+
+    async def retry_listeners(self) -> int:
+        """One attempt at every listener that is missing. Returns how many came
+        up. Never raises: each one that fails again keeps its reason."""
+        came_up = 0
+        for uri, row in list(self._listen_failures.items()):
+            if not row["retry"] or uri not in self._listen_failures:
+                continue
+            try:
+                if uri_scheme(uri) == "udp":
+                    host, port = split_host_port(uri[len("udp://"):])
+                    await self.start_udp(int(port), host, keep_trying=True)
+                else:
+                    await self.add_listen(uri)
+                came_up += 1
+            except Exception as exc:                    # noqa: BLE001
+                if uri in self._listen_failures:
+                    self._note_listen_failure(uri, exc)
+        return came_up
 
     # -- continuous hole-punch keepalive ------------------------------------
 
@@ -950,8 +1058,8 @@ class MeshNode:
         interpreter shutdown on the executor join — the real cause of a node
         (or test run) that appears to hang forever. run_in_executor is unsafe
         here precisely because asyncio joins the default executor on shutdown.
-        On success the IP is added to ``_extra_addrs`` so it appears in the
-        advertised URIs for all transports.
+        On success the address is remembered as ours (`own_addresses`); it is
+        announced on a transport once something proves it reaches us there.
         """
         loop = asyncio.get_running_loop()
         fut: asyncio.Future = loop.create_future()
@@ -971,9 +1079,7 @@ class MeshNode:
         except (asyncio.TimeoutError, Exception):
             return None
         if ip and _is_ip_address(ip):
-            if ip not in self._local_ips and ip not in self._extra_addrs:
-                if len(self._extra_addrs) < _MAX_EXTRA_ADDRS:
-                    self._extra_addrs.append(ip)
+            self._own.learn(ip, own_addresses.HTTP)
             return ip
         return None
 
@@ -1051,12 +1157,26 @@ class MeshNode:
         exactly what we would have published."""
         return uri in self.advertised_uris()
 
+    def set_public_addresses(self, text: str) -> list[str]:
+        """What the operator says our public addresses are (`public_address`).
+
+        Announced as they are given: this is the one source that needs no proof,
+        because the person who wrote it answers for it. It is still never called
+        confirmed until somebody has dialled it."""
+        entries = own_addresses.parse_configured(text)
+        self._own.configure(entries)
+        self._announce_addresses_soon("public-address-configured")
+        self._note_change("reach")
+        return [host if port is None else f"{_fmt_host(host)}:{port}"
+                for host, port in entries]
+
     def advertised_uris(self) -> list[str]:
         """Concrete, connectable URIs a peer can reach us at — each configured
         listen URI expanded over the host's addresses, and over a discovered
-        external address **only on a transport somebody has actually reached us
-        on from the open internet**. Wildcards like 0.0.0.0 become one URI per
-        address.
+        external address **only while a live proof covers that address on that
+        port**: somebody off our networks dialled it and we answered
+        (`own_addresses`). Wildcards become one URI per address of the families
+        they listen on.
 
         That condition is the whole of the fix described at `_AUTONAT_FIRST`: a
         public IP paired with our own listener port is a claim about somebody
@@ -1065,12 +1185,12 @@ class MeshNode:
         needs no such proof — it is an address of an interface on this machine,
         and a peer that cannot reach it simply fails to.
 
-        An operator who knows their forwarding works has always had the way to
-        say so and still does: a **concrete** listen URI is returned unchanged,
-        wildcards are the only thing expanded here.
+        An operator who knows their forwarding works says so: with the
+        ``public_address`` setting, or with a **concrete** listen URI, which is
+        returned unchanged.
 
         Cached on exactly what it is derived from, and on nothing else. This is
-        a pure function of three lists, and it was being recomputed on every
+        a pure function of three things, and it was being recomputed on every
         probe, every `FIND_NODE` answer and every announce — 15 µs of regex and
         per-character work to produce the same five strings, ten times a second
         per bundled link. Comparing the three inputs costs a fraction of that
@@ -1082,16 +1202,17 @@ class MeshNode:
         this a shared mutable — a bug that would surface as addresses appearing
         or vanishing somewhere entirely unrelated."""
         key = (tuple(self._addresses), tuple(self._local_ips),
-               tuple(self._extra_addrs), tuple(sorted(self._public_schemes)))
+               self._own.revision)
         if key != self._advertised_key:
             out: list[str] = []
             seen: set[str] = set()
             for uri in self._addresses:
-                result = _validate_uri(uri)
-                proved = result is not None and result[0] in self._public_schemes
-                for u in expand_listen_uri(
-                        uri, self._local_ips,
-                        self._extra_addrs if proved else ()):
+                scheme, port = self._scheme_and_port(uri)
+                proved = (self._own.proved_external(scheme, port)
+                          if port is not None else ())
+                configured = (self._own.configured_uris(scheme, port)
+                              if port is not None else [])
+                for u in expand_listen_uri(uri, self._local_ips, proved) + configured:
                     if u not in seen:
                         seen.add(u)
                         out.append(u)
@@ -1293,6 +1414,10 @@ class MeshNode:
         await self._stop_link_rescue()
         await self._stop_path_probe()
         await self._stop_autonat()
+        if self._listen_retry_task is not None:
+            self._listen_retry_task.cancel()
+            await asyncio.gather(self._listen_retry_task, return_exceptions=True)
+            self._listen_retry_task = None
         await self._stop_mlo_dial()
         await self._stop_release_watch()
         await self._stop_directory_publish()
@@ -4965,6 +5090,7 @@ class MeshNode:
             return
         peer = self._new_peer(transport, is_client_side=False)
         self._peers.append(peer)
+        self._note_inbound(peer)
         self._poke_net("peer-connected")
         await peer.start(self._handle_packet)
         # Our capabilities ride the same round trip as the challenge, so the
@@ -5256,7 +5382,7 @@ class MeshNode:
         if result is not None:
             hp = split_host_port(result[1])
             host = hp[0] if hp else None
-        if host and host in self._extra_addrs:
+        if host and self._own.knows(host):
             return ("it answers as " + found.raw.hex()[:16]
                     + " — both nodes are behind " + host
                     + ", and one port can only reach one of them")
@@ -5799,8 +5925,9 @@ class MeshNode:
             "advertised": self.advertised_uris(),
             "local_ips": list(self._local_ips),
             "transports": self._transport_manager.schemes(),
-            "listening": self._transport_manager.listening_uris()
-                         + ([self._udp_listen_uri] if self._udp_listen_uri else []),
+            "listening": self.listening_uris(),
+            "listen_failures": self.listen_failures(),
+            "own_addresses": section("own_addresses", self._own.describe, []),
             "running": self._running,
             "uptime": self._metrics.uptime(),
             # Two different quantities, named so they cannot be confused again.
@@ -6042,26 +6169,70 @@ class MeshNode:
     def _off_our_networks(self, peer: '_Peer') -> bool:
         """Is this peer somewhere our LAN addresses could not have reached it?
 
-        A globally-routable source address, which is the only cheap test that
-        means it. Relayed links have no source address of their own and are
-        never evidence about a listener — nothing was opened to us.
+        A globally-routable source address that is not on our own site: in IPv6
+        the laptop beside us has a global address too. Relayed links have no
+        source address of their own and are never evidence about a listener —
+        nothing was opened to us.
 
         Never raises: a transport that cannot say where its peer is has not
         proved anything, which is the safe answer."""
         if isinstance(peer.transport, RelayedTransport):
             return False
-        ip = medium.remote_ip(peer.transport)
-        return bool(ip) and is_global_ip(ip)
+        ip = plain_ip(medium.remote_ip(peer.transport))
+        if not ip or not is_global_ip(ip):
+            return False
+        # Only the vouched ones: a peer that could name an address of ours
+        # could otherwise have us take any stranger for a neighbour.
+        ours = [a for a in self._own.external() if self._own.vouched(a)]
+        return not own_addresses.on_our_site(ip, self._local_ips, ours)
 
-    def _note_public_scheme(self, scheme: str | None) -> None:
-        """Somebody out on the open internet opened this transport to us.
+    @staticmethod
+    def _scheme_and_port(uri: str) -> tuple[str, int | None]:
+        """``(scheme, port)`` of a listener, the port ``None`` for a medium
+        that has none."""
+        parsed = _validate_uri(uri)
+        if parsed is None:
+            return "", None
+        pair = split_host_port(parsed[1])
+        try:
+            port = int(pair[1]) if pair is not None else -1
+        except ValueError:
+            port = -1
+        return parsed[0], port if 0 <= port < 65536 else None
 
-        The one thing that lets `advertised_uris` pair a discovered public IP
+    def _proof_targets(self) -> list[tuple[str, int]]:
+        """Every (scheme, port) a stranger could be told to dial.
+
+        Where the operator says the outside sees another port than the one we
+        bound, that one is what a stranger dials and what has to be proved."""
+        out: list[tuple[str, int]] = []
+        for uri in self._addresses:
+            scheme, port = self._scheme_and_port(uri)
+            if port is None:
+                continue
+            target = (scheme, self._own.configured_port(scheme) or port)
+            if target not in out:
+                out.append(target)
+        return out
+
+    def _note_public_scheme(self, scheme: str | None, port: int | None = None,
+                            family: int = 4, *, ip: str = "",
+                            by: bytes = b"") -> None:
+        """Somebody out on the open internet dialled us back there.
+
+        The one thing that lets `advertised_uris` announce a discovered address
         with this listener's port, because it is the one thing that says the
-        NAT in front of us forwards it."""
-        if not scheme or scheme in self._public_schemes:
+        NAT in front of us forwards it. It proves that port, in that address
+        family, and nothing else. No port: every one of that scheme."""
+        if not scheme:
             return
-        self._public_schemes.add(scheme)
+        new = False
+        for name, listening in self._proof_targets():
+            if name == scheme and port in (None, listening):
+                new = self._own.prove(scheme, listening, family, ip=ip, by=by,
+                                      local_ips=self._local_ips) or new
+        if not new:
+            return
         self._activity.note(
             "reach", "reachable from the internet on " + scheme)
         self._announce_addresses_soon("public-scheme-confirmed")
@@ -6073,14 +6244,18 @@ class MeshNode:
         which someone has already reached us (passive confirmation)."""
         return {
             "local_ips": list(self._local_ips),
-            "public_addrs": list(self._extra_addrs),
+            "public_addrs": self._own.external(),
             # Two sets, because a `lan` descriptor and a `world` one are claims
             # to two different audiences and are not proved by the same thing
-            # (see `ip_utils.ip_reachability`). The strict one is what
-            # `public_endpoints()` ends up handing to a join ticket, and what
-            # `advertised_uris` reads — one rule, in one place.
+            # (see `ip_utils.ip_reachability`). The strict one is a scheme here
+            # because that is what a medium can be told; which *address* of it
+            # is proved is settled afterwards, in `reachability`.
             "inbound_schemes": set(self._inbound_schemes),
-            "public_schemes": set(self._public_schemes),
+            "public_schemes": {
+                scheme for scheme, port in self._proof_targets()
+                if any(self._own.proof_age(scheme, port, family,
+                                           self._local_ips) is not None
+                       for family in (4, 6))},
         }
 
     def reachability(self) -> list[dict]:
@@ -6091,6 +6266,48 @@ class MeshNode:
         if self._udp_server is not None and self._udp_listen_uri is not None:
             out.extend(medium.reachability(self._udp_server,
                                            self._udp_listen_uri, ctx))
+        return self._name_sources(out)
+
+    def _name_sources(self, rows: list[dict]) -> list[dict]:
+        """Say where each address comes from, and hold a public one to a proof
+        of its own.
+
+        A medium answers for its scheme, so one proved IPv6 address used to
+        confirm an IPv4 one nobody had reached. The operator's addresses are
+        added here for the same reason: they are the node's, not a medium's."""
+        out: list[dict] = []
+        for row in rows:
+            row = dict(row)
+            address = row.get("address")
+            scheme, port = self._scheme_and_port(
+                address if isinstance(address, str) else "")
+            if port is not None:
+                host = split_host_port(_validate_uri(address)[1])[0]
+                row["source"] = ("interface" if host in self._local_ips
+                                 else "discovered")
+                if (row.get("scope") == "world" and row.get("confirmed")
+                        and _is_ip_address(host)):
+                    row["confirmed"] = self._own.is_proved(
+                        scheme, port, host, self._local_ips)
+            out.append(row)
+        by_address = {row.get("address"): row for row in out}
+        for uri in self._addresses:
+            scheme, port = self._scheme_and_port(uri)
+            if port is None:
+                continue
+            for address in self._own.configured_uris(scheme, port):
+                row = by_address.get(address)
+                if row is None:
+                    seen_as = self._scheme_and_port(address)[1]
+                    host = split_host_port(_validate_uri(address)[1])[0]
+                    row = by_address[address] = {
+                        "transport": scheme, "anchor": "", "address": address,
+                        "scope": ("world" if self._is_world_address(address)
+                                  else "lan"),
+                        "confirmed": self._own.is_proved(
+                            scheme, seen_as, host, self._local_ips)}
+                    out.append(row)
+                row["source"] = "configured"
         return out
 
     def public_endpoints(self) -> list[str]:
@@ -6110,7 +6327,35 @@ class MeshNode:
             if isinstance(address, str) and address.startswith("tcp://"):
                 if address not in out:
                     out.append(address)
-        return out
+        # A ticket names one, for a stranger on an unknown network: IPv4 is the
+        # family that stranger surely has.
+        return sorted(out, key=lambda a: a.startswith("tcp://["))
+
+    def _untried_endpoints(self) -> tuple[list[str], str]:
+        """Public addresses nobody has dialled yet but which are not a guess:
+        the operator's word, or an address an interface of this machine holds.
+
+        A server's first node has nobody to be proved by, and an address found
+        by asking around is still never offered this way — that one is a claim
+        about a router in front of us. ``([], "")`` when there is neither."""
+        def tcp(rows):
+            return [r["address"] for r in rows
+                    if str(r.get("address")).startswith("tcp://")]
+        rows = [r for r in self.reachability() if not r.get("confirmed")]
+        named = [r for r in rows if r.get("source") == "configured"
+                 # A ticket carries a number, never a name.
+                 and _is_ip_address(split_host_port(
+                     _validate_uri(r["address"])[1])[0])]
+        for scope in ("world", "lan"):
+            found = tcp(r for r in named if r.get("scope") == scope)
+            if found:
+                return found, scope
+        # An IPv6 one is left out: behind an ordinary router the address is real
+        # and the firewall in front of it answers nobody.
+        held = [a for a in tcp(r for r in rows if r.get("source") == "interface"
+                               and r.get("scope") == "world")
+                if not a.startswith("tcp://[")]
+        return held, "world" if held else ""
 
     def local_endpoints(self, *, confirmed: bool = True) -> list[str]:
         """Addresses a node on our own networks can dial.
@@ -6159,14 +6404,18 @@ class MeshNode:
         expires_at = time.time() + window
 
         direct = None
-        # A public address if there is one; otherwise one that works on this
+        # A proved public address if there is one; then one that is public and
+        # untried, which the answer says; otherwise one that works on this
         # machine's own networks, which is the whole of what a LAN deployment
         # has and is useless to pretend is nothing.
         endpoints = self.public_endpoints()
-        scope = "world"
+        scope, tried = "world", True
+        if not endpoints:
+            endpoints, scope = self._untried_endpoints()
+            tried = False
         if not endpoints:
             endpoints = self.local_endpoints()
-            scope = "lan" if endpoints else ""
+            scope, tried = ("lan" if endpoints else ""), True
         if endpoints:
             parsed = _validate_uri(endpoints[0])
             hostport = split_host_port(parsed[1]) if parsed else None
@@ -6174,15 +6423,14 @@ class MeshNode:
                 direct = (hostport[0].strip("[]"), hostport[1])
 
         candidates = self._rendezvous_candidates()
-        tried = bool(endpoints)
         if direct is None and not candidates:
             # Nothing proven and nobody to carry it. An address on one of this
             # machine's own networks is still the right thing to offer on that
             # network — the alternative is no short invitation at all for the
             # first node of a network — and the answer says it is untried. A
-            # public address that nothing has reached is a different claim and
+            # public address somebody merely told us is a different claim and
             # is never offered this way.
-            endpoints = self.local_endpoints(confirmed=False)
+            endpoints, tried = self.local_endpoints(confirmed=False), False
             if endpoints:
                 parsed = _validate_uri(endpoints[0])
                 hostport = split_host_port(parsed[1]) if parsed else None
@@ -7122,8 +7370,7 @@ class MeshNode:
         `links` counts links and not nodes on purpose: a transport carries
         links, and one node reached over both tcp and udp is one link on each.
         The console labels it "Links" for the same reason."""
-        listening = (self._transport_manager.listening_uris()
-                     + ([self._udp_listen_uri] if self._udp_listen_uri else []))
+        listening = self.listening_uris()
         by_scheme: dict[str, list[str]] = {}
         for uri in listening:
             parsed = _validate_uri(uri)
@@ -7225,7 +7472,11 @@ class MeshNode:
     async def console_start_udp(self, port: int) -> None:
         if not isinstance(port, int) or not (0 < port < 65536):
             raise ValueError("invalid port")
-        await self.start_udp(port)
+        try:
+            await self.start_udp(port)
+        except OSError as exc:
+            raise ValueError(f"cannot listen on UDP port {port}: "
+                             f"{exc.strerror or exc}") from None
 
     async def console_stop_udp(self) -> None:
         await self.stop_udp()
@@ -7245,7 +7496,11 @@ class MeshNode:
             raise ValueError("invalid URI")
         if not self._transport_manager.is_supported(parsed[0]):
             raise ValueError(f"unsupported scheme: {parsed[0]}")
-        await self.add_listen(uri)
+        try:
+            await self.add_listen(uri)
+        except OSError as exc:
+            raise ValueError(f"cannot listen on {uri}: "
+                             f"{exc.strerror or exc}") from None
 
     async def console_remove_listen(self, uri: str) -> bool:
         return await self.remove_listen(uri)
@@ -8166,10 +8421,14 @@ class MeshNode:
         """Peers that could carry an invitation for us, best first.
 
         Three things have to hold at once, and each one of them has failed on
-        its own: the peer must be **reachable by a stranger** (its own
-        advertised world address, not the address we dialled it on), it must
-        **speak this plane**, and there has to be a live session to leave the
-        rendezvous over."""
+        its own: the peer must be **reachable by a stranger**, it must **speak
+        this plane**, and there has to be a live session to leave the
+        rendezvous over.
+
+        Every address of a peer is looked at, not the first: the first is the
+        one *we* would dial, and for a relay in a container beside us that is
+        its bridge. A relay with no public address is only offered when no peer
+        has one."""
         world: list[tuple] = []
         near: list[tuple] = []
         for peer in self._authenticated_peers():
@@ -8178,20 +8437,26 @@ class MeshNode:
                 continue
             if not self.peer_announces(peer, features.RENDEZVOUS):
                 continue
-            for uri in self._known_addresses(node_id):
-                parsed = _validate_uri(uri)
-                if parsed is None or parsed[0] != "tcp":
+            # The ones a link of ours was dialled on: an address that works.
+            dialled = {p.remote_addr for p in self._peers
+                       if p.authenticated_id == node_id and p.session is not None
+                       and p.is_client_side and p.remote_addr}
+            known = self._known_addresses(node_id)
+            ranked = []
+            for uri in known + [u for u in sorted(dialled) if u not in known]:
+                scheme, port = self._scheme_and_port(uri)
+                if scheme != "tcp" or not port:
                     continue
-                hostport = split_host_port(parsed[1])
-                if hostport is None:
-                    continue
-                entry = (peer, hostport[0].strip("[]"), hostport[1])
-                # World first, and a LAN address only as a fallback: a relay a
-                # stranger cannot dial is no use to a ticket that travelled, but
-                # it is the whole of what a LAN-only deployment has.
-                (world if self._is_world_address(uri) else near).append(entry)
-                break
-        return world + near
+                host = split_host_port(_validate_uri(uri)[1])[0]
+                if not _is_ip_address(host):
+                    continue            # a ticket carries a number, not a name
+                ranked.append((not is_global_ip(host), uri not in dialled,
+                               ":" in host, len(ranked), host, str(port)))
+            if ranked:
+                private, untried, *_rank, host, port = min(ranked)
+                (near if private else world).append((untried, peer, host, port))
+        chosen = sorted(world or near, key=lambda row: row[0])
+        return [(peer, host, port) for _untried, peer, host, port in chosen]
 
     def _on_seek_for_self(self, seeker: NodeID, h_code: bytes,
                           inviter_pub: bytes, peer: '_Peer') -> None:
@@ -8347,40 +8612,84 @@ class MeshNode:
     # it. (gotchas: "a feature whose precondition nothing produces".)
 
     def _autonat_peer(self) -> '_Peer | None':
-        """Somebody off our own networks, worth asking. ``None`` when there is
-        nobody — which is the normal state of a LAN-only mesh, and is why this
-        loop waits rather than polls."""
-        for peer in self._peers:
-            if peer.authenticated_id is None or peer.session is None:
+        """Somebody off our own networks who could answer something we do not
+        know, and the one we asked longest ago: always asking the same node is
+        believing the same node. ``None`` when there is nobody — which is the
+        normal state of a LAN-only mesh, and is why this loop waits rather than
+        polls."""
+        waiting = [p for p in self._off_net_peers() if self._autonat_targets(p)]
+        return min(waiting, default=None, key=lambda p: self._autonat_asked.get(
+            p.authenticated_id.raw, float("-inf")))
+
+    def _off_net_peers(self) -> list['_Peer']:
+        return [peer for peer in self._peers
+                if peer.authenticated_id is not None and peer.session is not None
+                and not (peer.relay_only or peer.probation or peer.tarpit_until)
+                and self._off_our_networks(peer)]
+
+    def _listening_targets(self) -> list[tuple[str, int, tuple]]:
+        """``(scheme, port, address families)`` of every listener with a port."""
+        out = []
+        for uri in self.listening_uris():
+            scheme, port = self._scheme_and_port(uri)
+            if port is None:
                 continue
-            if peer.relay_only or peer.probation or peer.tarpit_until:
+            host = split_host_port(_validate_uri(uri)[1])[0]
+            outside = self._own.configured_port(scheme)
+            out.append((scheme, outside or port,
+                        (4, 6) if outside else listen_families(host)))
+        return out
+
+    def _needs_proof(self, scheme: str, port: int, family: int) -> bool:
+        age = self._own.proof_age(scheme, port, family, self._local_ips)
+        return age is None or age >= _AUTONAT_REFRESH
+
+    def _autonat_targets(self, peer: '_Peer') -> list[tuple[str, int]]:
+        """What this peer could prove: it dials the address it sees us at, so
+        only listeners of that address family. One port per scheme, since an
+        older node's answer does not say which port it is about."""
+        remote = plain_ip(medium.remote_ip(peer.transport))
+        out: dict[str, int] = {}
+        for scheme, port, families in self._listening_targets():
+            if family_of(remote) not in families or scheme in out:
                 continue
-            if self._off_our_networks(peer):
-                return peer
-        return None
+            if scheme == "udp" and self._udp_open_towards(remote):
+                continue
+            if self._needs_proof(scheme, port, family_of(remote)):
+                out[scheme] = port
+        return list(out.items())
+
+    def _udp_open_towards(self, ip: str) -> bool:
+        """Have we been sending datagrams there ourselves? Then our NAT lets
+        that address in whatever the router forwards, and its dial-back would
+        prove a hole rather than a public port."""
+        if any(host == ip for host, _port in self._manual_holes):
+            return True
+        return any(plain_ip(medium.remote_ip(p.transport)) == ip
+                   and self._peer_scheme(p) == "udp" for p in self._peers)
 
     def _autonat_due(self) -> bool:
         """Is there a question left worth asking?
 
-        Two: a scheme we listen on and have never had proved, and a proof old
-        enough to be worth re-establishing — an address moves, a router forgets
-        a forwarding rule, an ISP changes the CGNAT it puts us behind, and a
-        confirmation nobody ever re-checks is how a node goes on announcing an
-        address that stopped working months ago."""
+        A listener nobody has proved, or a proof old enough to be worth
+        re-establishing — an address moves, a router forgets a forwarding rule,
+        and a confirmation nobody ever re-checks is how a node goes on
+        announcing an address that stopped working months ago."""
         try:
-            schemes = {result[0] for result in
-                       (_validate_uri(uri) for uri
-                        in self._transport_manager.listening_uris())
-                       if result is not None}
+            return any(self._needs_proof(scheme, port, family)
+                       for scheme, port, families in self._listening_targets()
+                       for family in families)
         except Exception:
             return False
-        if not schemes:
-            return False
-        return bool(schemes - self._public_schemes) or self._autonat_stale()
 
-    def _autonat_stale(self) -> bool:
-        return (bool(self._public_schemes)
-                and time.monotonic() - self._autonat_at >= _AUTONAT_REFRESH)
+    def _ask_autonat_soon(self) -> None:
+        """Something happened that may change the answer: ask at the next turn
+        rather than when the backoff ends. A peer can cause this, so a floor
+        stays under it."""
+        soon = max(time.monotonic(), self._autonat_at + _AUTONAT_RETRY_MIN)
+        self._autonat_next = min(self._autonat_next, soon)
+        self._autonat_rounds = 0
+        self._wake_autonat()
 
     def _ensure_autonat(self) -> None:
         if self._autonat_task is None or self._autonat_task.done():
@@ -8459,14 +8768,13 @@ class MeshNode:
         """
         if not self._autonat_due() or self._autonat_peer() is None:
             return 0
-        before = set(self._public_schemes)
+        before = self._own.revision
         self._autonat_at = time.monotonic()
+        # Counted before the wait, so that an answer arriving during it (which
+        # starts the count over) is not then counted as one more failure.
+        self._autonat_rounds += 1
         sent = await self.probe_reachability()
-        # The ACKs come back asynchronously; a round is judged on the next
-        # pass, which is what the backoff schedules.
-        if before == self._public_schemes:
-            self._autonat_rounds += 1
-        else:
+        if before != self._own.revision:
             self._autonat_rounds = 0
         delay = min(_AUTONAT_RETRY_MAX,
                     _AUTONAT_RETRY_MIN
@@ -8484,49 +8792,72 @@ class MeshNode:
         # authenticated peer will still do when there is no such peer — the
         # answer is worth having, it just cannot widen what we advertise.
         peer = self._autonat_peer()
-        if peer is None:
-            peer = next((p for p in self._peers
-                         if p.authenticated_id is not None and p.session is not None
-                         and not isinstance(p.transport, RelayedTransport)), None)
+        if peer is not None:
+            targets = self._autonat_targets(peer)
+        else:
+            peer = next(iter(self._off_net_peers()), None) or next(
+                (p for p in self._peers
+                 if p.authenticated_id is not None and p.session is not None
+                 and not isinstance(p.transport, RelayedTransport)), None)
+            targets = list({scheme: port for scheme, port, _families
+                            in reversed(self._listening_targets())}.items())
         if peer is None:
             return 0
+        asked = peer.authenticated_id.raw
+        self._autonat_asked.pop(asked, None)
+        while len(self._autonat_asked) >= _AUTONAT_ASKED_MAX:
+            self._autonat_asked.popitem(last=False)
+        self._autonat_asked[asked] = time.monotonic()
         sent = 0
-        for uri in self._transport_manager.listening_uris():
-            parsed = _validate_uri(uri)
-            if parsed is None:
-                continue
-            hp = split_host_port(parsed[1])
-            if hp is None:
-                continue
+        for scheme, port in targets:
+            name = scheme.encode("utf-8")[:16]
+            payload = struct.pack("!BH", len(name), port) + name
             try:
-                port = int(hp[1])
-            except ValueError:
-                continue
-            scheme = parsed[0].encode("utf-8")[:16]
-            payload = struct.pack("!BH", len(scheme), port) + scheme
-            try:
+                self._note_reach_probe(peer.authenticated_id, scheme, port)
                 await peer.send(Packet.create(REACH_PROBE, self._id.raw,
-                                              peer.authenticated_id.raw, payload))
-                self._note_reach_probe(peer.authenticated_id, parsed[0])
+                                              asked, payload))
                 sent += 1
             except Exception:
                 pass
         return sent
 
-    def _note_reach_probe(self, asked: NodeID, scheme: str) -> None:
-        """Remember that we asked *this* peer about *this* scheme.
+    def _note_reach_probe(self, asked: NodeID, scheme: str,
+                          port: int | None = None) -> None:
+        """Remember that we asked *this* peer about *this* scheme and port.
 
         Without it the ACK is an unsolicited claim any authenticated peer can
-        make at any time — and `_inbound_schemes` decides what we advertise and
+        make at any time — and what is proved here decides what we advertise and
         whether we offer ourselves as a relay, so one peer could make a NATted
         node announce itself as reachable and become a black hole for everyone
         routing through it."""
         now = time.monotonic()
-        for key in [k for k, exp in self._reach_pending.items() if exp <= now]:
+        for key in [k for k, row in self._reach_pending.items() if row[0] <= now]:
             del self._reach_pending[key]
         while len(self._reach_pending) >= _REACH_PENDING_MAX:
             self._reach_pending.popitem(last=False)
-        self._reach_pending[(asked.raw, scheme)] = now + _REACH_PENDING_TTL
+        self._reach_pending[(asked.raw, scheme)] = (
+            now + _REACH_PENDING_TTL, port, now)
+
+    def _note_inbound(self, peer: '_Peer') -> None:
+        """A listener of ours accepted a connection, whoever it turns out to be."""
+        scheme = self._peer_scheme(peer)
+        if not scheme:
+            return
+        now = time.monotonic()
+        off = (now if self._off_our_networks(peer)
+               else self._inbound_at.get(scheme, (0.0, float("-inf")))[1])
+        self._inbound_at[scheme] = (now, off)
+
+    def _reach_witnessed(self, scheme: str, since: float, checked: bool) -> bool:
+        """Did our own listener see anything of the dial-back a peer says went
+        through?
+
+        An older node answers yes when *any* NMesh node picks up, and behind one
+        router that is the neighbour the port is forwarded to. ``checked`` is an
+        answer from a node that verified who picked up; from any other, what we
+        accepted has to have come from off our networks."""
+        any_at, off_at = self._inbound_at.get(scheme, (float("-inf"),) * 2)
+        return (any_at if checked else off_at) >= since
 
     def _reach_probe_allowed(self, peer: '_Peer') -> bool:
         now = time.monotonic()
@@ -8579,19 +8910,29 @@ class MeshNode:
         """Dial the peer back and tell it what happened. Off the receive loop."""
         self._reach_dials_active += 1
         try:
-            ok = await self._dial_back(scheme, observed, port)
+            answered = await self._dial_back(scheme, observed, port)
         finally:
             self._reach_dials_active -= 1
-        reply = struct.pack("!BB", len(scheme.encode()), 1 if ok else 0) + scheme.encode()
+        # Two nodes behind one router share an address: somebody answering is
+        # not the node that asked answering.
+        expected = peer.authenticated_id
+        ok = bool(answered) and expected is not None and answered == expected.raw
+        reply = own_addresses.encode_reach_answer(scheme, ok, port,
+                                                  plain_ip(observed))
         try:
             await peer.send(Packet.create(REACH_PROBE_ACK, self._id.raw,
                                           dst, reply))
         except Exception:
             pass
 
-    async def _dial_back(self, scheme: str, ip: str, port: int) -> bool:
-        """Open a connection to ip:port and confirm an NMesh node answers (it
-        challenges on accept). Bounded by a timeout; always cleaned up.
+    async def _dial_back(self, scheme: str, ip: str, port: int) -> bytes | None:
+        """Open a connection to ip:port and return the id of the NMesh node that
+        answers, ``None`` if none does. Bounded by a timeout; always cleaned up.
+
+        The id is the one its challenge carries, which every version has always
+        put there. It is a claim, and enough for this question: the case it
+        settles is a neighbour answering in good faith, and the node that asked
+        holds the answer against what its own listener saw.
 
         It looks for the challenge **among** the opening packets rather than
         insisting it is the first one. It used to read exactly one and compare,
@@ -8612,13 +8953,13 @@ class MeshNode:
             for _ in range(_REACH_DIAL_PACKETS):
                 left = deadline - time.monotonic()
                 if left <= 0:
-                    return False
+                    return None
                 pkt = await asyncio.wait_for(transport.receive(), left)
                 if pkt.type == CHALLENGE:
-                    return True
-            return False
+                    return pkt.src_id
+            return None
         except Exception:
-            return False
+            return None
         finally:
             if transport is not None:
                 try:
@@ -8627,30 +8968,52 @@ class MeshNode:
                     pass
 
     async def _handle_reach_probe_ack(self, peer: _Peer, packet: Packet) -> None:
-        try:
-            slen, ok = struct.unpack_from("!BB", packet.payload, 0)
-            scheme = packet.payload[2:2 + slen].decode("ascii")
-        except Exception:
+        answer = own_addresses.decode_reach_answer(packet.payload)
+        if answer is None or peer.authenticated_id is None:
             return
-        if not ok or not scheme or peer.authenticated_id is None:
-            return
+        scheme, ok, port, dialled = answer
         # Only from the peer we asked, only about the scheme we asked about, and
         # only inside the window. An answer nobody asked for says nothing.
-        key = (peer.authenticated_id.raw, scheme)
-        expiry = self._reach_pending.pop(key, None)
-        if expiry is None or expiry <= time.monotonic():
+        asked = self._reach_pending.pop((peer.authenticated_id.raw, scheme), None)
+        if asked is None or asked[0] <= time.monotonic():
             return
-        if self._transport_manager.is_supported(scheme):
-            if scheme not in self._inbound_schemes:
-                self._inbound_schemes.add(scheme)   # confirmed reachable → relay-capable
-                self._poke_net("autonat-confirmed")
-            # The responder dials back the address it observed *us* at. Asked of
-            # a peer on our own LAN that is our LAN address, and the answer says
-            # nothing about the NAT — so only a peer off our networks can prove
-            # a public listener, and only that proof may widen what we
-            # advertise.
-            if self._off_our_networks(peer):
-                self._note_public_scheme(scheme)
+        _expiry, asked_port, asked_at = asked
+        if port and asked_port and port != asked_port:
+            return
+        if not self._transport_manager.is_supported(scheme):
+            return
+        remote = plain_ip(medium.remote_ip(peer.transport))
+        family = family_of(dialled) or family_of(remote)
+        outside = self._off_our_networks(peer)
+        if not ok:
+            # It says nothing about any other listener, and one node's word does
+            # not withdraw a proof another one earned.
+            if outside and asked_port and self._own.deny(
+                    scheme, asked_port, family, ip=dialled,
+                    network=network_of(remote)):
+                self._activity.note(
+                    "reach", "no longer reachable from the internet on " + scheme)
+                self._announce_addresses_soon("public-scheme-withdrawn")
+                self._note_change("reach")
+            return
+        if scheme not in self._inbound_schemes:
+            self._inbound_schemes.add(scheme)   # confirmed reachable → relay-capable
+            self._poke_net("autonat-confirmed")
+        # The responder dials back the address it observed *us* at. Asked of
+        # a peer on our own LAN that is our LAN address, and the answer says
+        # nothing about the NAT — so only a peer off our networks can prove
+        # a public listener, and only that proof may widen what we advertise.
+        if not outside or not self._reach_witnessed(scheme, asked_at, bool(dialled)):
+            return
+        by = peer.authenticated_id.raw
+        if dialled:
+            self._own.learn(dialled, own_addresses.PEER, by=by,
+                            network=network_of(remote))
+        seen_at = dialled or self._own.seen_by(by)
+        self._note_public_scheme(
+            scheme, asked_port, family,
+            ip=seen_at if family_of(seen_at) == family else "", by=by)
+        self._autonat_rounds = 0
 
     async def _handle_data(self, peer: _Peer, packet: Packet) -> None:
         src = NodeID(packet.src_id)
@@ -8909,16 +9272,20 @@ class MeshNode:
             ip = packet.payload.decode("ascii")
         except UnicodeDecodeError:
             return
-        if not _is_ip_address(ip):
+        ip = plain_ip(ip)
+        if not ip or ip in self._local_ips or peer.authenticated_id is None:
             return
-        if ip in self._local_ips or ip in self._extra_addrs:
-            return
-        if len(self._extra_addrs) < _MAX_EXTRA_ADDRS:
-            self._extra_addrs.append(ip)
-        # A peer sees us at an address we didn't know — our public IP may
-        # have just changed. Re-verify.
-        self._poke_net("observed-addr")
-        self._announce_addresses_soon("observed-addr")
+        # One slot for this peer, whatever it says and however often. It is its
+        # word only: `own_addresses` wants a second opinion before anything is
+        # announced on it.
+        news = self._own.learn(
+            ip, own_addresses.PEER, by=peer.authenticated_id.raw,
+            network=network_of(medium.remote_ip(peer.transport)))
+        if news:
+            # A peer sees us at an address we didn't know — our public IP may
+            # have just changed. Re-verify.
+            self._poke_net("observed-addr")
+            self._announce_addresses_soon("observed-addr")
 
     async def _handle_find_value(self, peer: _Peer, packet: Packet) -> None:
         # payload: key(20) || query_id(8) ; reply carries the value or empty
@@ -12783,11 +13150,11 @@ Hints come first (the ``have`` byte on an announce, from an
                 scheme = self._peer_scheme(peer)
                 if scheme is not None:
                     self._inbound_schemes.add(scheme)
-                    # …and separately, whether it came from off our networks,
-                    # which is a different and much stronger statement — see
-                    # `_note_public_scheme`.
-                    if self._off_our_networks(peer):
-                        self._note_public_scheme(scheme)
+                    # From off our networks it says more, but not which address
+                    # or port was dialled: a router may forward another one. It
+                    # is a reason to ask, and here is somebody to ask.
+                    if self._off_our_networks(peer) and self._autonat_due():
+                        self._ask_autonat_soon()
             except Exception:
                 pass
         # Either way there may now be somebody worth asking, which is the one
@@ -14019,11 +14386,8 @@ Hints come first (the ``have`` byte on an announce, from an
             _, opaque = result
             udp_addr = opaque
 
-        # Record our observed address from the relay
-        if _is_ip_address(observed_ip) and observed_ip not in self._extra_addrs:
-            if len(self._extra_addrs) < _MAX_EXTRA_ADDRS:
-                self._extra_addrs.append(observed_ip)
-
+        # `observed_ip` is where the relay sees *the other node*. It is never an
+        # address of ours, though each side used to keep it as one.
         state = _PunchState(peer_id, udp_addr, observed_ip)
         state.deadline = time.monotonic() + _PUNCH_TIMEOUT
         self._punch_pending[peer_id] = state
@@ -14186,10 +14550,7 @@ Hints come first (the ``have`` byte on an announce, from an
             return
         ip, port = result
         self._observed_udp_addr = (ip, port)
-        if (_is_ip_address(ip) and ip not in self._extra_addrs
-                and ip not in self._local_ips
-                and len(self._extra_addrs) < _MAX_EXTRA_ADDRS):
-            self._extra_addrs.append(ip)
+        if self._own.learn(ip, own_addresses.STUN):
             self._poke_net("stun-keepalive")
 
     def _handle_punch_probe_datagram(self, node_id_raw: bytes, nonce: bytes,

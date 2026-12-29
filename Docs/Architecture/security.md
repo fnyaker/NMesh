@@ -851,13 +851,16 @@ single-use code either way.
 - **The ticket is the secret.** It is worth exactly the code inside it: whoever
   reads it can join until it expires or is used once. 64 bits of entropy behind
   a single-use code and a lockout at three failures.
-- **The direct endpoint is a confirmed address**, not a hoped-for one: a
-  `world` one (`public_endpoints` — "an authenticated inbound connection arrived
-  on it", never "we believe this is public"), or failing that a `lan` one, which
-  is a different audience proved by a different thing and is the whole of what a
-  local deployment has. What comes back says which, so a page can tell somebody
-  "this only works on your own network" rather than let them find out after
-  sharing it.
+- **The direct endpoint is a known address**, never one we were merely told
+  about: a `world` one somebody off our networks dialled back
+  (`public_endpoints`), or one the operator declared or an interface holds,
+  answered with `confirmed: false` because nobody has tried it; or failing those
+  a `lan` one, which is a different audience and is the whole of what a local
+  deployment has. What comes back says which, so a page can tell somebody "this
+  only works on your own network" rather than let them find out after sharing it.
+- **The relay in it is a public one** when any peer has one: every address of a
+  relay is looked at, those a link of ours was dialled on first, and a private
+  one is used only when no candidate has better.
 - **One forward per rendezvous per gap.** Forty bytes in becomes five kilobytes
   out — the key and signature the offer holds — so without a gap somebody
   holding a ticket could vary the expiry, mint a fresh `msg_id` past dedup, and

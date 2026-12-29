@@ -121,7 +121,7 @@ and gone once they update.
 | PUNCH_PROBE / _ACK | 0x12 / 0x13 | **raw UDP datagrams** (not mesh Packets), ML-DSA signed |
 | INVITE_SEEK | 0x14 | relayed invitation, **routable BEFORE auth**, token-gated. A 40-byte payload is the *short* form — an expiry and a code hash, honoured only where the inviter left a rendezvous (`INVITE_OFFER`) for that code |
 | RELAY_CARRY | 0x15 | carries a handshake packet between two nodes through a relay |
-| REACH_PROBE / _ACK | 0x16 / 0x17 | AutoNAT: "call me back to confirm I am reachable" |
+| REACH_PROBE / _ACK | 0x16 / 0x17 | AutoNAT: "call me back to confirm I am reachable". The answer may end with the port and address dialled; an older node ignores them (see [`transports.md`](transports.md)) |
 | CATALOG_ANNOUNCE | 0x18 | gossip of a **signed release** for the app store catalogue |
 | DIR_STORE / _FIND / _FOUND | 0x19 / 0x1A / 0x1B | pseudo directory: store/seek/answer a **signed claim** pseudo→node_id. A claim is filed under the whole folded name **and each word's prefixes**, so a lookup answers a partial name too (see [`routing.md`](routing.md)) |
 | ECHO_REQUEST / _REPLY | 0x1C / 0x1D | **routable liveness probe**: reach a node id multi-hop (a remote ping through relays) |

@@ -242,7 +242,21 @@ _BEHAVIOUR_NOTICES   = 64       # findings held for the operator, never scored
 # pushing certificates at us must not be able to grow this one.
 _CERT_ARRIVALS_MAX   = 4096
 _MAX_DETACHED        = 64       # fire-and-forget tasks alive at once
+# What peers say our address is: one slot each, this many peers.
 _MAX_EXTRA_ADDRS = 8
+# An address we were told stops counting this long after it was last said.
+_OWN_ADDR_TTL    = 6 * 3600.0
+# One peer may send us off to re-check our addressing this often, however many
+# addresses it invents: each check is a request to services outside the mesh.
+_OWN_ADDR_NEWS_GAP = 600.0
+_CONFIGURED_ADDRS_MAX = 8      # addresses the `public_address` setting may name
+_PROOFS_MAX      = 32          # (scheme, port, family, address) proved at once
+_PROOF_DENIALS   = 2           # networks that must fail before a proof is withdrawn
+# A listener that would not start is tried again: the usual cause is the process
+# this one replaces, still letting go of the port.
+_LISTEN_RETRY_MIN = 5.0
+_LISTEN_RETRY_MAX = 60.0
+_LISTEN_FAILURES_MAX = 16      # failed listeners remembered, each with its reason
 _ROUTABLE_TYPES  = {DATA, E2E_HANDSHAKE, E2E_HANDSHAKE_ACK, ECHO_REQUEST, ECHO_REPLY,
                     FIND_NODE, FOUND_NODE, FIND_VALUE, FOUND_VALUE, STORE,
                     DIR_STORE, DIR_FIND, DIR_FOUND,
@@ -633,7 +647,7 @@ _RETRY_DIAL_TIMEOUT       = 8.0
 _RECOVERY_TIMEOUT         = _RETRY_DIAL_TIMEOUT * _DIAL_LOG_ADDRESSES
 # Proving our own public address instead of guessing it.
 #
-# `_extra_addrs` holds IPs somebody reported seeing us at — an HTTPS probe, a
+# `OwnAddresses` holds IPs somebody reported seeing us at — an HTTPS probe, a
 # peer's `OBSERVED_ADDR`, a STUN reflexive address — and `advertised_uris`
 # paired each of them with the **local listener port**. That is not an address.
 # It is a claim that the NAT in front of this machine forwards that port, made
@@ -665,6 +679,9 @@ _AUTONAT_RETRY_MIN        = 30.0   # …then backing off per round that proved n
 _AUTONAT_RETRY_MAX        = 900.0
 _AUTONAT_REFRESH          = 1800.0 # a confirmation is re-proved this often
 _AUTONAT_IDLE_MAX         = 300.0  # ceiling on a wait nothing is expected to end
+_AUTONAT_ASKED_MAX        = 64     # peers whose last turn at being asked we remember
+# A proof nobody renews dies. Two refreshes: one round may find nobody to ask.
+_PROOF_TTL                = 2 * _AUTONAT_REFRESH
 # Distinct refusal reasons remembered. The vocabulary is this file's own, so
 # the bound is a formality — it is here so that adding a reason can never turn
 # a counter into a leak.
@@ -925,6 +942,7 @@ __all__ = [
     "_ADDR_STEER_PROBES",
     "_ANNOUNCE_FANOUT",
     "_AUTH_POLL_INTERVAL",
+    "_AUTONAT_ASKED_MAX",
     "_AUTONAT_FIRST",
     "_AUTONAT_IDLE_MAX",
     "_AUTONAT_REFRESH",
@@ -948,6 +966,7 @@ __all__ = [
     "_CERT_RENEW_TICK",
     "_CERT_RENEW_TRACKED",
     "_CERT_RENEW_WINDOW",
+    "_CONFIGURED_ADDRS_MAX",
     "_CONN_BLOCK_VERSION",
     "_CONN_HOLE_SUSTAIN",
     "_DEAD_LINK_PROBES",
@@ -1015,6 +1034,9 @@ __all__ = [
     "_LATENCY_HALF_MS",
     "_LINK_KEEPALIVE_INTERVAL",
     "_LINK_NOTES_PER_MINUTE",
+    "_LISTEN_FAILURES_MAX",
+    "_LISTEN_RETRY_MAX",
+    "_LISTEN_RETRY_MIN",
     "_LOG_THROTTLE",
     "_LOG_THROTTLE_TRACKED",
     "_LOOP_LAG_WARN",
@@ -1062,8 +1084,13 @@ __all__ = [
     "_LEAF_SIZE",
     "_LEAF_GIVE_UP",
     "_LINK_IDLE_SECONDS",
+    "_OWN_ADDR_NEWS_GAP",
+    "_OWN_ADDR_TTL",
     "_PEER_WANTS_TTL",
     "_IDLE_CLOSED_MAX",
+    "_PROOFS_MAX",
+    "_PROOF_DENIALS",
+    "_PROOF_TTL",
     "_PRUNE_PER_SWEEP",
     "_FINGER_LINKS",
     "_FINGER_DIALS",
