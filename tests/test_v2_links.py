@@ -160,7 +160,7 @@ class TestAHostileWire:
         a, b, peer, pings = await self._spoilt(air, monkeypatch, lambda d: [self._flip(d)])
         assert pings == []
         await until(lambda: peer not in b._peers, what="the end of the link")
-        assert not b._reputation.is_hostile(a.id), "nobody proved they sent it"
+        assert b.abuse_status()["nodes"] == [], "nobody proved they sent it"
 
     async def test_a_repeated_frame_ends_a_stream(self, air, monkeypatch):
         a, b, peer, pings = await self._spoilt(air, monkeypatch, lambda d: [d, d])

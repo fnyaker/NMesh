@@ -13,6 +13,7 @@ import sys
 import json
 import os
 import stat
+import subprocess
 import tempfile
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -919,3 +920,18 @@ def test_a_password_nobody_can_type_is_said_plainly(monkeypatch):
     monkeypatch.setattr(ctl.getpass, "getpass", closed)
     with pytest.raises(ctl.CtlError, match="terminal"):
         ctl._password("Console password: ")
+
+
+def test_a_reader_that_stops_early_is_no_crash():
+    """`nmeshctl ... | head`: the other end closes the pipe before the end."""
+    code = (f"import importlib.util, sys; s = importlib.util.spec_from_file_location('ctl', {ctl.__file__!r});"
+            "ctl = importlib.util.module_from_spec(s); s.loader.exec_module(ctl);"
+            "ctl.main = lambda: print('row ' * 50000) or 0; sys.exit(ctl._run())")
+    read, write = os.pipe()
+    os.close(read)
+    try:
+        ran = subprocess.run([sys.executable, "-c", code], stdout=write,
+                             stderr=subprocess.PIPE, text=True, timeout=60)
+    finally:
+        os.close(write)
+    assert (ran.returncode, ran.stderr) == (1, "")

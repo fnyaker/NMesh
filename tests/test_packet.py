@@ -1,3 +1,7 @@
+import os
+import subprocess
+import sys
+
 import pytest
 from src.packet import _nonce as packet_nonce
 from src.packet import Packet, PacketError
@@ -146,11 +150,15 @@ class TestBuildingAPacketCheaply:
         assert len(drawn) == 40000
         assert len(set(drawn)) == 40000
 
+    @pytest.mark.skipif(not hasattr(os, "fork"), reason="no fork here")
     def test_the_pool_is_dropped_in_a_forked_child(self):
         """Or both sides of the fork hand out the same bytes, each believing
         them fresh."""
-        import src.packet as packet
-        before = packet_nonce()
-        packet._reset_nonce_pool()
-        assert packet._nonce_pool == b"" and packet._nonce_at == 0
-        assert packet_nonce() != before
+        both = subprocess.run([sys.executable, "-c", (
+            "import os; from src.packet import _nonce\n"
+            "_nonce()\n"                    # there is a pool to inherit
+            "child = os.fork()\n"
+            "os.write(2, _nonce().hex().encode() + b'\\n')\n"
+            "os.waitpid(child, 0) if child else os._exit(0)\n")],
+            capture_output=True, check=True, timeout=60).stderr.split()
+        assert len(both) == len(set(both)) == 2

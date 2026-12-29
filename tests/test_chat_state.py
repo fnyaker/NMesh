@@ -46,7 +46,7 @@ class TestBasics:
 
     def test_learn_pseudo_goes_to_known_then_promoted(self):
         s = ChatState()
-        s.learn_pseudo(ID_B, "bob")
+        s.learn_pseudos({ID_B: "bob"})
         assert s.known[ID_B]["pseudo"] == "bob" and ID_B not in s.contacts
         s.add_contact(ID_B)
         # Promoted, de-duped, and the name it had learned comes with it.
@@ -56,7 +56,7 @@ class TestBasics:
     def test_learn_updates_existing_contact(self):
         s = ChatState()
         s.add_contact(ID_A)
-        s.learn_pseudo(ID_A, "new")
+        s.learn_pseudos({ID_A: "new"})
         assert s.contacts[ID_A]["pseudo"] == "new" and ID_A not in s.known
 
     def test_group_roundtrip(self):
@@ -77,7 +77,7 @@ class TestBounds:
     def test_known_lru_bounded(self):
         s = ChatState()
         for i in range(_MAX_KNOWN + 50):
-            s.learn_pseudo(f"{i:040x}", f"p{i}")
+            s.learn_pseudos({f"{i:040x}": f"p{i}"})
         assert len(s.known) == _MAX_KNOWN
 
     def test_group_members_bounded(self):
@@ -91,8 +91,8 @@ class TestSearch:
     def test_find_by_pseudo_case_insensitive_substring(self):
         s = ChatState()
         s.add_contact(ID_A)
-        s.learn_pseudo(ID_A, "Alice")
-        s.learn_pseudo(ID_B, "alicia")
+        s.learn_pseudos({ID_A: "Alice"})
+        s.learn_pseudos({ID_B: "alicia"})
         hits = s.find_by_pseudo("ali")
         ids = {h["id"] for h in hits}
         assert ids == {ID_A, ID_B}
@@ -102,7 +102,7 @@ class TestSearch:
     def test_find_empty_query(self):
         s = ChatState()
         s.add_contact(ID_A)
-        s.learn_pseudo(ID_A, "alice")
+        s.learn_pseudos({ID_A: "alice"})
         assert s.find_by_pseudo("   ") == []
 
 
@@ -111,8 +111,8 @@ class TestPersistence:
         path = os.path.join(tmp_path, "chat_state.json")
         s = ChatState(path)
         s.add_contact(ID_A)
-        s.learn_pseudo(ID_A, "bob")
-        s.learn_pseudo(ID_B, "carol")
+        s.learn_pseudos({ID_A: "bob"})
+        s.learn_pseudos({ID_B: "carol"})
         s.add_group(GID, "team", [ID_A, ID_B])
         # A fresh store on the same path sees everything.
         s2 = ChatState(path)

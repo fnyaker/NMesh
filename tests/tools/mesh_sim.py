@@ -9,6 +9,8 @@ loopback), so the machine's cores are what limits the size.
         [--wait 12] [--seed 1] [--kill 0.3] [--src <tree to run>]
 
 Parent and workers speak one JSON object per line on the worker's stdin/stdout.
+Exit status is 1 when a link of the healthy mesh did not open or not one first
+contact arrived; what the workers wrote to stderr is then shown.
 """
 import argparse
 import asyncio
@@ -17,6 +19,7 @@ import os
 import random
 import socket
 import sys
+import tempfile
 import time
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -211,8 +214,9 @@ def _cpu_seconds(pid: int) -> float:
 
 
 class Worker:
-    def __init__(self, proc):
+    def __init__(self, proc, log):
         self.proc = proc
+        self.log = log                # its stderr, a file
         self.lock = asyncio.Lock()
 
     async def call(self, **req):
@@ -231,17 +235,39 @@ class Worker:
                     raise RuntimeError(res["err"])
                 return res["ok"]
 
+    def said(self) -> str:
+        """The end of its stderr."""
+        self.log.seek(max(0, self.log.seek(0, os.SEEK_END) - 4000))
+        return self.log.read().decode("utf-8", "replace").strip()
 
-async def parent(args) -> None:
+
+async def parent(args) -> int:
+    """Run the mesh; the exit status. No worker outlives this, whatever fails."""
+    workers = []
+    good = False
+    try:
+        good = await _measure(args, workers)
+    finally:
+        for worker in workers:
+            if worker.proc.returncode is None:
+                worker.proc.kill()
+            await worker.proc.wait()
+            if not good and worker.said():
+                print(f"a worker's stderr:\n{worker.said()}", file=sys.stderr, flush=True)
+            worker.log.close()
+    return 0 if good else 1
+
+
+async def _measure(args, workers) -> bool:
     rnd = random.Random(args.seed)
     env = dict(os.environ)
-    workers = []
     for _ in range(args.procs):
+        log = tempfile.TemporaryFile()
         proc = await asyncio.create_subprocess_exec(
             sys.executable, os.path.abspath(__file__), "--worker", "--src", args.src, *(["--fast"] if args.fast else []),
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, limit=_LINE_MAX,
-            stderr=asyncio.subprocess.DEVNULL, env=env)
-        workers.append(Worker(proc))
+            stderr=log, env=env)
+        workers.append(Worker(proc, log))
     per = [args.nodes // args.procs + (1 if i < args.nodes % args.procs else 0) for i in range(args.procs)]
     infos = await asyncio.gather(*[w.call(op="start", count=c) for w, c in zip(workers, per)])
     nodes = []                       # global index -> (worker, local index, id, port)
@@ -374,8 +400,7 @@ async def parent(args) -> None:
           f"needed a retry: {sum(retried)}/{args.pairs} | "
           f"worst loop lag p99 {max(l['p99'] for l in lags) * 1000:.0f}ms, max {max(l['max'] for l in lags) * 1000:.0f}ms",
           flush=True)
-    for w in workers:
-        w.proc.kill()
+    return not failed and bool(ok)
 
 
 if __name__ == "__main__":
@@ -404,4 +429,4 @@ if __name__ == "__main__":
     ap.add_argument("--profile", type=int, default=0, metavar="N",
                     help="print the top N functions of the first worker while the pairs run")
     args = ap.parse_args()
-    asyncio.run(worker(args.src, args.fast) if args.worker else parent(args))
+    sys.exit(asyncio.run(worker(args.src, args.fast) if args.worker else parent(args)))

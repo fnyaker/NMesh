@@ -9,7 +9,7 @@ the most bytes a long path will carry, and does not mind waiting a round trip
 for a loss. Doing either for everybody costs the other, so neither is done
 unless an app asks for it, per target, for a while.
 
-Same shape as `mlo.py` and `behaviour.py`: no links, no sockets, no node. It
+Same shape as `mlo.py`: no links, no sockets, no node. It
 holds who declared what, for how long, and answers what one target's traffic
 needs right now. The node turns that into link settings (`medium.set_profile`)
 and into a sending choice (no striping for realtime traffic).

@@ -30,10 +30,10 @@ Why this file is shaped the way it is:
 * **Every step is resumable.** A rollback interrupted part-way (power cut, full
   disk) leaves the trial file in place, and the next start finishes the job: an
   entry already moved back is simply not in the backup any more.
-* **The swap itself is written down first.** The updater calls
-  :func:`start_swap` before it moves a single file; a start that finds a swap
-  nobody finished puts the previous tree back. What it moves away is this very
-  file, so a copy is kept at :data:`GUARD_COPY`, outside ``src/``, where
+* **The swap itself is written down first.** The updater of a 0.4.x or 0.5.0
+  node says so before it moves a single file; a start that finds a swap nobody
+  finished puts the previous tree back. What it moves away is this very file,
+  so a copy is kept at :data:`GUARD_COPY`, outside ``src/``, where
   ``start.sh`` looks when ``src/`` is not there.
 * **Only a start that went wrong counts.** A node that was asked to stop says so
   (:func:`clean_stop`): an operator restarting three times is not a crash loop.
@@ -184,33 +184,6 @@ def _names(entries) -> list[str]:
     # point it at anything else.
     return [entry for entry in REPLACE_ENTRIES if entry in entries] \
         if isinstance(entries, (list, tuple)) else []
-
-
-def start_swap(root: str, version: str, previous: str, added=()) -> None:
-    """Write down that the tree is about to be replaced, before it is.
-
-    ``added`` names what the new tree brings that the one to go back to never
-    had: a rollback has nothing to put back in their place, and has to take them
-    out. Raises when it cannot be written: a swap nobody could undo is one that
-    does not begin."""
-    shutil.copyfile(os.path.abspath(__file__), _path(root, GUARD_COPY))
-    _write(_path(root, TRIAL_FILE), {
-        "state": SWAPPING, "version": _text(version),
-        "previous": _text(previous), "added": _names(added),
-        "boots": 0, "at": int(time.time())})
-
-
-def start_trial(root: str, version: str, previous: str,
-                added=(), *, needs_link: bool = False) -> None:
-    """Put the tree just swapped in on trial. Called by the swap, once the new
-    tree is in place, before anything restarts onto it.
-
-    ``needs_link`` is a node that was on the mesh when it installed this with
-    nobody watching: staying up is then not enough, it has to get back on."""
-    _write(_path(root, TRIAL_FILE), {
-        "version": _text(version), "previous": _text(previous),
-        "added": _names(added), "needs_link": bool(needs_link),
-        "boots": 0, "at": int(time.time())})
 
 
 def trial(root: str) -> dict | None:

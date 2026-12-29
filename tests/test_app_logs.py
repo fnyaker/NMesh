@@ -22,7 +22,7 @@ import json
 
 import pytest
 
-from src import logbook
+from src import app_perms, logbook
 from src.app_channel import GENERIC_APP_ID, builtin_id
 from src.app_registry import GRANTS, AppRegistry
 from src.data_connector import (
@@ -36,11 +36,22 @@ OTHER = builtin_id("chat")
 APP = bytes.fromhex("a1b2c3d4e5f60718")
 
 
+class _Grants:
+    """What an operator answers about the log, in the permission book's place."""
+
+    def __init__(self, may):
+        self._may = may
+
+    def allows(self, _app, permission, *, identified):
+        return app_perms.level(permission) == app_perms.NORMAL or (
+            permission == "readstate.logs" and self._may())
+
+
 async def _make(*, grant=True):
     node, _fake = await make_node()
     node.logs.start()
     conn = DataConnector(node, host="127.0.0.1", port=0, token=TOKEN,
-                         log_access=lambda app_id: grant)
+                         perms=_Grants(lambda: grant))
     await conn.start()
     return node, conn
 
@@ -158,7 +169,7 @@ class TestReadingIsAGrant:
         node, _fake = await make_node()
         node.logs.start()
         conn = DataConnector(node, host="127.0.0.1", port=0, token=TOKEN,
-                             log_access=lambda app_id: allowed[0])
+                             perms=_Grants(lambda: allowed[0]))
         await conn.start()
         client = await _client(conn)
         try:
@@ -171,13 +182,13 @@ class TestReadingIsAGrant:
             await node.stop()
 
     async def test_a_check_that_throws_is_a_refusal(self):
-        def _angry(_app_id):
+        def _angry():
             raise RuntimeError("no")
 
         node, _fake = await make_node()
         node.logs.start()
         conn = DataConnector(node, host="127.0.0.1", port=0, token=TOKEN,
-                             log_access=_angry)
+                             perms=_Grants(_angry))
         await conn.start()
         client = await _client(conn)
         try:
@@ -380,12 +391,11 @@ class TestTheRegistryIsWhereAGrantLives:
         assert apps["fleet"]["grants"][0]["title"]
         assert apps["fleet"]["grants"][0]["description"]
         assert registry.granted("fleet", "logs") is False
-        assert registry.granted_to_id(builtin_id("fleet"), "logs") is False
 
     def test_a_grant_is_given_and_taken_back(self, tmp_path):
         registry = AppRegistry(str(tmp_path))
         assert registry.set_grant("fleet", "logs", True) is True
-        assert registry.granted_to_id(builtin_id("fleet"), "logs") is True
+        assert registry.granted("fleet", "logs") is True
         # And it survives a restart, like every other decision an operator made.
         assert AppRegistry(str(tmp_path)).granted("fleet", "logs") is True
         registry.set_grant("fleet", "logs", False)
@@ -405,8 +415,6 @@ class TestTheRegistryIsWhereAGrantLives:
         assert registry.set_grant("nonesuch", "logs", True) is False
         assert registry.set_grant("fleet", "root", True) is False
         assert registry.granted("fleet", "root") is False
-        assert registry.granted_to_id(b"", "logs") is False
-        assert registry.granted_to_id(b"\x00" * 20, "logs") is False
 
     def test_a_state_file_can_never_grant_by_being_broken(self, tmp_path):
         """Defaults are what a corrupt file yields, and a default is never a
@@ -426,7 +434,7 @@ class TestAWatcherKeepsTheRingOn:
         node, _fake = await make_node()
         assert node.logs.status()["running"] is False
         conn = DataConnector(node, host="127.0.0.1", port=0, token=TOKEN,
-                             log_access=lambda app_id: True)
+                             perms=_Grants(lambda: True))
         await conn.start()
         client = await _client(conn)
         try:
@@ -462,7 +470,7 @@ class TestAWatcherKeepsTheRingOn:
     async def test_a_watcher_whose_socket_dies_lets_go_too(self):
         node, _fake = await make_node()
         conn = DataConnector(node, host="127.0.0.1", port=0, token=TOKEN,
-                             log_access=lambda app_id: True)
+                             perms=_Grants(lambda: True))
         await conn.start()
         client = await _client(conn)
         await client.logs_watch(True)

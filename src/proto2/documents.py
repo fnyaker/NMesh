@@ -19,7 +19,7 @@ from ..crypto import verify_signature
 from ..mesh.constants import (
     V2_ADMITS, V2_BANS, V2_COMMITS, V2_DESIGNATED, V2_INVITE_HOSTS, V2_LIFTS,
     V2_MEMBER_DAYS_MAX, V2_MEMBERS)
-from .wire import H, KH_LEN, PUB, SIG, Reader, Refused, key_hash, lp, u8, u16, u64
+from .wire import H, KH_LEN, PUB, SIG, Later, Reader, Refused, key_hash, lp, u8, u16, u64
 
 # What a `GOV` message calls each document. A GRANT travels with its ADMIT.
 AUTHORITY, MEMBER, BAN, ADMIT, LIFT, COMMIT = 1, 2, 3, 4, 5, 6
@@ -449,7 +449,7 @@ def parse_admission(data: bytes) -> tuple[Grant, Admit]:
 def parse_document(kind: int, data: bytes) -> Document:
     """One document by its `GOV` kind, all but ``ADMIT`` which is two."""
     if kind not in _KINDS:
-        raise Refused("unknown document")
+        raise Later("unknown document")
     return _KINDS[kind].parse(data)
 
 
@@ -490,7 +490,7 @@ def parse_gov(data: bytes) -> Have | Put | Renew:
         return Renew()
     kind = r.u8()
     if op not in (_HAVE, _PUT) or kind not in _HELD:
-        raise Refused("unknown GOV message")
+        raise Later("unknown GOV message")
     if op == _HAVE:
         n = r.u16()
         if n > _HELD[kind]:

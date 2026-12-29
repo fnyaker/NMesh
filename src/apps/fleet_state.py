@@ -30,7 +30,7 @@ made, never cut out of a document afterwards, and a damaged entry costs that
 relation and no other. Requests waiting for a human have entries of their own
 and are the first thing given up for room. ``fleet-state``, which used to hold
 the whole ledger, is now a compact copy a node put back on an older version can
-still read (`Docs/Apps/fleet`, "How the ledger is stored"). What cannot be read
+still read (`Docs/Apps/fleet-internals`, "How the ledger is stored"). What cannot be read
 grants nothing: forget who you trusted rather than trust a forged list.
 """
 from __future__ import annotations

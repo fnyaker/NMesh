@@ -7,7 +7,7 @@
 #
 #   ./start.sh                                  # node + console (options: nmesh.conf)
 #   ./start.sh --no-udp                         # disable UDP hole punching
-#   ./start.sh --connector-port 8790            # also expose the data connector
+#   ./start.sh --connector-port 8795            # also expose the data connector
 #   ./start.sh --spool /mnt/usb/mesh            # add a store-and-forward link
 #   ./start.sh --console-host 0.0.0.0           # reach the console from the LAN
 #

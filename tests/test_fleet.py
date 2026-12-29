@@ -2363,7 +2363,7 @@ class _Reporting(StubClient):
         super().__init__()
         self.reports = []
 
-    async def report_abuse(self, node, weight=1, *, kind=0, reason=""):
+    async def report_abuse(self, node, weight=1, *, reason=""):
         self.reports.append((node, weight, reason))
 
 

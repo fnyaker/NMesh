@@ -140,8 +140,6 @@ _KEEPALIVE_INTERVAL = 25.0  # NAT mapping refresh, seconds
 # and the mesh-level PING cadence (20s) — a shorter value condemns healthy,
 # merely-quiet links whenever the two timers' phases align (route flapping).
 _KEEPALIVE_TIMEOUT = 75.0   # 3 missed keepalives → dead link
-_ACK_DELAY = 0.010          # max delay before sending a standalone ACK
-_RECV_TIMEOUT = 120.0       # overall receive inactivity timeout
 # A waiting receive() is woken by the arrival event; this only bounds how long
 # it sits there before re-reading `_closed`, which nothing signals.
 _RECV_WAKE = 0.5
@@ -384,7 +382,6 @@ class _ReliableLink:
 
         # ACK coalescing
         self._ack_pending: bool = False
-        self._ack_timer: asyncio.Task | None = None
 
         # Keepalive
         self._last_recv_time: float = time.monotonic()
@@ -1002,10 +999,6 @@ class _ReliableLink:
         """Check if the link is still alive based on keepalive timing."""
         return (self.silent_for()
                 < UDPTransport.setting("keepalive_timeout"))
-
-    def pending_packets(self) -> int:
-        """Number of packets queued for sending."""
-        return self._send_queue.qsize()
 
     def unacked_count(self) -> int:
         """Number of unacknowledged frames."""

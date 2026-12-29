@@ -123,11 +123,11 @@ class TestPersistence:
         ident = CryptoIdentity()
         with tempfile.TemporaryDirectory() as d:
             s = _store(d, ident)
-            s.put(A, "k", b"topsecret-plaintext")
+            s.put(A, "distinctive-key-name", b"topsecret-plaintext")
             path = os.path.join(d, A.hex() + ".drawer")
             blob = open(path, "rb").read()
             assert b"topsecret-plaintext" not in blob
-            assert b"k" not in blob or True  # key names are not in the clear either
+            assert b"distinctive-key-name" not in blob  # nor are the key names
 
     def test_wrong_identity_cannot_read(self):
         with tempfile.TemporaryDirectory() as d:
@@ -137,11 +137,12 @@ class TestPersistence:
             other = _store(d, CryptoIdentity())
             assert other.get(A, "k") is None
 
-    def test_ram_only_without_path(self):
-        with tempfile.TemporaryDirectory() as d:
-            s = _store(None, CryptoIdentity())   # no path → nothing on disk
-            s.put(A, "k", b"v")
-            assert os.listdir(d) == []
+    def test_ram_only_without_path(self, tmp_path, monkeypatch):
+        """No path: nothing in the folder a path left out would mean."""
+        monkeypatch.chdir(tmp_path)
+        s = _store(None, CryptoIdentity())
+        assert s.put(A, "k", b"v") is True and s.get(A, "k") == b"v"
+        assert os.listdir(tmp_path) == []
 
 
 class TestHostileFile:

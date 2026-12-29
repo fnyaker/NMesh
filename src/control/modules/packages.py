@@ -7,15 +7,13 @@ this node) and signed records come back.
 
 The same split as names, for the same reason: *what this node already knows* is
 instant and free, and *asking the network* is a Kademlia round plus a query to
-every target it finds. They were one route with a `wide=1`, which meant one
-ceiling for both — the cheap question inherited the expensive one's, and neither
-could be given one that fits the relay. Apart, `search` and `held` answer a
-console managing this node, and `lookup` does not travel at all.
+every target it finds. Apart, each has a ceiling of its own: `search` and `held`
+answer a console managing this node at once, and `lookup` travels as a job.
 
 Every package here is an **app**; the node's own program is the ``updates``
 module's. Acting on a record — installing it, pinning the key that signed it,
-watching the app it names — stays local: whose apps a node takes is decided by a
-human at that node, and installing is minutes of work rather than a call.
+watching the app it names — asks a remote console for `govern` as well: whose
+apps a node takes is a decision about the node, not a matter of running it.
 """
 from __future__ import annotations
 

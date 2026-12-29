@@ -5,8 +5,8 @@ An **app** rather than the node's own program, and the difference decides what
 travels. Installing a node release replaces the code this process is running;
 installing an app writes a directory and starts something beside it. So an
 operator managing a machine may install, update and remove apps on it — that is
-what managing a machine is — while what may replace its *program* stays pinned
-by a human at that machine (:mod:`src.control.modules.releases`).
+what managing a machine is — while what may replace its *program* asks for
+`govern` as well (:mod:`src.control.modules.updates`).
 
 The store decides nothing here either. Which apps may be installed at all is
 the signed catalogue and the keys this node has pinned; this is the door an
@@ -15,9 +15,8 @@ operator knocks on, not a second opinion about what is behind it. And the
 state it is in and the verb to press, so a page renders rather than re-derives
 (``AGENTS.md``: derive, do not re-derive).
 
-Publishing an app is not here, and will not be: it carries the files
-themselves, which is bytes rather than a sentence, and a control frame is
-capped to what the relay carries.
+Publishing an app is not here: it carries the files themselves, which is bytes
+rather than a sentence, so it goes through :mod:`src.control.modules.transfer`.
 """
 from __future__ import annotations
 

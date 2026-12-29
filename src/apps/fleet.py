@@ -61,7 +61,6 @@ import time
 from dataclasses import dataclass, field
 
 from .. import console_auth, logbook
-from ..accusation import KIND_FLOOD as ABUSE_FLOOD
 from ..app_auth import ctx_hash
 from ..app_guard import AppGuard, Limit
 from ..app_channel import builtin_id
@@ -688,7 +687,7 @@ class FleetApp:
                      "operator requests": Limit(
                          MAX_OPERATOR_REQUESTS, REQUEST_WINDOW, weight=1,
                          max_senders=MAX_OPERATORS_TRACKED)},
-            kind=ABUSE_FLOOD, spawn=self._spawn)
+            spawn=self._spawn)
 
     # -- lifecycle --------------------------------------------------------
 

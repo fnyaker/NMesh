@@ -26,7 +26,6 @@ import time
 from collections import OrderedDict, deque
 from dataclasses import dataclass, field
 
-from ..accusation import KIND_FLOOD as ABUSE_FLOOD
 from ..app_guard import AppGuard, Limit
 from ..node_id import NodeID
 from .chat_state import ChatState
@@ -454,8 +453,7 @@ class ChatApp:
         # send it anything, unasked. It had size bounds on every field and no
         # rate limit at all, so one member could hold the receive loop with
         # profile updates for as long as it liked and nothing anywhere counted.
-        self._guard = AppGuard(client, _LIMITS, kind=ABUSE_FLOOD,
-                               spawn=self._spawn)
+        self._guard = AppGuard(client, _LIMITS, spawn=self._spawn)
 
     # -- event fan-out (everything the app receives flows through here) ----
 

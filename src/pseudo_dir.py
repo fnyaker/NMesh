@@ -44,7 +44,8 @@ import time
 from . import equivocation
 from .dht import SignedBook
 from .node_id import NodeID
-from .pseudo import MAX_PSEUDO, fold, is_canonical, key_terms, rank_folded
+from .pseudo import (MAX_PSEUDO, fold, from_a_later_unicode, is_canonical, key_terms,
+                     rank_folded)
 
 _DOMAIN = b"nmesh-pseudo-v2"
 KEY_LEN = 20
@@ -159,6 +160,19 @@ def parse_claim(data: bytes, verify) -> dict | None:
             "key": dir_key(pseudo), "keys": dir_keys(pseudo)}
 
 
+def is_later(data: bytes) -> bool:
+    """Refused only for being newer than this node: another version of the
+    record, or a name in a character its Unicode tables do not know. Whoever
+    passed it on may have verified it."""
+    try:
+        version, _ts, pk_len, ps_len, _sig_len = _HDR.unpack_from(data, 0)
+        start = _HDR.size + pk_len
+        return version > CLAIM_VERSION or from_a_later_unicode(
+            bytes(data[start:start + ps_len]).decode("utf-8"))
+    except (struct.error, ValueError):
+        return False
+
+
 # Wire encoding of a claim list in a DIR_FOUND reply: length-prefixed claims,
 # capped to a byte budget so the reply always fits one packet payload.
 _CLAIM_LEN = struct.Struct("!H")
@@ -252,10 +266,6 @@ class PseudoBook(SignedBook):
         claims = self.claims()
         claims.reverse()
         return claims[:max(0, int(limit))]
-
-    def claim_of(self, node_id: bytes):
-        entry = self._entries.get(bytes(node_id))
-        return entry["raw"] if entry is not None else None
 
     def claims(self) -> list[bytes]:
         """Every claim we hold, the most valuable last: strangers before whom

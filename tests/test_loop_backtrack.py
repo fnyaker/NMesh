@@ -103,10 +103,17 @@ class TestACopyThatCameRoundIsSentAnotherWay:
 
     async def test_a_copy_to_this_node_is_still_dropped_as_a_duplicate(self):
         node, fakes = await _relay(3)
+        taken = []
+
+        async def take(_peer, packet):
+            taken.append(packet)
+            return True
+        node._handle_session_data = take
         pkt = _packet(dst=node.id.raw)
         fakes[2].inject(pkt)
         fakes[1].inject(pkt)
         await _quiet()
+        assert len(taken) == 1
         assert sum(_carried(f) for f in fakes) == 0
         await node.stop()
 

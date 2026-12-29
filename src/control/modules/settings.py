@@ -62,11 +62,10 @@ MANAGED = frozenset({
     "update_check_minutes", "update_when_active",
 })
 # The same question asked of an app, whose rights are permissions rather than a
-# distance: what decides this machine's program is `control.updates`, and what
-# decides whose word counts is `control.trust`, never `control.config`.
+# distance: what decides this machine's program is `control.updates`, never
+# `control.config`.
 _APP_NEEDS = {"updates": "control.updates",
-              "update_branch": "control.updates",
-              "no_abuse_gossip": "control.trust"}
+              "update_branch": "control.updates"}
 
 # How the live settings reach the node, in groups. A group is applied in one
 # call because its members only make sense together: the four keepalive bounds
@@ -86,7 +85,7 @@ _FROM_FILE = ("updates", "update_branch", "language")
 LIVE_GROUPS = (_KEEPALIVE, _MLO, tuple(_UPDATES), _FROM_FILE,
                ("no_punch",), ("entry_points",),
                ("transport_balance",),
-               ("mlo_always",), ("pseudo",), ("no_abuse_gossip",),
+               ("mlo_always",), ("pseudo",),
                ("route_hold_minutes",), ("leaf_size", "finger_links", "link_idle_minutes"))
 
 
@@ -154,9 +153,6 @@ async def apply_live(node, values: dict, changed,
     if "entry_points" in changed:
         await attempt("entry_points", lambda: node.set_entry_points(
             values["entry_points"].split()))
-    if "no_abuse_gossip" in changed:
-        await attempt("no_abuse_gossip",
-                      lambda: node.set_abuse_gossip(not values["no_abuse_gossip"]))
     if "pseudo" in changed:
         adopted = await attempt("pseudo", lambda: node.set_pseudo(values["pseudo"]))
         if adopted is not None:

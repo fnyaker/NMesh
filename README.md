@@ -28,7 +28,7 @@ cryptography; relays never see the content.
   invite and ban, in signed documents every member holds. No server and no account.
 - **Opt-in persistence** — members, peers and invitations survive a restart
   (encrypted at rest).
-- **Two ways in, and only two** — a short code of 21 characters to read out, whose
+- **Two ways in, and only two** — a short code to read out (21 characters, 25 on another port than 9000), whose
   address another node has just checked from outside; or a long invitation to paste,
   scan or send as a file, naming every machine that may answer.
 - **Multi-link operation** — a node reached over two media at once (a LAN
@@ -46,8 +46,7 @@ cryptography; relays never see the content.
   front of it, open a shell — a real terminal, so `btop` and `vim` draw; full
   screen in a tab, usable from a phone, with the machine's files behind the same
   right — discover the LAN and install NMesh over SSH. A machine deployed this
-  way comes up trusting the operator who installed it, and reachable from their console without a password nobody ever
-  typed on it.
+  way comes up trusting the operator who installed it, and reachable from their console.
 - **App permissions** — an app asks in a manifest (`readstate.logs`,
   `control.network`, `modding`…), a person grants on the Apps page, and only what
   was asked is shown. A grant is held by the app's own identity, never by whoever
@@ -59,41 +58,36 @@ cryptography; relays never see the content.
 
 ## Quick start
 
-```bash
-./start.sh                         # creates a venv, installs deps, runs a node + console
-```
-
-On a fresh machine the script copes on its own: it detects the distribution
-(apt, dnf/yum, pacman, zypper, apk, xbps, Homebrew, FreeBSD, Termux), installs
-what is missing — **including `pip`/`venv` where the distro ships them
-separately (Ubuntu, Debian, Alpine, Arch)** — and builds liboqs. The full list
-of cases it handles is in [`Docs/Setup/guide`](Docs/Setup/guide). It needs
-Python 3.11 or newer, and takes the newest one the machine has.
-
-On the first run the console password is **generated and printed once** — write
-it down. Then open the URL it prints (the web console, over HTTPS). (A machine
-installed remotely from another node's *Fleet* page prints it where nobody is
-looking, which is why that route grants the deploying operator a way in that
-does not need it — see [`Docs/Apps/fleet`](Docs/Apps/fleet).)
-
-Then make a network. On the first machine: **Home → Create your network**, and keep a
-copy of the key file it names. For each other machine: **Machines → Add a machine →
-Invite a machine** there, **Home → Use an invitation** on the new one. From a terminal, once
-`install.sh` has put `nmeshctl` in place:
+On a machine meant to stay on:
 
 ```bash
-nmeshctl network create Home       # once, on the first machine
-nmeshctl invite                    # a code to read out (15 minutes)
-nmeshctl invite --long --file laptop.nmesh   # …or a file (24 hours)
-nmeshctl join laptop.nmesh         # on the new machine
+git clone https://github.com/fnyaker/NMesh.git && cd NMesh
+sudo ./install.sh                                  # a service, started at boot
+sudo cat /var/lib/nmesh/console.first-password     # then open https://127.0.0.1:8787
 ```
 
-A machine does not get in? [`FAQ.md`](FAQ.md#i-cannot-get-a-machine-into-the-network).
+**Home → Create your network** on the first machine, and keep a copy of the key file it
+names. Then **Machines → Add a machine → Invite a machine** there, and **Home → Use an
+invitation** on the new one. From a terminal, with both on the same local network:
+
+```bash
+nmeshctl login                               # on each machine
+nmeshctl network create Home                 # once, on the first machine
+nmeshctl invite --lan --file laptop.nmesh    # on the first machine
+nmeshctl join laptop.nmesh                   # on the new machine
+```
+
+Step by step, over the Internet too: [`Docs/Start/guide`](Docs/Start/guide). A machine does
+not get in? [`FAQ.md`](FAQ.md#i-cannot-get-a-machine-into-the-network).
+
+To try it without installing, `./start.sh` runs a node and its console from this tree. It
+needs Python 3.11 or newer and installs what is missing
+([`Docs/Setup/guide`](Docs/Setup/guide)).
 
 Useful options (every argument is passed through to the launcher):
 
 ```bash
-./start.sh --connector-port 8790          # expose a connector for plugging apps in
+./start.sh --connector-port 8795          # expose a connector for plugging apps in
 ./start.sh --spool /mnt/usb/mesh          # add a store-and-forward link (USB stick)
 ./start.sh --console-host 0.0.0.0         # console reachable from the LAN
 ./start.sh --fleet                        # enable the fleet management app (/fleet)
@@ -174,7 +168,8 @@ linked node that already runs it, or from a file: `nmeshctl update`, or
 **Settings → Updates** in the console. The new version is installed beside the one that
 runs, has to stay up and find the mesh again, and otherwise the machine goes back alone.
 Nothing installs without you unless you ask for it, and then only what two accepted keys
-signed. See [`Docs/Updates/guide`](Docs/Updates/guide).
+signed. The project has published no signing key yet: until it does, a system install is
+updated with `git pull && sudo ./install.sh`. See [`Docs/Updates/guide`](Docs/Updates/guide).
 
 Apps are found by asking for a name, not by reading a list: a package's page says who
 signed it and how many others signed the same code, and lets you read it before
@@ -282,8 +277,7 @@ A transport is anything that moves bytes. Shipped:
 | `spool://` | shared directory / file             | store-and-forward, USB stick   |
 
 Writing your own: [`Docs/Transports/guide`](Docs/Transports/guide) +
-[`template.py`](Docs/Transports/template.py), which includes the spool medium as
-a worked store-and-forward example.
+[`template.py`](Docs/Transports/template.py), a small transport that runs as it is.
 
 ## Deployments
 

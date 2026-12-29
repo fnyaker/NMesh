@@ -2,8 +2,8 @@
 
 Every application plugged into the node gets a **drawer**: a local key→value
 store, **encrypted at rest**, **isolated** from the other apps, and **bounded**.
-The built-in chat can use it, as can any external app plugged in through the
-data connector.
+Built-in apps use it, and so can any app attached to the
+[data connector](../DataConnector/guide).
 
 Implementation: [`src/app_storage.py`](../../src/app_storage.py).
 
@@ -31,11 +31,15 @@ Implementation: [`src/app_storage.py`](../../src/app_storage.py).
 
 ## Bounds (anti-exhaustion, anti-amplification)
 
-All hard (see `src/app_storage.py`): key length (`MAX_KEY_LEN`), value size
-(`MAX_VALUE`), number of keys per drawer (`MAX_KEYS`), bytes per drawer
-(`MAX_DRAWER_BYTES`), and number of drawers (`MAX_DRAWERS`). A `put` that would
-break a bound returns `False` with no side effect. A hostile local app can
-neither saturate memory nor fill the disk through us.
+| Bound | Value |
+|---|---|
+| `MAX_KEY_LEN` | 256 characters per key |
+| `MAX_VALUE` | 256 KiB per value |
+| `MAX_KEYS` | 4096 keys per drawer |
+| `MAX_DRAWER_BYTES` | 8 MiB per drawer |
+| `MAX_DRAWERS` | 256 drawers |
+
+A `put` that would break a bound returns `False` and changes nothing.
 
 ## Solidity (never a crash)
 
@@ -75,25 +79,14 @@ await client.store_delete("key")           # -> bool
 await client.store_list()                   # -> [keys...]
 ```
 
-Frames (see `src/data_connector.py`) — the app_id does **not** appear in the
-frame, it is deduced from the session:
+The `STORE_*` frames are in
+[`../DataConnector/guide`](../DataConnector/guide#protocol); none carries the app
+id, which comes from the session.
 
-| Type | Direction | Body |
-|---|---|---|
-| `STORE_GET`   | client→node | `key(utf-8)` |
-| `STORE_PUT`   | client→node | `keylen(2) ‖ key ‖ value` |
-| `STORE_DEL`   | client→node | `key(utf-8)` |
-| `STORE_LIST`  | client→node | empty |
-| `STORE_VALUE` | node→client | `present(1) ‖ value` (the GET answer) |
-| `STORE_OK`    | node→client | `ok(1)` (the PUT/DEL answer) |
-| `STORE_KEYS`  | node→client | a JSON array of keys (the LIST answer) |
-
-A value sent **through the connector** may be as large as one stored directly:
-`MAX_VALUE`, 256 KiB. Past it, or with a key over its limit, the client raises
-`ValueError` before anything is sent — a larger thing is split over several
-keys. A node to 0.4.124 cut the connection past 70 000 bytes; the client knows
-which it is talking to (`client.max_value`). The `STORE_LIST` answer is capped at one frame: a drawer with a very large number of keys must
-keep its own index in a value.
+A value or key past its bound raises `ValueError` before anything is sent: split a
+larger thing over several keys. A node up to 0.4.124 hangs up past 70 000 bytes;
+`client.max_value` says what the node takes. The list of keys is capped at one
+frame: a drawer with a very large number of keys keeps its own index in a value.
 
 ## Wiring
 

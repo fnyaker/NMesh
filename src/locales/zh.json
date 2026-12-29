@@ -24,16 +24,13 @@
   "awake.app": "正在使用的应用",
   "awake.console": "打开的控制台",
   "awake.console_stream": "打开的控制台",
-  "cause.abuse_protocol": "它不遵守网络规则",
-  "cause.abuse_relaying": "它在被要求停止后仍继续转发某台机器",
   "cause.address_not_here": "本机没有该地址。请选择本机已有的地址，或用 0.0.0.0 表示全部。",
   "cause.address_unusable": "地址无法使用。",
   "cause.alert_app_token": "一个应用被拒绝：它需要自己的连接令牌",
   "cause.alert_app_token_what": "应用 {app} 使用了公用令牌。它自己的令牌在“应用”页面的权限中。",
   "cause.alert_failed": "程序内部出现故障（{what}）。详情见日志。",
-  "cause.alert_hostile": "一台机器被视为恶意机器，本机不再回应它",
   "cause.alert_not_listening": "无法在 {address} 上接受连接",
-  "cause.alert_suspect": "有一台机器行为可疑",
+  "cause.alert_refused": "一台机器被暂时拒绝",
   "cause.alert_up_back": "版本 {version} 未能正常运行，已恢复之前的版本",
   "cause.alert_up_broke": "更新功能出现意外故障",
   "cause.alert_up_failed": "上次更新未能安装",
@@ -78,6 +75,11 @@
   "cause.disk_error": "磁盘响应异常。请重试；如果仍然如此，请检查磁盘。",
   "cause.disk_full": "磁盘已满。请在本机上腾出空间后重试。",
   "cause.disk_read_only": "磁盘上的该位置为只读，无法保存任何内容。",
+  "cause.fault_app": "有应用报告它发送得过多",
+  "cause.fault_malformed": "它发送了违反网络规则的消息",
+  "cause.fault_record": "它转发了签名不正确的信息",
+  "cause.fault_release": "它提供了非正版的 NMesh 版本",
+  "cause.fault_unreadable": "它发送了无法读取的消息",
   "cause.file_unread": "无法读取 {path}（{reason}）",
   "cause.github_none": "尚未发布任何版本（{repo}）。",
   "cause.github_odd": "无法理解 GitHub 的回应。请稍后重试。",
@@ -85,13 +87,14 @@
   "cause.github_status": "GitHub 返回错误 {status}。请稍后重试。",
   "cause.github_unreached": "无法连接到 GitHub。请检查本机的互联网连接。",
   "cause.hs_chain_other": "它出示的成员证明属于另一台机器",
-  "cause.hs_hostile": "它在本机被视为恶意机器",
   "cause.hs_id": "它的 ID 与密钥不符",
   "cause.hs_malformed": "它发送的内容无法读取",
   "cause.hs_no_chain": "它没有出示成员证明",
   "cause.hs_no_root": "它属于本机不认识的网络",
   "cause.hs_other_node": "该地址上回应的是另一台机器",
   "cause.hs_ourselves": "对方就是本机自己",
+  "cause.hs_refused_here": "本机暂时拒绝它",
+  "cause.hs_refused_there": "它暂时拒绝本机",
   "cause.hs_session": "无法打开该连接的密钥",
   "cause.hs_signature": "它的签名不正确",
   "cause.hs_tries": "同一连接上的尝试次数过多",
@@ -175,15 +178,6 @@
   "cause.restart_no_memory": "它不知道自己是如何启动的。",
   "cause.restart_no_program": "找不到运行它的 Python。",
   "cause.restart_no_script": "启动它的文件已不存在（{path}）。",
-  "cause.rule_a1": "一次性接纳的机器远多于以往",
-  "cause.rule_c1": "使用了它声称不具备的功能",
-  "cause.rule_d2": "与同类机器相比，发送的远少于接收的",
-  "cause.rule_d5": "它的行为习惯突然改变",
-  "cause.rule_e1": "被问及通往其他机器的路径时，大多只指向自己",
-  "cause.rule_e2": "它描述的网络与其他所有机器都不同",
-  "cause.rule_k1": "测试链路的频率超出约定范围",
-  "cause.rule_k2": "未作说明就忽略了被要求的频率",
-  "cause.rule_k3": "提出了不合理的频率",
   "cause.setting_file_only": "只能在文件中更改",
   "cause.setting_fixed": "由启动程序的命令固定",
   "cause.setting_moved": "自本页读取后已更改",
@@ -441,8 +435,6 @@
   "console.a_node_id_is_required": "需要机器 ID。",
   "console.a_password_is_needed": "需要密码。",
   "console.accepted_for_what": "此处接受的密钥对其签名的应用有效，绝不能替换本程序。",
-  "console.accusers": "举报者",
-  "console.accusers_independent": "{accusers}（其中 {voices} 个独立）",
   "console.action": "操作",
   "console.add_a_machine": "添加机器",
   "console.add_an_address": "添加地址",
@@ -481,7 +473,7 @@
   "console.allowed_of_asked": {
     "other": "共 {total} 项权限，已允许 {count} 项"
   },
-  "console.also_ask_the_network_for_this_exact": "同时在网络中搜索这个完整名称",
+  "console.also_ask_the_network_for_this_exact": "同时在网络中搜索这个名称",
   "console.an_app_needs": "应用需要",
   "console.anchor_dropped": "已不再信任。",
   "console.anchored_on": "锚定于",
@@ -534,7 +526,6 @@
   "console.back_to_machines": "返回机器列表",
   "console.balance_shares": "偏好 {priority}%，速度 {speed}%",
   "console.balance_what": "一台机器往往有多种连接方式。此处决定先尝试哪一种：实测最快的，或你偏好的介质。",
-  "console.being_in_the_network_is_not_being": "身在网络中并不等于受信任。每个应用自行设定“过多”的标准——只有聊天应用知道多少消息算过多——并举报发送者；这些举报的分量由本机决定。超过第一个阈值的机器将不再获得服务，而且不会收到任何通知，使其尽可能晚才察觉。投诉会随时间淡化，因此偶有不当、之后恢复正常的机器，无需任何人操作即可回归。",
   "console.beyond_this_node": "本机之外",
   "console.beyond_this_striping_is_not_worth_it": "超过此值，对本机而言合并链路不再值得。",
   "console.both_the_current_and_the_new": "需要同时提供当前密码和新密码。",
@@ -637,6 +628,7 @@
   "console.fastest_ever": "繁忙时最短测试间隔（毫秒）",
   "console.fastest_measured": "测得最快",
   "console.fastest_when_idle": "空闲时最短测试间隔（毫秒）",
+  "console.faults": "过错",
   "console.fetch": "获取",
   "console.fetch_failed": "获取失败",
   "console.fetched": "已获取 {name} {version}。",
@@ -706,7 +698,6 @@
   "console.is_back": "{name} 已恢复",
   "console.is_installed": "已安装",
   "console.is_not_answering": "{name} 没有响应",
-  "console.is_refused": "已拒绝",
   "console.issued_by": "签发者",
   "console.it_listens_beyond_this_machine": "它监听本机以外的地址。任何能访问该地址并持有令牌的人，都可执行 MCP 应用被授予的一切操作。",
   "console.its_log_says_why": "日志中有原因。本页其余内容仍然准确。",
@@ -716,6 +707,10 @@
   },
   "console.join": "加入",
   "console.jump_to_a_section_or_run_an_action": "跳转到分区，或执行操作…",
+  "console.kept_out": "有过错的机器",
+  "console.kept_out_none": "没有任何机器有不良记录。",
+  "console.kept_out_sub": "本机对其他机器的记录及原因",
+  "console.kept_out_what": "本机统计正常机器绝不会做的事，例如错误的签名。计数会自行减少。达到 {limit} 时，对方会被拒绝半小时，然后从零开始。应用的报告也计入，但仅凭报告永远不够。这些都不会告诉其他机器。",
   "console.key": "密钥",
   "console.key_compromised": "密钥已泄露",
   "console.known_machines": "其他已知机器",
@@ -866,9 +861,7 @@
   "console.no_transport_what": "没有传输方式，本机无法连接其他机器，其他机器也无法连接本机。",
   "console.nobody_answers_to_that_name": "网络中没有机器使用该名称。",
   "console.nobody_can_try_to_reach_us": "没有已连接的机器可以尝试连接本机",
-  "console.nobody_under_suspicion": "没有可疑的机器。",
   "console.node_peers_app": "node, peers, app:…",
-  "console.nodes_under_suspicion": "可疑的机器",
   "console.none_yet_this_node_trusts_only": "暂无——本机只信任自己。",
   "console.not_allowed_count": {
     "other": "{count} 项未允许"
@@ -883,9 +876,7 @@
   "console.not_recording_nothing_is_kept_until": "未在记录。在有人启动之前不会保留任何内容：可以在此处启动、开始一次追踪，或从其他控制台跟随此日志。",
   "console.not_recording_what": "在上方开始记录后，新行会显示在这里。",
   "console.not_restarting": "未重启",
-  "console.not_served": "不再提供服务",
   "console.not_stored": "未保存",
-  "console.noted_as_normal": "已记录：这对那台机器属于正常",
   "console.nothing_asked": "未请求任何权限",
   "console.nothing_beyond_running": "此应用只要求运行。",
   "console.nothing_bound": "没有地址：其他机器无法通过 {scheme} 连接本机。",
@@ -907,7 +898,6 @@
   "console.nothing_to_revoke": "无可收回：那台机器不是由本机接纳的。",
   "console.nothing_watched": "没有关注任何内容。请打开一个应用并开启“关注新版本”。",
   "console.nothing_would_start_it_again": "此程序在这里无法自行重启。",
-  "console.noticed_not_judged": "已注意，未裁决",
   "console.now": "现在",
   "console.now_allowed": "已允许：{permission}",
   "console.now_called": "本机现在名为 {name}。",
@@ -1012,6 +1002,7 @@
   "console.received": "接收",
   "console.recording": "正在记录",
   "console.refresh_now": "立即刷新",
+  "console.refused_for": "还将拒绝 {duration}",
   "console.refused_handshakes": "被拒绝的连接",
   "console.relayed_for_others": "为其他机器转发",
   "console.reload_from_file": "从文件重新加载",
@@ -1043,11 +1034,6 @@
   "console.round_trip": "往返时间",
   "console.rows_per_page": "每页行数",
   "console.rtt": "响应时间",
-  "console.rule_disarmed": "已停用：它对大多数机器都触发了，说明测到的是本机自身。",
-  "console.rule_fired": {
-    "other": "{count} 台机器：{summary}"
-  },
-  "console.rule_quiet": "无：{summary}",
   "console.running": "运行中",
   "console.running_for": "已运行 {duration}",
   "console.runs_in_background": "后台运行",
@@ -1059,7 +1045,6 @@
   "console.saves_energy": "节能",
   "console.saving": "正在保存…",
   "console.scan_with_camera": "用摄像头扫描",
-  "console.score": "得分",
   "console.search_commands": "搜索与命令",
   "console.search_endpoints": "搜索操作",
   "console.search_endpoints_2": "搜索操作…",
@@ -1121,7 +1106,6 @@
   "console.that_machine_refused": "那台机器拒绝了。",
   "console.that_machine_refused_the_password": "那台机器拒绝了该密码。",
   "console.that_step_could_not_be_applied": "无法应用该档位",
-  "console.that_was_me": "是我操作的",
   "console.the_fastest_this_node_will_be_probed": "无论链路是否合并，本机被测试的频率都不会高于此值。",
   "console.the_last_things_this_node_did_or_was": "本机最近做过的事，或被告知的事",
   "console.the_log_could_not_be_read": "无法读取日志",
@@ -1138,7 +1122,6 @@
   "console.these_settings_were_tuned_by_hand": "这些设置经手动调整，与任何档位都不匹配。移动滑杆会用你选择的档位替换它们。",
   "console.they_show_here": "机器连接后会显示在这里。",
   "console.they_show_once_heard_of": "本机得知它们后会显示在这里。",
-  "console.things_this_node_saw_and_will_not": "本机注意到并交由你判断的事项，因为原因通常就是你自己：某台机器的流量突然像换了一台（你更新了它），或某个成员一次接纳了远超以往的机器（你添加了一批）。本机无法将其与密钥被盗或伪造的大批机器区分开。这里不追究任何人：确认是你所为，只是把当前行为视为新的常态。",
   "console.this_app_connects_to_with_the_token": "此应用使用下方令牌连接到 {host}:{port}。令牌证明该应用的身份——切勿分享。",
   "console.this_browser": "此浏览器",
   "console.this_browser_what": "仅保存在此浏览器中，不会发送到任何地方",
@@ -1237,7 +1220,6 @@
   "console.what_is_running_what": "每个后台任务、运行次数以及它在等待什么。",
   "console.what_it_does": "功能",
   "console.what_it_is": "简介",
-  "console.what_the_applications_and_the_core": "应用和核心已报告的内容",
   "console.what_this_node_actually_sends_and": "本机实际发送和接收的内容，按消息类型统计",
   "console.what_this_node_noticed_about_itself": "本机对自身及其通信对象的观察。每个问题一行，并注明发生次数",
   "console.what_this_node_says_about_itself": "本机的自述——仅在有人查看时保留",
@@ -1381,17 +1363,8 @@
   "count.contact": {
     "other": "{count} 位联系人"
   },
-  "count.container": {
-    "other": "{count} 个容器"
-  },
   "count.day": {
     "other": "{count} 天"
-  },
-  "count.environment": {
-    "other": "{count} 个环境"
-  },
-  "count.file": {
-    "other": "{count} 个文件"
   },
   "count.hour": {
     "other": "{count} 小时"
@@ -1408,26 +1381,11 @@
   "count.machine": {
     "other": "{count} 台机器"
   },
-  "count.member": {
-    "other": "{count} 位成员"
-  },
-  "count.message": {
-    "other": "{count} 条消息"
-  },
   "count.minute": {
     "other": "{count} 分钟"
   },
-  "count.node": {
-    "other": "{count} 个节点"
-  },
   "count.older_line": {
     "other": "更早的 {count} 行"
-  },
-  "count.permission": {
-    "other": "{count} 项权限"
-  },
-  "count.stack": {
-    "other": "{count} 个堆栈"
   },
   "count.unread_message": {
     "other": "{count} 条未读消息"
@@ -2069,6 +2027,7 @@
   "join.why.no_invitation": "对方不认识此邀请：它已过期或被撤回。请索取新的邀请。",
   "join.why.old": "此邀请由旧版 NMesh 生成，已无法使用。请更新生成它的机器，然后索取新的邀请。",
   "join.why.refused": "此代码与应答的机器不匹配。请核对，或索取新的代码。",
+  "join.why.refused_for_now": "负责让你加入的机器暂时拒绝本机，因为本机发送了过多错误消息。请半小时后重试，或请对方在“高级”“信任”中清除记录。",
   "join.why.running": "本机正在加入网络。请等待结果。",
   "join.why.somebody_else": "该地址现在由另一台机器应答。请索取新的邀请。",
   "join.why.too_old": "其中一台机器的 NMesh 版本过旧。请更新两台机器后重试。",
@@ -2468,7 +2427,7 @@
   "perm_text.readstate.logs": "保留的所有行：本机的以及其他所有应用的。",
   "perm_text.readstate.node": "版本、运行时间、地址、链路、已知机器和名称。",
   "perm_text.readstate.trace": "经过了哪些数据包及数量，但绝不包括内容。",
-  "perm_text.readstate.trust": "其信任锚点和见证者、所属网络，以及持有哪些签名密钥，但绝不包括密钥本身。",
+  "perm_text.readstate.trust": "其信任锚点、所属网络，以及持有哪些签名密钥，但绝不包括密钥本身。",
   "perm_text.readstate.updates": "可用的、已安装的以及正在传输的内容。",
   "perm_text.report": "本机会评估该投诉，且不会告知应用结果。",
   "perm_text.storage": "经过加密，且仅限自己的数据，不涉及其他应用。",
@@ -2544,12 +2503,9 @@
   "power_text.4": "空闲时每 25 秒测试一次链路。使用本机时每小时检查一次更新。闲置链路八分钟后关闭。",
   "power_text.5": "活动比通常设置略少。每半小时检查一次更新，闲置链路十分钟后关闭。",
   "power_text.6": "通常设置。每 15 到 20 秒测试一次链路，每五分钟检查一次更新。闲置链路十分钟后关闭。",
-  "power_text.7": "每十秒测试一次链路；若同一台机器有更快的地址，正在使用的链路会切换过去。闲置链路保留二十分钟。",
+  "power_text.7": "每十秒测试一次链路。闲置链路保留二十分钟。",
   "power_text.8": "即使无人使用本机，到同一台机器的两条链路也保持合并，随时可用。闲置链路保留半小时。",
   "power_text.9": "空闲时每五秒测试一次链路，使用时每秒最多二十次。每两分钟检查一次更新。闲置链路保留一小时。",
-  "setting.abuse_halflife": "违规权重减半所需时间（秒）",
-  "setting.abuse_hostile": "拒绝某台机器的分数",
-  "setting.abuse_suspect": "停止为某台机器提供服务的分数",
   "setting.also_listen": "接受连接的其他地址",
   "setting.connector_port": "外部应用端口",
   "setting.console_host": "控制台地址",
@@ -2570,7 +2526,6 @@
   "setting.mlo_always": "空闲时也合并链路",
   "setting.mlo_drop_percent": "合并链路停用的丢失率（%）",
   "setting.mlo_skew_ms": "合并链路允许的差异（毫秒）",
-  "setting.no_abuse_gossip": "分享关于滥用机器的警告",
   "setting.no_chat": "聊天应用",
   "setting.no_listen": "接受连接",
   "setting.no_punch": "穿越路由器（打洞）",
@@ -2590,9 +2545,6 @@
   "setting.veil": "伪装地址（veil）",
   "setting_choice.updates.auto": "也会自动安装",
   "setting_choice.updates.manual": "仅在有人要求时",
-  "setting_help.abuse_halflife": "恢复正常的机器会逐渐得到谅解。只能在文件中更改。",
-  "setting_help.abuse_hostile": "达到该分数后，本机完全不再回应它。只能在文件中更改。",
-  "setting_help.abuse_suspect": "每发现一次违规，分数就会上升。只能在文件中更改。",
   "setting_help.also_listen": "写成 tcp://主机:端口，以空格分隔。",
   "setting_help.connector_port": "允许本机上的程序作为应用使用网络。留空则不允许。",
   "setting_help.console_host": "127.0.0.1 仅限本机打开；0.0.0.0 允许从本机所在的所有网络打开。",
@@ -2613,7 +2565,6 @@
   "setting_help.mlo_always": "同时使用到同一台机器的多条链路，即使本机无人使用。会消耗更多流量和电量。",
   "setting_help.mlo_drop_percent": "它仍会被测试，丢失率降到一半后会重新使用。",
   "setting_help.mlo_skew_ms": "响应时间相差超过此值的两条链路不会同时使用。",
-  "setting_help.no_abuse_gossip": "关闭后，本机不会对外分享它的发现。",
   "setting_help.no_chat": "关闭后，内置聊天应用不会启动。",
   "setting_help.no_listen": "关闭后，本机可以连接其他机器，但其他机器无法连接本机。",
   "setting_help.no_punch": "让家用路由器后面的机器可以直接互连。",
@@ -2632,7 +2583,6 @@
   "setting_help.updates": "自动安装时，只接受由两位不同的人签名的版本，且其密钥均被本机接受。",
   "setting_help.veil": "同时在该地址接受对旁观者而言像随机字节的连接。需要 veil 介质的共享密钥。",
   "state.connected": "已连接",
-  "state.disconnected": "已断开",
   "state.offline": "离线",
   "state.online": "在线",
   "term.back_to_the_bottom": "回到底部",

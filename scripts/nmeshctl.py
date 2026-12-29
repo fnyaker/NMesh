@@ -1295,6 +1295,10 @@ WHY = {
     "refused": "The other machine refused. Ask for a new invitation.",
     "too_old": "The two machines run versions of NMesh that are too far apart. "
                "Update both, then try again.",
+    "refused_for_now": "The other machine refuses this one for a while: it sent too "
+                       "many messages that break the rules. Try again in half an "
+                       "hour, or have it cleared there: nmeshctl call "
+                       "trust.forgive '{\"node\": \"NODE\"}'",
     "failed": "That did not work. Look again at how things stand (nmeshctl "
               "members), then try again; the log says more: nmeshctl logs query",
     # Inviting.
@@ -1887,5 +1891,18 @@ def main(argv=None) -> int:
         return EXIT_FAILED
 
 
+def _run() -> int:
+    """`main`, for a shell: `nmeshctl ops | head` closes the pipe before the end,
+    which is the reader's right and no failure of ours."""
+    try:
+        code = main()
+        sys.stdout.flush()
+        return code
+    except BrokenPipeError:
+        # Python flushes stdout once more on its way out.
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        return EXIT_FAILED
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(_run())

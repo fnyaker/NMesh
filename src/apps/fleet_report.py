@@ -176,7 +176,7 @@ def clean_scan_hosts(raw) -> list[dict]:
     a literal address here as well as in `fleet._clean_targets` — checking only
     at the second gate would mean the console had already offered the operator a
     row naming somewhere else. The banner is the scanned machine's to choose and
-    is shown beside the address, never instead of it (`Docs/Apps/fleet`)."""
+    is shown beside the address, never instead of it (`Docs/Apps/fleet-internals`)."""
     out = []
     for entry in (raw[:MAX_HOSTS] if isinstance(raw, list) else []):
         if not isinstance(entry, dict) or not is_literal_address(entry.get("ip")):

@@ -29,11 +29,13 @@ from src.metrics import LinkQuality
 from src.mesh.links import SECOND
 from src.node import (MeshNode, _Peer, KA_PROPOSE, KA_REQUEST, PING, PONG,
                       _ADDR_GOSSIP_INTERVAL, _NO_ADDRESSES,
-                      _KA_BOUNDS, _KA_GRACE, _KA_PROBE_DEADLINE, _KA_TOLD_TTL,
+                      _KA_BOUNDS, _KA_GRACE, _KA_PROBE_DEADLINE, _KA_REQUEST_MAX,
+                      _KA_TOLD_TTL,
                       _KA_TICK_FLOOR, _KA_TOKEN, _KA_WANTED,
                       _LINK_KEEPALIVE_INTERVAL,
                       _decode_addresses_at, _decode_ping_tail)
 from src.node import _MLO_DIAL_MAX, _MLO_DIAL_TRACKED
+from src.mesh.constants import _KA_REQUEST_MAX
 from src.node_id import NodeID
 from src.packet import Packet
 from tests.conftest import FakeServer, FakeTransport, dial_due, make_manager, owe
@@ -494,14 +496,11 @@ class TestNegotiatingTheCadence:
         assert peer.ka_accord.slow_ms == 15000      # our own idle floor
         await node.stop()
 
-    async def test_a_declaration_that_cannot_be_true_is_counted_and_dropped(self):
-        """Rule K3. Adopting a declaration we have just called impossible would be
-        the accusation and the compliance in one breath."""
+    async def test_a_declaration_that_cannot_be_true_is_dropped(self):
         node = _node()
         peer = _link(node)
         before = peer.ka_accord
         await _propose(node, peer, 9000, 100, 50, 20)
-        assert peer.ka_impossible == 1
         assert peer.ka_accord == before and peer._malformed == 0
         await node.stop()
 
@@ -516,10 +515,14 @@ class TestNegotiatingTheCadence:
     async def test_the_plane_is_metered_like_every_other(self):
         node = _node()
         peer = _link(node)
-        for index in range(40):
+        for index in range(_KA_REQUEST_MAX * 3):
             await _propose(node, peer, 500 + index, 2000, 5000, 10000)
-        # Whatever it sent, it did not get to move the accord forty times.
-        assert node._ka_request_rate
+        # Heard as many times as it may be, and then no more.
+        assert peer.ka_window.fast_min == 500 + _KA_REQUEST_MAX - 1
+        # Its requests come out of the same allowance.
+        await node._handle_ka_request(peer, Packet.create(
+            KA_REQUEST, TARGET.raw, b"\xff" * 20, _KA_WANTED.pack(10000)))
+        assert peer.ka_told_ms is None
         await node.stop()
 
     async def test_a_silent_peer_is_never_proposed_to(self):
@@ -613,77 +616,16 @@ class TestAskingAPeerToSlowDown:
         await node.stop()
 
 
-class TestJudgingWhatAPeerAnnounces:
-    def _armed(self, node, peer):
-        """An accord old enough that a crossing cannot explain anything."""
-        peer.ka_accord_at = time.monotonic() - _KA_GRACE - 1.0
-
-    async def test_a_cadence_outside_the_accord_is_a_finding(self):
-        node = _node()
-        peer = _link(node)
-        await _propose(node, peer, 500, 2000, 5000, 10000)
-        self._armed(node, peer)
-        node._note_announced_cadence(peer, 50)
-        assert peer.ka_outside == 1
-
-    async def test_nothing_is_held_against_a_crossing(self):
-        """A proposal travels at the speed of the link, and both ends
-        re-propose before probing at a new cadence."""
-        node = _node()
-        peer = _link(node)
-        await _propose(node, peer, 500, 2000, 5000, 10000)
-        node._note_announced_cadence(peer, 50)          # inside the grace
-        assert peer.ka_outside == 0
-
-    async def test_a_peer_that_has_agreed_nothing_is_judged_by_nothing(self):
-        node = _node()
-        peer = _link(node, speaks=None)
-        node._note_announced_cadence(peer, 1)
-        assert peer.ka_outside == 0 and peer.ka_next_ms == 1
-
-    async def test_honouring_a_request_clears_it(self):
-        node = _node()
-        node.set_keepalive_bounds(slow_max_ms=60000)
-        peer = _link(node)
-        await _propose(node, peer, 100, 1000, 15000, 60000)
-        self._armed(node, peer)
-        peer.ka_asked_ms, peer.ka_asked_at = 45000, time.monotonic() - 60
-        node._note_announced_cadence(peer, 50000)
-        assert peer.ka_asked_ms is None and peer.ka_ignored == 0
-
-    async def test_announcing_the_floor_refuses_a_request_without_a_finding(self):
-        """"I want the fast lane back", said out loud and inside the accord."""
-        node = _node()
-        node.set_keepalive_bounds(slow_max_ms=60000)
-        peer = _link(node)
-        await _propose(node, peer, 100, 1000, 15000, 60000)
-        self._armed(node, peer)
-        peer.ka_asked_ms, peer.ka_asked_at = 45000, time.monotonic() - 60
-        node._note_announced_cadence(peer, peer.ka_accord.fast_ms)
-        assert peer.ka_asked_ms is None and peer.ka_ignored == 0
-
-    async def test_a_third_cadence_is_a_finding(self):
-        """Rule K2: neither the cadence asked for nor the announcement that
-        refuses it."""
-        node = _node()
-        node.set_keepalive_bounds(slow_max_ms=60000)
-        peer = _link(node)
-        await _propose(node, peer, 100, 1000, 15000, 60000)
-        self._armed(node, peer)
-        peer.ka_asked_ms, peer.ka_asked_at = 45000, time.monotonic() - 60
-        node._note_announced_cadence(peer, 20000)
-        assert peer.ka_ignored == 1
-        assert peer.ka_asked_ms is None      # counted once; asking re-arms it
-
-    async def test_a_request_just_made_is_given_time_to_arrive(self):
-        node = _node()
-        node.set_keepalive_bounds(slow_max_ms=60000)
-        peer = _link(node)
-        await _propose(node, peer, 100, 1000, 15000, 60000)
-        self._armed(node, peer)
-        peer.ka_asked_ms, peer.ka_asked_at = 45000, time.monotonic()
-        node._note_announced_cadence(peer, 20000)
-        assert peer.ka_ignored == 0 and peer.ka_asked_ms == 45000
+async def test_a_cadence_outside_the_accord_is_noted_and_held_against_nobody():
+    node = _node()
+    node.logs.start()
+    peer = _link(node)
+    await _propose(node, peer, 500, 2000, 5000, 10000)
+    peer.ka_accord_at = time.monotonic() - _KA_GRACE - 1.0
+    node._note_announced_cadence(peer, 50)
+    assert peer.ka_next_ms == 50 and peer._malformed == 0
+    assert node.abuse_status()["nodes"] == []
+    await node.stop()
 
 
 # ---------------------------------------------------------------------------
@@ -951,16 +893,39 @@ class TestGivingUpOnAProbe:
         node = _node()
         node.set_keepalive_bounds(slow_min_ms=100000, slow_max_ms=600000)
         peer = _link(node, window=mlo.Bounds(100, 1000, 100000, 600000))
-        peer.ka_told_ms = 120000                    # two minutes between probes
-        deadline = max(_KA_PROBE_DEADLINE, 3.0 * node._keepalive_interval(peer))
-        assert deadline >= 3 * 120.0
+        each = node._keepalive_interval(peer)
+        assert each >= 100.0                        # minutes between probes
+        assert await self._given_up(
+            node, peer, 0.5 * each, 2.9 * each, 3.1 * each) == {3.1 * each}
 
     async def test_a_fast_link_still_gives_up_promptly(self):
         node = _node()
         peer = _link(node)
         peer.ka_wanted_ms = node._accord_with(peer).fast_ms
-        deadline = max(_KA_PROBE_DEADLINE, 3.0 * node._keepalive_interval(peer))
-        assert deadline == _KA_PROBE_DEADLINE       # the floor, not 0.3 s
+        assert 3.0 * node._keepalive_interval(peer) < 1.0 < _KA_PROBE_DEADLINE
+        # The floor, not three times a tenth of a second.
+        old = _KA_PROBE_DEADLINE + 1.0
+        assert await self._given_up(node, peer, 1.0, old) == {old}
+
+    async def _given_up(self, node, peer, *ages) -> set:
+        """Which of the probes sent that many seconds ago one pass of the
+        keepalive loop counts as lost."""
+        now = time.monotonic()
+        for age in sorted(ages, reverse=True):      # as they went out
+            peer.quality.sent(age, now - age)
+        peer.ka_due = now + 3600.0                  # no new one is due
+        passed = asyncio.Event()
+        node._check_slept = passed.set
+        node._ensure_link_keepalive()
+        try:
+            await asyncio.sleep(0)                  # it is waiting
+            node._wake_keepalive()
+            await asyncio.wait_for(passed.wait(), 5.0)
+        finally:
+            await node.stop()
+        lost = set(ages) - set(peer.quality._pending)
+        assert peer.quality.recent_probes() == len(lost)
+        return lost
 
 
 class TestStripingNeverUndoesAnExclusion:
@@ -1257,7 +1222,7 @@ class TestANewerBuildIsNotAnOffender:
         await node._handle_ka_propose(peer, Packet.create(
             KA_PROPOSE, TARGET.raw, b"\xff" * 20,
             _KA_BOUNDS.pack(200, 1000, 15000, 20000) + b"\x00" * 8))
-        assert peer._malformed == 0 and peer.ka_impossible == 0
+        assert peer._malformed == 0
         assert peer.ka_window.fast_min == 200
         await node.stop()
 

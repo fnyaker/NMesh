@@ -69,6 +69,9 @@ if "-tt" in args:
 env = dict(os.environ, HOME=BASE + "/home", FAKE_UID="1000", FAR_SECRET="far-env")
 sys.stderr.write(CASE.get("greeting", ""))
 sys.stderr.flush()
+if "greeting" in CASE:
+    import time
+    time.sleep(0.3)         # read alone, as a prompt is, and not with what follows
 sys.exit(subprocess.call(["/bin/sh", "-c", command], env=env))
 '''
 

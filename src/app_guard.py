@@ -49,7 +49,7 @@ import collections
 from dataclasses import dataclass
 
 from .node_id import NodeID
-from .reputation import RateGate
+from .conduct import RateGate
 
 
 @dataclass(frozen=True)
@@ -69,10 +69,9 @@ class Limit:
 class AppGuard:
     """One app's allowances, and the one place it reports a breach."""
 
-    __slots__ = ("_client", "_limits", "_gates", "_spent", "_kind", "_spawn")
+    __slots__ = ("_client", "_limits", "_gates", "_spent", "_spawn")
 
-    def __init__(self, client, limits: dict, *, kind: int = 0,
-                 spawn=None) -> None:
+    def __init__(self, client, limits: dict, *, spawn=None) -> None:
         self._client = client
         self._spawn = spawn
         self._limits = dict(limits)
@@ -87,7 +86,6 @@ class AppGuard:
         # would otherwise stay here for good.
         self._spent: dict[str, collections.OrderedDict] = {
             name: collections.OrderedDict() for name in self._limits}
-        self._kind = kind
 
     def allow(self, kind: str, sender: NodeID, *, now: float | None = None) -> bool:
         """Claim one message of ``kind`` from ``sender``.
@@ -122,8 +120,7 @@ class AppGuard:
             return
         weight = self._limits[kind].weight
         try:
-            coro = report(sender, weight=weight, kind=self._kind,
-                          reason=f"too many {kind}")
+            coro = report(sender, weight=weight, reason=f"too many {kind}")
         except Exception:
             return
         if self._spawn is not None:

@@ -19,6 +19,7 @@ from src.node_id import NodeID
 from src.transport_manager import TransportManager
 from src.proto2 import codes
 from src.tcp_transport import TCPTransport, TCPServer
+from tests.integration import free_port
 from tests.network_kit import invitation, join
 
 
@@ -42,12 +43,13 @@ def persistent_node(state_dir: str, name: str) -> MeshNode:
     )
 
 
-async def establish_session(host_addr: str, guest_addr: str) -> tuple[MeshNode, MeshNode]:
+async def establish_session() -> tuple[MeshNode, MeshNode]:
+    uri = f"tcp://127.0.0.1:{free_port()}"
     host = make_node()
     guest = make_node()
 
-    await host.start([f"tcp://{host_addr}"])
-    await join(guest, host, f"tcp://{host_addr}")
+    await host.start([uri])
+    await join(guest, host, uri)
 
     return host, guest
 
@@ -62,22 +64,23 @@ async def _recv(node: MeshNode, timeout: float = 10.0) -> tuple[NodeID, bytes]:
 
 class TestInviteAndHandshake:
     async def test_guest_gets_session_after_join(self):
-        host, guest = await establish_session("127.0.0.1:19100", "127.0.0.1:19101")
+        host, guest = await establish_session()
         assert guest.session is not None
         await guest.stop()
         await host.stop()
 
     async def test_host_gets_session_after_join(self):
-        host, guest = await establish_session("127.0.0.1:19102", "127.0.0.1:19103")
+        host, guest = await establish_session()
         assert host.session is not None
         await guest.stop()
         await host.stop()
 
     async def test_wrong_code_no_session(self):
+        port = free_port()
         host = make_node()
         guest = make_node()
-        await host.start(["tcp://127.0.0.1:19104"])
-        good = codes.classify(await invitation(host, "tcp://127.0.0.1:19104"))
+        await host.start([f"tcp://127.0.0.1:{port}"])
+        good = codes.classify(await invitation(host, f"tcp://127.0.0.1:{port}"))
         text = codes.make_long(bytes(32), good.net, good.expires_at // 60, good.hosts)
         status = await guest.join_and_wait(text, timeout=20)
         assert (status["ok"], status["why"]) == (False, "no_invitation")
@@ -86,12 +89,13 @@ class TestInviteAndHandshake:
         await host.stop()
 
     async def test_invite_code_single_use(self):
+        port = free_port()
         host = make_node()
         guest1 = make_node()
         guest2 = make_node()
 
-        await host.start(["tcp://127.0.0.1:19105"])
-        text = await invitation(host, "tcp://127.0.0.1:19105")
+        await host.start([f"tcp://127.0.0.1:{port}"])
+        text = await invitation(host, f"tcp://127.0.0.1:{port}")
         assert (await guest1.join_and_wait(text, timeout=20))["ok"]
         status = await guest2.join_and_wait(text, timeout=20)
         assert (status["ok"], status["why"]) == (False, "used")
@@ -108,7 +112,7 @@ class TestInviteAndHandshake:
 
 class TestDataExchange:
     async def test_guest_to_host(self):
-        host, guest = await establish_session("127.0.0.1:19110", "127.0.0.1:19111")
+        host, guest = await establish_session()
         await guest.send_data(host.id, b"hello host")
         src, data = await _recv(host)
         assert data == b"hello host"
@@ -117,7 +121,7 @@ class TestDataExchange:
         await host.stop()
 
     async def test_host_to_guest(self):
-        host, guest = await establish_session("127.0.0.1:19112", "127.0.0.1:19113")
+        host, guest = await establish_session()
         await host.send_data(guest.id, b"hello guest")
         src, data = await _recv(guest)
         assert data == b"hello guest"
@@ -126,7 +130,7 @@ class TestDataExchange:
         await host.stop()
 
     async def test_multiple_messages_ordered(self):
-        host, guest = await establish_session("127.0.0.1:19114", "127.0.0.1:19115")
+        host, guest = await establish_session()
         messages = [f"msg{i}".encode() for i in range(20)]
         for msg in messages:
             await guest.send_data(host.id, msg)
@@ -136,7 +140,7 @@ class TestDataExchange:
         await host.stop()
 
     async def test_large_payload(self):
-        host, guest = await establish_session("127.0.0.1:19116", "127.0.0.1:19117")
+        host, guest = await establish_session()
         blob = bytes(i % 256 for i in range(50_000))
         await guest.send_data(host.id, blob)
         src, data = await _recv(host)
@@ -151,18 +155,19 @@ class TestDataExchange:
 # ---------------------------------------------------------------------------
 
 class TestMultiHopRouting:
-    async def _star(self, b_addr: str) -> tuple[MeshNode, MeshNode, MeshNode]:
+    async def _star(self) -> tuple[MeshNode, MeshNode, MeshNode]:
+        uri = f"tcp://127.0.0.1:{free_port()}"
         b = make_node()        # hub
         a = make_node()        # leaf
         c = make_node()        # leaf
 
-        await b.start([f"tcp://{b_addr}"])
-        await join(a, b, f"tcp://{b_addr}")
-        await join(c, b, f"tcp://{b_addr}")
+        await b.start([uri])
+        await join(a, b, uri)
+        await join(c, b, uri)
         return a, b, c
 
     async def test_a_to_c_through_b(self):
-        a, b, c = await self._star("127.0.0.1:19120")
+        a, b, c = await self._star()
         # A and C never connected directly — the E2E handshake and data must
         # ride through B.
         await a.send_data(c.id, b"through the hub")
@@ -173,7 +178,7 @@ class TestMultiHopRouting:
             await n.stop()
 
     async def test_bidirectional_through_b(self):
-        a, b, c = await self._star("127.0.0.1:19121")
+        a, b, c = await self._star()
         await a.send_data(c.id, b"a to c")
         await c.send_data(a.id, b"c to a")
         got_c = (await _recv(c, timeout=15.0))[1]
@@ -190,9 +195,9 @@ class TestMultiHopRouting:
 
 class TestSelfHealing:
     async def test_dead_peer_is_pruned(self):
-        host, guest = await establish_session("127.0.0.1:19130", "127.0.0.1:19131")
+        host, guest = await establish_session()
         assert len(host._peers) == 1
-        # Kill the guest's socket hard; the host must reap the dead link.
+        # The guest goes; the host must reap the dead link.
         await guest.stop()
 
         loop = asyncio.get_event_loop()
@@ -211,7 +216,7 @@ class TestSelfHealing:
 class TestRestartRecovery:
     async def test_resume_after_restart_without_reinvite(self):
         with tempfile.TemporaryDirectory() as d:
-            addr = "127.0.0.1:19150"
+            addr = f"127.0.0.1:{free_port()}"
             host = persistent_node(d, "host")
             guest = persistent_node(d, "guest")
             guest_id = guest.id
@@ -247,25 +252,26 @@ class TestRestartRecovery:
 
 class TestMultiPort:
     async def test_listen_multiple_ports_and_runtime_change(self):
+        port = free_port(2)
         host = make_node()
-        await host.start(["tcp://127.0.0.1:19200"])
-        await host.add_listen("tcp://127.0.0.1:19201")
+        await host.start([f"tcp://127.0.0.1:{port}"])
+        await host.add_listen(f"tcp://127.0.0.1:{port + 1}")
 
         gA, gB = make_node(), make_node()
-        await join(gA, host, "tcp://127.0.0.1:19200")
-        await join(gB, host, "tcp://127.0.0.1:19201")
+        await join(gA, host, f"tcp://127.0.0.1:{port}")
+        await join(gB, host, f"tcp://127.0.0.1:{port + 1}")
 
         adv = host.advertised_uris()
-        assert "tcp://127.0.0.1:19200" in adv
-        assert "tcp://127.0.0.1:19201" in adv
-        assert "tcp://127.0.0.1:19201" in host._transport_manager.listening_uris()
+        assert f"tcp://127.0.0.1:{port}" in adv
+        assert f"tcp://127.0.0.1:{port + 1}" in adv
+        assert f"tcp://127.0.0.1:{port + 1}" in host._transport_manager.listening_uris()
 
         # Drop the second port at runtime; new joins to it must fail.
-        assert await host.remove_listen("tcp://127.0.0.1:19201")
-        assert "tcp://127.0.0.1:19201" not in host.advertised_uris()
+        assert await host.remove_listen(f"tcp://127.0.0.1:{port + 1}")
+        assert f"tcp://127.0.0.1:{port + 1}" not in host.advertised_uris()
         gC = make_node()
         status = await gC.join_and_wait(
-            await invitation(host, "tcp://127.0.0.1:19201"), timeout=20)
+            await invitation(host, f"tcp://127.0.0.1:{port + 1}"), timeout=20)
         assert (status["ok"], status["why"]) == (False, "unreachable")
 
         await gA.stop(); await gB.stop(); await gC.stop(); await host.stop()
@@ -281,12 +287,13 @@ class TestObservedAddress:
     async def test_guest_learns_observed_ip(self, monkeypatch):
         # Loopback is nobody's public address and is refused as one; it is all a
         # test has, so here it counts as an address the internet routes.
+        port = free_port(2)
         monkeypatch.setattr("src.own_addresses.is_global_ip", lambda ip: ip == "127.0.0.1")
         host = make_node()
         guest = make_node()
-        await host.start(["tcp://127.0.0.1:19210"])
-        await guest.start(["tcp://0.0.0.0:19211"])   # guest also listens
-        await join(guest, host, "tcp://127.0.0.1:19210")
+        await host.start([f"tcp://127.0.0.1:{port}"])
+        await guest.start([f"tcp://0.0.0.0:{port + 1}"])   # guest also listens
+        await join(guest, host, f"tcp://127.0.0.1:{port}")
 
         # The host saw the guest connect from loopback and told it so.
         loop = asyncio.get_event_loop()
@@ -301,14 +308,14 @@ class TestObservedAddress:
         # proves it the address is not gossiped — two nodes behind one public
         # address used to announce the same URI and strike each other's entry
         # off over it (see Docs/Architecture/transports.md).
-        assert "tcp://127.0.0.1:19211" not in guest.advertised_uris()
+        assert f"tcp://127.0.0.1:{port + 1}" not in guest.advertised_uris()
 
         # …and once it is proved, and somebody besides that one peer says it is
         # ours, it is announced, on that transport only.
         guest._note_public_scheme("tcp")
-        assert "tcp://127.0.0.1:19211" not in guest.advertised_uris()
+        assert f"tcp://127.0.0.1:{port + 1}" not in guest.advertised_uris()
         guest._own.learn("127.0.0.1", "http")
-        assert "tcp://127.0.0.1:19211" in guest.advertised_uris()
+        assert f"tcp://127.0.0.1:{port + 1}" in guest.advertised_uris()
 
         await guest.stop()
         await host.stop()
@@ -329,7 +336,7 @@ class TestLinkKeepalive:
         monkeypatch.setattr(tcpmod, "_READ_TIMEOUT", 0.6)
         monkeypatch.setattr(nodemod, "_LINK_KEEPALIVE_INTERVAL", 0.15)
 
-        host, guest = await establish_session("127.0.0.1:19212", "")
+        host, guest = await establish_session()
         try:
             # Idle over twice the read timeout — no application traffic.
             await asyncio.sleep(1.5)
@@ -350,7 +357,7 @@ class TestPingAndAddressGossip:
     async def test_console_ping_measures_rtt(self):
         """The console 'Ping peers' action PINGs every peer; the PONG is timed
         and the round-trip surfaces per peer in the snapshot."""
-        host, guest = await establish_session("127.0.0.1:19220", "")
+        host, guest = await establish_session()
         try:
             res = await host.console_ping_peers()
             assert res["sent"] >= 1
@@ -373,7 +380,7 @@ class TestPingAndAddressGossip:
     async def test_console_ping_node_by_id(self):
         """Pinging a known node by id returns reachability + RTT, and the
         snapshot marks the routing entry connected with its RTT."""
-        host, guest = await establish_session("127.0.0.1:19223", "")
+        host, guest = await establish_session()
         try:
             res = await host.console_ping_node(guest.id.raw.hex())
             assert res["ok"] and res["reachable"] is True
@@ -401,13 +408,14 @@ class TestPingAndAddressGossip:
         """When a node's advertised address set changes (here: a new listener),
         it must gossip the new set to its recent peers immediately — the peer
         learns the new address without waiting for the periodic keepalive."""
-        host, guest = await establish_session("127.0.0.1:19221", "")
+        added = f"tcp://127.0.0.1:{free_port()}"
+        host, guest = await establish_session()
         try:
-            await host.add_listen("tcp://127.0.0.1:19222")
+            await host.add_listen(added)
             async with asyncio.timeout(5.0):
                 while True:
                     entry = guest._routing.get(host.id)
-                    if entry and any("19222" in a for a in entry.addresses):
+                    if entry and any(added in a for a in entry.addresses):
                         break
                     await asyncio.sleep(0.02)
         finally:

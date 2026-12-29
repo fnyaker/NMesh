@@ -45,7 +45,7 @@ class TestChatStatePersistence:
             ident = CryptoIdentity()
             s = ChatState(store=_store(d, ident))
             s.add_contact(ID_A)
-            s.learn_pseudo(ID_A, "bob")
+            s.learn_pseudos({ID_A: "bob"})
             # A fresh instance on the same drawer reloads it. Our own pseudo is
             # not among what is reloaded — the node holds that one.
             s2 = ChatState(store=_store(d, ident))
@@ -56,7 +56,7 @@ class TestChatStatePersistence:
             ident = CryptoIdentity()
             s = ChatState(store=_store(d, ident))
             s.add_contact(ID_A)
-            s.learn_pseudo(ID_A, "topsecret-pseudo")
+            s.learn_pseudos({ID_A: "topsecret-pseudo"})
             blob = open(os.path.join(d, CHAT_APP_ID.hex() + ".drawer"), "rb").read()
             assert b"topsecret-pseudo" not in blob
 
@@ -99,11 +99,13 @@ class TestMessageFeedPersistence:
             newer = b2.snapshot(last)["messages"]
             assert newer[-1]["text"] == "three" and newer[-1]["seq"] > last
 
-    def test_no_store_is_ram_only(self):
-        with tempfile.TemporaryDirectory() as d:
-            b = ChatBridge(ChatApp(StubClient()))   # no store
-            _incoming(b, ID_A, "ephemeral")
-            assert os.listdir(d) == []
+    def test_no_store_is_ram_only(self, tmp_path, monkeypatch):
+        """No store: nothing in the folder a path left out would mean."""
+        monkeypatch.chdir(tmp_path)
+        b = ChatBridge(ChatApp(StubClient()))
+        _incoming(b, ID_A, "ephemeral")
+        assert [m["text"] for m in b.snapshot(0)["messages"]] == ["ephemeral"]
+        assert os.listdir(tmp_path) == []
 
     def test_corrupt_feed_starts_empty(self):
         with tempfile.TemporaryDirectory() as d:

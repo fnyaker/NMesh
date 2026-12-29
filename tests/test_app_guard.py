@@ -27,10 +27,10 @@ class _Client:
         self.reports = []
         self._broken = broken
 
-    async def report_abuse(self, node, weight=1, *, kind=0, reason="") -> None:
+    async def report_abuse(self, node, weight=1, *, reason="") -> None:
         if self._broken:
             raise ConnectionError("connector is gone")
-        self.reports.append((bytes(node.raw), weight, kind, reason))
+        self.reports.append((bytes(node.raw), weight, reason))
 
     async def close(self) -> None: ...
 
@@ -65,7 +65,7 @@ class TestTheAllowance:
         assert results[:3] == [True, True, True]
         assert not any(results[3:])
         assert len(client.reports) == 1
-        assert client.reports[0][3] == "too many messages"
+        assert client.reports[0][2] == "too many messages"
 
     async def test_the_window_moves_on_and_so_does_the_report(self):
         client = _Client()
@@ -114,7 +114,7 @@ class TestTheAllowance:
         assert guard.allow("costly", sender, now=0.0) is True
         assert guard.allow("costly", sender, now=0.0) is False
         await _drain(jobs)
-        assert [reason for _n, _w, _k, reason in client.reports] == \
+        assert [reason for _n, _w, reason in client.reports] == \
             ["too many costly"]
 
     async def test_the_weight_follows_the_kind(self):
@@ -127,7 +127,7 @@ class TestTheAllowance:
         for kind in ("rude", "rude", "telling", "telling"):
             guard.allow(kind, sender, now=0.0)
         await _drain(jobs)
-        assert sorted(weight for _n, weight, _k, _r in client.reports) == [1, 3]
+        assert sorted(weight for _n, weight, _r in client.reports) == [1, 3]
 
 
 class TestReportingIsNeverFatal:
@@ -188,7 +188,7 @@ class TestChatIsFullyCovered:
                 app._dispatch(sender, payload)
             await asyncio.sleep(0)
             assert len(client.reports) == 1
-            assert client.reports[0][3] == "too many profile updates"
+            assert client.reports[0][2] == "too many profile updates"
         finally:
             await app.stop()
 

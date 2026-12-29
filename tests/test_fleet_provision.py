@@ -642,7 +642,7 @@ class TestProvisionRun:
         assert result["error"] == "authentication failed"
 
     async def test_steps_are_reported(self, monkeypatch):
-        # Deux invocations : la livraison, puis l'installation sous terminal.
+        # Two invocations: the delivery, then the installation under a terminal.
         async def fake_run(host, creds, command, **kwargs):
             on_output = kwargs.get("on_output")
             if kwargs.get("request_tty"):
@@ -740,9 +740,9 @@ class TestMaterialisedKey:
 
     def test_wipe_drops_the_material(self):
         creds = SshCredentials("root", key_data=self.KEY)
-        assert creds.has_key is True
+        assert "<set>" in repr(creds)
         creds.wipe()
-        assert creds.has_key is False
+        assert "<set>" not in repr(creds)
 
     def test_repr_hides_the_material(self):
         creds = SshCredentials("root", key_data=self.KEY)

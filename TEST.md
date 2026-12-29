@@ -64,8 +64,8 @@ Run one file with `-n0` when a result is surprising:
 
 ## The integration suite is genuinely load-sensitive
 
-`tests/integration` binds **fixed ports** and measures **wall-clock deadlines**
-(20–25 s `wait_for_session`). Under `-n auto` on a loaded machine it fails
+`tests/integration` measures **wall-clock deadlines** (20–25 s
+`wait_for_session`). Under `-n auto` on a loaded machine it fails
 intermittently, on `origin/main` too, on *different* tests each run.
 
 - A single red CI run on integration is **not** evidence that your change broke
@@ -77,9 +77,9 @@ intermittently, on `origin/main` too, on *different* tests each run.
 - Before blaming load, run the suite under `-n auto` four to six times and look
   at *which* test fails: one name failing most runs is a test bug; names
   changing run to run is load.
-- Every port a test uses must be reserved:
-  `free_port(n + 1)` when the test listens on `base + n`.
-  `tests/test_integration_ports.py` refuses a shared `127.0.0.1:NNNN`.
+- Every port a test uses comes from `free_port()`: `free_port(n + 1)` when the test
+  listens on `base + n`. `tests/test_integration_ports.py` refuses a port written as
+  a number.
 
 ## The network lab
 
@@ -238,7 +238,8 @@ python -m tests.fuzz packet release_envelope -s 600
 Every parser a peer's bytes reach is a target in `tests/fuzz/targets.py`, with
 the contract its code states (“raises `Refused`, never anything else”,
 “`None` for anything that does not check out”). Anything else it raises is a
-finding, as is a parse slower than half a second. Seeds are built by the tree's
+finding, as is a parse slower than half a second, or one still running after 20 s of
+processor time, which is stopped. Seeds are built by the tree's
 own encoders; a seed that fails to build fails the suite rather than leaving a
 target fuzzed from nothing. The short run (`tests/test_fuzz_guided.py`) catches
 a contract a change breaks outright; `fuzz.yml` runs every target weekly.
@@ -308,7 +309,7 @@ Every finished piece of work bumps [`src/version.py`](src/version.py) **and**
 `pyproject.toml` together; `tests/test_updater.py` asserts they agree.
 
 `updater._source_version(branch)` reads `src/version.py` on the branch and
-offers it only when `is_newer(latest, __version__)`. If the branch and the
+offers it only when `release_package.newer(latest, __version__)`. If the branch and the
 running tree declare the same version, the updater correctly reports
 `offered: false` and **silently delivers nothing** — which is how a branch's
 fixes fail to reach a node following it. Bump both files before expecting a

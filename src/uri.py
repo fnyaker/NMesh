@@ -2,7 +2,6 @@ import re
 
 _MAX_URI_LEN  = 256
 _MAX_ADDRESSES = 8
-_MAX_SCHEME_LEN = 16
 
 _SCHEME_RE = re.compile(r'^[a-z][a-z0-9]{0,15}$')
 

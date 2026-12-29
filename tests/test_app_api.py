@@ -304,12 +304,20 @@ class TestTheShippedApps:
     def test_no_shipped_operation_takes_a_free_form_blob(self):
         """Every argument that crosses this boundary has a shape. If one ever
         needs to carry arbitrary bytes, that is a decision to take on purpose."""
+        blobs = ("x" * 100_000, "one\ntwo", b"\x00\xff" * 1000)
         from src.apps.chat_web import ChatBridge
         from src.apps.fleet_web import FleetBridge
         for bridge in (ChatBridge, FleetBridge):
             for op in app_api.declared(bridge):
                 for field in op["params"]:
-                    assert field["kind"] in app_api.KINDS
+                    for blob in blobs:
+                        try:
+                            taken = app_api.coerce(field, blob)
+                        except app_api.AppAPIError:
+                            continue
+                        # Bytes may be read as a word, never handed over whole.
+                        assert isinstance(taken, str), (op["name"], field)
+                        assert len(taken) <= app_api.MAX_TEXT and "\n" not in taken
 
     def test_every_declared_operation_is_actually_implemented(self):
         from src.apps.chat_web import ChatBridge

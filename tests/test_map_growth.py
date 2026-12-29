@@ -162,18 +162,17 @@ class TestItIsPushedAsItChanges:
         assert fleet._link_shape([_link("cd" * 20, transport="tcp")]) != \
             fleet._link_shape([_link("cd" * 20, transport="udp")])
 
-    async def test_a_follower_that_went_away_stops_being_pushed(self, operator,
-                                                                agent):
+    async def test_a_follower_that_went_away_stops_being_pushed(
+            self, operator, agent, monkeypatch):
+        """The pump drops it on its own next turn rather than waiting for the
+        console to say anything: a console that died says nothing at all."""
+        monkeypatch.setattr(fleet, "LINKS_TICK", 0.01)
         followers = await self._following(operator, agent)
         for entry in followers.values():
             entry["until"] = 0.0
-        # The pump drops it on its own next turn rather than waiting for the
-        # console to say anything: a console that died says nothing at all.
-        now = fleet.time.monotonic()
-        for node_hex, entry in list(agent.app._link_followers.items()):
-            if entry["until"] <= now:
-                agent.app._link_followers.pop(node_hex, None)
-        assert agent.app._link_followers == {}
+        await asyncio.wait_for(agent.app._link_pump, 10)
+        assert followers == {}
+        assert agent.take_sent() == []
 
     async def test_stopping_stops_it(self, operator, agent):
         await self._following(operator, agent)

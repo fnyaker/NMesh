@@ -22,6 +22,7 @@ from collections import Counter
 
 import pytest
 
+from src.conduct import LIMIT
 from src.crypto import CryptoIdentity
 from src.pseudo import is_canonical as _is_canonical, fold as _fold
 from src.pseudo_dir import parse_claim as _parse_claim, CLAIM_VERSION
@@ -252,12 +253,17 @@ class TestNodeHandlerFuzz:
         flooder, honest = node._peers[0], node._peers[1]
         _auth_peer_at(flooder)
         _auth_peer_at(honest)
+        flooder.sealed = object()       # so that only it can have sent this
 
         rng = random.Random(0x999)
         for _ in range(500):
             pkt = Packet.create(rng.choice(_ALL_TYPES), flooder.authenticated_id.raw,
                                 node.id.raw, _random_bytes(rng, 256))
             await node._handle_packet(flooder, pkt)
+        # Most of that could be a newer version's. This could not.
+        for _ in range(LIMIT + 1):
+            await node._handle_packet(flooder, Packet.create(
+                PONG, flooder.authenticated_id.raw, node.id.raw, b"x"))
 
         from src.node import _encode_addresses
         addresses = _encode_addresses(["tcp://127.0.0.1:1"])
@@ -271,8 +277,9 @@ class TestNodeHandlerFuzz:
         await node._handle_packet(flooder, Packet.create(
             PING, flooder.authenticated_id.raw, b"\xff" * 20, addresses))
         assert not any(p.type == PONG for p in flooder_link.sent)
-        assert node._reputation.is_suspect(flooder.authenticated_id)
-        assert flooder.tarpit_until    # held, not closed: it learns nothing
+        assert node._conduct.refused(flooder.authenticated_id)
+        await asyncio.sleep(0)
+        assert flooder.cut and flooder not in node._peers
         await node.stop()
 
     async def test_tampered_msg_id_dropped(self):

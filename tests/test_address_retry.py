@@ -62,8 +62,14 @@ class TestTheMediumOwnsTheCadence:
 
     def test_a_broken_uri_is_not_a_retry(self):
         node = _node()
-        for rubbish in ("", "://", "no-scheme", "tcp:/x", "\x00tcp://a"):
-            assert node._retry_interval(rubbish) == 0.0
+        node._transport_manager.register("tcp", TCPTransport, _server_of(TCPTransport))
+        try:
+            TCPTransport.configure({"retry_interval": 30.0})
+            assert node._retry_interval("tcp://a:1") == 30.0
+            for rubbish in ("", "://", "no-scheme", "tcp:/x", "\x00tcp://a"):
+                assert node._retry_interval(rubbish) == 0.0, rubbish
+        finally:
+            TCPTransport.SETTINGS = {}
 
 
 def _server_of(cls):
@@ -132,8 +138,7 @@ class TestTheManualRetry:
 
     @pytest.mark.asyncio
     async def test_it_stops_at_the_first_address_that_works(self):
-        """Rejouer « toutes » les adresses veut dire « rends-moi un lien », pas
-        « ouvre-en quatre »."""
+        """Trying them all again means "give me a link back", not "open four"."""
         node = _node()
         target = _peer_id(10)
         node._routing.add(target, ["fake://a-1", "fake://b-2", "fake://c-3"])

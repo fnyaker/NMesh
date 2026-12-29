@@ -67,6 +67,19 @@ class TestTheEngine:
         report = Fuzzer(Target("slow", slow, slow_seconds=0.01)).run(iterations=3)
         assert [f.kind for f in report.findings] == ["slow"]
 
+    def test_a_parse_that_never_ends_is_stopped_and_is_a_finding(self):
+        def endless(data):
+            while data:
+                try:
+                    data += b""
+                except Exception:       # what a parser that survives all does
+                    pass
+        fuzzer = Fuzzer(Target("endless", endless, stuck_seconds=0.05))
+        report = fuzzer.run(iterations=3, corpus=[b"x"])
+        assert report.runs == 3, "the campaign stopped on it"
+        assert [f.kind for f in report.findings] == ["stuck"]
+        assert report.findings[0].data and "endless" in report.findings[0].detail
+
     def test_a_seed_longer_than_the_cap_is_kept_whole(self):
         seen = []
         Fuzzer(Target("long", seen.append, max_len=8)).run(iterations=1,

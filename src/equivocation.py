@@ -1,11 +1,9 @@
 """
 Proving that one identity said two contradictory things.
 
-Everything else a node hears about another node is an *opinion*, and
-`reputation.py` is careful about that for a good reason: if hearsay alone could
-get a node cut off, anybody able to speak could cut anybody off. So an
-accusation counts as one voice, capped strictly below the threshold that cuts
-anybody, and it has to be — the accuser could simply be lying.
+Everything else a node could hear about another one is an *opinion*, and is not
+listened to: if hearsay could get a node cut off, anybody able to speak could cut
+anybody off.
 
 This is the one report that is not like that. An equivocation proof is two
 records **signed by the same key** that cannot both have been meant: the same

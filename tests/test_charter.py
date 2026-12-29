@@ -81,12 +81,11 @@ def test_the_charter_and_the_requirements_file_agree():
 #  in English."
 # ---------------------------------------------------------------------------
 
-# What the project *demonstrates* is not what it is written in. Three places
-# hold non-Latin text on purpose and every one of them is right to:
+# What the project *demonstrates* is not what it is written in. Two places
+# hold non-Latin text on purpose and both are right to:
 # `test_pseudo.py` proves a pseudonym may be a name in any script,
-# `term_emulator_test.js` proves the terminal measures a wide glyph as two
-# columns, and `behaviour-rules.md` spells out a homoglyph attack with a real
-# Cyrillic letter. So quoted text and backticked spans are *data*, and the
+# and `term_emulator_test.js` proves the terminal measures a wide glyph as two
+# columns. So quoted text and backticked spans are *data*, and the
 # rule is about the prose around them — which is where a stray character
 # actually slips through, because nobody reads it as content.
 _QUOTED = re.compile(
@@ -129,6 +128,34 @@ def test_everything_is_written_in_english(where):
     assert offenders == {}, f"not English: {offenders}"
 
 
+# Words of French prose that English does not have. Two of them on one line is a
+# sentence somebody wrote in another language, not a loan word or a test's data.
+_FRENCH = re.compile(
+    r"\b(les|des|une|dans|avec|qui|pour|sur|pas|du|un|sans|par|deux|et|aussi|"
+    r"jamais|reste|lien|est|sont|que|le|la)\b", re.IGNORECASE)
+
+
+@pytest.mark.parametrize("line, french", [
+    ("# Seules les copies vers le dossier comptent", True),
+    ("# One word on its own, ``les``, is data", False),
+    ("# En route to the far side, vis-a-vis a relay", False),
+])
+def test_what_counts_as_french(line, french):
+    assert (len({w.lower() for w in _FRENCH.findall(line)}) >= 2) is french
+
+
+@pytest.mark.parametrize("where", ["src", "tests", "scripts"])
+def test_no_comment_is_in_french(where):
+    """The alphabet cannot tell, and docstrings and comments in French had
+    stayed in a dozen files."""
+    found = [f"{path.relative_to(ROOT)}:{number}"
+             for path in sorted((ROOT / where).rglob("*.py"))
+             if path != pathlib.Path(__file__).resolve()
+             for number, line in enumerate(path.read_text().splitlines(), 1)
+             if len({w.lower() for w in _FRENCH.findall(line)}) >= 2]
+    assert found == []
+
+
 # ---------------------------------------------------------------------------
 # "Hot paths with no superfluous allocation, no needless copy, no redundant
 #  crypto."
@@ -151,11 +178,14 @@ def test_framing_a_packet_stays_fast_enough_to_be_beside_the_point():
 
     src, dst = NodeID.generate().raw, NodeID.generate().raw
     payload = b"x" * 1200
-    rounds = 5000
-    started = time.perf_counter()
-    for _ in range(rounds):
-        Packet.unpack(Packet.create(0x00, src, dst, payload).pack())
-    seconds = max(1e-9, time.perf_counter() - started)
+    rounds = 1000
+    seconds = float("inf")
+    # The best of a few: another process may take the processor from one of them.
+    for _ in range(5):
+        started = time.perf_counter()
+        for _ in range(rounds):
+            Packet.unpack(Packet.create(0x00, src, dst, payload).pack())
+        seconds = min(seconds, max(1e-9, time.perf_counter() - started))
     rate = rounds * len(payload) / seconds / 1e6
     assert rate > 20, (
         f"packet framing runs at {rate:.1f} MB/s. It measures in the hundreds; "
@@ -171,12 +201,33 @@ class TestASessionTokenIsASecret:
     lookup — which compares strings. The charter states the rule without an
     exception, so this is the exception nobody had written down."""
 
-    def test_the_table_is_not_keyed_by_the_token(self):
+    async def test_the_constant_time_comparison_is_what_decides(self, monkeypatch):
+        import hmac
+        node, console = await _console()
+        try:
+            issued = console._issue_token()
+            assert console._valid_token(issued) is True
+            compared = []
+            monkeypatch.setattr(hmac, "compare_digest",
+                                lambda a, b: bool(compared.append((a, b))))
+            # It says no, so the token this console issued is refused.
+            assert console._valid_token(issued) is False
+            assert compared == [(issued.encode(), issued.encode())]
+        finally:
+            monkeypatch.undo()
+            console.stop()
+            await node.stop()
+
+    async def test_the_table_is_not_keyed_by_the_token(self):
         from src.webconsole import WebConsole
 
-        source = (SRC / "webconsole.py").read_text()
-        assert "_handle(token)" in source
-        assert "hmac.compare_digest" in source
+        node, console = await _console()
+        try:
+            issued = console._issue_token()
+            assert list(console._tokens) == [WebConsole._handle(issued)]
+        finally:
+            console.stop()
+            await node.stop()
         # The handle is a digest, so what indexes the table cannot be inverted
         # into a session by anybody who can time a lookup.
         assert WebConsole._handle("abc") != "abc"
@@ -218,95 +269,57 @@ class TestASessionTokenIsASecret:
 # ---------------------------------------------------------------------------
 
 class TestNoiseIsChargedToWhoeverSentIt:
-    """Every violation in this product was charged to the identity *except*
-    frames that would not decode, which were counted on the link and nowhere
-    else — so an authenticated peer could send noise up to the cut, reconnect,
-    and start again, for ever, with its standing never moving."""
+    """What only the far end can have sent is charged to its identity, so that
+    reconnecting is not a way to start again; what anybody on the path can write
+    ends the link and is held against nobody."""
 
-    async def test_a_frame_that_will_not_decode_moves_the_senders_standing(self):
-        """Through the receive loop, because that is the path that was wrong.
-
-        Asserting on `_charge_identity` alone would prove the function exists.
-        What the charter asks is that noise arriving on a real link reach the
-        identity's book, so the noise arrives on a real link."""
-        import asyncio
-
-        from src.node import MeshNode
-        from src.node_id import NodeID
-        from src.packet import PacketError
-        from tests.conftest import FakeTransport, make_manager
-
-        class _Garbage(FakeTransport):
-            """A link that is up and says nothing decodable — which is what a
-            peer sending noise looks like from in here."""
-
-            async def receive(self):
-                raise PacketError("bad frame")
-
-        node = MeshNode(transport_manager=make_manager())
-        try:
-            peer = await node._inject_peer(_Garbage())
-            peer.authenticated_id = NodeID.generate()
-            before = node._reputation.score(peer.authenticated_id)
-            deadline = asyncio.get_event_loop().time() + 2.0
-            while (peer._malformed < 3
-                   and asyncio.get_event_loop().time() < deadline):
-                await asyncio.sleep(0.01)
-            assert peer._malformed >= 3, "the link was not charged either"
-            after = node._reputation.score(peer.authenticated_id)
-            # The *score*, not the standing: crossing to "suspect" is a
-            # threshold this test has no business restating. What the charter
-            # asks is that the identity be charged at all, which is this.
-            assert after > before, (
-                "noise on a live link left the sender's score untouched — so a "
-                "peer sheds its whole allowance by reconnecting")
-        finally:
-            await node.stop()
-
-    async def test_a_muted_link_on_a_medium_that_never_waits_does_not_starve_the_node(self):
-        """Past its allowance an authenticated link is muted, not closed, so its
-        loop goes on reading. A medium that fails without awaiting would then
-        spin the event loop for as long as the hold lasts."""
-        import asyncio
+    async def _on_a_link(self, answer, sealed):
         import time
 
         from src.node import MeshNode
         from src.node_id import NodeID
-        from src.packet import PacketError
         from tests.conftest import FakeTransport, make_manager
 
-        class _Garbage(FakeTransport):
+        class _Noise(FakeTransport):
+            """Up, never waiting, and never a packet."""
+
             async def receive(self):
-                raise PacketError("bad frame")
+                return answer()
 
         node = MeshNode(transport_manager=make_manager())
-        try:
-            peer = await node._inject_peer(_Garbage())
-            peer.authenticated_id = NodeID.generate()
-            deadline = time.monotonic() + 5.0
-            while not peer.tarpit_until and time.monotonic() < deadline:
-                await asyncio.sleep(0.01)
-            assert peer.tarpit_until, "the link was never muted"
-            started = time.monotonic()
-            await asyncio.sleep(0.05)
-            assert time.monotonic() - started < 0.5
-            assert peer in node._peers
-        finally:
-            await node.stop()
+        peer = node._new_peer(_Noise(), is_client_side=True)
+        peer.authenticated_id = NodeID.generate()
+        peer.sealed = sealed
+        node._peers.append(peer)
+        started = time.monotonic()
+        await peer._loop(node._handle_packet)
+        assert time.monotonic() - started < 5.0
+        await node.stop()
+        return node, peer
 
-    async def test_an_unauthenticated_peer_is_charged_on_the_link_only(self):
-        """There is nothing else to charge: a peer with no identity has not
-        given us one to remember."""
-        from src.node import MeshNode
-        from tests.conftest import FakeTransport, make_manager
+    async def test_what_opens_under_the_link_s_key_is_its_owner_s(self):
+        from src.conduct import UNREADABLE
+        from src.packet import SealedFrame
 
-        node = MeshNode(transport_manager=make_manager())
-        try:
-            peer = node._new_peer(FakeTransport(), is_client_side=True)
-            peer._charge_identity()          # must not raise, must do nothing
-            assert peer.note_abuse() is False
-        finally:
-            await node.stop()
+        class _Opens:
+            def open(self, data, now):
+                return data
+
+        node, peer = await self._on_a_link(
+            lambda: SealedFrame(b"\x07" * 60), _Opens())
+        assert node._conduct.refused(peer.authenticated_id) and peer.cut
+        assert node.abuse_status()["nodes"][0]["reason"] == UNREADABLE
+
+    async def test_what_anybody_can_write_ends_the_link_and_no_more(self):
+        from src.packet import PacketError
+
+        def bad():
+            raise PacketError("bad frame")
+
+        for answer in (bad, lambda: None):
+            node, peer = await self._on_a_link(answer, object())
+            assert "cut" in peer.end_reason and not peer.cut
+            assert node.abuse_status()["nodes"] == []
 
 
 async def _console():

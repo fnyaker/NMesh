@@ -1,45 +1,63 @@
-# The chat application
+# Chat
 
-NMesh's reference messaging app, built on the data connector. A real end-to-end
-messenger: **profiles** (name, bio, avatar), 1:1 **conversations** and
-**groups**, **replies**, **editing**, **deletion**, **emoji reactions**,
-**delivered/read receipts**, a **typing indicator**, **file and media sharing**
-(chunked + verified, images previewed), **voice messages** (Opus), **finding
-people by name** (the node's
-signed pseudos, whole or partial), plus the **real-time stream** of timestamped
-frames —
-the primitive a voice/video call would use. Everything stays **E2E encrypted**;
-the node sees nothing but routing metadata.
+NMesh's messenger, served at `/chat` in the console (**Apps → Chat**). Messages, files
+and voice messages go end-to-end encrypted from one node to another: the nodes in
+between see that something passes, never what.
 
-## Built in by default (console `/chat`)
+It is on by default; `--no-chat`, or its card on the **Apps** page, turns it off.
 
-Chat is the **default app** shipped with the node. `scripts/nmesh_node.py`
-starts it automatically: it opens a loopback data connector, plugs a `ChatApp`
-in internally (section `CHAT_APP_ID`), and surfaces it on the web console at
-**`/chat`** (the **Apps** list → **Open**). Nothing to launch: the app is built
-in, reachable from the UI, and reuses the console session. `--no-chat` turns it
-off. Being shipped with the node (its code is in the repository), it uses a
-reserved app_id and is **not signed** — unlike an app deployed over the mesh
-(see `Docs/AppStore/guide`). Console details: `Docs/WebConsole/guide`.
+## Using it
 
-## Self-contained demo
+**Start a conversation** with somebody of your contacts (**Contacts** tab), by
+searching a name, or by pasting the identifier of a machine. Names are not unique,
+so **check the identifier** when it matters: the one to give others is in *Your
+profile*, as *Your machine's id*.
 
-```bash
-python scripts/chat_demo.py
-```
+In a conversation you can reply, react, edit or delete what you wrote, send files,
+and record a **voice message** (up to five minutes; the microphone shows when the
+text box is empty and the browser can record Opus).
 
-Brings up two nodes on localhost and runs a conversation, a file transfer (1 MB)
-and a real-time stream, with a latency/throughput report. For example:
+**What a mark under your message means**:
 
-```
-[file]  Bob received : picture.bin (1000000 bytes) integrity=OK
-        transfer     : 25 ms  (37.6 MB/s)
-[real-time stream — a call]
-        frames       : 150/150 at ~50 fps (320 B each)
-        latency ms   : avg 0.5 | p50 0.5 | p95 0.8 | max 0.9
-```
+| On the page | What is known |
+|---|---|
+| *Waiting…* | it left this machine. After 30 s with no answer, the page says the other one may be off and offers to send it again |
+| delivered | the other machine has it |
+| read | the conversation was opened there |
+| not sent | it did not leave, or the other side said the file is lost |
 
-## Library
+In a group, delivered and read mean *at least one member*.
+
+**Files.** The machine keeps received files in memory only: **save the ones you want
+to keep**, since they are gone after a restart. From the page a file is limited to
+47 MiB; the library takes up to 256 MiB.
+
+**Deleting** a message removes it here and asks the others to do the same. **A
+machine that is off or modified may keep it.** Deleting a conversation removes it
+from this machine only; the other side is not told.
+
+**Groups.** A name and members, set when the group is made: no screen changes them
+afterwards. Each message goes to each member. Leaving one removes it here; the other
+members keep their copy.
+
+**Your profile**: *Display name* is your node's name, shown everywhere
+([`../Pseudos/guide`](../Pseudos/guide)). The photo and bio are chat's own, and go to
+your contacts. *Preferences* chooses where the details of a machine open: beside the
+conversation, in a window or in a tab.
+
+**Your contacts** live in the [contacts app](contacts). The first time, chat asks
+whether it may read them, or add to them. Starting a conversation saves nobody:
+**Add to contacts** does.
+
+**What is kept.** Conversations are encrypted on disk and survive a restart, within
+a share: 188 KiB for the people you wrote to, 48 KiB for everybody else, and at most
+94 KiB for one conversation. Past it, the oldest messages of the longest conversation
+go. A stranger's messages never push out anybody else's. Without `--data`, nothing
+is kept.
+
+There are no calls on this page. The library below has what one needs.
+
+## From code
 
 ```python
 from src.apps.chat import ChatApp, TextMessage, FileReceived, Frame
@@ -52,70 +70,55 @@ await app.send_frame(peer, stream_id, seq, payload)  # real time
 ev = await app.next_event()          # TextMessage | FileReceived | FileFailed | Frame
 ```
 
-Events nobody has asked for yet are bounded: 1000 of them, and 32 MiB of file
-contents. A program that only listens (`add_listener`), as the console's bridge
-does, calls `listeners_only()` and nothing is queued. `stop()` closes the
-connector client. To write an app of your own, start from
-`scripts/example_app.py`.
+Unread events are bounded: 1000 of them, and 32 MiB of file contents. A program that
+only listens (`add_listener`) calls `listeners_only()`, and nothing is queued.
+`stop()` closes the connector client.
 
-## Application format
+A demo with two nodes on this machine — a conversation, a file, a stream of frames,
+with timings:
 
-Every E2E DATA payload: `type(1) ‖ body`.
+```bash
+. .venv/bin/activate          # the environment ./start.sh made
+python scripts/chat_demo.py
+```
 
-Every visible message carries a 16-byte **`msg_id`** (minted by the sender) so
-replies, edits, deletions, reactions and receipts can reference it. A
-**conversation scope** is a 16-byte `group_id`, or all-zero for a direct (1:1)
-exchange with the sender.
+### Audio calls
 
-| Type           | Body                                                          |
-|----------------|---------------------------------------------------------------|
-| `TEXT`         | msg_id(16), reply_to(16), utf-8 text                          |
-| `FILE_OFFER`   | msg_id(16), reply_to(16), transfer_id, total, size, sha256, name, group_id(16) when sent to a group |
-| `FILE_CHUNK`   | transfer_id, index, data                                      |
-| `STREAM`       | stream_id, seq, ts_ns, payload                                |
-| `PROFILE`      | bio, avatar (announces my profile — **no name**, see below)    |
-| `GROUP_INVITE` | group_id(16), name, roster (a list of node ids), nonce(16) proving the founder |
-| `GROUP_TEXT`   | group_id(16), msg_id(16), reply_to(16), text                  |
-| `RECEIPT`      | kind (delivered/read), scope(16), a list of msg_id            |
-| `TYPING`       | scope(16), state (typing / stopped)                           |
-| `EDIT`         | scope(16), msg_id(16), new text                               |
-| `DELETE`       | scope(16), msg_id(16)                                         |
-| `REACTION`     | scope(16), msg_id(16), emoji (empty removes it)               |
-| `FILE_FAILED`  | reason(1), msg_id(16) of a file that will not arrive (1 stalled, 2 no room, 3 damaged) |
-| `FILE_WANT`    | msg_id(16), transfer_id, count, then count runs (first chunk, how many) that are missing |
+`AudioCall` carries PCM audio over the stream of frames:
 
-The group id of a file and the nonce of an invitation come after the last field
-0.4.124 and earlier read, so those versions see what they always saw: the file
-as a direct message, the invitation as before. `FILE_WANT` is a type they drop.
+```python
+from src.apps.call import AudioCall, WavSource, WavSink
+tx = AudioCall(chat_app)
+await tx.place(peer, WavSource("in.wav"), stream_id=1)   # sends
+rx = AudioCall(chat_app); rx.attach()                    # receives
+rx.render(src, 1, WavSink("out.wav"))
+```
+
+`python scripts/call_demo.py` plays a file from one node to another. For a
+microphone and a speaker, implement `AudioSource` and `AudioSink` in your app: NMesh
+has no audio dependency.
+
+To write an app of your own, start from the
+[data connector](../DataConnector/guide).
+
+## On the wire
+
+Every payload is `type(1) ‖ body`. A message has a 16-byte `msg_id` made by its
+sender. A **scope** is a 16-byte `group_id`, or zeros for a direct exchange.
+
+<<| Type           | Body ==> 
+The group id of a file>>
+
+Older versions ignore what they do not know. `ChatApp` checks and bounds every
+message; a malformed one is dropped.
 
 ### How much of it one peer may send
 
-Chat is the most exposed application on a node: any authenticated member can
-send it anything, unasked. Every field was bounded in *size* and nothing was
-bounded in *rate*, so one member could hold the receive loop with profile
-updates for as long as it liked, and nothing anywhere counted.
+Each kind has its own allowance per sender, in ten-second windows (`_LIMITS`), since
+a typing notice and a file offer do not cost the same:
 
-Each type now draws on its own allowance per sender (`_LIMITS`, ten-second
-windows), and the ceilings are **per kind rather than one bucket** because these
-messages are not comparable: a typing notice is a byte and arrives constantly, a
-file offer allocates a reassembly buffer and should arrive rarely, a media frame
-is the highest-rate thing on the mesh and throttling it breaks a call. A single
-shared ceiling would have to be set for the loudest of them — which hands that
-same allowance to the expensive ones, so the two that actually cost something
-would never be reached.
-
-| Kind | Per 10 s | Weight |
-|---|---|---|
-| messages, group texts | 40 | 1 |
-| reactions, read receipts | 60 | 1 |
-| edits, deletions, typing notices | 30 | 1 |
-| call frames | 3000 | 1 |
-| file chunks | 2000 | 1 |
-| file offers | 8 | 2 |
-| group invitations | 10 | 3 |
-| profile updates | 5 | 3 |
-| file reports (`FILE_FAILED`) | 32 | 1 |
-| file requests (`FILE_WANT`) | 32 | 1 |
+<<| Kind | Per 10 s | Weight | ==> 
+Over the ceiling, chat>>
 
 Over the ceiling, chat **drops the message and reports the sender** to the node
 (`AppGuard`, `src/app_guard.py`), once per spent window rather than per refused
@@ -127,289 +130,49 @@ the reports add up to, and what happens next, is the node's —
 
 ### A file that does not arrive
 
-An inbound transfer holds a slot and memory, so it has to end even when the
-sender does not finish it:
+An inbound transfer holds a slot and memory, so it always ends:
 
-- **Idle.** `_TRANSFER_IDLE` (120 s) without a chunk being *accepted* ends it. A
-  chunk sent again does not count, so repeating one does not hold a slot.
-- **Slots.** 8 transfers per peer, 64 in all.
-- **Bytes.** One peer may have 256 MiB of *declared* files in flight
-  (`_MAX_INBOUND_PER_PEER`), refused at the offer. All peers together may hold
-  512 MiB actually *received* (`_MAX_INBOUND`); past it the peer holding the
-  most loses its largest transfer. The newcomer is not the one refused, or two
-  peers that filled the budget first could keep everybody else out.
+- **Idle**: 120 s without a chunk being *accepted* (`_TRANSFER_IDLE`). One sent
+  again does not count.
+- **Slots**: 8 transfers per peer, 64 in all.
+- **Bytes**: 256 MiB of *declared* files per peer, refused at the offer, and 512 MiB
+  *received* for everybody. Past that, the peer holding the most loses its largest
+  transfer, so that two peers cannot keep the others out.
 
-Each of these, and a digest that does not match, raises `FileFailed` here — the
-conversation shows the file as *Not received*, with the reason — and sends
-`FILE_FAILED` to the sender, whose copy says the same. A sender still sending
-stops there (`FileNotReceived`). Only the peer a file was sent to can say so,
-and never after its delivered receipt. A node older than this message ignores
-it, as it does any unknown type: it shows *sent* and never *delivered*, as
-before.
+An end like these, or a digest that does not match, shows the file as *Not received*
+and sends `FILE_FAILED`, so the sender's copy says the same. Only the peer a file
+was sent to can say so, and never after it confirmed it.
 
-**Missing chunks.** A transfer that took nothing for `_RESUME_AFTER` (15 s) asks
-its sender for what it lacks, and again every 15 s until it is whole or the idle
-limit ends it. The sender keeps a file it sent for that: 32 files, 96 MiB, three
-minutes, and not past the receipt or the deletion of the message. It answers
-only the peer the file went to, one request at a time, at the usual pace, and
-resends at most twice the file over its life. With an older node on either side
-nothing is asked or answered, and the transfer ends as before.
+**Missing chunks.** After 15 s without anything new (`_RESUME_AFTER`), and every 15 s
+after that, the receiver asks for what it lacks (`FILE_WANT`). The sender keeps a file
+for that: 32 files, 96 MiB, three minutes. It answers only the peer the file went to,
+and resends at most twice the file.
 
-**Pace.** Every version of the receiver counts 2000 chunks per 10 s, drops the
-rest and reports the sender, so `send_file` sends at most 1600 chunks (77 MB) in
-any 12 s to one peer, and files to the same peer one after the other. A file
-under that size is never slowed down.
+**Pace.** `send_file` sends at most 1600 chunks (77 MB) in any 12 s to one peer, and
+one file after the other: past 2000 in 10 s, the receiver drops them and reports the
+sender.
 
-**From the page**, `POST /api/chat/file` answers once the file is taken, not once
-it is through: its record says `sending`, then `sent`, `delivered` or `failed`
-(with `failed` naming the reason; `unsent` when this node could not send it). At
-most 16 files are on their way at once. A restart does not resume one: it is
-shown as not sent.
-
-**Files are not kept.** Their bytes live in the node's memory, 64 files and
-96 MiB; the app drawer takes 256 KiB a value and is rewritten whole each time,
-which is no place for them. A record whose bytes are gone, by a restart or by
-the bound, carries `available: false` and the page says so instead of drawing a
-broken picture. Under a received file it says to save it.
-
-### What is known of a message that was sent
-
-The connector answers nothing to a send: a message "sent" was handed to the
-local node, no more. So the page shows what the other side said:
-
-| `status` | On the page |
-|---|---|
-| `sent` | *Waiting…*. After 30 s without a receipt, the newest one says the other machine may be off and offers **Send again** |
-| `delivered` | a receipt came: that node has it |
-| `read` | the conversation was opened there |
-| `failed` | it was not sent, or the other side said the file is lost; a file still in memory offers **Send again** |
-
-In a group no member speaks for the others, so *delivered* and *read* mean at
-least one member, and the page words them that way.
-
-**Send again** keeps the message id. A node of this version that already has the
-message drops the copy and repeats its receipt; an earlier one shows it twice.
-On the route it is an edit that gives back the text the message already has
-(`POST /api/chat/edit`).
-
-Receipts to one peer leave together, at most every half second, so that they
-stay under what any version counts. *Read* goes once per message, to whoever
-wrote it (`acked` in the record).
+`POST /api/chat/file` answers once the file is taken; its record then says `sending`,
+`sent`, `delivered` or `failed`. At most 16 files leave at once. A restart does not
+resume one.
 
 ### Whose word counts
 
-- **A receipt or a reaction** counts only from somebody the conversation is
-  with: the peer, or a member of the group. So do typing notices and messages
-  that name a group.
-- **An edit or a deletion** counts only from the author. A deletion is a
-  request: here the message goes; elsewhere the other nodes are asked, and one
-  that is off, or modified, may keep it. The page promises no more than that.
-- **A message id already held keeps its message.** A second message under it,
-  from anybody, is dropped.
+- **A receipt, a reaction, a typing notice** counts only from the peer, or a member
+  of the group.
+- **An edit or a deletion** counts only from the author.
+- **A message id already held keeps its message.** A second one under it is dropped,
+  whoever sends it. That is what makes *send again* safe.
+- **A name never comes in a message.** It is the node's signed one.
+- **A group belongs to its founder**, the only one whose changes count. Its id is a hash of the founder's id and a
+  nonce, and the invitation carries the nonce: that proves the founder. A group made
+  by 0.4.124 or earlier has no proof, so there the first invitation wins.
+- **Invitations have shares** of the 256 groups a node holds: 16 per inviter, 64 for
+  everybody who is in no address book, 192 in all.
 
-Solidity: every application message is validated and bounded; a malformed one is
-ignored, never fatal (the charter applies at app level too). File integrity is
-verified (SHA-256) before delivery. A profile
-(bio/avatar) is **learned** from the peer; the **name is not in it** — that
-comes from the node's signed claim, and the node_id stays the real identity.
+### Voice messages
 
-## Voice messages
-
-The microphone button (shown when the text box is empty and the browser can
-record Opus) records with `MediaRecorder` as **Opus** in WebM or Ogg
-(`audio/webm;codecs=opus`, `audio/ogg;codecs=opus`, 32 kbit/s, five minutes at
-most) and sends it as an ordinary file transfer — chunked, verified, rate
-limited like any other. There is no new wire type: a voice message is a file
-whose name says so, `voice-<milliseconds>.webm|ogg`. The name is the sender's,
-so the receiving node decides (`chat_web.voice_length`): the pattern must match
-exactly, the length is 1 ms to 10 minutes and the file 1 byte to 8 MiB, the size
-must be a plain integer — anything else is shown as the plain file it is, and a
-non-Opus file with a borrowed name is the browser's to refuse. The page fetches
-the bytes through its authenticated `GET /api/chat/file` (so it follows the node
-being driven), plays them from a blob URL (at most 24 held) and shows a play
-button, a seek bar and the length. A browser that cannot record Opus simply has
-no microphone button, and still plays what it receives.
-
-## The screen
-
-Three panes on one grid: the **conversation list**, the **thread**, and the node
-card of whoever you are talking to. The list has two tabs: **Chats** and
-**Contacts** (the mirror above, one tap to start a conversation, a link to the
-Contacts page). Which of them is on screen is a single
-attribute on the shell — `data-view="list" | "conv" | "peer"` — so at any width
-there is exactly one answer to "what am I looking at", and the panes cannot
-contradict each other.
-
-Wide enough (over 1180 px) shows all three. Between 860 and 1180 the node card
-takes the conversation's place, because everything in it is *about* the
-conversation. Below 860 the screen shows one pane at a time and the list is the
-navigation — no drawer and no hamburger, the same stance the console takes with
-its tab bar.
-
-A touch screen (`pointer:coarse`) gets larger targets, decided by the pointer
-and not by a user-agent string; the composer swaps its microphone for the send
-button as soon as there is text, and shows only the recorder (cancel, time,
-send) while recording, so a tap cannot send half a sentence typed beside it.
-Every sentence is read from the catalogue — `Docs/I18n/guide`.
-
-**Deleting a conversation** takes its messages, its unread count and its cached
-files off this node, and nothing else: the contact stays, and the peer is not
-told. It is `POST /api/chat/delete` with `mid` set to `"*"`; leaving a group does
-the same for the group's messages. The deletion is read back from the drawer
-before it is claimed — if it was not stored, the messages stay on screen and the
-page says so. A snapshot names what was deleted since the reader's version
-(`dropped`: conversation → version), so a page that had just read those messages
-drops them too.
-
-Everything is prefixed `ch-`. The design system (`src/webassets/ui.py`) owns the
-generic names, and this page used to redefine `.msg` — quietly changing a shared
-component for itself alone. The prefix is what stops that.
-
-Three rules hold the layout together, and each of them is a bug that was really
-here (see `Docs/WebConsole/design` → *Constraints you cannot see*):
-
-- every grid track is `minmax(0,1fr)`. A bare `1fr` sizes to its content's
-  min-content width, and one pasted URL then pushed the page 126 px wider than
-  a phone;
-- the log's children are `flex:none`. Without it the browser shrank every bubble
-  instead of scrolling — messages crushed to 20 px and overlapping;
-- the message width cap sits on the row, which has a definite width, not on the
-  bubble inside a row that was itself shrink-to-fit.
-
-Both lists are **keyed**: the page polls every 1.2 s (every 15 s while its tab
-is hidden, and at once when it is shown again), and a row is created once,
-updated in place, and removed when it goes. Rebuilding them threw away the
-scroll position, any selection, and the click somebody was in the middle of
-making.
-
-The poll reads through the console's feed (`src/console_feed.py`), which
-decides three things for it. A read that is not an answer — a 502 carries a
-body too, and that body has no contacts in it — hands back **nothing**, and the
-page keeps the conversation list it had: it was true a moment ago and an error
-is not a newer truth. The social half travels as named **sections** and only
-when it moved, instead of the whole contact list arriving beside each message.
-And every answer names the build that gave it, so a node that updated itself
-under an open page is noticed once and reloaded, rather than found out through
-a run of questions it no longer answers. The messages stay outside the
-sections — they are already asked for by sequence. A message that arrives while you are reading further up does not yank
-the view — it offers a **New messages ↓** button instead.
-
-## Who you are talking to (the details panel)
-
-The name at the top of a conversation opens **the console's node card** — the
-same view everywhere (`src/webassets/nodeview.py`): the real link, its
-addresses, and what each of the two nodes is allowed to do to the other. Chat
-does not re-describe it, it **mounts** it; this is not an iframe, it is the same
-code in the same document, so no page needs to be frameable.
-
-The "Message" button is not there: you are already there. The fleet buttons are
-— asking for rights on the machine you are talking to therefore takes no leaving
-the conversation.
-
-Where it appears is the user's choice (profile → Preferences): **beside the
-conversation** (the default), in a **window**, or in a **tab**. Stored in this
-browser, like the theme.
-
-## The social layer (contacts, groups, search)
-
-All of it lives **in the app** (the node knows nothing of these notions) and is
-persisted by `src/apps/chat_state.py` (`ChatState`, bounded). The built-in chat
-puts it in the node's **encrypted drawer** (`node.app_storage`, section
-`CHAT_APP_ID`, through `DrawerStore`): contacts and the names they go by are
-**never in the clear on disk**, and survive a restart. **Message history** (the web UI's feed,
-`ChatBridge`) is persisted in the same place → it no longer vanishes on a
-refresh or a restart. It is bounded in two separate shares, so a stranger's
-messages can never push out anybody else's: 188 KiB for contacts and for
-conversations this node has written in, 48 KiB for everyone else — including a group nobody here has written in, since anyone can
-invite us into one. Over its share, the **longest** conversation loses its oldest
-message first, and none may exceed 94 KiB. Unread counts follow what is kept.
-Without `--data`, the drawer stays in RAM (demos/tests). A
-`ChatState(path=…)` in plain JSON remains available for tests and demos with no
-real data.
-
-- **My identity**: `whoami` gives my node id (to copy and share). My **name is
-  the node's**, not chat's: the *Display name* field in the settings dialog
-  writes it through the console (`POST /api/pseudo`), the node signs a claim for
-  it, and chat mirrors it back with the rest. Chat's own profile is the **bio
-  and avatar**, which it does announce to contacts (`PROFILE`).
-- **Contacts**: chat has **no address book of its own**. The people it shows are
-  the [contacts app's](contacts), read and written through the permission a
-  person gave chat (`contacts.read` / `contacts.write`, `Docs/AppPermissions/guide`).
-  `ChatBridge.contacts_access()` is one of `write`, `read`, `denied` or
-  `unavailable`, and the page is built for each: *denied* shows a permission card
-  (*Allow*, *Read only*, *Not now*) and the contacts chat already had stay on
-  screen as they were — a node that has not answered loses nothing; the first
-  time chat may **write**, those contacts move into the default book (once,
-  `migrated`); afterwards the list chat renders from is a **mirror** of the books
-  (`ChatState.replace_contacts`), carrying the name its owner gave each node
-  (`label`), refreshed on every poll. `add_contact(id)` saves the node in the
-  books (named from the directory) and announces my profile to them; refused it
-  raises `PermissionError(permission)`, which the console returns as `403
-  {"error":"permission","permission":…}` so the page asks the question instead of
-  failing. Starting a chat does **not** save the person — a conversation and an
-  address book are two decisions — and any conversation shows **Add to
-  contacts** while the node is in no book.
-- **Pictures**: a profile picture's address carries a checksum of it
-  (`avatar_rev`), so a page fetches it again when it changes and not when a
-  message arrives.
-- **Groups**: `create_group(name, members)` mints a `group_id`, puts me at the
-  head of the roster and sends a `GROUP_INVITE` to each member.
-  `send_group_text` **fans**
-  the message out to every member (members never relay → no loop, no
-  amplification). The mesh has no multicast: a group is purely an application
-  notion.
-- **Who owns a group**: its founder, and only they change its name or members
-  (no screen does it yet; the rule is for what arrives). The owner is whoever
-  invited us first, or, in a group stored before owners were, the head of the
-  roster, which is where every version puts the founder. An invitation must list
-  both its sender and us. A new `group_id` is a hash of the founder's node id and
-  a nonce, and the invitation carries the nonce: that proves the founder, and
-  takes the group back from somebody who learned the id and invited us first.
-  *Limits*: a group founded by 0.4.124 or earlier has no proof, so there the
-  first invitation wins; an older member does not apply any of this, and may
-  hold a different list; a removed member still knows the id and may write to
-  members that did not hear of the removal.
-- **Invitations have shares of the table** of 256: 16 per inviter, 64 for all
-  the people in no address book here, 192 in all. The rest is for the groups
-  founded here, and `create_group` fails when even that is full.
-- **Names come from the node, always.** `refresh_pseudos` re-reads them from the
-  node every `_NAMES_REFRESH` seconds, and on demand, and are written to the drawer
-  once and only when one changed; the node holds the signed
-  claims, chat only mirrors them. A name never arrives in a chat message: an
-  unsigned pseudo in a peer-to-peer profile is a peer telling us what to call
-  it, which is exactly how impersonation works. That field is gone, and so are
-  the old `DIR_QUERY` / `DIR_REPLY` messages it fed.
-- **Search by name** — `search_pseudo(query, wide=…)`: saved contacts first
-  (found by the name their owner gave them, `match = -1`), then the node's own
-  ranked search (exact, then prefix, then a word inside the name, then anywhere;
-  case- and accent-insensitive), merged with `find_by_pseudo` over the contacts
-  already on this screen. `wide=True` also asks the network for the exact name,
-  which finds somebody this node has never met. See
-  [`Docs/Pseudos/guide`](../Pseudos/guide).
-
-All of this is drivable from the console's `/chat` sub-page (identity + copying
-the id, contacts, groups, search). See `Docs/WebConsole/guide`. `/chat#c/<node id>`
-opens (or starts) the conversation with that node; the Contacts page and the
-node card link to it.
-
-## Audio calls (`src/apps/call.py`)
-
-The `STREAM` flow is a call's primitive. `AudioCall` builds on it to carry PCM
-audio in real time:
-
-```bash
-python scripts/call_demo.py      # 2 nodes, a WAV streamed, audio verified bit for bit
-```
-
-```python
-from src.apps.call import AudioCall, WavSource, WavSink
-tx = AudioCall(chat_app)
-await tx.place(peer, WavSource("in.wav"), stream_id=1)   # sends
-rx = AudioCall(chat_app); rx.attach()                    # receives
-rx.render(src, 1, WavSink("out.wav"))
-```
-
-The **WAV** backend (stdlib `wave`) gives an end-to-end testable call with real
-samples, with no hardware and no dependency. For a **live mic/speaker**,
-implement `AudioSource`/`AudioSink` with a device backend (sounddevice, say)
-**in your app** — NMesh keeps no audio dependency.
+A voice message is a file named `voice-<milliseconds>.webm` or `.ogg`. The name is
+the sender's, so the receiving node decides (`chat_web.voice_length`): the pattern
+must match exactly, for at most 10 minutes and 8 MiB. Anything else is shown as the
+file it is.

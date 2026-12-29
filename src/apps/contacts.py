@@ -31,7 +31,6 @@ import asyncio
 import json
 import time
 
-from ..accusation import KIND_FLOOD as ABUSE_FLOOD
 from ..app_guard import AppGuard, Limit
 from ..node_id import NodeID
 from . import contacts_state as cs
@@ -87,7 +86,7 @@ class ContactsApp:
         self._jobs: set = set()
         self.names: dict[str, str] = {}      # node id -> the pseudo the node holds
         self._names_at = 0.0
-        self._guard = AppGuard(client, _LIMITS, kind=ABUSE_FLOOD, spawn=self._spawn)
+        self._guard = AppGuard(client, _LIMITS, spawn=self._spawn)
 
     # -- lifecycle ---------------------------------------------------------
 

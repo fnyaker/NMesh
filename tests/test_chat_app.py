@@ -148,10 +148,11 @@ class TestFile:
         size = FILE_CHUNK_SIZE + 100
         b._on_offer(SRC, _offer_body(tid=3, total=2, size=size))
         transfer = b._transfers[(SRC.raw, 3)]
-        # Two full chunks would be 96 000 bytes for a 48 100-byte file.
+        # Two full chunks would be 96 000 bytes for a 48 100-byte file: the
+        # first is kept, the second is not.
         b._on_chunk(SRC, _CHUNK.pack(3, 0) + b"A" * FILE_CHUNK_SIZE)
         b._on_chunk(SRC, _CHUNK.pack(3, 1) + b"B" * FILE_CHUNK_SIZE)
-        assert transfer.held <= size
+        assert transfer.held == FILE_CHUNK_SIZE and set(transfer.chunks) == {0}
 
     async def test_one_peer_cannot_hold_every_transfer_slot(self):
         b = ChatApp(StubClient())

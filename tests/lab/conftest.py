@@ -24,6 +24,21 @@ def lab(_namespaces, tmp_path, request):
         if getattr(request.node, "lab_failed", False):
             for machine in lab.machines.values():
                 print(f"--- {machine.name}\n{machine.tail()}")
+        elif "attacked" not in request.keywords:
+            assert _held_against(lab) == [], "every machine here is an honest one"
+
+
+def _held_against(lab) -> list:
+    """What any machine still up holds against another, whatever the test was
+    about: no box, cut, move or older version may make an honest one a culprit."""
+    held = []
+    for machine in lab.machines.values():
+        if machine.pid is None or machine.ask("GET", "/api/state", timeout=5)[0] != 200:
+            continue
+        abuse = machine.state.get("abuse") or {}
+        if "limit" in abuse:                    # not a machine of an earlier version
+            held += [(machine.name, row) for row in abuse["nodes"]]
+    return held
 
 
 @pytest.hookimpl(wrapper=True)

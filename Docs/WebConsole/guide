@@ -1,1434 +1,311 @@
-# NMesh web console
+# The web console, screen by screen
 
-A local management surface for one node: a web page to watch the network
-(graph, peers, throughput, load) and to drive the node (invitations, joining a
-network, trusting new certificates).
+One page to see how a machine is doing and to change what it does. **Whoever controls the
+console controls the machine**: read [Security](#security) before opening it to a network.
 
-This is **the most sensitive surface in the project** — whoever controls the
-console controls the node. It is therefore built paranoid and **with no external
-dependency** (stdlib + `cryptography`, already present).
+First time here: [`../Start/guide`](../Start/guide). How the pages are built:
+[`design`](design).
 
-## Running it
+- [Opening it](#opening-it)
+- [Finding your way](#finding-your-way)
+- [Home](#home) · [Machines](#machines) · [Apps](#apps) · [Settings](#settings) ·
+  [Advanced](#advanced)
+- [Acting on another machine](#acting-on-another-machine)
+- [Security](#security)
+- [For scripts: the routes](#for-scripts-the-routes)
 
-```bash
-python scripts/nmesh_node.py --data ./mydata
+## Opening it
+
+`https://127.0.0.1:8787` on the machine itself. It listens there only, unless you change
+it: from another computer, use a tunnel (`ssh -L 8787:127.0.0.1:8787 you@server`), or set
+`console_host = 0.0.0.0` and let the whole network reach the sign-in page.
+
+- The first password is generated and waits in `console.first-password`, in the state
+  directory (`/var/lib/nmesh` for a system install), readable by its owner alone. It is
+  printed on a terminal, never in a service log, and the file is deleted at the first
+  sign-in.
+- The certificate is self-signed. Its SHA-256 fingerprint is printed when the node starts:
+  compare it before accepting.
+- When its address cannot be opened, the console answers on another, never one that
+  reaches further ([`../Setup/guide`](../Setup/guide#what-does-not-stop-the-node)).
+
+From a checkout, `./start.sh` runs a node with its console. `--console-host`,
+`--console-port` (8787), `--no-tls` (loopback only) and `--data DIR` are passed on.
+
+## Finding your way
+
+| Screen | What it is for | Address |
+|---|---|---|
+| **Home** | is all well, and the one useful thing to do | `#home` |
+| **Machines** | those it is connected to, your network, adding one | `#machines`, `#machines/network`, `#machines/add` |
+| **Apps** | what is installed, what each may do, finding another | `#apps`, `#apps/find` |
+| **Settings** | name, language, energy, password, updates, restart | `#settings`, `#settings/update`… |
+| **Advanced** | everything else; only in expert mode | `#advanced/network`, `trust`, `publishing`, `config`, `diagnostics`, `developer` |
+
+Every screen has an address you can bookmark, and the browser's Back button works. An
+address from before these screens leads to the one that took its place.
+
+- **Expert mode** (in the left column, in the **⋯** menu of a phone, and in *Settings → This
+  browser*) adds the *Advanced* screen, the machine ids and the figures of each link. It
+  belongs to this browser and changes nothing in the node.
+- **Ctrl-K** or **⌘K** opens *Search & commands*: any screen, and the common actions.
+- **The number in the top bar** is how often the moving figures are read again, in seconds:
+  0 stops it, 30 at most, 5 at least while you act on another machine. What appears or
+  disappears (a link, a name) does not wait for it.
+- **A bar across the top** says what cannot wait: a restart needed, a ban, a membership that
+  ran out, a network to choose.
+
+**Machines and links are counted apart.** Two machines can hold several links at once, for
+instance on the local network and over the Internet: "2 machines" and "3 links" are then
+both true.
+
+## Home
+
+**One sentence, and a button** for what is most useful now: *Use an invitation* or *Create
+your network* where there is none, *Invite a machine* when it is alone in a new one, *Check
+again* when the Internet is gone, otherwise *Add a machine*, or *See this network* on a
+machine that may not invite.
+
+**Wants attention** appears when the node noticed something: one line for each problem, with
+how often it happened. *Seen* keeps the line and marks it read, *Dismiss* removes it, and it
+comes back if it is still true ([`../Architecture/alerts.md`](../Architecture/alerts.md)).
+
+**Can other machines reach this one?** says yes, not directly, or not known yet, and why. A
+machine nobody can reach still works: it opens the connections itself. It cannot let a
+newcomer in from the Internet.
+
+**Connected machines** lists the first eight, **Map** draws them. *Enlarge* opens the whole
+map: drag to move, pinch or scroll to zoom, double-click to see everything. An amber link
+loses packets, a red dashed one is failing, and a second line beside a link says what
+combined links are doing. *Beyond this machine* holds what the machines you manage report
+of their own links, where they granted `links`: their word, not something measured here.
+
+## Machines
+
+**Connected machines** has one row for each, whatever its number of links; the arrow unfolds
+them. Below, folded: **Other machines this one knows**, and **Find a machine by name**, whole
+or in part. *Search the network* asks for a name this machine never heard. A name proves
+nothing: compare the id ([`../Pseudos/guide`](../Pseudos/guide)).
+
+In the first list, *never answers* means an id that never answered this machine, often
+an old identity others still talk about.
+
+### A machine's sheet
+
+*Open* shows who it is, what each of you may do on the other, and how good the links are.
+
+| Button | |
+|---|---|
+| **Message** | the chat with it |
+| **Manage**, or **Ask to manage** | Fleet; asking gives nothing by itself, somebody there decides |
+| **Test** | sends it a question and gives the answer time |
+| **Speed test** | loads the link for ten seconds at most; needs a direct link |
+| **Forget** | cuts the connection and takes it off the list. It is not a ban: it may come back |
+
+Under **⋯**: add to contacts, open in its own window. Under **Addresses**, what each known
+address answered, with a retry for one or for all. In expert mode, **Packages** lists the apps
+it publishes and those it passes on.
+
+### Your network
+
+*See this network* shows its name, its **mark** (what to compare between two machines: anybody
+can copy a name), and the members with their role. Only the actions this machine may take are
+offered.
+
+- **Let it invite**, **Stop letting it invite** (main machine): the second keeps everybody that
+  machine let in.
+- **Remove its authority** (main machine) is for a stolen machine: everything it decided is
+  cancelled. The page first lists who falls with it, so you keep those you recognise.
+- **Ban**, **Lift the ban** (any machine that may invite; a ban is lifted by the one that made
+  it, or by the main machine).
+- **Machines asking to come back** proved a key that no document names. Compare the
+  identifier on their own screen before *Accept*.
+- **Finish moving to version 2**: three steps, explained in
+  [`../Setup/guide`](../Setup/guide#moving-a-network-to-version-2).
+- **Leave this network**. Coming back takes a new invitation.
+
+### Add a machine
+
+**Invite a machine** makes an invitation here. *Make a short code* is for reading out,
+*Make a long invitation* for copying, scanning or sending as a `.nmesh` file. *Options* holds
+the durations, a note for yourself, *For this local network only* and *Advanced: give the
+address yourself*. It can take a minute: another machine first tries the address. When it
+cannot be made, the page says why and offers another way.
+
+*Your invitations* lists those made here, and withdraws one that waits. *Machines that answer
+long invitations* adds members to those that always do: tick only machines you trust
+fully, since one that answers could let strangers in.
+
+**I have an invitation** takes both kinds: type, paste, open or drop the file, or use the
+camera where the browser can read QR codes. A code with a corrected mistake is shown for you
+to compare first. Then compare the mark.
+
+Refused? [`FAQ.md`](../../FAQ.md#i-cannot-get-a-machine-into-the-network).
+
+## Apps
+
+A tile for each app that comes with NMesh: **Chat**, **Contacts**, **Fleet** and **MCP**, with
+*Open*, *Permissions*, *Turn on* or *Turn off*, and *Uninstall*. Turning one off keeps its
+data; **uninstalling erases it**. Both act at once. Fleet and MCP are off until you turn
+them on: Fleet can open a shell.
+
+**Permissions** lists only what the app asked for. *Dangerous* ones are asked again before
+they are given: such an app acts on this machine as you do
+([`../AppPermissions/guide`](../AppPermissions/guide)).
+
+**Connected apps** are programs that plug in from outside, **Downloaded apps** those installed
+from the network. **Find an app** answers a name: there is no list to browse. Look at who
+signed it before installing ([`../AppStore/guide`](../AppStore/guide)).
+
+Each app has its guide: [`chat`](../Apps/chat), [`contacts`](../Apps/contacts),
+[`fleet`](../Apps/fleet), [`mcp`](../Apps/mcp).
+
+## Settings
+
+- **Name of this machine**: what the others show, 50 characters at most. It is announced at
+  once.
+- **Language**: for the console and the apps; *Automatic* follows the browser.
+- **This browser**: theme, how another app opens, expert mode. Kept here, sent nowhere.
+- **Energy and performance**: ten steps, from *Minimal* to *Maximum*. Step 6, *Balanced*, is
+  the default. A step sets several settings together: moving the bar replaces any you tuned
+  by hand, and the card says so.
+- **Console password**: asks for the current one, even though you are signed in. 12 to 256
+  characters. Every other session is signed out. Lost it: `./install.sh --reset-password`
+  on the machine.
+- **Updates**: the version in use and how it came to be, the one on offer and who signed it,
+  *Install this version*, *Go back to version …*, and *Install new versions by itself*, which
+  only takes a version signed by two people whose keys are accepted
+  ([`../Updates/guide`](../Updates/guide)).
+- **Restart**: drops every connection for a few seconds. The page waits up to four minutes and
+  comes back alone, and asks for the password again. The button is off where nothing would
+  start the program again.
+
+## Advanced
+
+Nothing here is needed day to day.
+
+**Network.** What makes this machine reachable, how it chooses between two addresses of
+another, and one block for each transport: what it carries under *Status*, what it accepts
+under *Settings*, and the addresses it listens on. *Confirm reachability* asks a connected
+machine to try this one. *Multi-link operation* combines two links to the same machine; it is off
+until a transport allows it ([`../Setup/guide`](../Setup/guide#combined-links-and-keepalives)).
+
+**Trust.** Which machines were turned away and why (*Refused connections*: the card to open
+when nothing connects), the name of the network and how long a membership lasts (main
+machine), and the version 1 membership for as long as there is one.
+
+**Machines at fault** lists what is held against a machine: how many faults (things a
+correct machine never does), the last one in words, and, past the limit, how long
+this node still refuses it. Faults fade one a minute, a refusal lasts 30 minutes, and
+`Clear` drops both at once: some of these will be wrong about somebody's
+machine. The other machine is told it is refused, and shows it. The card is hidden while
+there is nothing to show, which is its normal state.
+
+**Keys and publishing.** *Who may sign NMesh*: whoever holds one of these keys can replace the
+program of this machine, so compare a fingerprint with its owner before accepting. *What you
+follow* and *Signing keys you accept* are about apps alone. *Publish an app* is at the
+bottom.
+
+**Configuration.** Every setting of `nmesh.conf`, in two groups: *Applies now* and *After a
+restart*. A refused value saves nothing at all, and says which. A setting given on the
+command line is shown and cannot be changed here. What the node runs (`launch`), its data
+directory and a few limits are only in the file. The list:
+[`../Setup/guide`](../Setup/guide#the-settings).
+
+**Diagnostics.**
+
+- *Throughput*: *Passed on for others* is what this machine carried for the rest of the
+  network. Processor and memory are NMesh's own.
+- *Happening now*, and *What is running*: the background tasks, and what wakes each.
+- *Packet trace*: type, size and destination of every packet, **never its content**. It is still a
+  record of who talks to whom and when: off by default, in memory, 120 seconds unless told
+  otherwise, one hour and 20,000 packets at most.
+- *Log*: **nothing is kept until you start recording**, and what was kept goes when the last
+  one who asked for it stops. The size is in megabytes: 8 by default, 512 at most. *Live*
+  follows the end while you are at the end
+  ([`../Architecture/logging.md`](../Architecture/logging.md)).
+
+**Developer.** The *MCP server* and its token, the *Operations* a program may ask for with the
+permission each needs, and *Content-addressed transfer*, which sends files by content id,
+unsigned.
+
+## Acting on another machine
+
+With Fleet running, and at least one machine that granted this one `manage`, a **machine
+selector** appears in the top bar. Choosing one asks for *its* console password, unless it
+granted `passwordless`. From then on **every screen is that machine's**, and a strip says
+*You are acting on* and its name until you leave.
+
+- What it may refuse depends on what it granted: `govern` for what it trusts (keys,
+  invitations, versions), `apps` for its conversations, `full` for the machines it manages
+  itself. Without `apps`, the chat you see is this machine's, and the strip says so.
+- An action that takes longer than one exchange goes on over there; the button waits.
+- A machine that restarts is taken up again by itself where it granted `passwordless`. One that
+  stays silent for 90 seconds hands the page back to this machine.
+
+Rights, and how to give them: [`../Apps/fleet`](../Apps/fleet).
+
+## Security
+
+- **Loopback by default.** Opening the console to a network is your decision. TLS, the
+  password and the slowing of guesses still apply; plain HTTP is refused anywhere but on the
+  loopback.
+- **TLS 1.2 with ECDHE and an authenticated cipher, or TLS 1.3**, with a self-signed certificate. There is no HSTS, on purpose:
+  with such a certificate it would lock you out. Trust comes from the fingerprint.
+- **The password** is kept as a salted scrypt hash (`console.cred`, 0600).
+  `NMESH_CONSOLE_PASSWORD` only sets the first one. A damaged `console.cred` **locks** the
+  console rather than opening it.
+- **A session** ends after an hour without use. Its cookie is out of reach of the page's own
+  script, never sent by another site, and named for this node, so two consoles on one address
+  do not sign each other out. `nmeshctl login` makes a longer one, 24 hours at most, that
+  survives a restart. A password change ends all of them but the one that made it.
+- **Requests from another page are refused** (403) when they carry the cookie: same host is not
+  enough, the port counts. A script uses a `Bearer` token instead.
+- **Guessing is slowed for each address**: after five wrong passwords, 15 seconds, then
+  double, up to 15 minutes. One address never makes another wait. Behind a proxy that hides
+  who calls, everybody is one address: put a limit in front.
+- **Nothing comes from elsewhere**: no CDN, no font, no analytics, a strict content policy. The
+  console works with no Internet.
+- **A connection has bounds**: 256 at once, 32 for one address, 30 seconds of silence, and a
+  size limit for every request. An error is always answered; its detail goes to the node's
+  log, not to the caller.
+
+A page that is open tells the node somebody is there, and it spends a little more on speed
+meanwhile.
+
+## For scripts: the routes
+
+For a script, [`nmeshctl`](../CLI/guide) is usually enough. Underneath there is **one route for
+almost everything**:
+
+```
+POST /api/control     Authorization: Bearer <token>
+{"v": 1, "id": "1", "op": "node.state", "params": {}}
+→ {"v": 1, "id": "1", "ok": true, "result": {…}}
+→ {"v": 1, "id": "1", "ok": false, "code": "…", "error": "…", "detail": {…}}
 ```
 
-On the first run the password is **generated** and kept in
-`console.first-password` (`0600`) until the first login; it is printed only on
-a terminal, never into a service log ([`../Setup/guide`](../Setup/guide)).
-The SHA-256 fingerprint of the self-signed TLS certificate is printed too, so it
-can be checked in the browser.
+`control.catalogue` lists the operations with their arguments; `nmeshctl ops` prints them. With
+`X-NMesh-Node: <id>` the same request goes to a machine this one manages: the HTTP status then
+speaks of this console, the answer of that machine. What exists and who may ask: [`../Architecture/control-plane.md`](../Architecture/control-plane.md#what-is-on-the-plane-and-what-is-not).
 
-Options:
-- `--console-host 0.0.0.0`: makes the console reachable from another machine. By
-  default it listens on `127.0.0.1` only.
-- When that address cannot be opened, the node runs on and the console answers on
-  a fallback that is never wider ([`../Setup/guide`](../Setup/guide), *What does
-  not stop the node*).
-- `--console-port 8787`, `--no-tls`, `--data DIR` (persists identity + creds).
+What stays outside it:
 
-## Navigation
-
-Four screens, and a fifth in expert mode. **Every screen is a route** —
-`#screen/part` — so it is linkable, bookmarkable, and the browser's Back button
-works.
-
-| Screen | What it answers | Route |
-|---|---|---|
-| **Home** | is this machine all right, and what is the one thing to do if not; can others reach it; what wants attention; who it is connected to; the map | `#home` |
-| **Machines** | who it is connected to, who it knows of, finding one by name; *your network* and its members; *Add a machine* | `#machines`, `#machines/network`, `#machines/add`, `#machines/add/invite`, `#machines/add/use` |
-| **Apps** | what is installed and what each may do, then finding another | `#apps`, `#apps/find` |
-| **Settings** | one page: name, language, this browser, energy, password, updates, restart | `#settings`, or a card by name: `#settings/update` |
-| **Advanced** (expert mode) | Network · Trust · Keys and publishing · Configuration · Diagnostics · Developer | `#advanced/network`, `trust`, `publishing`, `config`, `diagnostics`, `developer` |
-
-Adding a machine is something done to the **machines**, not a setting: letting one in
-and entering with an invitation are the two halves of *Machines → Add a machine*, and the
-network itself is a line at the top of *Machines*. What only its root sets, machines under
-suspicion and what is left of version 1 are under *Advanced → Trust*.
-
-**An address given out before still works.** `ROUTER.moved` in
-[`console.py`](../../src/webassets/console.py) maps every old one to the screen
-that took its place (`#network/join` → `#machines/add/use`, `#network/invite` →
-`#machines/add/invite`, `#network/members` → `#machines/network`, `#settings/updates` →
-`#settings/update`, `#settings/logs` → `#advanced/diagnostics/logs`…). An
-Advanced address opens its page in the simple view too: only the tab is hidden.
-
-**Home says one sentence and one thing to do**, two where there is a real choice. In no
-network: *Use an invitation* or *Create your network*. Offered several networks: *Choose*.
-Alone in a new one: *Invite a machine*. Let in on one machine's word: whose word, until a
-machine that may invite confirms it. Banned, or a membership that ran out: what happened,
-and the network's page. No internet: a re-check. A node from before 0.5.0 has none of
-these commands: Home and *Add a machine* send it to its updates. *Can other machines
-reach this one?* is the node's own answer (`reachable` in `node.state`): yes, no, or not
-known yet, with the reason in words. A node too old to say leaves the card out instead of
-guessing.
-
-**Nodes and links are two counts, never one.** A node may hold several links at
-once — a LAN address and a punched UDP path, say — so "connected to 2 machines"
-and "3 links up" are both true at the same time. Every number on screen names
-which one it is: Home's sentence and the badge on **Machines** count *nodes*;
-the rail line and each transport's badge count *links*. They come from two
-separate fields (`node_count`, `link_count`), because one field under two labels
-is a field that is wrong under one of them.
-
-**Simple and expert.** The console opens simple: the four screens and the
-decisions a person makes. The **Expert mode** switch — in the rail, in the ⋯
-menu on a phone, and under *Settings → This browser* — adds the **Advanced**
-screen and the figures behind the simple ones: node ids, the medium, latency and
-jitter of each link, what an energy step stands for. Remembered per browser; it changes what is shown,
-never what the node does.
-
-**Only the screen on show is asked for and drawn.** Each one declares what it
-paints, reads on arrival and drops on a switch of node (`SCREENS` in
-`console.py`); the rest cost nothing until somebody opens them.
-
-**⌘K / Ctrl-K** opens a command palette: any screen, plus the common actions
-(ping, add a machine, check for updates, switch theme). **The theme** follows
-the system by default; the top bar's button picks light or dark, and the choice
-stays in this browser.
-
-Appearance, tokens and components are described in
-[`Docs/WebConsole/design`](design) — read it **before** touching a page.
-
-### Auto-refresh (top bar)
-
-The console re-reads the node on a timer, and **you set that timer**. On a
-desktop it is a number of seconds next to the ⟳ button: `0` turns it off, `30`
-is the maximum. Under 720 px the field becomes a short list (off · 1s · 5s ·
-10s · 30s) — a number spinner is a poor target on a phone, and a list of five
-answers covers what anyone actually picks. A value typed on a keyboard that is
-not in the list is added to it rather than silently rounded to one that is. The
-choice is kept per browser (`localStorage`), never sent to the node, and ⟳
-still reads the node once when auto-refresh is off.
-
-**The contract a refresh must honour**: it updates *values*. It does not close
-an open dialog or menu, does not drop a selected row, and does not wipe a field
-being typed in. Dropping a selection is legitimate in exactly one case — the
-selected thing is no longer there. Lists painted on the timer go through
-`setHTML`, which writes only when the markup actually changed, so a row under
-the pointer is not replaced mid-click.
-
-## A terminal, and the files behind it (`/term`)
-
-The fleet app's shell has a page of its own: `/term`, opened from *Fleet →
-Shell → Full screen*, in a **tab**. It is the same session as the panel — the
-same emulator, the same driver — with the whole screen instead of two thirds of
-it, a key row for what a phone's keyboard does not have (Esc, Tab, sticky Ctrl
-and Alt, arrows, `^c`), copy and paste both ways, and **Files**: browse the
-machine, download, upload, make a folder. The emulator is a real one: the
-alternate screen, scroll regions, 24-bit colour, mouse reporting and a size
-pushed to the pty, which is what `btop` and `vim` need to draw at all — and the
-screen is a **canvas**, because a grid of text in the DOM drifts the moment one
-glyph falls back to a font with a different advance. Selection and the
-scrollback (the wheel, Shift-PageUp/PageDown) are the screen's own; a screen
-reader gets the same text from an off-screen mirror. All of it under the `shell` right and
-nothing more, because an operator who can open a shell there can already read
-and write those files by typing. Detail:
-[`Docs/Apps/fleet`](../Apps/fleet).
-
-## What a page holds, and how it stays in step
-
-A page used to ask for its whole world on every read and replace what it held
-with whatever came back. Three things were wrong with that, and all three show
-up as the same symptom — **a page that suddenly has nothing on it**:
-
-| What went wrong | What it looks like | What answers it |
-|---|---|---|
-| an error body assigned over held state (`apiJson` answers a 502 with a body too, and its body has no machines in it) | every list empties | a read hands back **nothing** when the answer is not one, and the page keeps what it had |
-| the whole ledger re-sent because one job finished | slow, and on a relay most of what a console costs | named **sections**, sent only when their content moved |
-| the node updating itself under an open page | questions the new node no longer answers, then an empty page | every answer names the **build**; a mismatch reloads the page once |
-
-The revision of a section is a **checksum of the section itself**, not a counter
-bumped at every mutation. A counter has to be bumped from every place that
-writes, and the one place that forgets is a section that silently stops
-updating — the worst failure, because everything still appears to work.
-
-`GET /api/fleet/state?proto=2&have=managed:1a2b3c4d,jobs:00ff00ff` answers
-`{proto, build, full, revs, sections, log, log_seq}`. A page that sends no
-`proto` gets the flat snapshot it has always got, with `proto` and `build` added
-beside it — **two versions at once**, which is the case a version number exists
-for. A claim that cannot be read is answered in full: always correct, only ever
-slower, which is the right way round for something a browser sends.
-
-Two pages read this way, and for the same reason. The fleet page holds the
-ledger — the machines, the jobs, the capabilities, the facts. The chat page
-holds the social half — the contacts, the groups, this node's own name — which
-is the same answer on nearly every read and used to be re-sent whole beside the
-one message that had arrived. What is *already* incremental stays outside the
-sections and always travels: the messages, asked for by sequence, and the fleet
-log, asked for by line. A checksum buys nothing on something that is only ever
-sent once.
-
-Three smaller reads go the same way for the first reason alone — the deploy
-keys, the networks an invite may be minted in, and the machines the context
-selector switches between. None of them is large; each was a list taken
-straight out of whatever body came back, so one read that failed removed a
-choice the node still had. The selector is the plainest case: lose it and there
-is no way left on the page to reach the other machines.
-
-The rail says *Not answering* while reads are failing. That is a different and
-much smaller claim than an empty list, and it is the true one.
-
-### The change stream resumes
-
-`/api/events` gives every change an `id:`. The browser reconnects on its own and
-sends the last id back in `Last-Event-ID`; without honouring it, everything that
-moved while the connection was down is simply dropped — and a page that missed a
-change is a page showing yesterday. An id from another run of the console (one
-naming a sequence this one has never reached) means the node **restarted**, so
-the stream answers from the start of this run: everything it has noted is news
-to that page. It used to be clamped to "now", which answered *nothing moved*
-about a node that had just rebuilt every link it has.
-
-**One browser holds two streams at most** (16 in all). Many tabs used to take
-every one of them, and with the terminals' held reads every connection an address
-may have, for everybody. One too many lets the oldest go: it is told `retry:
-15000` and asks again a quarter of a minute later, its page on its timer
-meanwhile; anything else that cuts a stream is `retry: 3000`. A terminal's held
-reads are shared the same way: three to a browser session.
-
-The page does not rely on that alone. Whenever the stream comes back after
-having been down, it repaints every view once and re-reads the moving numbers
-(`EVENTS.dropped`): what moved during the gap was told to nobody. A **hidden
-tab closes its stream** and reads everything once when it is looked at again: a
-browser holds about six connections to one site, and one stream per forgotten tab
-was enough for the next page never to load. And a stream
-the browser **gave up on** — it reconnects after a network error, never after a
-refusal such as a 503 (too many streams open) or a 401 — is opened again by the
-page, waiting longer each time (5 s doubling to 60 s), instead of leaving the
-page on its timer for the rest of the session.
-
-The `ready` event carries the build and the protocol version, which is where a
-page most often first notices that the node restarted into a new version — the
-stream reconnects by itself after exactly that.
-
-## Managing another node from this console
-
-When the fleet app is running and at least one node has granted the `manage`
-capability, a **context selector** appears in the top bar. Choosing it asks for
-**that node's console password** — the grant opens the channel, the password
-opens the session — and then the whole console talks about that node: every
-screen, its settings, its trace.
-
-A node that also granted `passwordless` asks for nothing: there, the grant *is*
-the second key. That right exists for machines nobody can type a password on —
-the ones this operator provisioned, whose password was generated on first start
-and printed to a log on a box with no screen. Taking it back on that node ends
-the session immediately. See [`Docs/Apps/fleet`](../Apps/fleet).
-
-Technically the page adds an `X-NMesh-Node: <id>` header to every call; the
-console relays it over the mesh, and the target node **replays it against its
-own console** over loopback. Nothing is reimplemented: same operations, same
-caps, same slowing of guesses. Full detail, bounds and refused paths:
-[`Docs/Apps/fleet`](../Apps/fleet).
-
-What travels is a **control frame** — one request, one answer, over the channel
-described in [`../Architecture/control-plane.md`](../Architecture/control-plane.md).
-So what an operator may do to a node they manage is a list that node keeps about
-itself, one declared reach per operation, rather than a denylist of URL prefixes
-that every new route joined by default.
-
-**Everything that list holds can be done from here**, and getting there took two
-mechanisms rather than a wider permission:
-
-- **What takes longer than the relay can hold travels as a job.** Installing an
-  app may take four hundred seconds and the relay carries fifteen, so the work
-  stays there and a *ticket* comes back: `jobs.start` runs it, `jobs.poll` says
-  what became of it. The page does not have to know — a node refusing a call
-  because it is too long says so with a shape, and `CHANNEL.call` re-asks as a
-  job by itself. A button simply takes as long as the thing behind it.
-- **What a node *trusts* is a second grant.** Pinning a signing key, installing
-  a release, minting an invitation, pinning a root,
-  exposing the console — those are not "drive this console", and folding them into `manage` would have made one grant mean
-  two things. They need the fleet's **`govern`** capability as well, asked for
-  and taken back like every other. Without it a console reaches every read and
-  every operational write, and none of those; with it, there is nothing left
-  that has to be done at the machine.
-
-- **Files go the same way.** A download used to be an `<a href download>` and an
-  upload a four-megabyte body — the first cannot carry the header that says
-  which node is being driven, the second does not fit the relay. Both are
-  operations now (`transfer`), carried a chunk per frame, so publishing an app
-  or downloading a package happens on the machine the console is pointed at.
-
-A page never has to know which is which: it reads the far node's catalogue and
-draws what that node will answer. And a window opened *beside* it — the package
-card, the node card — carries the same context in its address and says so in its
-own strip.
-
-### What makes the switch reliable
-
-Three things, because "which machine am I on" is the one question a console must
-never get wrong.
-
-- **The switch is atomic, not eventual.** Every context carries an *epoch*, and
-  a request records the epoch it was made in. A reply whose epoch has moved is
-  dropped rather than painted: without it, a slow answer from the machine you
-  just left lands under the name of the one you just entered — and with
-  auto-refresh off, it stays there. Everything the page was holding (the state
-  snapshot, the throughput window, the map's names, the transport form, the
-  configuration fields, what the apps offer, the trace poll) is dropped at the
-  same moment, by a subscription rather than by a list somebody has to remember
-  to extend. So is what the operator had typed, opened or been asked: a question
-  about one machine must not be answered over another. Each question names the
-  machine it is about. Every page but the console, which resets itself, is
-  simply **loaded again** (`CONTEXT.renew`), unless the browser keeps nothing
-  between loads: it would then reload for ever.
-
-- **The strip is on every page.** It is written once (`ui.CTX_BAR`) and embedded
-  by the console, chat and fleet, so the three cannot say it differently. It
-  says *You are acting on* and the machine's name, for the whole time. It
-  stays for as long as you are driving another machine, `Sign out` hands the
-  remote session back and returns here, and the context survives a page reload —
-  checked against the console that holds the session before it is believed.
-
-- **A node that stops answering hands the context back — once it has really
-  gone.** A session it dropped ends the context at once and says so. A `conflict`
-  means either that no session is left, and then its detail carries `no_session`,
-  or that the node refused *that request* (a file changed elsewhere, a job already
-  running), which changes nothing;
-  silence is marked in the strip (*not answering*)
-  from the first miss and ends the context only after **90 seconds** in which
-  nothing answered (`CHANNEL.LOST_AFTER`). It used to be two misses in a row,
-  and a page asks several things at once — so one link being rebuilt failed two
-  of them in the same second and threw the operator off a node that was back ten
-  seconds later. Before any of this, a page driving a node that had gone
-  answered nothing, looked alive and had to be reloaded by hand.
-
-- **A node restarting keeps being driven.** Its console forgets every session
-  when it comes back, which is what an update ends in. For a node that granted
-  `passwordless`, the operator's console mints a fresh session through the same
-  grant and replays the call (`FleetBridge.remote_call`), at most one attempt
-  every 5 s while the node is still silent; a node that *refuses* a new session
-  ends the old one. A node that wants its password still asks for it.
-
-- **Driving another node costs it something, so the page asks less.** Every
-  read crosses the mesh and is a signed frame the far node verifies and counts.
-  While another node is driven the refresh interval has a floor of 5 s
-  (`REFRESH.REMOTE_MIN`) and the change poll runs every 3 s; a poll that
-  outlived the `stop()` meant to end it — and re-armed itself, so every switch
-  between two remote nodes left one more loop running — is now dropped by its
-  run number. The managed node also counts an operator against a ceiling of its
-  own (see [`../Apps/fleet`](../Apps/fleet), *Bounds*): at the stranger's
-  ceiling, a console doing its job got its operator reported as a flood and cut
-  off. And each shared view — the channel's
-  catalogue, the node card — drops what it holds *itself* when the context
-  changes, so a switch on `/chat` or `/node` resets as thoroughly as one on the
-  console.
-
-- **The apps follow the node exactly as far as it granted.** A managed node
-  opens `/api/chat/` and `/api/contacts/` to a console holding its **`apps`** grant and `/api/fleet/`
-  to one holding **`full`**, and refuses them otherwise (somebody else's
-  conversations are not part of managing their machine unless they said so; a
-  managed node is not a jump host unless they said so). `/api/remote/` is this
-  console's own sessions and never travels from a page. The page knows what the
-  node being driven granted (`CONTEXT.caps`, read from this console's own
-  `/api/remote/targets`), so a call is addressed to that node only when it will
-  be answered — and the strip on `/chat` and `/fleet` says in words that the
-  app runs here while the grant is missing. With it, chat's conversations,
-  avatars and images, and fleet's nodes and shells, are that node's: a picture
-  cannot carry a header, so `MEDIA` fetches it through the same call path and
-  shows it from memory. A file too large for one relayed answer (512 kB) is
-  refused with a sentence, never cut. For
-  everything on the control plane the page does not need a list at all: it reads
-  the far node's catalogue (`control.catalogue`, filtered by who is asking) and
-  draws the buttons that node will actually answer. A view
-  mounted inside one of those apps asks this node too: *"what is my link to this
-  person"* is a different question depending on who "my" is, and answering it
-  from the machine being managed would be a confidently wrong answer rather than
-  an error.
-
-## The page is told, it does not ask
-
-The console used to read the node on a timer. At two seconds a link that came
-up was invisible for two seconds; at a tenth of a second it was two hundred
-questions a minute answered "nothing". `GET /api/events` inverts it: the node
-says when something moved, and the page reads only then.
-
-Driving another node, the same information arrives by asking rather than by
-listening: the relay carries one bounded call and its answer, never a socket
-held open, so the page asks `control.changes` on its cadence and repaints on
-what moved. Same topics, same handlers — where it used to be told nothing at all
-and fall back to a timer.
-
-**Only that something moved** — never what. The frame names topics
-(`links`, `nodes`, `names`, `reach`) and the page reads the state it already
-knows how to read. A second description of a node travelling down a second
-channel is two things to keep in step.
-
-**Structure, not measurement.** A link that came up either did or did not, and
-wants to be instant. Latency, jitter, throughput and load move constantly and by
-tiny amounts, so they stay on the interval — a repaint per measurement says
-nothing new and costs the whole list. The number in the top bar is therefore
-*that* interval, and the dot beside it says whether the stream is live — **amber
-when the interval is off**, because streaming with no cadence is only half live:
-links still arrive and every number stands still, and a green dot there would be
-the console lying by omission.
-
-**A frame, not a firehose.** One stream wakes at most ten times a second
-(`_STREAM_FRAME`), and every change inside a frame is answered by one repaint on
-the page (`EVENTS.FRAME`), each handler running once however many topics named
-it. Forty link events between two reads is one message naming one topic.
-
-**Bounds.** At most `_MAX_STREAMS` open at once (each is a thread of the
-console's server while a page is open) and the hub's topic table is capped. A
-comment goes down the wire every `_STREAM_PING` seconds: it keeps an idle
-connection from being reaped, and it is how a stream finds out the page
-reloaded — nobody closed that socket on this side, and it is the write that
-discovers it. Stopping the console unhooks the node and releases whoever is
-waiting.
-
-**Local by construction.** A stream is a connection held open, and the fleet
-relay carries one bounded request and its answer. Under a remote context the
-endpoint answers **409** and the page keeps its cadence, saying so rather than
-waiting on a stream that will never speak.
-
-**Every page, one control.** `/fleet` used to carry the interval's markup with
-nothing behind it while polling at a rate of its own; a control that does
-nothing is worse than no control, so it drives that page's poll too. The
-**shell** is the exception and is on no cadence at all: its read is *held* by
-the console until the pty has something to say (`&wait=1`), and the page asks
-again the moment it is answered. A terminal is not a status page, the interval
-can be set to zero, and a timer would only ever be a floor on how long a
-keystroke takes to come back.
-
-**A refresh writes the values, it does not redraw the page.** A view whose
-numbers always change is a view `setHTML` cannot help — it only skips a write
-when *nothing* moved. So a view draws its **shape** once (which rows exist,
-which buttons are drawn) and the cadence writes only the numbers into the markup
-already on screen. Before that, at one second apart, every fold a reader had
-opened sprang shut, the text they were selecting vanished, and the row under
-their finger was a different element by the time the tap landed. A row is keyed
-by the link it stands for, so the same link keeps the same element; and only a
-node that is actually **gone** folds a row back — a second link dropping for one
-tick used to fold it, and it stayed folded.
-
-**Every view, one cadence.** The interval drives a *list* of jobs, not one. It
-used to be one, so a view showing a moving number was on the cadence only if
-somebody had remembered to call it from inside that job — and the node card was
-not, so its latency, jitter, loss and volume stood still for as long as it was
-open, on every page that mounts it and on `/node`, which armed no cadence at
-all. A view registers itself (`REFRESH.on`) and cannot be the one that was
-forgotten; every page arms it (`REFRESH.mount`), including the ones with no
-control of their own — the interval is a per-browser preference and applies
-wherever numbers move.
-
-What that costs is kept honest at both ends. The card re-reads only the *live*
-rows on a tick — every number that moves is in them; the address book and the
-identity key are not, and a structural change re-reads those too, along with
-what the apps make of the identity. And a card nobody is looking at asks for
-nothing: a closed dialog keeps its contents in the page, so being connected is
-not the same as being read.
-
-## Watching the mesh live
-
-- **The map** (Home → Map) opens large in one click — on the map
-  itself, or on **Expand**. The expanded map labels each link with its medium,
-  latency and loss, thickens the stroke with the volume carried, turns a link
-  losing probes amber and a failing one red and dashed, and draws a second line
-  beside a link for what multi-link operation is doing: solid when a bundle
-  carries, dashed amber when a member is benched, dashed while the second link
-  is measured, dotted while one is being looked for, plain grey when two links
-  measure too far apart to bundle (`MLO too far apart`, and the gap in words:
-  "two links 42 ms apart, too far to bundle"). The legend says which is
-  which, the label adds `MLO ×2` / `MLO seeking` and any declared traffic
-  profile, and the links beside it say the same in words ("bundled on 2 links",
-  "looking for a second link, next try in 8s"). The state is decided by the
-  node (`topology.direct[].state`), never guessed by the page. A routed node
-  is drawn through the relay this node *holds* for it (`evidence:
-  "held-first-hop"`, `held_for` seconds), which changes only when the hold runs
-  out or the relay fails — not through whichever relay its last packet came by. The Connected
-  nodes table carries the same MLO badge. It redraws on every tick while it is
-  open.
-  - **It pans and zooms**: drag to move, wheel or pinch to zoom (around the
-    cursor or the two fingers, not the centre), `+` / `−` / `⤢` at the bottom
-    right, `+` `-` `0` on the keyboard, double-click to see everything again.
-    The zoom survives the refresh: the view does not flatten itself every two
-    seconds under your finger.
-  - Labels keep a **constant size on screen** whatever the zoom — zooming
-    spreads the mesh out instead of inflating the text — and the map **drops
-    detail when it is too small for it**: link legends first, then names. On a
-    phone the overview is therefore a clean topology; names come back as you
-    zoom, and a tap on a node selects it anyway.
-  - On a narrow screen the link list is not removed: it moves **below** the
-    drawing.
-  - **One selection, shared with the list beside it.** Clicking a node on the
-    map selects it in the link list, and clicking a row in the list highlights
-    the node and its edges on the map. The selected row carries a **Details**
-    button — selecting is not opening, so a tap that only meant to point at
-    something does not throw a dialog over the map.
-  - **Past what this node can see** (the panel's *Beyond this node*). The
-    drawing stops at this node's neighbours and the sessions it routes, because
-    that is everything it can *measure*. While the map is open, the machines
-    this console manages that granted `links` report what **they** are connected
-    to — and say so again whenever it changes, rather than when something here
-    happens to ask.
-
-    What comes back is a **claim**, kept apart on every axis: its own outer
-    ring, a dashed hollow dot, an edge labelled "said by …" rather than with a
-    latency nobody here measured, its own rows in the panel, and each machine's
-    age beside it.
-
-    It is a picture of **now**. Fleet keeps a freshness book rather than a
-    history: a machine that has not confirmed its links in the last 45 seconds
-    has *no* links on the map, not old ones. Closing the map stops the follows
-    within seconds and drops what was held — so the map is never showing
-    something nobody has confirmed, and a map nobody has open costs nothing at
-    all.
-
-    The state lives in the fleet app, not in the page: a reload does not empty
-    the map, and two tabs do not each go asking every machine. It is memory
-    only — a claim about somebody else's neighbours is not something to keep
-    across a restart — and *Drop what was reported* empties it, after which
-    whatever is still true is reported again a moment later.
-
-    Only machines that granted `links` are asked, and only fleet offers any of
-    this. The three questions the map asks fleet (`map_links`, `map_targets`,
-    `map_overlay`) **do not travel**: together they hand over the list of
-    machines this node manages, so they are answered only for the console an
-    operator is sitting at.
-  - **What an app knows about a node is drawn beside it.** Fleet says "managed",
-    "controls this node", "log" — its own words, rendered by a map that holds no
-    idea of what any of them mean.
-- **Which link carries the traffic is chosen, not stumbled on.** A node reached
-  over two media at once may have one of them losing every probe. The score that
-  picks between them multiplies the address score by `(1 − loss)⁴`, so a tenth
-  of the probes lost costs more than any latency difference and a link nothing
-  comes back from is never chosen while anything else exists.
-- **And a link that answers nothing is cut.** Scoring it at zero keeps traffic
-  off it; it does not get rid of it, and a half-open connection stays listed and
-  counted for ever while the far end — which has no such link — dials us to get
-  one. Four unanswered probes in a row (over a minute of one-way silence) and
-  the link goes. Judged per link, so a node reached over `tcp` and `udp` loses
-  only the medium that went quiet; judged on a **run**, not the lifetime share,
-  because a link that worked for an hour and then died never shows a high share;
-  and any answer resets it, including one too late to be timed. The node keeps
-  the identity and its addresses, so the next maintenance pass dials it again.
-  See [`../Architecture/transports.md`](../Architecture/transports.md).
-- **Connected nodes are one row each**, whatever the number of links. A node you
-  hold five links with is one row: its name, how many links, the lowest latency,
-  and the jitter **of that fastest link** — the jitter of a link nobody uses
-  answers no question. Unfold the row to see each link. The unfolded state is
-  per table (active and known are independent) and survives the refresh; a row
-  folds back only when the node it belongs to is gone.
-  The count beside the heading, and the one on the Machines tab, are therefore
-  **nodes**; the page is paged by node too, so a node's links can never be split
-  across two pages and show it twice.
-- **A node's card** is the *same* everywhere: the console's dialog, a panel
-  beside the conversation in chat, fleet's sheet, or the `/node#<id>` page in a
-  window or a tab. It offers only what the installed apps make possible
-  (`Docs/AppAPI/guide`) and hides the button that leads back where you came
-  from: from chat, no "Message"; from fleet, no fleet button.
-
-  It is laid out as the three questions somebody opens it with, in that order.
-
-  1. **Who is this, and what are we to each other?** The name, the id under it,
-     and at most two badges — how the node is reached, and whether its key is
-     known. Then the relationship in **sentences**: in your contacts, what you
-     hold on it, what it holds on *this* node. Those last two are independent
-     and are never one summary; "it can drive this console" is the reason to
-     open the card at all, and it used to be a row two thirds of the way down a
-     table.
-  2. **Is the link any good?** The links are **drawn** before they are listed:
-     one wire per link, thicker with what it carries, amber when it is losing
-     probes — and saying so in words, because colour is never the only signal.
-     A node reached over `tcp` **and** `udp` at once is the normal case here and
-     a list of rows never showed it as one shape. Under the drawing, the four
-     numbers of the *fastest* link (the jitter of a link nobody uses answers no
-     question), then one expandable row per link: scheme, endpoint, latency,
-     uptime — opening onto its endpoints as the medium sees them, its direction,
-     what it carried, its probes, and the transport's **own** counters under
-     their own names.
-  3. **Everything else, folded**, with its count in the title so nobody has to
-     open a fold to find out it is empty: **the state of every known address**
-     (in service, unreachable, never tried) with a **Retry** on each row, and
-     the identity and session facts.
-
-  **Actions** follow the same rule. The one or two anybody came for stay visible
-  — message them, open them in fleet, ping them — and the rest go behind the
-  **⋯**: copy the identity, open it in its own window, add to contacts, ask it for
-  an invitation to its network (with the `invite` right), retry every address,
-  forget the node. An overflow menu is where secondary actions belong and where
-  primary ones go to be never found, so nothing anybody needs often is put in
-  it.
-
-  The card **repaints when a link moves**, off the same change stream as the
-  rest of the console — with a floor of its own on top of the stream's frame,
-  because one repaint here is five requests — and never while the ⋯ is open:
-  replacing the panel under the finger that opened it is worse than being a beat
-  late.
-
-  - **Requesting fleet rights** asks *which ones*, with what each allows:
-    "access" on its own is not a question anyone can answer. Nothing is granted
-    by asking — the request lands on the other machine and a human there decides,
-    and may grant less than was asked.
-- **Settings → This browser** keeps what belongs to this screen and not to the
-  node: the theme, expert mode, the auto-refresh interval, and how a link into another app
-  opens (a window, a tab, or by screen size). Two machines connected to the same
-  console each keep their own; nothing is sent anywhere.
-
-### Advanced → Network
-
-Reachability is organised as **one block per medium**. Unfolding a medium gives
-two views, chosen with a Status / Settings pair at the top of the block:
-
-- **Status** — what it carries (links, average latency, volume, ports), what it
-  says about the outside world (public IP and the address a STUN server saw, for
-  `tcp` and `udp`), its listeners (adding and removing), and its own commands.
-  Removing the last listener of a medium asks first, since nobody can open a new
-  link over it afterwards; a removal the node refuses is reported as one, with
-  its reason. *Start UDP* / *Stop UDP* follows the port the node says is bound
-  (`hole_punch.udp_port`), which is also the port shown while it is up — a node
-  always declares that `udp` can punch, whether or not its listener is running.
-- **Settings** — its settings, rendered from what the medium declares
-  (checkboxes, multi-choice lists, bounded numbers, free fields). Applied to the
-  live node and then written to the configuration file; a refused value stays on
-  screen with its reason and never reaches the file.
-
-Splitting the two is why the public IP is no longer on the main page: it is a
-fact about **one transport**, and a page that shows it at the top teaches that
-the node is its TCP/IP address. Everything tied to a medium now lives inside
-that medium's block. The **relay-capable** badge sits with `tcp` and `udp` for
-the same reason — today that is a **presentation** choice only: the internal
-logic is unchanged and still node-wide, and measuring relay capability per
-medium is backend work that has not been done.
-
-- The **udp** block therefore carries the port, starting and stopping the
-  socket, and hole punching: all of that rides on that one socket. These settings used to sit in a neutrally named "Listeners &
-  addressing" card, when they are TCP/IP.
-- **`retry interval`** (tcp and udp): how often to redial a known node we hold
-  no link to, on each of its addresses. `0` — the default — turns it off:
-  nothing is retried until someone needs a route.
-- **`priority`** (every transport): from −254 to 254, what this node thinks of
-  that medium. Shipped as `udp` **10**, `tcp` **0**, `spool` **−50**.
-- **The "Choosing between a node's addresses" slider** (Reachability card) says
-  how priority and measured latency share the decision: hard left, only speed
-  counts; hard right, only the chosen medium. The line below shows **the
-  resulting order**, computed by the node — the console does not reimplement the
-  rule.
-What belongs to no medium stays apart: the **Addressing** card says what this
-node claims about itself (advertised addresses, local IPs, schemes).
-
-**Nodes under suspicion** is what the applications and the core have reported.
-Being in the network is not being trusted: each app sets its own idea of too
-much and reports the sender, and this node decides what the reports add up to
-(the thresholds are `abuse_suspect` / `abuse_hostile` / `abuse_halflife` in
-`nmesh.conf`). A node past the first threshold **stops being served, silently** —
-it is told nothing, so it learns as late as possible — and past the second it is
-refused a fresh link too. Complaints fade on their own, so a node that
-misbehaved once and then behaved comes back with nobody doing anything;
-`Clear` drops everything held against one, because every entry here is a
-judgement made under pressure by software and some of them will be wrong about
-somebody's node. The card is hidden while the table is empty, which is its
-normal state.
-
-**Refused handshakes** is the card to open when nothing will connect. A node
-drops anything it cannot verify — that is the design — but a mesh whose nodes
-all refuse each other looks, from outside, exactly like a mesh nobody is
-calling: the dialler retries, every attempt dies at one of a dozen tests, and
-none of them used to say a word. The card lists the tests that failed, newest
-first, with how many times and which id was turned away. It is hidden while
-there is nothing to show, and nothing in it is an error on its own — a stranger
-dialling a closed door lands here too.
-
-Two families mean the two nodes are not in the same network, or no longer, and are worth
-acting on: the ones naming a membership (*it does not recognise this machine as a
-member*), and in version 1 the ones naming a certificate chain. The first are answered
-under *Machines → your network*. The rest are noise or a bug worth reporting.
-
-These numbers come from the transport itself (`endpoints()` / `stats()`), so a
-new medium appears here with no change to the console. See
-[`Docs/Architecture/transports.md`](../Architecture/transports.md).
-
-### Machines → your network
-
-**Which network this machine is in, and who decides.** A machine in none shows two
-doors: *Create your network*, for the first one only, and *I have an invitation*.
-Creating names the key file to back up and waits for a tick that it was copied; in a
-version-1 network it lists the machines already met, for the operator to tick theirs.
-
-Afterwards the page shows the name, the **mark** (what to compare between two machines:
-a name proves nothing), what this machine may do, and the members with their role. The
-actions offered are those this machine may take:
-
-- **Let it invite / Stop letting it invite** (main machine): the second keeps everybody
-  it let in. **Remove its authority** is for a stolen machine: the page first lists who
-  and what falls with it, and lets the operator keep the ones recognised.
-- **Ban / Lift the ban** (a machine that may invite). A machine lifts its own bans; the
-  main one lifts any.
-- **Machines asking to come back**: they proved a key that no document names. *Accept*
-  makes one a member; compare its identifier on its own screen first.
-- **Finish moving to version 2**, in three steps: update every machine, confirm version 2
-  on each, close version 1. The last is on the main machine only, and shows the machines
-  it would cut off. The reasons are in [`../Setup/guide`](../Setup/guide), *Moving a
-  network to version 2*.
-
-Two things only an expert needs are under *Advanced → Trust*: **name and duration of
-memberships** (main machine), and **version 1 membership**, there for as long as version 1
-is accepted: this machine's certificate, the anchors trusted, and *revoke*, for a machine
-this one let in with version 1.
-
-A long network is shown by its first machines; a search finds the others.
-
-A machine whose membership ran out, that was banned, or that must choose between two
-networks says so in a bar across the top of every screen but Home, whose sentence says it. In no
-network, *Machines* says it in the card at its top instead.
-
-### Machines → Add a machine → Invite a machine
-
-Two buttons, **Make a short code** and **Make a long invitation**, then the text once, with
-Copy, a QR code when the text is short enough, and *Save as a .nmesh file*. *Options*
-holds the duration, the note, *For this local network only*, and *Advanced: give the
-address yourself*. Making one takes up to a minute: another machine is asked to dial the
-address first. When it cannot be made, the page says which of the reasons it was and
-offers the way round ([`FAQ.md`](../../FAQ.md#i-cannot-get-a-machine-into-the-network)).
-
-*Your invitations* lists those made here, with their state; a waiting one can be
-**withdrawn**. *Machines that answer long invitations* lets the operator tick members
-besides those that may invite. A machine that answers holds the secrets of the
-invitations placed on it, so tick only machines you trust fully.
-
-### Machines → Add a machine → I have an invitation
-
-One field for both forms, a file to open or drop, and the camera. What is typed is read
-as it is typed (`join.read`): how many characters are missing, which cannot be there,
-where the code leads. A code with a repaired mistake is shown to compare before anything
-is sent. After joining, the page shows the network's name and mark to compare with the
-machine that invited.
-
-The camera uses the browser's `BarcodeDetector` — no library. Where it is missing (Firefox
-today) the page says so and typing or pasting stays available. It needs the user's
-permission **and** a secure context (HTTPS or localhost).
-
-## Every route answers
-
-`do_GET` and `do_POST` both run through `_answering`, which turns any unhandled
-exception into an answer: **503** when something ran out of time, else **500**,
-with what the failure means and what to do about it, its stable `cause`
-(`src/control/causes.py`), and the exception in the node's log. Without it an exception unwinds
-through `handle_one_request`, which sends no status and closes the socket: a
-page sees a dropped connection rather than an error, and whatever spinner it
-drew stays on screen for ever. The exception's own text never travels — it is
-this machine's internals, and some routes answer before anybody has proved
-anything.
-
-A body past its limit is answered **413** `{error, cause: "too_big", limit}`,
-and what is still coming is read and thrown away for ten seconds at most:
-closing at once resets the connection under a client still sending, which then
-reports a network failure instead of the answer.
-
-The page side is the same rule: `PACKAGES.ask` returns a failure rather than
-throwing, so a fetch that dies draws an error card instead of leaving a
-skeleton. A spinner with no end is a bug report nobody can act on.
-
-## Security model
-
-- **TLS**, self-signed (ECDSA P-256), fingerprint printed at startup. TLS 1.2 is
-  offered only with ECDHE and an AEAD (AES-GCM, ChaCha20-Poly1305): the CBC suites
-  are not; TLS 1.3 is as the library has it (`tests/test_http_server.py`).
-- **Password** generated on the first run, stored only as a **salted scrypt
-  hash** (`console.cred`, mode 0600). In the clear on disk only while a
-  generated one waits to be read (`console.first-password`, 0600, gone at the
-  first login) — the one place it can be read without landing in a log.
-  `NMESH_CONSOLE_PASSWORD` seeds the first start and never replaces a stored
-  one. A `console.cred` that cannot be read **locks** the console — no password
-  is right — and is never replaced by the node ([`../Setup/guide`](../Setup/guide)).
-- **Session** authenticated by a **Bearer token** (`Authorization` header) **or
-  a session cookie**. Login sets a cookie named after the node —
-  `nmesh_session_<16 hex>`, with the `__Host-` prefix under TLS — because a
-  browser keeps cookies per host and ignores the port: two consoles on one
-  address that shared a name signed each other out. It is `HttpOnly` (the page's
-  JS cannot read it → an XSS does not exfiltrate it), `SameSite=Strict` (other
-  sites do not send it), and `Secure` under TLS. Both paths
-  validate the **same** token (sliding expiry, one hour of inactivity); the
-  cookie exists so that **refreshing the page no longer forces a re-login**. It
-  is a session cookie (no `Max-Age`): it survives a refresh, disappears when the
-  browser closes, and the server bounds the token's lifetime regardless.
-- **A cookie proves a browser, not a page of ours.** `SameSite` ignores the port
-  too, so a page served by anything else on that host could post here with the
-  cookie attached. A `POST` authenticated by the cookie, and the login itself,
-  must therefore come from this console's own origin: `Sec-Fetch-Site` says
-  `same-origin` where the browser sends it (over TLS and on the loopback), and
-  elsewhere `Origin` has to match `Host` (or a proxy's `X-Forwarded-Host`).
-  Anything else is a **403**. A script does not need any of it: it sends a Bearer
-  token, which no other page can.
-- **There is no list of allowed host names**, on purpose. The console is reached
-  by address, by a LAN name, by a proxy's public name, and a list would lock one
-  of them out. What such a list stops is DNS rebinding — a name re-pointed at
-  this console, which is same-origin with itself. The cookie belongs to the real
-  name, so that page is signed in to nothing: all it can do is guess the
-  password, slowed like anybody else. Under TLS (the default) the browser refuses
-  the certificate before that.
-- **Guessing is slowed per address** (`src/console_throttle.py`): five wrong
-  passwords, then 15 s, doubling to at most 15 minutes; the right one, or an
-  hour, clears it. One address waiting never makes another wait. When failures
-  pour in from everywhere (50 in ten minutes) an address waits after its first
-  one instead of its fifth — still never before it has failed. An IPv6 client is
-  its /64; behind a reverse proxy, or a container network that hides who calls,
-  every client is that one address, and whatever stands in front should then do
-  its own limiting. A locked address is answered **429**
-  `{"ok":false,"error":"locked","retry_after":<seconds>}`. Four checks run at
-  once (scrypt is expensive by design), two per address; out of room is **503**
-  with `"error":"busy"`, which is not a lockout.
-- **Loopback bind by default**; exposing it on the network is an explicit
-  choice.
-- **Strict CSP** (`default-src 'self'`), same-origin assets, no external
-  resource (no CDN), a cap on request size.
-- **One header policy** for the console and chat's server
-  (`src/http_headers.py`): the CSP above, `nosniff`, no referrer, `no-store`,
-  a `Permissions-Policy` refusing camera (except to the console's own page, which
-  scans invitations), microphone, location, USB, serial,
-  HID, payment and screen capture (the terminal keeps its own
-  clipboard), and cross-origin isolation (`COOP`/`CORP` same-origin, `COEP`
-  `require-corp`). The `Server` line says `nmesh-console` and nothing about the
-  interpreter. **No HSTS, on purpose**: on a self-signed certificate it turns the
-  browser's warning into a page that cannot be opened at all, and the
-  certificate's trust comes from its pinned fingerprint.
-- **One server for every page** (`src/http_server.py`: the console, chat,
-  contacts, fleet, the node and package views, the terminal and MCP), built for
-  a client that is not friendly. The TLS handshake runs in the
-  connection's own thread, **not in the accepting one** — a listening socket
-  wrapped for TLS handshakes inside `accept()`, so a client that connected and
-  said nothing used to stop the console for everybody until it hung up. A
-  connection silent for 30 s is closed, at most 256 are served at once, and no
-  one address holds more than 32 of them (past either, a new connection is closed
-  before it costs a thread; the total alone let one client's unfinished requests
-  take every slot), and a client that hangs up
-  mid-request is not written to stderr (one traceback of about 1.4 kB per
-  connection, for whoever cared to reset them).
-  Silence is not the only way to hold a place: the head of a request has 30 s in
-  all, its body and an answer on its way out that plus what they take at 2 KiB/s,
-  and where the connections are full the one that has asked for nothing the
-  longest (two seconds at least) is closed for the new one. The address may be
-  an IPv6 one (`::1`, `::`).
-- The HTTP server runs in a dedicated thread and **marshals** every interaction
-  with the node onto the asyncio loop: the node's state is never touched outside
-  the loop's thread.
-
-## Somebody is here
-
-Every authenticated request tells the node a page is open, and a change stream
-held open says so for as long as it is held. The node uses it to decide what it
-spends on itself — multi-link operation is a probe ten times a second per
-bundled link and is not worth paying for in an empty room
-([`Docs/Architecture/transports.md`](../Architecture/transports.md)).
-
-Every route counts, not just `/api/state`: the chat and fleet pages never read
-the node's state, so waking on that one route read a console open on chat as an
-empty room. A call a peer **replays** against this console through the fleet's
-`manage` right does not count — it is a page on their machine, and waking this
-node must not be something the network can do to it.
-
-## Files served
-
-| Route | Role |
+| Route | |
 |---|---|
-| `/`, `/style.css`, `/app.js` | the console |
-| `/chat`, `/chat.css`, `/chat.js` | the chat app, if enabled |
-| `/contacts`, `/contacts.css`, `/contacts.js` | the contacts app, if enabled |
-| `/fleet`, `/fleet.css`, `/fleet.js` | the fleet app, if enabled |
-| `/term`, `/term.css`, `/term.js` | the terminal, full screen, under the fleet `shell` right |
-| `/node`, `/node.css`, `/node.js` | the node card as a page (`/node#<id>`) |
-| `/package`, `/package.css`, `/package.js` | one signed package, described (`/package#<record id>`) — mounted by Apps → Find an app and the node card, and served on its own for the window or tab an operator prefers |
-| `/theme.js` | sets the chosen theme **before the first paint** (blocking in `<head>`) |
-| `/favicon.svg` | the icon; without it every load takes a 404 on `/favicon.ico` |
-
-Everything is served from the same origin with no external resource: the console
-works on a machine with no internet.
-
-## API (all JSON, Bearer or cookie auth except login)
-
-Two doors, and one of them is the future: **`POST /api/control`** carries the
-management plane — one frame naming an operation, one frame back — and the rest
-of the table is what has not moved onto it yet. A route that *has* moved is a
-thin adapter over the same operation rather than a second implementation, so
-both stay true at once. The ledger of what is where, and what a refusal means:
-[`../Architecture/control-plane.md`](../Architecture/control-plane.md).
-
-A refusal is one shape everywhere: the status from a code out of a closed set,
-`{"error": "…"}`, and whatever structure the operation attached (the settings
-form gets its `rejected` list). Where a route used to answer `{"ok": false}`, it
-now answers `{"error": …}` with the same status.
-
-| Method | Route            | Role                                           |
-|---------|------------------|------------------------------------------------|
-| POST    | `/api/control`   | the control channel: `{v:1, id, op, params}` → `{v:1, id, ok, result}` or `{ok:false, code, error, detail?}`. With `X-NMesh-Node` the **same frame** is relayed to that node and its answer handed back — the status then describes this console (200: it answered) and the frame describes that node. With `X-NMesh-Then` beside it, that node relays it once more, to a node *it* manages — only where it granted `full` |
-| POST    | `/api/login`     | `{password}` → `{token}` + sets the session cookie. **429** `locked` / **503** `busy`, with `retry_after` (see *Security*). With `for` (seconds, at most 24 h) and an optional `label`: a session that **outlives the node's restarts**, ending on that date whatever happens — `{token, expires_at}`, no cookie. What `nmeshctl login --for` asks for ([`Docs/CLI/guide`](../CLI/guide)); stored hashed in `console.sessions` (0600), ended by sign-out and by a password change or reset |
-| POST    | `/api/logout`    | revokes the token (Bearer or cookie) and clears the cookie |
-| GET     | `/api/session`   | the caller's own session: `{lasting, expires_at, sessions, node}` — whether it outlives a restart and until when, and the lasting ones this console holds (label and dates, never a token). Local only |
-| POST    | `/api/control`   | …and `node.speedtest`, the one reading that **loads** a link rather than watching it: a bounded burst of padding echoed back by the peer, answered only over a direct authenticated link. `bundle: true` loads every direct link of the node's multi-link bundle at once; every answer carries `links`, one row per link loaded, with what it echoed, lost and the window it opened to. The peer echoes at most 1200 probes a minute per identity, so a test that could pass that is refused up front with `retry_after` (seconds) rather than run into it and read the ceiling as loss. It runs under the **bulk** traffic profile (the links set up for throughput) unless `profile: "default"` asks to measure them as undeclared traffic finds them; the answer says which (`profile`). It runs as a job (ten seconds at most), so the node card's **Speed test** button works the same whether the console is on this machine or driving another. The card draws the result as its own block — the rate each way (with its Mbit/s), the latency at rest and under load, the share lost, and one sentence saying what they add up to; expert mode adds both-ways, best round trip, probes and bytes sent |
-| GET     | `/api/state`     | snapshot (id, peers, routing, throughput, load, **addressing**, `handshake_refusals`, `trust`) — `node.state`. Also `broken`: the sections that could not be built, empty on a healthy node. One diagnostic raising used to take the whole document with it, and with it every page of the console; now it degrades alone, says so, and writes its traceback to the node's log |
-| POST    | `/api/control`   | …and **files**, on that same channel: `transfer.offer`/`put`/`commit` sends a named set of byte streams a chunk per frame, `transfer.fetch`/`take` reads one back. What the bytes are *for* is a **kind**, with its own reach and its own ceiling — `package` to any console holding `manage`, `app` and `release` behind `govern` |
-| GET     | `/api/events`    | `text/event-stream`: one `change` frame naming what moved (`links`, `nodes`, `names`, `reach`). Local only — **409** under a remote context |
-| GET     | `/api/nodes`     | `?scope=active\|known&q=&limit=&offset=` — paginated list of active peers / known nodes — `node.list`, which pages the **active** scope by node so one node's links never straddle a page |
-| POST    | `/api/nodes/forget` | `{id}` — forgets a known node (drops the routing-table entry, cuts a live session if there is one) — `node.forget` |
-| POST    | `/api/peers/retry` | `{id, uri?}` — redials one address of that node, or all of its known addresses — `node.retry`, **local only**: one dial per address outlasts what the relay carries |
-| POST    | `/api/addressing/balance` | `{value}` — 0..100, how priority and latency share the choice; returns the resulting order — `network.balance` |
-| POST    | `/api/mlo` | `network.mlo` — `{always?}` / `{skew_ms?}` / `{drop_percent?}` / `{keepalive_fast_min?}` … `{keepalive_slow_max?}` — multi-link operation: keep bundling with nobody here, how far apart two links may measure, what drop share benches one, and the four cadence bounds this node offers. Partial like the transports' own settings. Returns the live `mlo` block — whose `waiting` names the nodes that are one link short of a bundle and the address the node is opening the second one on |
-| GET     | `/api/app-api`   | what the installed apps declare they can do (name, summary, parameters, whether it changes anything, whether it may be driven from a remote console) — `apps.catalogue`, filtered by who is asking |
-| POST    | `/api/app-call`  | `{app, op, args}` — calls one declared operation. Nothing undeclared, every argument coerced and bounded, and from a remote console only what the app itself let travel — `apps.call`. **404** when the operation does not exist (including an app that is not running) |
-| GET     | `/api/rootcert`  | our root certificate (hex) to share — `node.rootcert` |
-| POST    | `/api/trust`     | `{cert_hex}` — trusts a root cert — `trust.add`, which checks it *is* hex before the node parses it |
-| POST    | `/api/trust/revoke`  | `{node, reason}` — takes back a membership **this node issued** and announces it to the mesh — `trust.revoke` |
-| POST    | `/api/trust/untrust` | `{node}` — stops trusting an anchor. Local only, and never our own id — `trust.untrust` |
-| POST    | `/api/trust/forgive` | `{node}` — drops everything held against a node — `trust.forgive` |
-| POST    | `/api/trust/accept-change` | `{node}` — "that was me": clears one entry of *Noticed, not judged* and the history behind it (the peer's profile, an issuer's admission rate, and the rule's charge) |
-| POST    | `/api/trust/witness` | `{node, remove?}` — counts a node's abuse reports as if we had seen it ourselves |
-| POST    | `/api/app/publish` | `{name, version, files:{path:b64}}` → `{app_id}`. The older spelling, answering for **this** node only: the console publishes through `transfer` now, which follows the context and is not capped by what one HTTP body may be |
-| POST    | `/api/app/fetch`   | `{app_id}` → `{name, version, files:{path:b64}}`. Two downloads at once (**503** past them), 64 MiB at most (**413**), stopped once nobody waits for it |
-| GET     | `/api/store`       | the local view: `{catalog, installed}` — `store.overview`, annotated by the node so a page renders rather than re-derives |
-| POST    | `/api/store/publish` | `{name, version, notes?, files:{path:b64}}` — publishes and files it under its name. Older spelling, as above (`transfer`, kind `release`) |
-| POST    | `/api/store/install` / `update` / `uninstall` | `{app_id}` — `store.*`, and these **do** travel: an app is not the node's own program, so managing a machine includes managing its apps |
-| GET     | `/api/chat/messages` | `?since=V` → feed (versioned) + profile + contacts/groups + unread + typing. `&proto=2&have=name:rev,…` asks for the **sectioned** shape and gets back only the parts that moved (`src/console_feed.py`); the messages travel beside them either way |
-| GET     | `/api/chat/file`   | `?mid=…` → the bytes of a file/medium (images rendered inline) |
-| GET     | `/api/chat/avatar` | `?id=…` → an avatar's bytes (`self` or a node id) |
-| POST    | `/api/chat/send`   | `{conv, text, reply?}` (`conv` = node id or `g:`+group_id) |
-| POST    | `/api/chat/file`   | `{conv, name, data:b64, reply?}` — takes a file/medium to send; its record's `status` says how it went |
-| POST    | `/api/chat/edit` / `delete` / `react` | `{conv, mid, …}` — edits / deletes / reacts. `delete` with `mid:"*"` deletes the whole conversation on this node |
-| POST    | `/api/chat/read`   | `{conv}` — marks read (sends the read receipt) |
-| POST    | `/api/chat/typing` | `{conv, active}` — typing indicator            |
-| POST    | `/api/chat/profile`| `{bio?, avatar?:b64}` — updates my profile (the **name** is the node's, see `/api/pseudo`) |
-| POST    | `/api/chat/contact`| `{op:add\|remove, id}` — through the contacts app; `403 {error:"permission", permission}` when chat was not allowed |
-| POST    | `/api/chat/group`  | `{op:create, name, members[]}` / `{op:remove, id}` (leaves, and deletes its messages here) |
-| POST    | `/api/chat/search` | `{pseudo}` → the node's ranked name search, merged with this screen's contacts |
-| GET     | `/api/contacts/state` | `?book=` → books, invitations, one book's contacts and names (sectioned like chat's feed) |
-| GET     | `/api/contacts/people` | `?q=&wide=` → saved contacts first, then the directory |
-| GET     | `/api/contacts/export` | `?book=` → a vCard download |
-| POST    | `/api/contacts/<op>` | `save delete move book share unshare answer people import` — see [`../Apps/contacts`](../Apps/contacts); `import` accepts a 2 MiB body |
-| GET     | `/api/pseudo`      | this node's name, id and the length limit (`pseudo.get`); `?q=…` searches the names this node holds (`pseudo.search`), `&wide=1` asks the directory instead (`pseudo.lookup`, **local only** — a Kademlia round does not fit the relay) |
-| POST    | `/api/pseudo`      | `{pseudo}` → renames this node (empty removes the name); signs a fresh claim, announces it, and records it in the configuration file when there is one (the node keeps the name across a restart either way — see [`../Pseudos/guide`](../Pseudos/guide)) |
-| GET     | `/api/fleet/state` | `?since=N` → managed nodes, enrolment notifications, log, capabilities, machine facts. `&proto=2&have=name:rev,…` asks for the **sectioned** shape and gets back only what moved (`src/console_feed.py`); without `proto` it is the flat snapshot it has always been |
-| GET     | `/api/fleet/shell` | `?sid=&offset=` → terminal bytes (base64); `&wait=1` holds the answer until there are some (bounded in time, and in how many are parked at once). `?rid=` instead of `sid` reads the shell a `POST` just opened, or answers `409 {error, failed: true}` with the far node's refusal |
-| POST    | `/api/fleet/docker` | `{node, op, …}` → one docker operation on a managed node (`docker` right). Reads are waited on; the slow ones (pulls, stack updates, update checks, deploys) hand back a `rid`, and `{node, op:"answer", rid}` returns their answer once it is in, `{pending:true}` until then |
-| GET     | `/api/fleet/logs`  | `?node=&level=&source=&contains=&since_time=&until_time=` → the lines this node has **already collected** from the machines it manages, newest first, with the policies and what is being followed. Reads our own rings: it never asks the network, so scrolling a log cannot become traffic towards forty machines. Naming a node here is also what says somebody is *looking* at it, which is what the `active` policy follows |
-| POST    | `/api/fleet/logs-fetch` | `{node}` → ask that machine for its log now, whatever its policy says about collecting it |
-| POST    | `/api/fleet/logs-policy` | `{policy?, megabytes?}` for the fleet-wide default, or `{node, policy?, megabytes?, inherit?}` for one machine |
-| POST    | `/api/fleet/logs-forget` | `{node?}` → drop what was collected, from one machine or from all |
-| POST    | `/api/fleet/links-forget` | `{node?}` → drop the links being reported; whatever is still true is reported again within seconds |
-| POST    | `/api/fleet/stacks` | `{node, stacks[]}` → which of that node's docker stacks *Update* also brings up |
-| POST    | `/api/fleet/groups` | `{op:set\|rename\|remove\|node, …}` → this console's own names for sets of machines; nothing about a group travels |
-| POST    | `/api/fleet/update-group` | `{group}` → *Update* on every node in that group |
-| GET     | `/api/transports` | what each transport declares it takes, with the values in force — `transports.options` |
-| POST    | `/api/transports` | `{scheme, values}` → applies then persists; returns `applied` / `rejected` — `transports.save` |
-| GET     | `/api/fleet/keys`  | available SSH keys (disk + imported) — **metadata only** |
-| POST    | `/api/fleet/keys` / `keys-remove` | imports / removes a private key (encrypted drawer) |
-| POST    | `/api/fleet/enrol` / `approve` / `deny` / `revoke` | enrolment |
-| POST    | `/api/fleet/caps-set` | `{node, caps}` → an operator's rights **on this node**. The only place a right is added: decided by a human, here |
-| POST    | `/api/fleet/caps-request` / `caps-drop` | `{node, caps}` → request (the target must approve) / hand back (immediate) a right on a managed node |
-| POST    | `/api/fleet/invite` | `{node, form}` → an invitation made by that node (capability `invite`), `form` being `short` or `long`. Waits for the answer: what comes back lets one machine in and is shown once |
-| POST    | `/api/fleet/status` / `update` / `scan` | actions on a managed node. `scan` takes `targets` (subnets **and/or** precise machines: `10.0.0.5`, `nas.lan:2222`); empty → **every** attached network |
-| POST    | `/api/fleet/shell` / `input` / `resize` / `close` | remote shell |
-| POST    | `/api/fleet/provision` | SSH deployment: `{username, password?, key_id?, can_sudo, sudo_user?, sudo_password?, mode:system\|user, caps}` — `caps` defaults to `full` |
-| POST    | `/api/fleet/password` | `{node}` → the console password a machine provisioned from here generated and sent back, readable for ten minutes after the first time (404 after) ([`../Apps/fleet`](../Apps/fleet)) |
-| POST    | `/api/apps/enable` / `disable` / `install` / `uninstall` | `{id}` — **built-in** apps; the answer carries the new list — `apps.set` |
-| GET     | `/api/packages`  | the package directory — `?q=<name>` asks by name (`packages.search`), `?node=<id>` asks what one node holds and serves (`packages.held`), `&wide=1` asks the *network* instead, which is its own operation with its own ceiling (`packages.lookup`, local only). Nothing is listed: it answers questions |
-| GET     | `/api/packages/<id>` | one signed record, as a page reads it (`packages.entry`); `?fetch=1` also pulls the descriptor it points at (`packages.describe`, local only — it fetches from whoever serves it) |
-| GET     | `/api/packages/<id>/download` | the package itself, every byte verified against the hash its author signed, served as an opaque `tar.gz`. Older spelling: a browser navigation cannot carry `X-NMesh-Node`, so this always answers for **this** node — the card downloads through `transfer` (kind `package`) instead |
-| POST    | `/api/packages/install` | `{id, confirm:true}` — fetch, verify and install the app |
-| POST    | `/api/packages/trust` | `{id, confirm:true, endorsed?}` — pin the key that **signed the app**, carried inside that record's publication proof. It says nothing about the node's own program. **400** when the node only holds the bytes: pinning a mirror would hand the choice to whoever handed you a copy |
-| POST    | `/api/packages/subscribe` | `{id, on, auto?, quorum?}` — watch the **package** that record names, and say how many of the signing keys this operator chose must agree on the code first. Stopping also accepts the subscription's own id: it is all the watching table has when this node holds no record for the package |
-| POST    | `/api/restart`   | `{confirm:true}` — restarts the node: it exits when a supervisor will start it again, and otherwise re-execs itself. **409** with the reason when neither is possible — `node.restart`, and under a remote context it is the *managed* node that restarts |
-| GET     | `/api/config`    | the node's settings: current values, editable or not, problems in the file — `config.get` |
-| POST    | `/api/config`    | `{settings:{…}, revision?}` — applies the changed live settings to the running node, then writes the file; answers `applied` (in force now), `pending` (wait for a restart) and `problems` (what the node would not take). One refused value applies and writes **nothing**, and the refusal names which — `config.save`. `config.profile {step}` (1–10) applies one step of the energy bar the same way. A value may not span two lines or carry a control character: the file is one `name = value` per line, so a line break in one would write a *second setting* rather than a longer value. From a remote console, the settings that decide what the node trusts or who can reach its console need `govern` (**403**, naming them) |
-| GET     | `/api/trace`     | `?events=1` → state + totals per message type (and the events) — `trace.status` |
-| POST    | `/api/trace`     | `{action:start\|stop\|clear, seconds?, events?}` — requested bounds are **capped**, never obeyed (the trace owns the ceiling; the plane clamps to that same constant) — `trace.set` |
-| GET     | `/api/trace/export` | the whole trace as JSON (download) — `trace.export`, which is what the page now calls, so the download follows the node being driven |
-| —       | (plane only)     | `logs.status`, `logs.set`, `logs.query`, `logs.since`, `logs.sources` — the node's own log ring, held while somebody keeps it, bounded in megabytes; what Advanced → Diagnostics reads ([`../Architecture/logging.md`](../Architecture/logging.md)) |
-| —       | (plane only)     | `alerts.list`, `alerts.ack`, `alerts.drop` — the notice board, always on ([`../Architecture/alerts.md`](../Architecture/alerts.md)). It also rides `node.state` as `alerts`, so a page that reads the snapshot already has it |
-| POST    | `/api/apps/grant` | `{id, capability, granted}` — gives or takes back one grant from a built-in app — `apps.grant` |
-| POST    | `/api/password`  | `{current, new}` — changes the password; **the current one is required** even with a valid session |
-
-The **Expert — addressing & transports** section shows every concrete URI
-advertised to reach the node (wildcard listens expanded over each local IP), the
-listening URIs, the local IPs, and the registered transports (● = active). The
-snapshot exposes `advertised`, `listen`, `local_ips`, `transports`, `listening`.
-
-A row in **Known nodes** reads `authenticated`, `key known`, `no key` — or
-**never answers**, which is a different fact rather than a worse one and is the
-one that explains a row that never changes: that id has never once answered a
-lookup of ours, so the node has stopped asking after it, stopped dialling it and
-stopped naming it to others. It says nothing about the node itself; anybody who
-can reach it still names it, and we try again every few minutes. The usual cause
-is a machine that changed identity — the old id is still being gossiped, and
-answers nowhere. The snapshot carries it as `silent` on the routing row; see
-`Docs/Architecture/routing.md`.
-
-In a node's card (**Machines**, the **Details** button), **Forget node**
-removes that node from the local routing table and cuts its session if it is
-live. It is **not a ban**: automatic merging into the routing table on receiving
-an authenticated PONG (and neighbourhood maintenance) can learn the node again
-if it is still reachable — see `Docs/Architecture/gotchas.md`.
-
-**Content-addressed transfer** (*Advanced → Developer*) publishes files (pick
-them → an identifier shared over the mesh) and fetches some by their identifier
-(verified, then downloadable). See `Docs/AppStore/guide`.
-
-**Find an app** does not list anything. A store is a list, and a list is a thing
-to flood — keeping one clean needs an authority nobody on a decentralised mesh
-can be. So it asks: you type part of a name and signed records filed under it
-come back from the package directory, each carrying its author's key. Opening one
-gives the package page (`/package#<id>`): what it is, what it
-says about itself, who else signed the same code, and download / install / watch.
-**Apps** itself is still a list, because what is on this disk is a finite
-set this operator put there. See `Docs/AppStore/guide`.
-
-Creating a network, its members, inviting and joining have no route of their own: they are
-the operations `members.*`, `invite.*` and `join.*` of `POST /api/control`
-([`../Architecture/control-plane.md`](../Architecture/control-plane.md)).
-
-## The built-in chat app (`/chat`)
-
-The node ships a **default chat app**, plugged into the mesh like any other app
-(data connector, `CHAT_APP_ID` section). The console surfaces it:
-
-- the **Apps** section lists the built-in apps with an **Open** link; the rail
-  keeps a permanent shortcut to it.
-- the **`/chat`** sub-page serves the chat interface, hosted by **the same
-  console server** (no separate port or token). It **reuses the session**: the
-  session cookie (same origin, `Path=/`) authenticates the sub-page
-  automatically, and the Bearer token is still passed through `sessionStorage`
-  (per tab, never on disk) for explicit use; opened cold with no valid session,
-  the page asks for the console password and logs in by itself. A plain
-  **refresh** no longer asks for anything.
-- the **`/contacts`** sub-page is the address books (`Docs/Apps/contacts`), served
-  the same way: the markup is public, every `/api/contacts/*` call needs the
-  session, and with the app off neither exists (404).
-- the `/api/chat/*` endpoints require the **same token** as the rest of the
-  console. With no chat app attached, neither `/chat` nor `/api/chat/*` exists
-  (404) and the app list is empty.
-- driving another node that granted this one **`apps`**, `/chat` is *that*
-  node's chat — its conversations, its contacts, its pictures — reached through
-  the relay like the rest of the console. Without the grant it stays this
-  node's, and the strip says so.
-
-Wiring: pass a `chat_bridge` (a `src.apps.chat_web.ChatBridge` wrapping a
-`ChatApp`) to `WebConsole(...)`. The `scripts/nmesh_node.py` launcher does it by
-default; `--no-chat` turns it off. See `Docs/Apps/chat`.
-
-## The built-in Fleet app (`/fleet`)
-
-Remote management and automated deployment, served by the **same console
-server** (same session, same cookie) as the chat sub-page. **Off by default**:
-it can open a shell, so it is enabled explicitly (`--fleet`, or the **Enable**
-button in the Apps section).
-
-The page has three sections, split by the question being asked, and four tools
-folded under them. **Machines** (the ones we control: one obvious action on each
-card, everything else under *More*), **Who can act on this machine** (the ones controlling us, with their rights
-and the pending requests) and **Install on a new machine** (LAN discovery and SSH
-provisioning). Under **Tools**: **Docker** (stacks — compose's and Portainer's, found
-from what runs — with what *Update* will do for each, containers, images,
-volumes and networks, and the Portainer in front of them, on one node at a
-time; see [`../Apps/fleet`](../Apps/fleet), "Docker"), **Terminal** (an interactive shell),
-**Logs** (what the machines wrote) and **Activity** (what was asked).
-
-**Groups** are folded below the machines: this console's own names for sets of
-machines. A node can be in several, membership lives in one list so editing from
-either side is the same edit, and **Update group** runs *Update* on every node in
-it — each with the docker stacks chosen for it. Nothing about a group is sent to
-any node; it is a way of pointing at several at once from here.
-
-The `/api/fleet/*` routes require the **same session** as the rest of the
-console, and do not exist (404) when the app is disabled. They only allow
-*asking*: the three authorisation gates live on the target node, and this
-console can grant itself nothing. See [`Docs/Apps/fleet`](../Apps/fleet).
-
-Driving a node that granted this one **`full`**, `/fleet` is *that* node's
-fleet: its requests to approve, the nodes it manages, the shells it opens — the
-full-screen terminal included, which is handed the context as `ctx` beside the
-shell's own `node`. Without `full` the page stays this node's.
-
-## Built-in apps: install, enable, disable
-
-The **Apps** section lists the apps shipped with the node as cards — icon, name,
-state (a "Running", "Stopped" or "Not installed" dot), description, then the
-Install / Enable / Disable / Uninstall actions and the **Open** link
-(`/api/apps/*`). Two distinct states: **installed** (the node keeps the app's
-state; uninstalling **purges its encrypted drawer**) and **enabled** (the app is
-plugged into the mesh right now; disabling stops it, its state survives). The
-toggle is **live** — no node restart — and persisted in `<data>/apps.json`.
-
-Each card says how many **permissions** the app asked for and how many it holds,
-and **Permissions** opens them: only what that app asked for in its manifest, each
-with its level (*ordinary*, *reads this node*, *dangerous*), the node's own words
-for it and the app's reason. They are rendered from what the node declares
-(`apps.permissions`), never from a list held in the page. A dangerous one asks
-before the switch moves. Off for every app until an operator ticks it — except the
-ordinary ones every app always had — and dropped when the app is uninstalled, so
-one reinstalled later starts from nothing rather than from what somebody allowed
-the app that used to have that name. *Connected apps* lists every app that is not
-built in and declared a manifest — attached right now (with its own token, or only
-the shared one), installed with a `nmesh.json`, or remembered — with its connector
-token (this machine only) and a way to forget it. The model, the tree and the
-manifest are in [`../AppPermissions/guide`](../AppPermissions/guide).
-
-### The internal API (Advanced → Developer)
-
-Every operation the node exposes — the console's own, the operations apps declare,
-and the routes of apps that declare none (read off their page bundles) — with what
-it does, the permission an app needs for it, any app modding it, and the MCP tool it
-becomes (`apps.api`). Above it, the **MCP server** card: whether it runs, where it
-listens (loopback only unless moved), the client configuration with its token —
-shown only on a press — a new token, and *Listen elsewhere*, which asks before
-exposing the node beyond this machine. See [`../Apps/mcp`](../Apps/mcp).
-
-Wiring: pass an `app_host` (a `src.app_registry.AppHost`) to `WebConsole(...)`.
-`scripts/nmesh_node.py` does it; the `chat_bridge` parameter stays supported for
-a runner that hosts a single app itself.
-
-## This node's name (Settings → Name of this machine)
-
-The card sets **what this node is called** — the name shown beside
-its id everywhere, in the console and in every app. Saving does two things: the
-node signs a new claim and announces it to the mesh straight away, and the name
-is written to the configuration file when there is one.
-
-The node keeps the name across a restart either way: it signed the claim, and
-its name store holds it (see [`Docs/Pseudos/guide`](../Pseudos/guide)). What the
-file adds is that the *declared* value agrees — a configuration still naming the
-old node wins at the next start. If that write fails the rename still stands,
-and the page says so rather than pretending otherwise.
-
-A name the network would refuse is refused here, in the same words: at most 50
-characters, nothing invisible or directional, plain spaces only. See
-[`Docs/Pseudos/guide`](../Pseudos/guide).
-
-*Machines* also **finds a machine by name**, whole or partial, ranked best-first
-and answered instantly from what this node already knows. *Ask the network* adds
-one directory lookup for the exact name, which reaches somebody this node has
-never met. Every result carries the node id and opens the node card.
-
-The **Connected machines** and **Other machines this one knows** tables filter on names too, through the
-search box they already have.
-
-## Updates (Settings → Updates)
-
-*Advanced → Diagnostics* carries **What is running**: every background job
-the node keeps, what it does, **what wakes it**, how many passes it has made and
-how long it has been idle. A process CPU figure says how much work is happening
-and never which part is doing it; this is the other half. Each loop declares
-itself when it starts and counts its own passes — two attribute writes, measured
-at about a hundred nanoseconds, and nothing on the path a packet takes. *Wakes
-on* matters more than it looks: since these loops stopped polling, what each one
-waits for is a real question, and the answer is read off the loop rather than
-kept in a second list somebody has to remember to update.
-
-It also carries **Happening now**: the last handful of things this node
-did or was told — a link up or lost, a handshake refused and why, an address
-dropped for answering as somebody else, a watched app offered in a new version. It is written
-where the node already knows something happened, never per packet, and the text
-is always the node's own words: nothing a peer wrote reaches it, which is what
-keeps a log an adversary can write into from existing. Repeats coalesce onto one
-row with a count, so a peer flapping twice a second cannot push everything else
-out of view, and the card is hidden entirely while nothing has happened.
-
-The **Throughput** graph (*Advanced → Diagnostics*) carries its own scale: gridlines at round values (1,
-2, 2.5 or 5 of a unit, every label in the one unit the top is named in), and
-the time span along the bottom read from the samples' own clock. The scale
-moves only when the traffic changes by a real amount, not with every sample.
-The current rates and the peak sit in the legend, each in a box as wide as its
-widest reading, so a figure growing a digit moves nothing beside it.
-
-Its figures say **Relayed** — of what left this node, how much was carried
-for somebody else. Relaying is the one thing a node spends bandwidth on with
-nothing of its own to show for it, and it used to be indistinguishable from its
-own traffic in every number on the page. **CPU** and **Memory** are this
-process, never the machine.
-
-*Settings → Updates* draws one document, `updates.status`
-([`../Architecture/updates.md`](../Architecture/updates.md)), and asks for it again
-while something is going on:
-
-- **one sentence** for the version that runs and how it came to: it works, it is on
-  trial, it was put back after another one failed (with why), or the last update was
-  not installed (with why);
-- **the version on offer**, its notes and who signed it. *Install this version* asks
-  first, naming the version and the machine; the request repeats the version, and the
-  node refuses any other. A version nobody signed says so twice and is asked for as
-  such; one signed only with keys that are not accepted has no button;
-- while it installs, how far the download is, then that the machine is restarting;
-  a version on trial is asked about every ten seconds until it is proven or taken back. The
-  page waits and comes back alone. What it then says is what the node reports: a
-  version that did not hold is never shown as installed;
-- *Go back to version …*, where the node has one to go back to;
-- *Install new versions by itself* (`updates.mode`), whose text says what that takes:
-  two different people whose keys are accepted.
-
-**A machine from before `updates`** (0.4.x), driven from this page, has no such
-operations. The card says so in one sentence and keeps the way that machine knows:
-`releases.check`, then `releases.apply` for the version named. With neither, it says to
-update it on the machine itself.
-
-*Advanced → Keys and publishing* holds, in this order:
-
-- **Who may sign NMesh** (`updates.keys`): the keys that come with the program, which
-  only another version changes, and those added here. Adding one takes the key, or the
-  whole line `keygen` printed, and shows its fingerprint to compare with its owner. Where
-  root owns the program the list is read-only, and the page gives the command.
-- **What you follow** (`packages.subscriptions`): the apps this node looks for new
-  versions of, and whether it installs them on its own.
-- **Signing keys you accept** (`packages.publishers`): the keys pinned from an app's
-  record. The switch (`packages.endorse`) says whether a key counts for a followed app
-  that asks for several signatures. None of them can sign NMesh.
-- **Publish an app**.
-
-Apps are looked for under *Apps → Find an app*. How often the node looks for new versions
-is `update_check_minutes` and `update_when_active`, under *Advanced → Configuration*. An
-0.4.x machine answers the two lists in one `releases.overview` and takes a key back with
-`releases.untrust`; the page asks it that way, and leaves out the program such a machine
-files among its packages.
-
-### A node's packages (the node card, and `/node`)
-
-In expert mode, the details window for any node carries a **Packages** section, and it is the
-only place in the console where a package is tied to a machine. What it lists is
-what that node signed about itself — *I hold this release and I serve it* — in
-two groups, *Apps it publishes* and *Apps it passes on*.
-
-"Publishes" is the same sentence plus a proof that the node also holds the key
-which signed the release; "passes on" is a node that has the bytes and will hand
-them over. Both mean the package can be had from there. Neither is authority:
-what installs on its own is decided by the keys this operator pinned, never by
-which list a row landed in — and only a published row carries a key to pin,
-because pinning a mirror would hand the machine to whoever handed you a copy.
-
-Each row opens the package page (version, who signed it, the mini-readme, a
-download, install, and the watch toggle). *Ask the network* re-runs the lookup
-wide instead of answering from what this node already holds.
-
-### Restarting on demand (Settings → Restart)
-
-The same mechanism, asked for outright rather than by an update: the node stops
-its links properly and then comes back — by exiting so a supervisor starts it
-again, or, when there is no supervisor, by **re-execing itself** (`os.execv`
-replaces the process image with a fresh interpreter on the same command line).
-A setting that waits for a restart also puts a bar at the top of every screen,
-naming what waits, with the button beside it. The bar is the node's own answer
-(`restart_needed`), so it survives a reload and shows whoever changed the
-setting.
-
-Only when *neither* route is available — no interpreter to run, or the script the
-node was started from is gone — is the button disabled and the reason said
-underneath; `POST /api/restart` then answers **409** with that reason rather
-than "restarting" for a node that would simply stop. The page reads
-`can_restart` and `restart_blocked` from `/api/state`, which is that question
-asked rather than the narrower "is a service manager watching?" it used to be.
-
-Under a remote context it reaches the *managed* node's console, which is the
-point: it is that machine's service manager that answers for it.
-
-**After a restart or an installed update the page waits and comes back by
-itself** (`RETURNING` in `ui.py`): it asks every two seconds, for four minutes,
-until the node answers with a shorter uptime or another version, then loads
-itself again — or, for a node being driven, reads that one again and keeps
-driving it. Past the four minutes it says that the machine did not come back.
-A browser's session ends with the restart: the sign-in page then says that NMesh
-has restarted (`AWAITED` in `console.py`), and signing in goes on at the same place.
-
-What is replaced, what is not, and the refusal cases (container, non-writable
-directory): [`../Setup/guide`](../Setup/guide).
-
-## Node configuration (Advanced → Configuration)
-
-Every launch option is editable from the console and stored in
-`<prefix>/nmesh.conf`. The form is built from what the node declares
-(`GET /api/config`), never from a list hard-coded in the page.
-
-Each setting says whether the running node takes it (`live` in `config.get`,
-from `config.LIVE`), and the form is split on that: **Applies now** and **After
-a restart**. The page sends only the fields that were changed, so a save never
-answers for a value nobody touched, nor puts back one edited elsewhere since the
-form was read. Saving applies the live settings that *changed* to the running
-node first and writes the file second (`config.save` answers `applied`,
-`pending` and `problems`), so the page can say exactly what is in force and
-what waits. `restart_needed` keeps saying it, here and in `/api/state`, until a
-restart: a page that reloads has not forgotten. A setting given on the command
-line (`fixed_by_launch`) is shown and refused; one changed elsewhere since this
-page read it is refused too, by name, rather than put back
-([`../Architecture/control-plane.md`](../Architecture/control-plane.md)). An
-address is opened once before it is accepted — the console's, the node's own and
-any added `tcp://` one — and serving the console without TLS is accepted for the
-loopback address only. Applying is grouped where the values only make sense together — the
-four keepalive bounds move in one call, because `mlo.clamp_bounds` sorts them
-and moving them one at a time would clamp each against its old neighbours — and
-what the node actually took (bounds sorted into shape) is what the file
-records.
-
-What the page adds to that:
-
-- **A box ticked means on.** The file spells some settings the other way round
-  (`no_udp`, `no_chat`, `no_tls`…). The page shows them turned round
-  (`CONFIG_POSITIVE`) and writes the file's own spelling.
-- **A setting fixed on the command line** is marked and cannot be moved here.
-- **A file changed elsewhere is not overwritten.** The page sends back the
-  `revision` it read; when the node refuses with a `conflict`, the form is read
-  again and the page says so. A node that sends no `revision` is not sent one.
-- **One setting, one place to meet it.** Those with a control of their own (name,
-  language, energy, address preference…) carry a link to it.
-
-Settings read only at startup — a socket already bound, an app already
-started — stay in the second group. A refused value applies nothing and writes
-nothing at all — one bad field does not carry the others with it, and the
-console cannot produce a file the node would refuse to start on.
-
-### Energy and performance
-
-In *Settings*, one bar with ten steps from *Minimal* to *Maximum*: how much
-this node may spend to stay quick. A step is a named set of **live** settings
-(`src/power.py`: the four keepalive bounds, `mlo_always`,
-`update_check_minutes`, `update_when_active`, `route_hold_minutes`, and the link budget: `leaf_size`, `finger_links`, `link_idle_minutes`) applied
-together through
-`config.profile`, and remembered like any other edit. Dragging previews the
-step's name and a one-sentence description; letting go applies it. Step 6,
-*Balanced*, is exactly the defaults.
-
-Which step a node is on is **read off its values**, never stored beside them:
-a node whose settings match a step is on it, and one tuned by hand is *custom* —
-the bar says so, and moving it replaces the hand-tuned values. Without a
-configuration file a step still applies, and is forgotten at restart; the card
-says so.
-
-### Simple and expert
-
-The simple view shows the bar alone. **Expert mode** adds the values each step
-stands for, and the whole configuration form under *Advanced*. It is a preference
-of this browser and changes what is shown, never what the node does.
-
-`launch` (what the node runs) and `data` (where the state lives) are **shown but
-not editable here**: the first belongs to whoever holds the file, the second to
-the installer. The console password is not a setting.
-
-Format, bounds and the command line > file > default precedence:
-[`../Setup/guide`](../Setup/guide).
-
-## Changing the password (Settings → Console password)
-
-`POST /api/password` requires the **current password**, even from a valid
-session. That is the property that matters: without it, a stolen session would
-become permanent control of the node — the thief would change the password and
-lock out the person it belongs to.
-
-- A wrong current password counts like a failed login **from the same address**:
-  this endpoint is not a faster way to guess, and it answers the same `locked`
-  and `busy`.
-- New password: 12 characters minimum, 256 maximum (scrypt on unbounded input is
-  a denial of service), no leading or trailing spaces.
-- On success, **every other session is closed**; the one that made the change
-  stays open — someone changing their password because they suspect a stolen
-  session must not be logged out by the very act that fixes the problem.
-- The hash is replaced in memory only **after** the file is written: a failed
-  write leaves the old password working rather than a node nobody can get into.
-
-Password lost entirely → `./install.sh --reset-password` on the machine itself
-(see [`../Setup/guide`](../Setup/guide)).
-
-## Protocol trace (Advanced → Diagnostics)
-
-The throughput graph says *how much*, never *what*. The trace records what the
-node really sends and receives, per message type — for questions like "why are
-two idle nodes talking to each other?".
-
-It is exactly the tool that found the `FIND_NODE` / `FOUND_NODE` loop documented
-in [`../Architecture/gotchas.md`](../Architecture/gotchas.md): one table per
-message type, and the answer was in the first row.
-
-What is recorded: the instant, the direction, the message type, the size on the
-wire, the TTL, the peer, **which of our links to it** (`link`, e.g. `L17/udp` — a
-number this node gave the link and its medium, the same label the node's log
-uses, so a trace line and a log line can be read side by side), and the header's
-source/destination ids. **Never a payload** —
-not the ciphertext, not the plaintext, not a key. The header is already visible
-to every relay on the path; the payload is what this project exists to protect,
-and a debugging tool is no reason to write it down somewhere.
-
-That does not make it harmless: a trace is a record of **routing metadata** —
-who this node keeps company with, when, and how much. So: off by default, in
-memory, bounded in number of events *and* in time, it stops on its own, and it
-reaches the disk only if an operator asks (0600). The bounds the request asks
-for are **capped**, not obeyed.
-
-*Download* asks the node on screen for its trace over the channel
-(`trace.export`) and hands the browser the bytes — **every event the trace
-holds**. It used to stop at the newest 2 000 whatever had been recorded, which
-cut the opening off any incident worth tracing. On a node being driven from
-another console a reply is capped (512 kB), so that download carries the newest
-events that fit and says how many it left out (`omitted`, beside `exported`). It used to be a navigation to
-`/api/trace/export`, and a navigation cannot carry the header that names the node
-being driven — so on a console managing another machine it downloaded *this*
-machine's trace under the other one's page.
-
-## What wants attention (Home)
-
-Right under Home's sentence, and hidden when there is nothing: one
-card listing what this node noticed about itself and about the machines it talks
-to — a peer whose standing crossed, a guard that swallowed a failure, a problem
-an app reported about itself.
-
-Two things make it readable rather than a wall. It is **one row per problem**
-with a count ("300 times"), never one per occurrence — a board that grew a row
-per event would be a page an attacker writes. And it is **always on**, unlike
-the log beside it: a node cannot know in advance which problem somebody will
-wish they had been told about.
-
-*Seen* marks a row read and leaves it there, because "is it still happening?" is
-a question about the count. *Dismiss* forgets it; whatever raised it raises it
-again if it is still true. Nothing on this card acts on anything — it is a
-sentence for a person, and what acts on a peer is the reputation book.
-
-## The node's log (Advanced → Diagnostics)
-
-Beside the trace, and answering the other half of the question: the trace says
-what crossed the wire, the log says what the node was thinking while it crossed
-— which gate refused a handshake, why a loop gave up on an address, whatever an
-app chose to say. It had a control plane and **no page**: the only log anybody
-could look at was the copy a fleet console collected from somebody else.
-
-Same posture as the trace, for the same reason, and two differences that matter:
-
-- **Nothing is kept until somebody asks**, and **when the last one keeping it
-  lets go, what was kept is dropped** rather than left readable. A trace is a
-  recording an operator asked for and then reads; a log ring is a by-product,
-  and one left in memory after the person reading it stopped is a record this
-  node has no business holding.
-- **The bound is in megabytes**, not in lines, because that is the question an
-  operator has about their machine. It is compressed a block at a time, so eight
-  megabytes holds on the order of a hundred thousand lines; `logs.status`
-  reports what is actually held (the open block included) and the *measured*
-  ratio rather than a claim.
-
-**Recording** — *Start recording*, *Stop*, a size in megabytes (*Apply size*
-resizes now, running or not), *Clear* (drops what is kept, keeps recording).
-Three things can keep the log on, and the card says which are: an operator here
-(*Start*), a trace that is running, and a console or app following this log
-from elsewhere. *Stop* is the operator's own: it does not take the lines from
-under a running trace or a follower, and when one of them is still keeping it
-the card says so instead of looking broken. Starting a trace takes its own hold
-and lets it go when the trace ends, pressed or run out.
-
-**Live** — the end of the log (the last 200 lines matching the filters), oldest
-at the top, then everything written after it, appended as it arrives: every
-second on this node, every 2.5 s on a node being driven from here, where each
-question is a signed frame that node counts. It follows the end only while you
-are at the end; scroll up and it stops moving under you. *Pause* holds it,
-*Follow* catches up at once. Filters — a level floor, a source (the names this
-node has heard, offered as you type), text in the message or a field — apply to
-both halves and restart the view from the end. *Load older* pages back through
-what is kept; *Download* saves what is on screen as text; *Clear view* empties
-the screen and touches nothing on the node. A gap the ring could not keep (`N
-lines went past`) and a node that restarted are said in the view, on a line of
-their own. Lines are drawn as text, never markup: what an app writes is the
-app's text. The view follows a hidden tab only when it is shown again, and a
-switch of node starts it again from the new one's end.
-
-A reader asks `logs.since` with the last sequence number it was given and the
-`run` it came from, so a console four hops away follows a live log over the same
-one-question-one-answer channel as everything else, is told how much it `lost`
-if it fell behind the ring, and is read from the start of a run that began since
-— a restart, which is what every update ends in. Full mechanics:
-[`../Architecture/logging.md`](../Architecture/logging.md).
-
-## Embedding in your own runner
+| `POST /api/login` | `{password}` → `{token}` and the cookie. With `for` (seconds, 86,400 at most) and `label`: a session that survives restarts, `{token, expires_at}`, no cookie. **429** `locked` and **503** `busy` carry `retry_after` |
+| `POST /api/logout`, `GET /api/session` | end this session; whether it lasts, and until when |
+| `POST /api/password` | `{current, new}` |
+| `GET /api/events` | a `text/event-stream` that names what moved, never the values. This machine only (**409** otherwise). Two for one browser, 16 in all |
+| `/api/remote/…` | the sessions this console holds on other machines. Never relayed |
+| `/api/chat/…`, `/api/contacts/…`, `/api/fleet/…` | the apps' own pages. **404** while the app is off |
+| `POST /api/app/fetch`, `GET /api/store/installed` | a file fetched from another node for *Advanced → Developer*; the installed apps |
+| `GET /api/state`, `GET /api/app-api`, `POST /api/app-call` | the same as `node.state`, `apps.catalogue` and `apps.call`, kept for scripts and monitoring |
+
+A token lives in memory for an hour after its last use. Too large a body is **413**, with the
+`limit`.
+
+To run the console inside a program of yours:
 
 ```python
 from src.webconsole import WebConsole

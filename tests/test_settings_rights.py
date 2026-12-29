@@ -110,7 +110,6 @@ async def plane(tmp_path):
 DECISIONS = {
     "updates": "auto",                  # whether a program installs itself
     "update_branch": "somebody/else",   # where the program comes from
-    "no_abuse_gossip": True,            # whose word counts
     "console_host": "0.0.0.0", "console_port": 9443, "no_tls": True,
     "connector_port": 9500,
 }
@@ -134,8 +133,7 @@ class TestWhoMayDecide:
 
     async def test_nothing_was_put_in_force_by_the_refusal(self, plane):
         await plane("config.save", {"settings": {
-            "no_abuse_gossip": True, "mlo_always": True}}, Origin.REMOTE)
-        assert plane.node._gossip_abuse is True
+            "updates": "auto", "mlo_always": True}}, Origin.REMOTE)
         assert plane.node._mlo_always is False
 
     async def test_a_managed_form_is_offered_what_it_may_write(self, plane):
@@ -157,12 +155,12 @@ class TestWhoMayDecide:
         """What was written in the file by hand is not in force until a
         restart, and somebody else moving a neighbour must not make it so."""
         node_config.save(plane.path, {**node_config.defaults(),
-                                      "no_abuse_gossip": True})
+                                      "mlo_always": True})
         reply = await plane("config.save", {"settings": {
             "update_check_minutes": 60}}, Origin.REMOTE)
         assert reply.ok
         assert plane.node._update_check_seconds == 3600
-        assert plane.node._gossip_abuse is True
+        assert plane.node._mlo_always is False
 
     def test_a_setting_nobody_classified_needs_the_second_grant(self, monkeypatch):
         assert settings_module.MANAGED <= {
@@ -183,8 +181,7 @@ class TestWhoMayDecide:
             assert "launch" not in node_config.load(plane.path)[0]
 
     @pytest.mark.parametrize("name,need", [
-        ("updates", "control.updates"),
-        ("no_abuse_gossip", "control.trust"), ("console_port", None)])
+        ("updates", "control.updates"), ("console_port", None)])
     async def test_an_app_needs_the_permission_that_names_it(self, name, need, plane):
         class Perms:
             held = {"control.config"}
@@ -207,7 +204,7 @@ class TestWhoMayDecide:
 class TestTheOtherDoorsToTheSameDecision:
     @pytest.mark.parametrize("op", [
         "trust.add", "trust.untrust", "trust.revoke", "trust.forgive",
-        "trust.accept_change", "trust.witness", "apps.grant", "apps.permit"])
+        "apps.grant", "apps.permit"])
     def test_they_are_one_grant(self, op):
         plane = control.build(control.Context(node=None))
         entry = plane.find(op)[1]

@@ -1,14 +1,12 @@
 """
 The ``trust`` module: who this node vouches for, and what it holds against whom.
 
-Six operations that were six routes, each with its own two lines of validation.
-What they have in common is the reason they are here at all: **trust is local,
-named and revocable**, so every one of them is an operator saying something
+What its operations have in common is the reason they are here at all: **trust is
+local, named and revocable**, so every one of them is an operator saying something
 about *this* node's own opinion — never a fact arriving from the network.
 
 They travel, because the operator who provisioned a machine is the one who
-decides which roots it accepts and whose reports it counts — and they need
-``govern`` to do it. ``manage`` drives a console; it does not decide what this
+decides which roots it accepts, and they need ``govern`` to do it. ``manage`` drives a console; it does not decide what this
 node trusts, and an operator holding only that could otherwise pin a root of
 their own, or clear what is held against them. What none of them does is let the
 *network* decide any of it: a peer cannot ask for any of this, only somebody a
@@ -50,13 +48,6 @@ class TrustModule:
         operation("forgive", "Drop everything held against a node",
                   [param("node", "node")],
                   changes=True, govern=True, timeout=_READ),
-        operation("accept_change", "That was me: clear one noticed change",
-                  [param("node", "node")],
-                  changes=True, govern=True, timeout=_READ),
-        operation("witness", "Count a node's abuse reports as if we saw them",
-                  [param("node", "node"),
-                   param("remove", "flag", required=False, default=False)],
-                  changes=True, govern=True, timeout=_READ),
     )
 
     def __init__(self, context) -> None:
@@ -90,14 +81,3 @@ class TrustModule:
     def op_forgive(self, node: str) -> dict:
         return self._did("nothing is held against that node",
                          self._context.node.console_forgive, node)
-
-    def op_accept_change(self, node: str) -> dict:
-        return self._did("nothing was noticed about that node",
-                         self._context.node.console_accept_change, node)
-
-    def op_witness(self, node: str, remove: bool) -> dict:
-        call = (self._context.node.console_remove_witness if remove
-                else self._context.node.console_add_witness)
-        return self._did(
-            "that node is not a witness here" if remove
-            else "this node cannot take that node as a witness", call, node)

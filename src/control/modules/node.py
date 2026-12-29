@@ -1,19 +1,12 @@
 """
 The ``node`` module: this machine, as an operator acts on it.
 
-The state snapshot, a ping, forgetting a node, dialling one back. What used to
-be six routes in the console with their argument checks written inline, six
-times, slightly differently.
+The state snapshot, a ping, forgetting a node, dialling one back.
 
-Two of them are **not** reachable from a remote console, and the reason is a
-ceiling rather than a secret:
-
-* ``node.retry`` walks every address a node is known at, one dial each, and the
-  node bounds the walk — not this. On a machine with several dead addresses that
-  is a minute, and the relay to a managed node cannot carry a minute. Declaring
-  it remote would mean an operator waiting for the pipe to give up and being
-  told nothing about why (``Docs/Architecture/gotchas.md``, "a bound at one
-  layer is not a bound"); refusing it says what happened.
+``node.retry`` walks every address a node is known at, one dial each, and the
+node bounds the walk — not this. On a machine with several dead addresses that
+is a minute, and the relay to a managed node cannot hold a call open that long:
+from a remote console it travels as a job, as ``node.speedtest`` does.
 """
 from __future__ import annotations
 
@@ -95,8 +88,6 @@ def _said(snapshot: dict) -> dict:
         snapshot.get("handshake_refusals"), "reason")
     table("alerts", "alerts", "summary", "detail")
     table("abuse", "nodes", "reason")
-    table("behaviour", "rules", "summary")
-    table("behaviour", "notices", "summary")
     return sentences.beside(snapshot, "restart_blocked")
 
 

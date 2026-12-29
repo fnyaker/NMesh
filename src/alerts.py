@@ -26,8 +26,8 @@ dropping one of *that app's* — or by refusing it.
 
 **Never a reason to act on its own.** An alert is a sentence for a human, so
 nothing here cuts a peer off, changes a setting or writes to disk. What acts on
-a peer is the reputation book, which is fed by what *we saw*
-(`src/reputation.py`); this is the notice board beside it.
+a peer is the count of its faults (`src/conduct.py`); this is the notice board
+beside it.
 
 Who raises one: the node itself for the handful of conditions it can be certain
 about, and an app through the connector — an app knows what "too many failed

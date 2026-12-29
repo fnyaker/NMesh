@@ -97,10 +97,6 @@ class LogArchive:
 
     # -- sizing ------------------------------------------------------------
 
-    @property
-    def default_megabytes(self) -> float:
-        return self._default
-
     def set_default_megabytes(self, megabytes) -> float:
         """Resize every ring that has no size of its own."""
         self._default = clean_megabytes(megabytes)

@@ -25,6 +25,7 @@ from __future__ import annotations
 import os
 import re
 
+from .. import conduct
 from .causes import SENTENCES, _BY_ERRNO
 from .errors import _FALLBACK
 
@@ -56,7 +57,6 @@ SAID = (
     ("not_from_here", "{what} cannot be driven from a remote console"),
     ("not_from_here", "{what} cannot be moved from a remote console"),
     ("needs_govern", "{what} needs the govern capability"),
-    ("needs_govern", "this needs the govern capability on that node"),
     ("needs_full", "reaching on through that node needs the full capability"),
     ("no_fleet", "the fleet app is not running"),
     ("jobs_full", "this node is already running as many jobs as it will run at "
@@ -120,11 +120,8 @@ SAID = (
     ("restart_no_script", "the script this node was started from is gone ({path})"),
     ("restart_no_folder", "the directory this node was started in is gone"),
     ("version_required", "a version is required"),
-    ("version_moved", "the latest version is now {latest}, not {version} — check "
-                      "again and re-confirm"),
     ("version_moved", "the branch now carries {latest}, not {version} — check "
                       "again and re-confirm"),
-    ("up_to_date", "already up to date"),
     ("github_slow", "timed out {what}"),
     ("github_status", "GitHub answered {status}"),
     ("github_status", "could not download {what}: GitHub answered {status}"),
@@ -337,7 +334,8 @@ SAID = (
     ("hs_unasked", "no challenge of ours was answered"),
     ("hs_id", "the id claimed is not the hash of the key presented"),
     ("hs_id", "the answering id is not the hash of the key presented"),
-    ("hs_hostile", "this node is held as hostile here"),
+    ("hs_refused_here", conduct.REFUSED_HERE),
+    ("hs_refused_there", "it refuses this machine for a while"),
     ("hs_tries", "this link had used its tries"),
     ("hs_signature", "the signature did not match our challenge"),
     ("hs_signature", "the answer's signature did not match our challenge"),
@@ -379,29 +377,18 @@ SAID = (
     # -- what wants attention ------------------------------------------------------------------------
     ("alert_not_listening", "not listening on {address}"),
     ("not_stayed_up", "it did not stay up"),
-    ("alert_suspect", "a peer is suspect"),
-    ("alert_hostile", "a peer is hostile"),
+    ("alert_refused", "a machine is refused for a while"),
     ("alert_app_token", "an app was refused: its id needs its own connector token"),
     ("alert_app_token_what", "app {app} used the shared token; its own is on the "
                              "Apps page, or from: nmeshctl call apps.token"),
     ("alert_failed", "{what} failed"),
     # -- why a node is held against -------------------------------------------------------------------
-    ("abuse_protocol", "protocol violations"),
-    ("abuse_relaying", "kept relaying a node it was asked to stop relaying"),
-    ("rule_c1", "used a plane it announced it does not speak"),
-    ("rule_d2", "sends far less than it is sent, against its peer group"),
-    ("rule_e1", "answers routing queries mostly with itself"),
-    ("rule_e2", "answers routing queries with a view nobody else shares"),
-    ("rule_k1", "announced a keepalive cadence outside the window we agreed"),
-    ("rule_k2", "ignored a cadence it was asked for, without announcing the "
-                "floor that cancels the request"),
-    ("rule_k3", "proposed a keepalive window whose floor is above its ceiling"),
-    ("rule_d5", "an established peer's habits changed abruptly"),
-    ("rule_a1", "admitted far more members at once than it ever has"),
+    ("fault_unreadable", conduct.UNREADABLE),
+    ("fault_malformed", conduct.MALFORMED),
+    ("fault_record", conduct.FALSE_RECORD),
+    ("fault_release", conduct.BAD_RELEASE),
+    ("fault_app", conduct.FROM_APP),
 )
-# The reputation book keeps a broken rule as "C1: used a plane…".
-_RULED = re.compile(r"^[A-Z][0-9]{1,2}: (?=[a-z])")
-
 _HOLE = re.compile(r"\{([a-z]+)\}")
 
 
@@ -440,7 +427,6 @@ def of(text, depth: int = _DEPTH) -> dict | None:
     nothing we say: some of what comes through here was written by an app."""
     if not isinstance(text, str) or not text or len(text) > MAX_TEXT:
         return None
-    text = _RULED.sub("", text)
     ident = _EXACT.get(text)
     if ident is not None:
         return {"cause": ident, "with": {}}

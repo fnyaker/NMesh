@@ -231,8 +231,13 @@ const SCENARIOS = {
       return route.fallback();
     });
     const udp = page.locator('#transport-blocks [data-scheme="udp"]');
-    await udp.evaluate((block) => { block.open = false; block.dataset.before = '1'; });
-    const loading = page.evaluate(() => loadTransportOptions());
+    // In one step: the reading that opening the screen began may still draw the
+    // blocks again, and a block found just before that is no longer on the page.
+    const loading = page.evaluate(() => {
+      const block = document.querySelector('#transport-blocks [data-scheme="udp"]');
+      block.open = false; block.dataset.before = '1';
+      return loadTransportOptions();
+    });
     while(!asked) await page.waitForTimeout(20);
     await udp.locator('summary').click();
     await udp.locator('[data-view="settings"]').click();

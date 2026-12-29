@@ -1,9 +1,8 @@
 """
 The one report a stranger can hand over that stands on its own.
 
-Everything else a node hears about another node is an opinion, weighed and
-capped precisely because the speaker could be lying (`test_reputation.py` is
-mostly about that). An equivocation proof is the exception: two records signed
+What a node says about another one is an opinion, and is not listened to: the
+speaker could be lying. An equivocation proof is the exception: two records signed
 by **the same key** that cannot both have been meant. Forging one needs the
 private key it accuses, so there is nothing to trust the messenger about.
 

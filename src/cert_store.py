@@ -248,12 +248,6 @@ class CertStore:
         return (self.revocation_for(subject) is not None
                 and self.get_chain_to_root(subject) is None)
 
-    def took_back(self, issuer: NodeID, cert: Certificate) -> bool:
-        """Has ``issuer`` disowned this certificate's subject since it was
-        signed, whoever signed it?"""
-        held = self._revoked.get((issuer.raw, cert.subject_id.raw))
-        return held is not None and cert.issued_at <= held["issued_at"]
-
     def revocations(self) -> list[bytes]:
         """Every record we hold, verbatim."""
         return [held["record"] for held in self._revoked.values()]
@@ -283,28 +277,6 @@ class CertStore:
         line = {cert.issuer_id.raw for cert in chain}
         line.discard(node_id.raw)
         return line - self._roots
-
-    def family(self, node_id: NodeID) -> bytes | None:
-        """The identity at the top of this node's line, just below a root.
-
-        `ancestors` answers "who vouched for this node, at any depth"; this
-        answers "whose *side* is it on", which is the question you have to ask
-        before counting several nodes as several voices. A node certified
-        directly by a root is its own family — a root's direct children are as
-        independent as the network can make them. Anything deeper belongs to
-        the identity the root vouched for, however many hands the membership
-        passed through afterwards: an attacker who inserts levels to look like
-        several families still had to get *one* membership from the root, and
-        that is the cost the grouping is meant to charge.
-
-        ``None`` for a node whose chain we cannot walk, which the callers read
-        as "no family" and never as "the same family as somebody else"."""
-        chain = self.get_chain_to_root(node_id)
-        if not chain:
-            return None
-        # The chain runs node → … → root, so the certificate before the root's
-        # own is the one the root issued: its subject heads the line.
-        return chain[-2].subject_id.raw if len(chain) >= 2 else node_id.raw
 
     def subjects(self) -> list[NodeID]:
         """The nodes a certificate here names, ourselves included."""
@@ -470,11 +442,6 @@ class CertStore:
             if victim is None:
                 return          # everything left is load-bearing
             del self._certs[victim]
-
-    def add_all(self, certs) -> None:
-        """Absorb a chain in one go — one bound check, one cache clear."""
-        for cert in certs:
-            self.add(cert)
 
     def get_chain_to_root(self, target: NodeID,
                           now: int | None = None) -> list[Certificate] | None:

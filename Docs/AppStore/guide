@@ -1,105 +1,79 @@
 # Apps — finding one, installing it, updating it
 
-One node publishes an app; **any** node can find it by typing part of its name,
-read what it says about itself, download it to look, install it and watch it for
-new versions.
+One node publishes an app. Any other can find it by its name, read what its author
+says, install it and follow its new versions. There is no list of apps and nobody
+who checks them: you ask the network for a name, and signed records come back.
 
-## There is no store
+> **Anybody can publish, under any name.** The signature proves that a version comes
+> from the holder of a key, not that the app is honest. Check who signed it before
+> you install, and what it asks to be allowed before you start it.
 
-There was one, and removing it is the point of this page. A store is a **list**,
-and a list on a decentralised mesh is a thing to fill: publishing costs an
-attacker nothing an attacker does not already have — a release is signed by the
-key it names, and any node can sign its own. Keeping such a list clean is a
-moderation problem, and moderation needs an authority nobody on this network is
-in a position to be. Every defence the catalogue grew (a per-author share,
-trusted-first eviction) is a way of losing that fight more slowly.
+## Finding and installing one
 
-So nothing is listed. Finding an app works exactly the way finding a person by
-name works: you **ask** for a name, and signed records filed under it come back
-from the [package directory](../Architecture/routing.md#the-package-directory-who-publishes-what).
-Nothing to enumerate, nothing to flood.
+**Apps → Find an app**. Typing searches what this machine already knows; **Search
+the network** asks the others. A result opens the page of the package: its version,
+its author's words, who signed it, how many authors signed the same code. From
+there:
 
-Modules: [`src/pkg_dir.py`](../../src/pkg_dir.py) (the directory record and its
-keys), [`src/app_package.py`](../../src/app_package.py) (content-addressed
-packages, signed releases), [`src/app_catalog.py`](../../src/app_catalog.py)
-(the installed registry, and the older gossiped catalogue),
-[`src/app_publishers.py`](../../src/app_publishers.py) (the signers you pinned),
-[`src/subscriptions.py`](../../src/subscriptions.py) (the apps you watch), the package
-section of `src/node.py`.
+- **Download** gives you the archive, to read before anything else;
+- **Install** checks the content against the author's signature, then writes it to
+  `<data>/appstore/apps/<app id>/`. **Nothing is started**: installing runs no code;
+- **Follow new versions** watches for newer ones;
+- **Trust its key** accepts the key that signed it.
 
-## Finding one
+What is installed is listed on the **Apps** page, under **Downloaded apps**.
+**Uninstall** removes its files.
 
-Console → **Apps → Find an app**. Typing searches what this node already holds;
-**Ask the network** spends one bounded round of directory queries. Opening a
-result shows the package page (`/package#<id>`): name, version, author, the few
-signed lines the author wrote, how many publishers have signed the same code,
-and the things you can do — **download** it to open the archive by hand,
-**install** it, **watch** it for new versions, and **pin the key that signed
-it**.
+### Starting it
 
-Installing asks for no pin: a person pressed the button. The pin is for the
-other half — a new version of a watched app landing on its own, which waits
-until enough of the keys this operator chose have signed the same code. How often the
-node looks is `update_check_minutes` ([`../Setup/guide`](../Setup/guide)).
+An app is a program that connects to the
+[data connector](../DataConnector/guide). Start it with its own token, since an
+installed app's id is opened by nothing else:
 
-Two decisions, both yours: a **pinned** key counts for the release it signed, an
-**endorsed** one counts for any app whose code it signed too, which is how a quorum of two
-or more is reached. Pins are for **apps** only: nothing signed by them can replace the
-node's own program ([`../Updates/guide`](../Updates/guide#pinning-a-signing-key)).
+```bash
+nmeshctl call apps.token --params '{"app": "<app id>"}'
 
-## Two layers
+./start.sh --connector-port 8795 \
+  --launch "env NMESH_APP_ID=<app id> NMESH_CONNECTOR_TOKEN=<token> python <data>/appstore/apps/<app id>/app.py"
+```
 
-- **The directory** (network-wide, asked rather than listed) — a signed record
-  per published app, filed under the node that holds it, under the release and under
-  its name's prefixes. The format: [`routing.md`](../Architecture/routing.md#the-package-directory-who-publishes-what).
-- **Installed** (local, persisted) — what *this* node has actually installed
-  (fetched + written to disk), distinct from what exists on the network.
+`app.py` stands for whatever the author named it. What it asks for above the normal
+permissions is off until you grant it, on the **Apps** page
+([`../AppPermissions/guide`](../AppPermissions/guide)). **Permissions limit what it
+does through the node, not on the machine**: it runs as your user, and can read what
+your user can.
 
-The older gossiped **catalogue** is still there and still fills from
-`CATALOG_ANNOUNCE`: a node that already holds entries should not lose what it
-knows, and a release descriptor pulled through the directory is offered to it so
-the installer can read it. Nothing is published *in order to be listed* any
-more, which is what took the flooding problem off the table.
+### New versions
 
-## Propagation (bounded epidemic gossip)
+A followed app is installed again **by itself** only if you ticked *Install them
+without asking*, and only once enough of the keys **you** accepted have signed the
+same code (one, unless the subscription asks for more). Otherwise it waits for you.
 
-A packet type `CATALOG_ANNOUNCE` (0x18) carries a signed release between
-**direct authenticated** peers (like `STORE`). On receipt the node:
+**Advanced → Keys and publishing** lists what you follow and the signing keys you
+accept. *Counts when several must sign* makes a key count for any app whose code it
+signed, not only for its own. **A key accepted here can never replace NMesh itself**;
+those are other keys ([`../Updates/guide`](../Updates/guide#pinning-a-signing-key)).
 
-1. **verifies** the signature (reject by default if it is invalid);
-2. accepts it only if the `app_id` is unknown **or** the `ts` is strictly higher
-   than what it holds — otherwise it **ignores** it (anti-rollback: a relay
-   cannot walk it backwards by replaying an old signed release);
-3. if its view changed, **re-announces** to its other peers (the src is
-   re-stamped at each hop). Since a duplicate or older entry is not
-   re-announced, **the epidemic stops on its own** (no loop, no amplification).
+How often this machine looks is `update_check_minutes`
+([`../Setup/guide`](../Setup/guide)).
 
-At the end of a handshake, each node says what it holds and is sent **what it
-lacks** (`src/mesh/catchup.py`): a node that joins catches up on apps published before it
-arrived. The rate is bounded per link (`_CATALOG_RATE_MAX`/window), the
-catalogue is capped (`MAX_APPS`), and a release is ≤ one DHT value.
+## Publishing one
 
-## Security (reminders)
+**Advanced → Keys and publishing → Publish an app**: a name, a version, a few lines
+on what it is, and its files. It is signed with this node's identity, so **a new
+version must come from the same node**: `app_id = deployed_id(author key, name)`.
+A `nmesh.json` at the root says what the app asks for
+([`../AppPermissions/guide`](../AppPermissions/guide#the-manifest)).
 
-- A catalogue entry is **unforgeable** without the author's key (signature) and
-  **cannot be walked back** (`ts`). `app_id = deployed_id(author, name)`: nobody
-  else publishes under that `app_id`.
-- **Install verifies the content** before writing anything: the files are
-  reassembled from the DHT and compared against the signed root (content
-  addressing). Manifest paths are **sanitised** (`_safe_rel`) → nothing is ever
-  written outside the app's folder.
-- Everything is **bounded**; a corrupt registry file yields an empty registry,
-  never a crash.
+The files stay available as long as nodes that hold them are online.
 
-## Node API
+## From code
 
 ```python
-# Publishes, announces, and files a record under the app's name. `notes` is the
-# few lines anybody sees before they fetch anything, so it travels signed.
 info = await node.publish_store_app(name, version, files, notes="what it is")
 
 await node.search_packages("sketch")   # ask the directory (local + network)
-node.find_packages("sketch")           # …local only: instant, free, search-as-you-type
+node.find_packages("sketch")           # …local only: instant
 await node.packages_of(node_id)        # what that node publishes or recommends
 node.package_entry(record_id_hex)      # one record, as a page reads it
 
@@ -107,125 +81,64 @@ await node.install_package(record_id_hex)   # fetch + verify + install
 await node.fetch_package(record_id_hex)     # (entry, blob, filename) — the bytes, verified
 node.subscribe_package(record_id_hex, auto=False, quorum=1)
 node.unsubscribe_package(ident_hex)    # the record id, or the subscription's own
-node.trust_package_signer(record_id_hex, endorsed=False)   # pin who signed it
-node.app_publishers()                  # the pins; endorse_app_publisher, unpin_app_publisher
+node.trust_package_signer(record_id_hex, endorsed=False)   # accept who signed it
+node.app_publishers()                  # the keys accepted
 
-node.installed_list()                  # apps installed locally
-node.uninstall_app(app_id_hex)         # drops the record + the files → bool
+node.installed_list()                  # apps installed here
+node.uninstall_app(app_id_hex)         # drops the record and the files -> bool
 ```
-
-**Every decision is made in Python**: a record arrives with its `trusted`,
-`attesters` (every publisher of this same code), `agreeing`/`needed` (of those,
-the keys this operator chose, and how many the quorum asks for) and
-`subscription` — the one watching this **package**, so every copy of it reads
-back as watched. The front end only **renders** that view.
-
-## Console API (Bearer/cookie auth)
-
-The package routes are: `/api/packages` to ask,
-`/api/packages/<id>` to read, `…/download` to fetch the archive,
-`…/install`, `…/trust` and `…/subscribe` to act. The pins and the watched apps are
-`packages.publishers`, `untrust`, `endorse` and `subscriptions` on `POST /api/control`.
-
-What remains here is the installed set and publishing:
 
 | Method | Route | Role |
 |---|---|---|
-| GET  | `/api/store`            | the local view (`{catalog, installed}`) |
-| POST | `/api/store/publish`    | `{name, version, notes?, files:{path:b64}}` → publish and file it |
-| POST | `/api/store/install`    | `{app_id}` → install an app already in the catalogue |
-| POST | `/api/store/update`     | `{app_id}` → update if newer |
-| POST | `/api/store/uninstall`  | `{app_id}` → uninstall |
+| GET | `/api/packages`, `/api/packages/<id>`, `/api/packages/<id>/download` | ask, read one, fetch its archive |
+| POST | `/api/packages/<id>/install`, `trust`, `subscribe` | act on it |
+| GET | `/api/store` | what is installed, and the gossiped catalogue |
+| POST | `/api/store/publish` | `{name, version, notes?, files: {path: b64}}` |
+| POST | `/api/store/install`, `update`, `uninstall` | `{app_id}` |
 
-## Wiring
+The accepted keys and what is followed are the `packages.*` operations of
+`POST /api/control`.
 
-`scripts/nmesh_node.py` passes `app_store_dir=<data>/appstore` when `--data` is
-given (an `installed.json` registry + files under `apps/`). Without `--data`,
-the catalogue stays in memory and nothing is installed on disk.
+## How it is kept safe
+
+- A record is **signed**, filed under its name's prefixes in the
+  [package directory](../Architecture/routing.md#the-package-directory-who-publishes-what).
+  Nobody else can publish under an `app_id`, and an older version never replaces a
+  newer one unless you install it yourself.
+- **The content is verified before anything is written**: every piece against its
+  hash, the whole against the signed root. Paths are cleaned: nothing lands outside
+  the app's folder.
+- Everything is bounded, and a damaged registry is an empty one.
+
+Older nodes also announce releases to each other (`CATALOG_ANNOUNCE`). A node still
+reads and passes those on, once each, and verifies them the same way.
+
+Without `--data`, nothing is installed on disk.
 
 ## Appendix — raw DHT package exchange (advanced, unsigned)
 
-The package directory is the recommended way to share an app. The older
-**content-addressed DHT** path remains for a node that wants to move a package
-without a directory record; the console labels it *Raw DHT package exchange — not the signed
-app store*.
-
-An application is a set of files packaged and published on the DHT. Any node can
-fetch it by its identifier, verify it, use it, and **re-share** it.
-
-### Content addressing (the heart of the security)
-
-Everything is identified by its hash:
-
-- a file is cut into chunks; a chunk's key = `sha256(chunk)[:20]`;
-- the manifest lists, per file, size, full SHA-256 and the ordered chunk keys;
-- the app's **content key** (its DHT key) = `sha256(root)[:20]`. Not to be
-  confused with the **runtime app_id** (8 bytes, the connector's section).
-
-You ask for a key and **check that what comes back hashes to that key**. A
-malicious relay or peer can neither substitute content nor poison the DHT (a
-node refuses to store a value whose key does not match its hash). No trust in
-the sender is required.
-
-### Publishing and fetching
+**Advanced → Developer** can move a set of files by its hash alone. It is not the
+way to share an app: **it says nothing about who made it.**
 
 ```python
 files = {"app.py": b"...", "README": b"..."}
 app_id = await node.publish_app("chat", "0.1.0", files)
-#   -> chunks + manifest stored on the K nodes closest to each key
-
 manifest, files = await node.fetch_app(app_id)
-#   -> fetches the manifest then the chunks, verifies every hash, reassembles.
-#      The node caches what it fetches, so it re-shares it afterwards.
 ```
 
-`fetch_app` returns `None` if the app cannot be found, and raises
-`AppPackageError` if a chunk is missing or fails its integrity check.
+A file is cut into chunks named by their hash (`sha256(chunk)[:20]`), listed in a
+manifest that is itself cut and hashed; the identifier is the hash of its root. What
+comes back is checked against what was asked for, so no relay can substitute it.
+`fetch_app` returns `None` when it cannot be found, and raises `AppPackageError`
+when a piece is missing or altered.
 
-### DHT protocol
-
-Three packet types, exchanged over a direct authenticated link (established on
-demand, like `FIND_NODE`):
-
-- `STORE key(20)‖value` — the receiver stores it if `key == sha256(value)[:20]`;
-- `FIND_VALUE key(20)‖query_id(8)` — asks for a value;
-- `FOUND_VALUE query_id(8)‖value` — the answer (an empty value means absent).
-
-Bounds: a value is at most one packet payload (~59 KB), the local store is
-capped in entries and bytes (LRU eviction), so a flood of `STORE` cannot exhaust
-memory.
-
-### Chunked manifests (large apps)
-
-The manifest is itself **chunked and content-addressed**: the content key points
-at a small **root** listing the manifest's chunks. On fetch, the root is read,
-the manifest reassembled and verified, then the files. An app can therefore have
-any number of files and chunks.
-
-### Signed deployment (app_id + signature)
-
-Content addressing proves **what** the bytes are; it says nothing about **who**
-publishes them. A **signed release descriptor** binds a content root to its
-author's ML-DSA identity:
-
-- the **runtime app_id** (8 bytes) of a deployed app is
-  `deployed_id(author_pubkey, name)` — stable across versions, unforgeable
-  without the author's key;
-- the descriptor `{v, name, version, root_key, root_sha256, author, app_id, sig}`
-  is signed (ML-DSA-65) on its own separate domain. Its identifier, the
-  **`release_id`**, is `sha256(desc)[:20]`.
+`publish_signed_app` and `fetch_signed_app` add the author's signature, checked
+before any content:
 
 ```python
 info = await node.publish_signed_app("widget", "2.1.0", files)
-#   -> publishes chunks + manifest + root + the signed descriptor
-#      info == {"release_id": "…", "app_id": "…"}
-
 meta, files = await node.fetch_signed_app(bytes.fromhex(info["release_id"]))
-#   -> verifies the signature BEFORE any content, then reassembles and verifies
-#      the files. meta == {app_id, name, version, author}
 ```
 
-`app_package.parse_release` rejects invalid JSON, a missing or over-long field,
-an `app_id` not bound to the author's key, or an invalid signature: nothing is
-installed. **Built-in** apps do not take this path: their code is in the
-repository, their app_id is reserved (`builtin_id`), and there is no signature.
+The packets (`STORE`, `FIND_VALUE`, `FOUND_VALUE`) are in
+[`../Architecture/routing.md`](../Architecture/routing.md).

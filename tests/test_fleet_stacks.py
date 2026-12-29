@@ -812,16 +812,18 @@ class TestUpdatingAStackThroughTheEngine:
     def _stack(self):
         return {"name": "demo", "services": [
             {"service": "web", "container": "w", "name": "demo-web-1"},
+            {"service": "web2", "container": "w2", "name": "demo-web2-1"},
             {"service": "db", "container": "d", "name": "demo-db-1"},
             {"service": "worker", "container": "k", "name": "demo-worker-1"}]}
 
     async def test_each_image_is_pulled_once_and_a_failure_costs_only_its_service(
             self, monkeypatch):
-        web, db, worker = _raw(), _raw(), _raw()
-        web["Name"], db["Name"], worker["Name"] = "/demo-web-1", "/demo-db-1", "/demo-worker-1"
+        web, again, db, worker = _raw(), _raw(), _raw(), _raw()
+        web["Name"], again["Name"] = "/demo-web-1", "/demo-web2-1"
+        db["Name"], worker["Name"] = "/demo-db-1", "/demo-worker-1"
         db["Config"] = dict(db["Config"], Image="postgres:16")
         worker["Config"] = dict(worker["Config"], Image="registry.example/broken:1")
-        engine = _Engine({"w": web, "d": db, "k": worker}).install(monkeypatch)
+        engine = _Engine({"w": web, "w2": again, "d": db, "k": worker}).install(monkeypatch)
 
         async def pull(reference):
             if "broken" in reference:
@@ -831,9 +833,10 @@ class TestUpdatingAStackThroughTheEngine:
         monkeypatch.setattr(docker, "pull", pull)
         done = await stacks.engine_update(self._stack())
         results = {step["service"]: step["result"] for step in done["steps"]}
-        assert results == {"web": "updated", "db": "updated", "worker": "failed"}
+        assert results == {"web": "updated", "web2": "updated", "db": "updated",
+                           "worker": "failed"}
         assert sorted(engine.pulled) == ["postgres:16", "registry.example/app:latest"]
-        assert done["updated"] == 2 and done["failed"] == 1
+        assert done["updated"] == 3 and done["failed"] == 1
 
     def test_dependencies_come_first(self):
         services = [{"service": "web"}, {"service": "db"}, {"service": "cache"}]
