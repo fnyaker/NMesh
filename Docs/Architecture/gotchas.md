@@ -2350,7 +2350,11 @@ heterogeneous blocks, ask the block, not the snapshot.**
   a question is giving up on it too — `wait_for` around a client call is enough.
 - **The shared token is not an identity.** Grants keyed by an app id the client
   merely *declared* were grants to anyone holding the shared token. Only an app's
-  own token (`token_for`) is answered anything above the normal set.
+  own token (`token_for`) is answered anything above the normal set. The normal
+  set was not harmless either: it is the drawer, the messages and the signature of
+  whichever id was claimed, chat's included. A known app's id now takes its own
+  token, and a test in which two clients merely *declare* different ids proves
+  nothing about impersonation.
 
 ## A package seen on a node's page that could not be fetched
 

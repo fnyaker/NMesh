@@ -12,7 +12,10 @@ Implementation: [`src/app_storage.py`](../../src/app_storage.py).
 - A drawer is named by its **`app_id`** — the same 8 section bytes the connector
   already binds to each client at `AUTH`. **An app never names its own drawer**:
   the node supplies the id from the authenticated session. An app therefore
-  cannot reach another's drawer.
+  cannot reach the drawer of another that has its own token — a built-in, an
+  installed package, any app that ever used its own. The drawer of an app that
+  only ever used the connector's shared token is open to every program holding it
+  ([`../DataConnector/guide`](../DataConnector/guide#two-tokens-a-local-process-and-this-app)).
 - **One file per drawer** (`<app_id_hex>.drawer`), so the blast radius of a
   corruption is a single app.
 - Each drawer is encrypted under **its own key**, derived from the node's

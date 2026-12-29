@@ -205,6 +205,20 @@ def _connector_secret(data_dir) -> bytes | None:
     return secret
 
 
+def _connector_token_note(connector, data_dir, *, terminal: bool) -> str:
+    """How the operator gets the connector's shared token.
+
+    A file only this user reads, never this banner: off a terminal the banner
+    is a service log, kept for as long as the log is and read by whoever may
+    read it."""
+    path = connector.write_token(data_dir)
+    if path:
+        return f"shared token in {path}"
+    if terminal:
+        return f"token={connector.token}"
+    return "shared token not shown: start the node with --data to read it from a file"
+
+
 def _release_publishers(node) -> list:
     """Whose signed releases this node accepts, plus this node itself.
 
@@ -689,7 +703,8 @@ async def main() -> None:
     if not args.no_tls:
         print(f"  TLS SHA-256   : {console.cert_fingerprint}")
     if connector is not None:
-        print(f"  Data connector: 127.0.0.1:{connector.port}   token={connector.token}")
+        print(f"  Data connector: 127.0.0.1:{connector.port}   "
+              f"{_connector_token_note(connector, args.data, terminal=sys.stdout.isatty())}")
     if launcher is not None and launcher.processes:
         print(f"  Launched apps : {', '.join(p.name for p in launcher.processes)}")
     if args.console_host not in ("127.0.0.1", "localhost", "::1"):

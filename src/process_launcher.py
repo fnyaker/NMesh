@@ -4,7 +4,7 @@ mesh's data connector.
 
 When you launch a NMesh node you can declare programs to run alongside it. The
 launcher starts each one and injects, via the environment, the coordinates of
-the local data connector (host, port, and its bearer token). The child then uses
+the local data connector (host, port, and a bearer token of the child's own). The child then uses
 ``ConnectorClient.from_env()`` to join the mesh — so the node becomes the network
 bridge for the app, and the app never has to know how the mesh works.
 
@@ -39,9 +39,11 @@ def inherited_env() -> dict[str, str]:
 
 
 class LaunchedProcess:
-    def __init__(self, name: str, process: asyncio.subprocess.Process) -> None:
+    def __init__(self, name: str, process: asyncio.subprocess.Process,
+                 token: str | None = None) -> None:
         self.name = name
         self.process = process
+        self.token = token
 
     @property
     def pid(self) -> int:
@@ -58,12 +60,13 @@ class ProcessLauncher:
         self._node_id = node_id
         self._procs: list[LaunchedProcess] = []
 
-    def connection_env(self) -> dict[str, str]:
-        """Environment variables an ``exec``'d child reads to reach the mesh."""
+    def connection_env(self, token: str | None = None) -> dict[str, str]:
+        """Environment variables an ``exec``'d child reads to reach the mesh:
+        with ``token``, or the connector's shared one."""
         return {
             "NMESH_CONNECTOR_HOST": self._connector.host,
             "NMESH_CONNECTOR_PORT": str(self._connector.port),
-            "NMESH_CONNECTOR_TOKEN": self._connector.token,
+            "NMESH_CONNECTOR_TOKEN": self._connector.token if token is None else token,
             "NMESH_NODE_ID": self._node_id.raw.hex() if self._node_id else "",
         }
 
@@ -89,17 +92,34 @@ class ProcessLauncher:
         if len(self._procs) >= _MAX_PROCS:
             raise RuntimeError("process launcher at capacity")
         child_env = inherited_env()
-        child_env.update(self.app_env(app_id) if app_id else self.connection_env())
+        # Its own token either way, never the shared one: its app's when the
+        # caller says which app it is, else one good for whichever single
+        # section it opens first (`DataConnector.launch_token`).
+        token = None
+        if app_id:
+            child_env.update(self.app_env(app_id))
+        else:
+            issue = getattr(self._connector, "launch_token", None)
+            token = issue() if issue is not None else None
+            child_env.update(self.connection_env(token))
         if env:
             child_env.update(env)
-        proc = await asyncio.create_subprocess_exec(*command, env=child_env, cwd=cwd)
-        lp = LaunchedProcess(name or os.path.basename(command[0]), proc)
+        try:
+            proc = await asyncio.create_subprocess_exec(*command, env=child_env, cwd=cwd)
+        except BaseException:
+            self._revoke(token)
+            raise
+        lp = LaunchedProcess(name or os.path.basename(command[0]), proc, token)
         self._procs.append(lp)
         return lp
 
     @property
     def processes(self) -> list[LaunchedProcess]:
         return list(self._procs)
+
+    def _revoke(self, token: str | None) -> None:
+        if token is not None:
+            self._connector.revoke_launch_token(token)
 
     async def _terminate(self, lp: LaunchedProcess) -> None:
         if lp.process.returncode is not None:
@@ -123,4 +143,6 @@ class ProcessLauncher:
     async def stop_all(self) -> None:
         await asyncio.gather(*(self._terminate(lp) for lp in list(self._procs)),
                              return_exceptions=True)
+        for lp in self._procs:
+            self._revoke(lp.token)
         self._procs.clear()

@@ -41,12 +41,14 @@ and a real-time stream, with a latency/throughput report. For example:
 
 ## Interactive client
 
-Against a node exposing a connector (see `Docs/DataConnector/guide` and the
-launcher in `Docs/ProcessLauncher/guide`):
+Against a node exposing a connector (see `Docs/DataConnector/guide`). The chat
+section takes **chat's own token**; the connector's shared one is refused. Start
+the node with `--no-chat`, or its built-in chat answers too:
 
 ```bash
+python scripts/nmeshctl.py call apps.token --params '{"app": "chat"}'
 NMESH_CONNECTOR_HOST=127.0.0.1 NMESH_CONNECTOR_PORT=8790 \
-NMESH_CONNECTOR_TOKEN=<token> python scripts/chat_app.py --peer <node_id_hex>
+NMESH_CONNECTOR_TOKEN=<chat's token> python scripts/chat_app.py --peer <node_id_hex>
 ```
 
 Commands: `<text>` sends a message; `/peer <hex>` changes recipient;

@@ -12,8 +12,13 @@ anything that wants to talk to other nodes on the mesh.
 
 ```bash
 python scripts/nmesh_node.py --connector-port 8790
-# -> Data connector: 127.0.0.1:8790   token=<generated token>
+# -> Data connector: 127.0.0.1:8790   shared token in <data>/connector.token
 ```
+
+The shared token is new at every start. It is written to `connector.token` in the
+state directory (mode 0600, removed when the node stops) and never to the banner,
+which on a service is a log. A node started without `--data` has nowhere to
+write it: it prints the token on a terminal and says so elsewhere.
 
 Or in your own code:
 
@@ -45,7 +50,7 @@ structurally outside any section.
 Two families of app_id: **built-in** apps (shipped with the node) use a reserved
 id derived from the name (`builtin_id`, e.g. `CHAT_APP_ID`) and are not signed;
 **deployed** apps are bound to their author's ML-DSA key (`deployed_id`) and
-their package is signed (see `Docs/AppSharing/guide`).
+their package is signed (see `Docs/AppStore/guide`).
 
 ## Protocol
 
@@ -55,7 +60,7 @@ Length-prefixed frames (`uint32` big-endian) covering `type(1) | body`.
 |------|------|-------|-------|
 | →    | `AUTH` (0x01)       | `app_id(8) + token (utf-8)` | authenticates + declares the section |
 | ←    | `AUTH_OK` (0x81)    | —                           | authenticated |
-| ←    | `AUTH_FAIL` (0x82)  | —                           | invalid token/section, connection closed |
+| ←    | `AUTH_FAIL` (0x82)  | empty, or a reason (utf-8)  | invalid token/section, connection closed. The reason is given only to a client whose token is good: that app id needs its own |
 | →    | `SEND` (0x02)       | `target_id(20) + payload`   | `send_data(target, app_id ‖ payload)` |
 | →    | `WHOAMI` (0x03)     | —                           | asks for our node id |
 | ←    | `WHOAMI` (0x84)     | `node_id(20)`               | the answer |
@@ -113,18 +118,48 @@ client side, `ConnectorClient(host, port, token, app_id)` fixes the section;
 
 `AUTH` accepts either of two tokens, compared in constant time:
 
-- the connector's **shared** token (`connector.token`) — what every client always
-  used. It says *a local process*, and is answered what every app always had: the
-  normal permissions, and **nothing a person granted to an app**, whatever id the
-  client claims;
+- the connector's **shared** token (`connector.token`). It says *a local process*:
+  it opens the generic section and any app id that is **nobody's**, and is answered
+  the normal permissions and nothing a person granted;
 - the app's **own** token (`connector.token_for(app_id)`), derived from a secret the
   node keeps (`<data>/connector.secret`). It says *this app*, and is the only one
   answered what that app was granted — its log, its links, the internal API,
   modding.
 
-The built-in apps connect with their own. An app outside the node gets its token
-from the Apps page (*Permissions → Connector token*, this machine only) or is
-launched with it ([`../ProcessLauncher/guide`](../ProcessLauncher/guide)).
+**An app id that is somebody's is opened by that app's own token alone.** An
+`app_id` in `AUTH` is a claim, and the normal permissions are already the app's
+drawer, its messages and the node's signature in its name. An id is somebody's
+when it is
+
+- a **built-in** app's (chat, contacts, fleet, mcp);
+- an **installed package**'s;
+- one that **ever connected with its own token** — remembered across restarts in
+  `<data>/app_perms.json`, and from that moment any client sitting on the id with
+  the shared token is disconnected;
+- one a person **granted** something above the normal permissions.
+
+Never the generic section. A manifest alone does not count, since anybody attached
+may declare one. The claim is judged at `AUTH` and again at every frame (installed
+packages at `AUTH` only). *Forget* on the Apps page gives an id back.
+
+A refused app gets `AUTH_FAIL` with a reason, and the node's notice board says
+which id was refused.
+
+The built-in apps connect with their own token. An app outside the node gets its
+own from the Apps page (*Permissions → Connector token*, this machine only), from
+`nmeshctl call apps.token --params '{"app": "<app id>"}'` — which also works for an
+id the page does not list — or is launched with it ([below](#launching-a-child-app)).
+Once obtained it stays good across restarts, unlike the shared one.
+
+**Updating an older node.** An app that used the shared token under an id nobody
+owns keeps working unchanged. One that used it under the id of a built-in, of an
+installed package, or of an app that was granted something is now refused: give it
+its own token.
+
+What it does not close: an id nobody has claimed is still anyone's who holds the
+shared token, and a program running as the node's own user can read
+`connector.secret` itself. An app that cares uses its own token from its first
+connection.
 
 Every frame is checked against what the app may do **now** — a permission taken
 back is taken back on the next frame — and a refused question is answered with the
@@ -305,7 +340,7 @@ refuse: two grants, and the refusal says which one is missing
 The `STORE_*` frames drive the **per-app local store** (the "drawer"): an
 encrypted key→value store, isolated per section. The `app_id` **does not appear**
 in the frame — the node deduces it from the `AUTH` session, so an app never
-touches another's drawer. Details, bounds and solidity: `Docs/AppStorage/guide`.
+touches the drawer of another that has its own token. Details, bounds and solidity: `Docs/AppStorage/guide`.
 On the client side: `store_put` / `store_get` / `store_delete` / `store_list`.
 
 The `APP_DHT_*` frames drive the **per-app DHT** (public or private): the app
@@ -320,8 +355,8 @@ SSO): `assert_to(audience, purpose, ctx)` issues an ML-DSA-signed statement —
 "this node, in **this** app, to **this** party, for **this** purpose, over
 **this** context" — and `verify_assertion(blob, purpose=…, ctx=…)` verifies a
 peer's. As with the drawer, the `app_id` **is not in the frame** — the node
-deduces it from the `AUTH` session — so an app can never issue for another's
-section.
+deduces it from the `AUTH` session — so an app can never issue for the section of
+another that has its own token.
 
 This is **not** a signing oracle: the node never signs bytes chosen by the app,
 only a bounded structure in a dedicated domain, with free-form context entering
@@ -473,13 +508,17 @@ echo service.
 |---|---|
 | `NMESH_CONNECTOR_HOST` | the connector's host (loopback) |
 | `NMESH_CONNECTOR_PORT` | the connector's port |
-| `NMESH_CONNECTOR_TOKEN` | the authentication token |
+| `NMESH_CONNECTOR_TOKEN` | a token of the child's own, never the shared one |
 | `NMESH_NODE_ID` | the node's NodeID (hex) |
 
 `launch(command, app_id=APP_ID)` launches the child **as one particular app**:
 `NMESH_APP_ID` is set, and `NMESH_CONNECTOR_TOKEN` is that app's own token rather
-than the shared one. Without `app_id` the child gets the shared token and the
-normal permissions.
+than one that names nobody. Without `app_id` — which is what `--launch` does — the
+child gets a token made for this run: it opens the first section the program
+declares and no other, under the same rule as the shared token and with the same
+normal permissions, and it is void once the node stops its children. To launch an
+app as itself from the command line, give it its token:
+`--launch "env NMESH_APP_ID=<id> NMESH_CONNECTOR_TOKEN=<its token> python app.py"`.
 
 A child inherits the node's environment **without its `NMESH_*` variables**,
 which are the node's own and include `NMESH_CONSOLE_PASSWORD`; only
@@ -502,7 +541,7 @@ when the node stops.
 
 - **A token is mandatory** (constant-time comparison) before any action;
   nothing is accepted before `AUTH`. Only an app's **own** token is answered
-  anything a person granted that app.
+  anything a person granted that app, or opens the section of an app that has one.
 - Frames are **bounded** in size, the number of clients is **capped**.
 - **Loopback by default**; or a **Unix socket** (chmod 0600) for container IPC;
   an `ssl_context` can wrap the TCP listener.
