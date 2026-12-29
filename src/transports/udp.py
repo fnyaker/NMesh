@@ -1293,8 +1293,6 @@ class UDPTransport(BaseTransport):
 
         while not self._closed and not ready():
             self._link._room.clear()
-            if ready():
-                break
             try:
                 async with asyncio.timeout(0.5):
                     await self._link._room.wait()
@@ -1531,10 +1529,8 @@ class UDPServer(BaseServer):
         family, sockaddr = known
         if family == self._family:
             return sockaddr
-        if self._family != socket.AF_INET6:
-            return None
         # A dual-stack socket names an IPv4 host this way. One bound to a single
-        # IPv6 address reaches none.
+        # address, or to every IPv4 one, reaches none of the other family.
         if self._bound is None or self._bound[0] != "::":
             return None
         return (f"::ffff:{sockaddr[0]}", sockaddr[1], 0, 0)

@@ -13,9 +13,11 @@ import time
 
 import pytest
 
+from src import faults
 from src.node import MeshNode
 from src.packet import Packet
 from src.transports import udp
+from src.transports.contract import ListenError
 from src.transports.manager import TransportError, TransportManager
 from src.transports.registry import register_all
 from src.transports.spool import SpoolTransport
@@ -583,7 +585,6 @@ class TestABusyPort:
         (TCPServer, socket.SOCK_STREAM), (VeilServer, socket.SOCK_STREAM),
         (UDPServer, socket.SOCK_DGRAM)])
     async def test_is_said_and_the_same_server_can_try_again(self, server_class, kind):
-        from src.transports.contract import ListenError
         server = server_class()
         with socket.socket(socket.AF_INET, kind) as holder:
             holder.bind(("127.0.0.1", 0))
@@ -605,7 +606,6 @@ class TestABusyPort:
         await server.close()
 
     async def test_the_manager_can_be_asked_the_same_uri_again(self):
-        from src.transports.contract import ListenError
         manager = register_all(TransportManager())
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as holder:
             holder.bind(("127.0.0.1", 0))
@@ -732,7 +732,27 @@ class TestAFullTableMakesRoom:
             assert server.adopt(("192.0.2.66", 1000 + port))
         self._opening(server, "198.51.100.2", 1)
         assert ("198.51.100.2", 1) not in server._transports
+        assert server.adopt(("198.51.100.2", 1)) is None
+        assert len(server._transports) == 4
         await server.close()
+
+    async def test_a_link_this_node_opens_takes_the_place_and_the_reader_is_told(
+            self, monkeypatch):
+        server = await self._full(monkeypatch)
+        reading = asyncio.create_task(server._transports[("192.0.2.66", 1000)].receive())
+        await asyncio.sleep(0.01)
+        assert server.adopt(("198.51.100.2", 1))
+        assert len(server._transports) == 8
+        with pytest.raises(ConnectionError, match="make room"):
+            await asyncio.wait_for(reading, udp._RECV_WAKE / 2)
+        await server.close()
+
+    async def test_a_source_that_cannot_be_answered_opens_nothing(self):
+        server = UDPServer()
+        server._sock = _Sink()
+        server.on_new_connection = lambda _t: asyncio.sleep(0)
+        self._opening(server, "192.0.2.66", 0)
+        assert not server._transports
 
 
 # ---------------------------------------------------------------------------
@@ -759,3 +779,291 @@ class TestAnAddressFromTheNetwork:
         manager = TransportManager()
         manager.register("odd", Odd, TCPServer)
         assert manager.dialable_from_gossip("odd://192.0.2.1:1") is False
+
+
+# ---------------------------------------------------------------------------
+# A dial, address by address
+# ---------------------------------------------------------------------------
+
+def _free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+class TestADialGoesThroughTheAddresses:
+    async def test_tcp_says_why_the_first_one_failed(self, names):
+        names.answers = ["127.0.0.2", "127.0.0.1"]
+        with pytest.raises(ConnectionRefusedError, match="127.0.0.2"):
+            await TCPTransport().connect(f"{NAME}:{_free_port()}")
+
+    async def test_udp_does_too_and_takes_the_first_that_opens(self, names, monkeypatch):
+        names.answers = ["127.0.0.2", "127.0.0.3", "127.0.0.1"]
+        real, no_route = udp._open_socket, {"127.0.0.2", "127.0.0.3"}
+
+        def routed(family, *, bind=None, connect=None):
+            if (host := (bind or connect)[0]) in no_route:
+                raise OSError(101, f"no route to {host}")
+            return real(family, bind=bind, connect=connect)
+        monkeypatch.setattr(udp, "_open_socket", routed)
+        client = UDPTransport()
+        await client.connect(f"{NAME}:9")
+        assert client.remote_address() == "127.0.0.1:9"
+        tasks = [client._rtx_task, client._send_task, client._opening_task]
+        await client.close()
+        assert all(task.done() for task in tasks)
+        no_route.add("127.0.0.1")
+        for opening in (UDPTransport().connect, UDPServer().listen):
+            with pytest.raises(OSError, match="no route to 127.0.0.2"):
+                await opening(f"{NAME}:9")
+
+    async def test_tcp_leaves_from_the_source_address_and_its_family(
+            self, names, monkeypatch):
+        names.answers = ["::1", "127.0.0.1"]
+        monkeypatch.setattr(TCPTransport, "SETTINGS", {"source_address": "127.0.0.2"})
+        server, accepted = TCPServer(), asyncio.Queue()
+        server.on_new_connection = accepted.put
+        await server.listen("127.0.0.1:0")
+        port = server._server.sockets[0].getsockname()[1]
+        client = TCPTransport()
+        try:
+            await client.connect(f"{NAME}:{port}")
+            far = await asyncio.wait_for(accepted.get(), 5)
+            assert far.remote_ip() == "127.0.0.2"
+            await far.close()
+            names.answers = ["::1"]
+            with pytest.raises(ConnectionError, match="can be reached from 127.0.0.2"):
+                await TCPTransport().connect(f"{NAME}:{port}")
+        finally:
+            await client.close()
+            await server.close()
+
+    async def test_a_closed_tcp_listener_takes_nobody(self):
+        server = TCPServer()
+        await server.close()                    # never opened: nothing to do
+        await server.listen("127.0.0.1:0")
+        port = server._server.sockets[0].getsockname()[1]
+        await server.close()
+        with pytest.raises(ConnectionRefusedError):
+            await asyncio.open_connection("127.0.0.1", port)
+
+    async def test_a_listener_that_cannot_send_looks_nothing_up(self, names):
+        server, _port, _ = await _listener()
+        server._closed = True
+        try:
+            for one in (server, UDPServer()):
+                assert await one.dial(f"{NAME}:9") is None
+                assert one.send_raw(b"NPPB probe", ("127.0.0.1", 9)) is False
+            assert names.asked == 0
+        finally:
+            await server.close()
+
+
+# ---------------------------------------------------------------------------
+# The opening of a link, frame by frame
+# ---------------------------------------------------------------------------
+
+def _seq(frame: bytes) -> int:
+    return _FRAME.unpack_from(frame, len(_MAGIC))[0]
+
+
+class TestTheOpeningOfALink:
+    def test_one_frame_goes_until_the_far_end_shows_where_it_starts(self):
+        link = udp._ReliableLink()
+        assert link.opening_clear()
+        first = _seq(link.build_frame(_packet()))
+        for ack in (first - 2, first + 1000):           # neither says anything
+            link.process_ack(ack & 0xFFFFFFFF, 0)
+            assert not link.opening_clear()
+        assert _seq(link.build_keepalive()) == first
+        link._room.clear()
+        link.process_ack((first - 1) & 0xFFFFFFFF, 0)
+        assert link.opening_clear() and link.unacked_count() == 1
+        assert link._room.is_set(), "a parked sender is woken"
+        assert _seq(link.build_keepalive()) == (first + 1) & 0xFFFFFFFF
+
+    async def test_the_hellos_are_spaced_out(self, monkeypatch):
+        sent = []
+        _drop(None, monkeypatch, lambda _link, frame: sent.append(frame) or True)
+        client = UDPTransport()
+        await client.connect("127.0.0.1:9")
+        await asyncio.sleep(0.05)
+        assert len(sent) == 1
+        await client.close()
+
+    async def test_a_sender_waits_for_the_window_and_leaves_once_closed(self):
+        link = UDPTransport(_Sink(), ("192.0.2.1", 9))
+        link._link.opened = True
+        link._link.build_frame(_packet())
+        assert await asyncio.wait_for(link._wait_for_room(1000), 1)
+        full = asyncio.create_task(link._wait_for_room(udp._CWND_INITIAL))
+        await asyncio.sleep(0.05)
+        assert not full.done()
+        link._closed = True
+        assert await asyncio.wait_for(full, 1) is False
+
+    @pytest.mark.parametrize("sock, remote, server, taken", [
+        (True, None, None, False), (False, ("192.0.2.1", 9), None, False),
+        (True, ("192.0.2.1", 9), None, True),
+        # The listener is being opened again, and the link goes on after it.
+        (False, ("192.0.2.1", 9), UDPServer(), True)])
+    async def test_what_a_link_needs_to_take_a_packet(self, sock, remote, server, taken):
+        link = UDPTransport(_Sink() if sock else None, remote)
+        link._server = server
+        if taken:
+            await link.send(_packet())
+        else:
+            with pytest.raises(ConnectionError, match="not connected"):
+                await link.send(_packet())
+        assert link._link.pending_packets() == taken
+
+    async def test_a_far_end_that_never_answers_costs_nothing_afterwards(self, monkeypatch):
+        monkeypatch.setattr(UDPTransport, "SETTINGS",
+                            {"keepalive_interval": 0.05, "keepalive_timeout": 0.1})
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as silent:
+            silent.bind(("127.0.0.1", 0))
+            client = UDPTransport()
+            await client.connect(f"127.0.0.1:{silent.getsockname()[1]}")
+            tasks = [client._rtx_task, client._send_task, client._opening_task]
+            with pytest.raises(ConnectionError, match="no frame from the peer"):
+                await asyncio.wait_for(client.receive(), 3)
+            await asyncio.sleep(0)
+            assert client._sock is None and all(task.done() for task in tasks)
+
+
+# ---------------------------------------------------------------------------
+# A listener's socket, taken away and given back
+# ---------------------------------------------------------------------------
+
+@pytest.fixture
+def noted():
+    """The failures the node writes down."""
+    seen = []
+    faults.watch(lambda where, _exc: seen.append(where))
+    yield seen
+    faults.watch(None)
+
+
+class TestAListenerSocketTakenAway:
+    async def test_it_is_tried_until_it_opens_and_each_failure_is_noted(
+            self, monkeypatch, noted):
+        server, port, _ = await _listener()
+        loop, attempts = asyncio.get_running_loop(), []
+        real = loop.create_datagram_endpoint
+
+        async def refusing(*args, sock, **kwargs):
+            attempts.append(sock)
+            if len(attempts) < 3:
+                raise OSError("not yet")
+            return await real(*args, sock=sock, **kwargs)
+        monkeypatch.setattr(loop, "create_datagram_endpoint", refusing)
+        try:
+            server._sock.abort()                # lost, and no error said why
+            await asyncio.sleep(0.02)
+            assert server.bound_endpoint() is None and not attempts
+            with pytest.raises(ListenError, match="already listening"):
+                await server.listen("127.0.0.1:0")
+            async with asyncio.timeout(3):
+                while server.bound_endpoint() is None:
+                    await asyncio.sleep(0.01)
+            assert server.bound_endpoint() == ("127.0.0.1", port)
+            assert noted == ["udp listener reopen"] * 2
+            assert [sock.fileno() for sock in attempts[:2]] == [-1, -1]
+            server._sock._fatal_error(OSError("the system took it"))
+            await asyncio.sleep(0.01)
+            assert noted[2:] == ["udp listener socket"]
+        finally:
+            await server.close()
+
+    async def test_closing_stops_the_reopening(self):
+        server, _port, _ = await _listener()
+        server._sock.abort()
+        await asyncio.sleep(0.01)
+        reopening = server._reopen_task
+        await server.close()
+        await asyncio.wait([reopening], timeout=1)
+        assert reopening.cancelled() and server.bound_endpoint() is None
+        await server.close()
+
+    async def test_nothing_is_reopened_that_was_never_open_or_is_closing(self):
+        server = UDPServer()
+        server._socket_lost(None)
+        assert server._reopen_task is None
+        await server.listen("127.0.0.1:0")
+        link = server.adopt(("127.0.0.1", 9))
+        close = link.close
+
+        async def lost_meanwhile():
+            server._socket_lost(None)
+            await close()
+        link.close = lost_meanwhile
+        await server.close()
+        await server.listen("127.0.0.1:0")      # refused while one is reopening
+        await server.close()
+
+    @pytest.mark.parametrize("closes_itself", [True, False])
+    async def test_a_socket_gets_time_to_flush_and_no_more(self, closes_itself):
+        class Flushing(_Sink):
+            turns, aborted = 0, False
+
+            def get_extra_info(self, *_a):
+                return self
+
+            def fileno(self):
+                self.turns += 1
+                return -1 if self.aborted or closes_itself and self.turns > 3 else 7
+
+            def abort(self):
+                self.aborted = True
+        server, flushing = UDPServer(), Flushing()
+        server._sock = flushing
+        await server.close()
+        assert flushing.aborted is not closes_itself
+        assert flushing.turns > 3 and flushing.fileno() == -1
+
+
+# ---------------------------------------------------------------------------
+# What a listener's socket can send to
+# ---------------------------------------------------------------------------
+
+class TestWhatAListenerReaches:
+    @pytest.mark.parametrize("family, bound, remote, wire", [
+        (socket.AF_INET, "0.0.0.0", "192.0.2.1", ("192.0.2.1", 9)),
+        (socket.AF_INET, "0.0.0.0", "2001:db8::1", None),
+        (socket.AF_INET6, "::", "2001:db8::1", ("2001:db8::1", 9, 0, 0)),
+        (socket.AF_INET6, "::", "192.0.2.1", ("::ffff:192.0.2.1", 9, 0, 0)),
+        (socket.AF_INET6, "2001:db8::2", "192.0.2.1", None),
+        (socket.AF_INET6, None, "192.0.2.1", None)])
+    def test_by_family(self, family, bound, remote, wire):
+        server = UDPServer()
+        server._family, server._bound = family, bound and (bound, 9)
+        assert server._wire((remote, 9)) == wire
+
+    def test_a_wildcard_ipv6_socket_is_asked_to_take_ipv4(self, monkeypatch):
+        asked = []
+
+        class Recording(_IPv6OverIPv4):
+            def setsockopt(self, *args):
+                asked.append(args)
+        monkeypatch.setattr(socket, "socket", Recording)
+        udp._open_socket(socket.AF_INET, bind=("127.0.0.1", 0)).close()
+        assert not asked
+        udp._open_socket(socket.AF_INET6, bind=("::1", 0)).close()
+        assert asked == [(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)]
+
+    @pytest.mark.parametrize("family, went", [
+        (socket.AF_INET, True), (socket.AF_INET6, False)])
+    async def test_a_broadcast_is_ipv4_only(self, family, went):
+        server, port, _ = await _listener()
+        real, sent = server._sock, []
+
+        class Recording(_Sink):
+            get_extra_info = real.get_extra_info
+
+            def sendto(self, *args):
+                sent.append(args)
+        server._sock, server._family = Recording(), family
+        assert await server.broadcast(b"here") is went
+        assert sent == [(b"here", ("255.255.255.255", port))] * went
+        server._sock = real
+        await server.close()
