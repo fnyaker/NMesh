@@ -22,8 +22,8 @@ import zlib
 
 from src import (accusation, app_auth, app_package, app_perms, boot, console_feed,
                  core_release, features, invite, join_ticket, key_share, lan_discovery,
-                 own_addresses, pkg_dir, pseudo_dir, release_package, revocation,
-                 stop_relay, stun, update_service)
+                  own_addresses, pkg_dir, pseudo_dir, release_package, release_transfer,
+                  revocation, stop_relay, stun, update_service)
 from src.apps import (call, chat, fleet, fleet_host, fleet_provision,
                       fleet_report)
 from src.cert import Certificate
@@ -477,6 +477,39 @@ def _release_envelope_seeds():
             lambda: release_package.sign(manifest(), _pub(), _sign)]
 
 
+def _transfer_seeds(kind):
+    number, sha = bytes(range(16)), bytes(range(32))
+    seeds = {
+        release_transfer.ANNOUNCE: [
+            release_transfer.pack_announce("1.2.3", sha, sha),
+            release_transfer.pack_announce("1.2.3-rc1", sha, None)],
+        release_transfer.ENVELOPE_ASK: [number + sha],
+        release_transfer.SLICE_ASK: [release_transfer._SLICE_ASK.pack(number, sha, 0, 32768)],
+        release_transfer.SLICE: [number + b"\0data", number + b"\1\0\0\1\0",
+                                 number + b"\2"]}
+    return lambda: seeds[kind]
+
+
+async def _nothing(*_args):
+    pass
+
+
+def _transfer_message(kind):
+    """Past the shape too: whatever it is, the source takes it without a word."""
+    parse = {release_transfer.ANNOUNCE: release_transfer.parse_announce,
+             release_transfer.ENVELOPE_ASK: release_transfer.parse_envelope_ask,
+             release_transfer.SLICE_ASK: release_transfer.parse_slice_ask,
+             release_transfer.ENVELOPE: release_transfer.parse_answer,
+             release_transfer.SLICE: release_transfer.parse_answer}[kind]
+
+    def run(data):
+        source = release_transfer.MeshSource(_nothing, lambda: [b"a"], dict, _trust_all)
+        source._spawn = lambda coro: coro.close()
+        source.on_message(b"a", kind, data)
+        parse(data)
+    return run
+
+
 TARGETS = [
     # The core: what any peer, authenticated or not, can put on a link.
     Target("packet", lambda d: Packet.unpack(d), (PacketError,), _seeds(_packet_seeds)),
@@ -525,6 +558,14 @@ TARGETS = [
            _seeds(_github_release_seeds)),
     Target("release_artifact", _release_tar, (release_package.PackageError,),
            _seeds(_release_tar_seeds)),
+    *(Target("release_" + name, _transfer_message(kind),
+             (release_transfer.MessageError,), _transfer_seeds(seed))
+      for name, kind, seed in (
+          ("announce", release_transfer.ANNOUNCE, release_transfer.ANNOUNCE),
+          ("envelope_ask", release_transfer.ENVELOPE_ASK, release_transfer.ENVELOPE_ASK),
+          ("envelope_answer", release_transfer.ENVELOPE, release_transfer.SLICE),
+          ("slice_ask", release_transfer.SLICE_ASK, release_transfer.SLICE_ASK),
+          ("slice_answer", release_transfer.SLICE, release_transfer.SLICE))),
     # The edges: the control plane, an invitation pasted in, a file a
     # provisioner left, a STUN server's answer, a LAN neighbour, a call.
     Target("control_frame", _frame_decode, (), _seeds(_frame_seeds)),

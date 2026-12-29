@@ -307,8 +307,69 @@ it is updated by replacing the image. The node runs as `nmesh` there too
 
 ## Between nodes
 
-A node keeps the envelope and artifact it runs and serves both. A download asks
-for one slice at a time by `(artifact sha256, offset, length)` with a random
-request number that the answer must repeat; several sources are asked at once,
-each piece is checked as it completes, a bad piece costs its source and not the
-download, and a restart resumes from the pieces already on disk.
+`src/release_transfer.py`, `MeshSource`. A node keeps the envelope and artifact it
+runs and serves both; a download takes slices from several linked nodes at once.
+It speaks to **linked** nodes that announced the feature `release2`, one hop: what
+says who sent a message is the authenticated link, never an address in a packet,
+so an answer cannot be aimed at a third party. A release crosses the mesh because
+each node that takes it serves it in turn. A node none of whose neighbours holds
+the artifact gets it elsewhere.
+
+### The messages
+
+Integers are big-endian, digests are the 32 raw bytes of a SHA-256. Anything of
+another length or value is refused, and refusing has no other effect.
+
+| kind | payload |
+|---|---|
+| `announce` | `holds(1) ‖ envelope digest(32) ‖ artifact digest(32) ‖ version` (ASCII, at most 64). `holds` is 1 with the digest of the artifact the sender holds, else 0 with zeros |
+| `envelope?` | `number(16) ‖ envelope digest(32)` |
+| `slice?` | `number(16) ‖ artifact digest(32) ‖ offset(4) ‖ length(4)`, length 1 to 48 KiB, inside the artifact |
+| `envelope`, `slice` | `number(16) ‖ status(1) ‖ data` |
+
+`status` is 0 with the bytes asked for, 1 "busy" with how many milliseconds to
+wait (4 bytes, read as 60 s when more), or 2 "not held" with nothing. The number is random,
+used once, and an answer counts only with it, of the kind asked for, from the
+node that was asked.
+
+### Who has what
+
+- An announcement is a hint. An envelope not seen yet is fetched from a node that
+  announced it, must have the announced digest, and is read once by
+  `release_package.parse`. Only then is it kept, and announced once to the linked
+  nodes that had not said it. One node makes us fetch at most 12 new ones in 10 minutes.
+- Kept: the newest 4 signed by a key accepted here, and **apart** the newest 2 by
+  strangers, so that a stranger's never pushes one of ours out. Of a stranger's, 2
+  in 10 minutes are passed on. Of two envelopes of one release, the one more
+  accepted keys signed stays. One that nobody signed is dropped.
+- An announcement may be lost: they are said again about every 15 minutes, and to
+  each new link.
+- Only what this node checked itself is held: `hold(envelope, artifact)` verifies
+  the signatures and the file's digest. A file that changed since is no longer served.
+
+### Serving
+
+One open file per artifact, at most 2 artifacts; only the slice asked for is read, in a
+thread. A node may take 4 MiB/s and all together 8 MiB/s, one second of it at
+once; past that, or with 32 answers already on their way to it, a node is told
+"busy" and for how long. Past 64 it is told nothing: a refusal costs something too.
+
+### Downloading
+
+- Slices of 32 KiB, 1 to 16 at once from each of at most 8 sources. The window
+  grows with each answer until answers start to queue (twice the best time seen), and
+  shrinks on a loss, a timeout or a "busy". The wait for an answer follows the times
+  measured, 0.25 to 60 s, and doubles while nothing comes.
+- Nodes that said they hold the artifact come first. The others are asked too: one
+  that restarted has lost what it was told, and "not held" settles it.
+- A slice not answered is asked of whoever is free. A source that stopped answering is
+  only given what another was asked too. With nothing new to ask for, what is slow to
+  come is asked again elsewhere, from at most 3 sources at once.
+- Each piece is checked as it completes, then written to `<dest>.part`. A slice of
+  the wrong length, or a bad piece from one source, drops that source. A bad piece
+  from several is fetched again whole **from one**: the good bytes say which of the
+  others lied. Each source has 2 s for that, doubling once all were tried.
+- After a restart, every piece of `<dest>.part` is hashed; those that match are kept.
+  Nothing else is written down. The whole is hashed before it takes its name.
+- It fails after 5 minutes without one good piece, or 1 minute without a linked
+  node to ask. Pieces not complete take at most 8 MiB.
