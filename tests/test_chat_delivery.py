@@ -285,6 +285,39 @@ class TestWhatThePageMayAsk:
         await asyncio.to_thread(bridge.set_typing, GROUP, True)
         assert [t for t, _ in _of(app._client, chat._TYPING)] == [PEER, OTHER]
 
+    async def test_what_cannot_be_sent_again_says_so(self, monkeypatch):
+        app, bridge = await _started()
+        await asyncio.to_thread(bridge.send_text, CONV, "hello")
+        text = _one(bridge)
+
+        async def refused(*_a):
+            raise ConnectionError("gone")
+        works, app._client.send = app._client.send, refused
+        before = bridge.snapshot(0)["version"]
+        assert not await asyncio.to_thread(bridge.edit_message, CONV, text["mid"], "hello")
+        (failed,) = bridge.snapshot(before + 1)["messages"]
+        assert failed["status"] == "failed" and failed["failed"]
+        app._client.send = works
+        assert await asyncio.to_thread(bridge.edit_message, CONV, text["mid"], "hello")
+        assert _one(bridge)["status"] == "sent"
+
+    async def test_a_file_is_sent_again_only_if_it_is_here_and_there_is_room(
+            self, monkeypatch):
+        app, bridge = await _started()
+        await asyncio.to_thread(bridge.send_file, CONV, "f.bin", b"whole")
+        await _until(lambda: not bridge._sending)
+        mid = _one(bridge)["mid"]
+        again = lambda text="": asyncio.to_thread(bridge.edit_message, CONV, mid, text)
+        app._client.sent.clear()
+        assert not await again("a text")                # a file has none to change
+        monkeypatch.setattr(chat_web, "_SENDING_MAX", 0)
+        assert not await again()
+        monkeypatch.undo()
+        with bridge._lock:
+            bridge._drop_file(mid)
+        assert not await again()
+        assert app._client.sent == [] and _one(bridge)["status"] == "sent"
+
 
 class TestTheSameIdTwice:
     async def _failed(self):
@@ -340,6 +373,40 @@ class TestReading:
         app._client.sent.clear()
         await asyncio.to_thread(bridge.mark_read, GROUP)
         assert app._client.sent == []
+
+    async def test_only_the_conversation_read_is_said_read(self):
+        app, bridge = await _started()
+        here, elsewhere = new_mid(), new_mid()
+        app._emit(TextMessage(PEER, "here", here))
+        app._emit(TextMessage(OTHER, "elsewhere", elsewhere))
+        await asyncio.to_thread(bridge.send_text, CONV, "ours")
+        await _until(lambda: len(_of(app._client, chat._RECEIPT)) == 2)
+        app._client.sent.clear()
+        await asyncio.to_thread(bridge.mark_read, CONV)
+        ((target, payload),) = app._client.sent
+        assert target == PEER and payload.endswith(b"\x00\x01" + here)
+        assert bridge.snapshot(0)["unread"] == {OTHER.raw.hex(): 1}
+
+    async def test_a_receipt_says_nothing_of_a_message_that_is_not_ours(self):
+        app, bridge = await _started()
+        mid = new_mid()
+        app._emit(TextMessage(PEER, "theirs", mid))
+        app._emit(Receipt(PEER, _READ, None, [mid, new_mid()]))
+        assert "status" not in _one(bridge)
+
+    async def test_a_file_is_acknowledged(self):
+        app, bridge = await _started()
+        mid = new_mid()
+        app._emit(FileReceived(PEER, "f", b"x", mid))
+        await _until(lambda: app._client.sent)
+        assert app._client.sent[0][1].endswith(mid)
+
+    async def test_a_file_of_a_group_from_outside_it_is_not_shown_lost_or_whole(self):
+        app, bridge = await _started()
+        stranger = NodeID(b"\x09" * 20)
+        app._emit(FileFailed(stranger, new_mid(), "stalled", "f", 5, group_id=GID))
+        app._emit(FileReceived(stranger, "f", b"x", new_mid(), None, GID))
+        assert bridge.snapshot(0)["messages"] == []
 
     async def test_past_256_the_newest_are_the_ones_acknowledged(self):
         app, bridge = await _started()
