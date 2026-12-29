@@ -21,10 +21,12 @@ WORKDIR /app
 # The fleet app drives the system OpenSSH client to discover and provision
 # machines (see Docs/Apps/fleet). Without it the provision capability reports
 # itself unavailable, which is the correct behaviour but a poor default for an
-# image whose whole point is managing other machines. The upgrade takes the
+# image whose whole point is managing other machines. tini is process 1: it
+# hands the stop signal to the node and reaps what the apps leave behind. The
+# upgrade takes the
 # distribution's security fixes published since the slim image was cut.
 RUN apt-get update && apt-get upgrade -y \
-    && apt-get install -y --no-install-recommends openssh-client \
+    && apt-get install -y --no-install-recommends openssh-client tini \
     && rm -rf /var/lib/apt/lists/*
 
 ENV OQS_INSTALL_PATH=/opt/liboqs
@@ -47,10 +49,12 @@ COPY start.sh install.sh pyproject.toml requirements.txt LICENSE ./
 COPY docker/entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh
 
-# Persistent state: identity, cert store, session store, console credentials.
+# Persistent state: identity, cert store, session store, console credentials,
+# and the settings (/data/nmesh.conf).
 VOLUME ["/data"]
 
-# 9000 = mesh TCP transport ; 8787 = web console.
-EXPOSE 9000 8787
+# 9000 = mesh TCP transport ; 9001/udp = mesh UDP (direct links behind NAT) ;
+# 8787 = web console.
+EXPOSE 9000 9001/udp 8787
 
-ENTRYPOINT ["/entrypoint.sh"]
+ENTRYPOINT ["tini", "--", "/entrypoint.sh"]

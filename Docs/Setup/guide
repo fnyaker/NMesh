@@ -21,7 +21,7 @@ sudo ./install.sh                   # as root it also manages this machine's doc
 ./install.sh --no-docker            # …unless told not to (remembered)
 ./install.sh --prefix /srv/nmesh    # choose where it lands
 ./install.sh --no-start             # installs and enables, without running
-./install.sh --uninstall            # removes the service and the files
+./install.sh --uninstall            # removes the service and the program
 ./install.sh --uninstall --purge    # …and the node's identity and state
 ```
 
@@ -36,6 +36,15 @@ Any other argument is passed to the node, exactly as with `start.sh`.
 
 Overrides: `--prefix` / `NMESH_PREFIX`, `--data` / `NMESH_DATA`,
 `--service` / `NMESH_SERVICE` (default `nmesh`), `--run-as` / `NMESH_USER`.
+
+An override is said **once**. The next run for the same service reads prefix,
+state and account back from the service definition in place, or, after an
+uninstall, from the record it left (`/etc/nmesh/<service>.choices` for root,
+`~/.config/nmesh/<service>.choices` for a user). A flag given now wins. Falling
+back on a default instead would start a new node beside the one being upgraded.
+A new `--prefix` alone moves the program, not the node: the state stays where it
+is. When the state directory holds no identity and another usual place does, the
+installer names it before going on.
 
 The copied tree excludes `.git`, `.venv`, `data/` and the `__pycache__`
 directories: neither history, nor the origin machine's virtual environment, nor
@@ -89,6 +98,33 @@ An accepted trade-off: the tree belongs to the node's account and not to root,
 so the process can rewrite its own code. That is the price of self-repair at
 startup and of updating from the console — two things a root-only tree would
 break.
+
+### Root never runs what the node can rewrite
+
+It follows that **nothing in the tree is executed by root**, and nothing in it is
+written by root: a compromised node would otherwise be root at the next upgrade
+or password reset. Root does what only root can — system packages, the account,
+the service, the sudoers rule — from the copy `install.sh` was launched from,
+with the system's Python. Everything inside the tree goes through `as_account`
+(`runuser`, or `su`, or `sudo`), with an environment reduced to `PATH`, `HOME`
+and the proxy and certificate variables:
+
+| Step | Who |
+|---|---|
+| system packages: `NMESH_SYSTEM_ONLY=1 <source>/start.sh` | root |
+| copying the tree (root reads the source, the account writes) | account |
+| virtualenv, `pip`, liboqs: `NMESH_SETUP_ONLY=1 <prefix>/start.sh` | account |
+| bytecode, `nmesh.conf`, the new console password | account |
+| `nmeshctl`, the sudoers rule, the unit | root, from the source |
+
+What an installed script *prints* is not trusted either: the options that end up
+in the unit are worked out by root from its own copy. State kept inside the
+prefix is only ever touched as the account, which could swap it for a link.
+
+So **run it from a checkout of your own**, not from `/opt/nmesh`: launched from
+there, root is running the node's copy, and the script says so.
+`--run-as root` has no such separation; moving a node to root rebuilds the
+program instead of keeping what the account built.
 
 ### The installation stands on its own
 
@@ -144,6 +180,9 @@ wrapper and library must stay paired.
 Filling the cache is *best effort*: a read-only or full `/var/cache` costs a
 rebuild at the next install, never a failure of this one.
 
+A root install whose node has an account of its own keeps that account's builds
+under `/var/cache/nmesh/<account>`: what an account built is taken by no other.
+
 Settings: `NMESH_LIBOQS_CACHE=path` (where the cache lives),
 `OQS_REUSE_FROM=a:b:c` (prefixes to examine), `OQS_INSTALL_PATH` (the
 destination).
@@ -182,6 +221,7 @@ console (Settings → Identity), which writes it back to this file.
   stays on the command line, nothing is silently lost. The merge is done by the
   node's own code (`scripts/nmesh_config.py`), not reimplemented in shell: one
   parser, one validator.
+- `--option=false` says no to a yes/no option (`./install.sh --fleet=false`).
 - Reinstalling does not overwrite it: only the options actually given again
   change.
 - A change made in the console is a change to that line: your comments, and
@@ -367,7 +407,31 @@ From the console, with the current password: **Settings → Console password**
 
 Running `./install.sh` again **updates in place**: the tree is replaced, **the
 state is never touched** (identity, certificates, sessions, venv), the service
-is restarted. That is the normal path for a manual update.
+is restarted. That is the normal path for a manual update. From a newer
+checkout, whatever the first install was given:
+
+```bash
+sudo ./install.sh        # a root install
+./install.sh             # a user install, macOS, Termux
+```
+
+If an update installed over the network was still on trial, its count is
+dropped: it must not put an older version back over the one just installed by
+hand.
+
+### Uninstalling
+
+`./install.sh --uninstall` removes the service, `nmeshctl`, the update grant
+(sudoers rule and script) and, from the prefix, the entries it knows to be the
+program: the tree, `.venv`, `_oqs`, `.nmesh-*`. A list of what goes, not of what
+stays — on a user install the state is *inside* the prefix. The state directory,
+`nmesh.conf` and anything else found there are kept, and an entry with a
+`node.key` somewhere in it is never removed. A directory with no NMesh program
+in it is left alone, and so are the sources of a git checkout.
+
+`--purge` also deletes the state directory (following a link to it), the
+settings, the record and the account. It refuses a `--data` that does not look
+like a node's state, and keeps a prefix that holds *another* node's identity.
 
 ### Service managers handled
 
@@ -491,6 +555,45 @@ how a node with no peers yet gets its first version.
 The current version: `src/version.py` (a test binds that file to
 `pyproject.toml`, so the two cannot diverge).
 
+A release is a tag: `0.4.120` (or `v0.4.120`). `release.yml` runs on that push
+alone, refuses a tag that is not the tree's version
+(`.github/scripts/check-tag.sh`), runs the suite, then attaches `nmesh.pyz` and
+publishes the image under the tag.
+
+## Docker
+
+```bash
+docker compose -f docker/docker-compose.yml up -d
+```
+
+| Port | What | Published |
+|---|---|---|
+| `9000/tcp` | mesh | everywhere |
+| `9001/udp` | mesh: direct links, hole punching | everywhere |
+| `8787/tcp` | console | the host's loopback; `ssh -L 8787:127.0.0.1:8787 you@server` from elsewhere |
+
+The settings file is `/data/nmesh.conf` (`NMESH_CONFIG`), in the volume beside
+the state. The `NMESH_*` variables are written into it by `docker/entrypoint.sh`
+on the first start, and afterwards only when a variable *changes* —
+`/data/nmesh.conf.env` remembers what they last said. So a setting saved in the
+console survives a restart and a new image, and editing the compose file still
+works; removing `NMESH_FLEET` turns Fleet off. If the volume cannot be written,
+the variables are passed as flags instead, as they used to be.
+
+**Coming from an image up to 0.4.123**, two things to know. Settings saved in
+the console were in `/app/nmesh.conf`, inside the container: copy them into the
+volume *while the old container still runs*, or they go with it —
+
+```bash
+docker compose -f docker/docker-compose.yml exec nmesh cp /app/nmesh.conf /data/
+```
+
+— and the compose file now publishes the console on loopback; put `"8787:8787"`
+back if you reach it from other machines.
+
+`tini` is process 1: it passes the stop signal on to the node and reaps what
+the apps leave behind. `stop_grace_period` gives the node 30 seconds to close.
+
 ## What `./start.sh` sorts out on its own
 
 `./start.sh` has to start a node on a **fresh** machine, asking for nothing.
@@ -504,14 +607,39 @@ this file in the same commit.
 NMESH_SETUP_ONLY=1 ./start.sh  # installs and verifies, without running the node (CI)
 ```
 
-Before it installs a dependency or verifies an import, it counts this start
+Before anything else — a definition, the system, Python — it counts this start
 against a tree an update has just put **on trial** (`src/boot_guard.py`, run as a
-file — importing the package would import the very code on trial). A tree
+file with any Python already here — importing the package would import the very
+code on trial). A tree
 started three times without staying up two minutes is replaced by the previous
 one and the script starts again on it; see
 [`../Updates/guide`](../Updates/guide#when-the-new-version-does-not-start). It
 is the first thing that has to work after an update, so it comes before
-everything an update can break.
+everything an update can break, this script included. A setup-only or
+system-only run is not a start and is not counted.
+
+`NMESH_SYSTEM_ONLY=1` stops after the system packages (Python, venv, and a
+compiler if liboqs has to be built; `=all` adds what a source build of the
+Python packages needs): root's half of an install.
+
+### Which Python
+
+3.11 or newer, the newest found first (`python3.14` … `python3.11`, then
+`python3`). On a release whose own is older, `python3.13`…`3.11` are tried from
+its packages. A machine with none is refused with a message.
+
+A node **already installed** on 3.10 keeps starting: `src/compat.py` supplies
+what 3.10 lacks — `asyncio.timeout`, with 3.11's own cancellation counting, and
+one `TimeoutError` instead of three — and the start prints a warning. As soon as
+a newer Python is there, the virtualenv is rebuilt on it: the old one is moved to
+`.venv.old`, the new one is built *and verified* by a separate run of the script,
+and the old one comes back if anything fails. A failure is not retried for a day,
+a rebuild cut short is undone at the next start, and one still running (an
+installer beside a restarting service) is waited for. A virtualenv named with
+`NMESH_VENV` is never moved to another Python.
+
+A compiler, `cmake` and `git` are looked for only when liboqs really has to be
+compiled: a node that has its library starts without them.
 
 ## The traps, per distribution
 
@@ -522,7 +650,7 @@ everything an update can break.
 | **An "externally managed" environment (PEP 668)** | Debian ≥12, Ubuntu ≥23.04, Fedora ≥38, Arch, openSUSE, Homebrew: `pip install` refuses to touch the system | We **never** install into the system: everything goes through the venv. No `--break-system-packages` |
 | **`python3-venv` points at the wrong interpreter** | Debian/Ubuntu with several Pythons (deadsnakes) | Falls back to `python<X.Y>-venv`, then `python3-full` |
 | **`venv` definitively unavailable** | Trimmed-down Python images | Falls back to `virtualenv` (which brings its own pip), the distro package then the binary |
-| **No Python ≥ 3.10** | Minimal Debian, old RHEL | Installs the family's `python` package, then looks again (newest to oldest) |
+| **No Python ≥ 3.11** | Minimal Debian, Ubuntu 22.04, old RHEL | Installs the family's `python` package, then a versioned one (`python3.13`…`3.11`), looking again each time |
 | **No `sudo`** | Containers (often root), Termux | root → an empty prefix; neither root nor `sudo` → an explicit message, we do not try |
 | **`sudo` with no password possible** | A non-interactive job | Detected (`sudo -n` + no TTY): the command to run by hand is printed instead of blocking on a prompt |
 | **Interactive `apt`** | Debian/Ubuntu | `DEBIAN_FRONTEND=noninteractive` |
@@ -533,7 +661,7 @@ everything an update can break.
 | **Declarative distros** | NixOS, Gentoo | We install nothing behind the user's back: a `nix-shell` / `emerge` command is printed |
 | **No wheel for the platform** | musl, 32-bit ARM, RISC-V: `cryptography` compiles | On a `pip install` failure, installs Rust + the OpenSSL/FFI headers (`pkg_names native`) and retries |
 | **No `git`** | Minimal images | The liboqs sources are fetched as the locked tag's archive with `curl`, and must hash to `scripts/liboqs.lock` |
-| **An inherited broken venv** | A distro upgrade that removes the interpreter, a venv created without pip | `venv_broken()` detects it on every run and recreates it |
+| **An inherited broken venv** | A distro upgrade that removes the interpreter, a venv created without pip | `venv_broken()` detects it on every run and recreates it, keeping the old one until the new one works |
 | **Little RAM, many cores** | The liboqs build gets OOM-killed (~1.5 GB per compilation unit) | Parallelism capped by `MemAvailable` |
 
 ## Families handled
@@ -547,8 +675,9 @@ NixOS and Gentoo cases (instructions only).
 ## The script's structure
 
 Everything before the `MAIN` banner is nothing but **definitions**; what follows
-is the sequence (Python → venv/pip → build tools → venv → dependencies →
-verification → launch). The test suite sources the file with
+is the sequence (virtualenv → dependencies, liboqs if it has to be built →
+verification → launch). The one exception is the boot guard, called before the
+first definition. The test suite sources the file with
 `NMESH_START_LIB=1`: it exercises detection, package names, `sudo`, the venv
 probe and the `cmake` check with an isolated `PATH` and fake package managers,
 without ever installing anything (`tests/test_start_script.py`).
