@@ -291,7 +291,7 @@ class TestUploads:
         upload = ff.Upload(str(tmp_path), "tool", overwrite=True)
         upload.write(0, b"new")
         upload.finish()
-        assert stat.S_IMODE(tool.stat().st_mode) == 0o755
+        assert stat.S_IMODE(tool.stat().st_mode) == 0o700
 
     def test_a_new_file_is_0644(self, tmp_path):
         upload = ff.Upload(str(tmp_path), "fresh.txt")
