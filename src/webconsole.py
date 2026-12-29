@@ -85,7 +85,7 @@ _THEN_HEADER = "X-NMesh-Then"
 # through here as a frame (`src/control/frame.py`), whichever node it is for:
 # the header above decides whether this console answers it or relays it, and
 # that is the only difference between managing this machine and managing
-# another. The routes beside it are what has not moved onto the plane yet —
+# another. The routes beside it are what a frame does not carry —
 # `Docs/Architecture/control-plane.md` keeps the ledger.
 CONTROL_PATH = "/api/control"
 
@@ -143,7 +143,6 @@ def _safe_filename(name) -> str:
     return cleaned or "download"
 
 _MAX_BODY = 64 * 1024
-_MAX_APP_BODY = 4 * 1024 * 1024   # larger cap for app publish uploads
 _MAX_CONTACTS_IMPORT = 2 * 1024 * 1024   # a vCard file pasted into the contacts page
 _MAX_CHAT_UPLOAD = 64 * 1024 * 1024   # chat file/avatar uploads (base64)
 _MAX_KEY_UPLOAD = 128 * 1024          # one private key, generously bounded
@@ -151,8 +150,8 @@ _MAX_KEY_UPLOAD = 128 * 1024          # one private key, generously bounded
 # actually crosses the mesh; this is that, base64-encoded, plus the JSON around
 # it — so an oversized body is refused by the socket rather than after a decode.
 _MAX_FILE_UPLOAD = 46 * 1024 * 1024
-_APP_CALL_TIMEOUT = 60.0          # DHT publish/fetch can touch several peers
-_MAX_FETCHES = 2                  # apps and packages brought in at once…
+_APP_CALL_TIMEOUT = 60.0          # a DHT fetch can touch several peers
+_MAX_FETCHES = 2                  # apps brought in at once…
 _MAX_DOWNLOAD = 64 * 1024 * 1024  # …and the most one answer hands to a page
 _NOT_FETCHED = object()
 _TOKEN_TTL = 3600.0            # session idle lifetime, seconds
@@ -167,12 +166,6 @@ _LIST_MAX_QUERY = listing.MAX_QUERY
 # 0.5s, which makes every stop() block that long. Poll tighter so teardown is
 # near-instant (idle cost is one cheap select wakeup per interval).
 _SHUTDOWN_POLL = 0.02
-# The older routes that do outside the plane what an operation needing `govern`
-# does on it — signing something in its name — and so ask for the same grant
-# (`_post`).
-_GOVERN_ROUTES = frozenset({
-    "/api/app/publish", "/api/store/publish"})
-
 
 def _cookie_name(node_id: bytes, secure: bool) -> str:
     """This node's own cookie name. Browsers keep cookies per *host* and ignore
@@ -1231,7 +1224,7 @@ _FLEET_STATIC = {
 }
 
 
-def _parse_list_query(path: str, *, nodes: bool = False) -> tuple[str | None, str, int, int]:
+def _parse_list_query(path: str) -> tuple[str, int, int]:
     raw_query = path.partition("?")[2]
     for index, char in enumerate(raw_query):
         if (char == "%" and (index + 2 >= len(raw_query)
@@ -1240,16 +1233,12 @@ def _parse_list_query(path: str, *, nodes: bool = False) -> tuple[str | None, st
             raise ValueError("invalid query")
     try:
         params = parse_qs(raw_query, keep_blank_values=True, strict_parsing=True,
-                          max_num_fields=4, encoding="utf-8", errors="strict")
+                          max_num_fields=3, encoding="utf-8", errors="strict")
     except (UnicodeError, ValueError) as exc:
         raise ValueError("invalid query") from exc
-    allowed = {"q", "limit", "offset"} | ({"scope"} if nodes else set())
-    if set(params) - allowed or any(len(values) != 1 for values in params.values()):
+    if set(params) - {"q", "limit", "offset"} or any(len(values) != 1 for values in params.values()):
         raise ValueError("invalid query")
 
-    scope = params.get("scope", [None])[0]
-    if nodes and scope not in ("active", "known"):
-        raise ValueError("invalid scope")
     query = params.get("q", [""])[0]
     if len(query) > _LIST_MAX_QUERY:
         raise ValueError("query too long")
@@ -1267,15 +1256,7 @@ def _parse_list_query(path: str, *, nodes: bool = False) -> tuple[str | None, st
     offset = pagination_value("offset", 0)
     if limit < 1 or limit > _LIST_MAX_LIMIT:
         raise ValueError("invalid limit")
-    return scope, query.casefold(), limit, offset
-
-
-def _number(raw, default: int = 0) -> int:
-    """A JSON scalar as an int, without trusting it to be one."""
-    try:
-        return int(raw)
-    except (TypeError, ValueError):
-        return default
+    return query.casefold(), limit, offset
 
 
 def _make_handler(console: WebConsole):
@@ -1302,13 +1283,6 @@ def _make_handler(console: WebConsole):
             self.end_headers()
             if self.command != "HEAD":
                 self.wfile.write(body)
-
-        def _query(self, name: str):
-            """One query-string value, or None when it was not given."""
-            if "?" not in self.path:
-                return None
-            values = parse_qs(self.path.split("?", 1)[1]).get(name)
-            return values[0] if values else None
 
         def _json(self, code: int, obj, extra_headers: list | None = None) -> None:
             if code >= 400 and isinstance(obj, dict) and obj.get("error") == "":
@@ -1599,12 +1573,10 @@ def _make_handler(console: WebConsole):
                        "application/json; charset=utf-8", answer)
 
         def _from_plane(self, op: str, params=None) -> None:
-            """Answer one of the older routes from the plane.
+            """Answer a route of its own from the plane.
 
-            The route stays because things call it — a page nobody has
-            rewritten, a script, a `curl` in a runbook — but it is not a second
-            implementation: it asks the plane exactly what a frame would and
-            unwraps the answer into the shape that route always had."""
+            Never a second implementation: it asks the plane exactly what a
+            frame would and unwraps the answer into the shape that route has."""
             if not self._authed():
                 self._json(401, {"error": "unauthorized"})
                 return
@@ -1754,9 +1726,8 @@ def _make_handler(console: WebConsole):
             if path.startswith("/api/fleet/"):
                 self._handle_fleet_get(path)
                 return
-            if path in ("/api/nodes", "/api/store/catalog",
-                        "/api/store/installed"):
-                self._handle_list_get(path)
+            if path == "/api/store/installed":
+                self._handle_installed_get()
                 return
             if path == "/api/state":
                 self._from_plane("node.state")
@@ -1803,73 +1774,10 @@ def _make_handler(console: WebConsole):
                     return
                 self._send_binary(data, "avatar")
                 return
-            if path == "/api/pseudo":
-                # `q` searches; without it, this is "what am I called?". And
-                # `wide` is a different question rather than a louder one — it
-                # asks the directory, which costs a Kademlia round, so it is a
-                # named operation with its own ceiling (`pseudo.lookup`).
-                query = self._query("q")
-                if query is None:
-                    self._from_plane("pseudo.get")
-                elif self._query("wide") == "1":
-                    self._from_plane("pseudo.lookup", {"query": query})
-                else:
-                    self._from_plane("pseudo.search", {"query": query})
-                return
-            if path == "/api/config":
-                self._from_plane("config.get")
-                return
-            if path == "/api/transports":
-                self._from_plane("transports.options")
-                return
-            if path == "/api/trace":
-                self._from_plane("trace.status",
-                                 {"events": self._query("events") == "1"})
-                return
-            if path == "/api/trace/export":
-                self._handle_trace_export()
-                return
-            if path == "/api/rootcert":
-                self._from_plane("node.rootcert")
-                return
-            if path == "/api/store":
-                self._from_plane("store.overview")
-                return
-            if path == "/api/packages":
-                self._handle_packages_get()
-                return
-            if path.startswith("/api/packages/"):
-                self._handle_package_get(path[len("/api/packages/"):])
-                return
             self._json(404, {"error": "not found"})
 
-        # -- the package directory ----------------------------------------
-        #
-        # There is no catalogue to list, which is the point: an unlisted
-        # directory is one nobody can flood with entries nobody asked for. You
-        # ask it a question — this name, or this node — and it answers.
-
-        def _handle_packages_get(self) -> None:
-            """Ask the directory: by name, or about one node.
-
-            `wide` is a different question rather than a louder one — it costs a
-            Kademlia round plus a query to every target — so it is its own
-            operation with its own ceiling, and a keystroke never triggers it.
-            """
-            node = self._query("node")
-            query = self._query("q")
-            if self._query("wide") == "1":
-                self._from_plane("packages.lookup",
-                                 {"query": query or "", "node": node or ""})
-            elif node is not None:
-                self._from_plane("packages.held", {"node": node})
-            elif query:
-                self._from_plane("packages.search", {"query": query})
-            else:
-                self._json(400, {"error": "q or node required"})
-
         def _fetch(self, coro):
-            """An app or a package, whole, from the mesh. ``_NOT_FETCHED`` once
+            """An app, whole, from the mesh. ``_NOT_FETCHED`` once
             the reason has been answered.
 
             Each one is held in memory until it is sent, so there are few at a
@@ -1888,61 +1796,27 @@ def _make_handler(console: WebConsole):
             finally:
                 console._fetches.release()
 
-        def _handle_package_get(self, rest: str) -> None:
-            if not self._authed():
-                self._json(401, {"error": "unauthorized"})
-                return
-            record_id, _, action = rest.partition("/")
-            if action not in ("", "download"):
-                self._json(404, {"error": "not found"})
-                return
-            if action == "download":
-                # The bytes an operator wants to open by hand before trusting
-                # anything: every one of them checked against a hash the author
-                # signed, and served as an opaque download (nosniff) rather than
-                # anything a browser might decide to render.
-                fetched = self._fetch(console._node.fetch_package(record_id))
-                if fetched is _NOT_FETCHED:
-                    return
-                if fetched is None:
-                    self._json(404, {"error": "not found"})
-                    return
-                _entry, blob, name = fetched
-                self._send_file(blob, name)
-                return
-            self._from_plane(
-                "packages.describe" if self._query("fetch") == "1"
-                else "packages.entry", {"record": record_id})
-
-        def _handle_list_get(self, path: str) -> None:
-            """The older paged lists, in their query-string spelling.
+        def _handle_installed_get(self) -> None:
+            """The installed apps, a page at a time, in the query-string
+            spelling the console's own page uses.
 
             The parsing is this door's — a query string is HTTP's idea, not the
-            plane's — and everything after it belongs to the operation that
-            answers: the sort, the filter, the page and the bounds
+            plane's — and everything after it belongs to `store.list`
             (`src/control/listing.py`)."""
             try:
-                scope, query, limit, offset = _parse_list_query(
-                    self.path, nodes=path == "/api/nodes")
+                query, limit, offset = _parse_list_query(self.path)
             except ValueError:
                 self._json(400, {"error": "invalid query"})
                 return
-            params = {"query": query, "limit": limit, "offset": offset}
-            if path == "/api/nodes":
-                self._from_plane("node.list", {"scope": scope, **params})
-            else:
-                self._from_plane("store.list", {
-                    "scope": "catalog" if path.endswith("/catalog")
-                    else "installed", **params})
+            self._from_plane("store.list", {"scope": "installed", "query": query,
+                                            "limit": limit, "offset": offset})
 
         def do_HEAD(self) -> None:
             self.do_GET()
 
         def _post(self) -> None:
             path = self.path.split("?", 1)[0]
-            if path in ("/api/app/publish", "/api/store/publish"):
-                cap = _MAX_APP_BODY
-            elif path in ("/api/chat/file", "/api/chat/profile"):
+            if path in ("/api/chat/file", "/api/chat/profile"):
                 cap = _MAX_CHAT_UPLOAD
             elif path == "/api/contacts/import":
                 cap = _MAX_CONTACTS_IMPORT
@@ -1990,11 +1864,6 @@ def _make_handler(console: WebConsole):
                     return
                 self._proxy_remote(remote, self.path, body)
                 return
-            if path in _GOVERN_ROUTES and not control.reaches(
-                    self._origin(), {"reach": "govern"}):
-                self._json(403, {"error": "this needs the govern capability "
-                                          "on that node"})
-                return
             if path.startswith("/api/remote/"):
                 self._handle_remote_post(path, _parse_json(body))
                 return
@@ -2009,87 +1878,6 @@ def _make_handler(console: WebConsole):
                 self._json(200, {"ok": True},
                            extra_headers=[_clear_cookie_header(
                                console.cookie_name, console._use_tls)])
-                return
-            if path == "/api/trust":
-                data = _parse_json(body) or {}
-                self._from_plane("trust.add", {"cert": data.get("cert_hex", "")})
-                return
-            if path.startswith("/api/trust/"):
-                data = _parse_json(body) or {}
-                # One name per route, and the plane spells the middle one with
-                # an underscore like every other operation.
-                action = path.rsplit("/", 1)[1].replace("-", "_")
-                params = {"node": data.get("node", "")}
-                if action == "revoke":
-                    params["reason"] = _number(data.get("reason"))
-                if action == "witness":
-                    params["remove"] = bool(data.get("remove"))
-                self._from_plane("trust." + action, params)
-                return
-            if path == "/api/reachability/probe":
-                self._from_plane("network.probe")
-                return
-            if path == "/api/ping":
-                self._from_plane("node.ping")
-                return
-            if path == "/api/ping/node":
-                # These routes name the node `id`; the plane calls it what it
-                # is everywhere else. One translation, at the door.
-                self._from_plane("node.ping_node",
-                                 {"node": (_parse_json(body) or {}).get("id", "")})
-                return
-            if path == "/api/nodes/forget":
-                self._from_plane("node.forget",
-                                 {"node": (_parse_json(body) or {}).get("id", "")})
-                return
-            if path == "/api/peers/retry":
-                data = _parse_json(body) or {}
-                self._from_plane("node.retry", {"node": data.get("id", ""),
-                                                "uri": data.get("uri", "")})
-                return
-            if path == "/api/addressing/balance":
-                data = _parse_json(body) or {}
-                self._from_plane("network.balance",
-                                 {"value": data.get("value")})
-                return
-            if path == "/api/mlo":
-                # Two settings and two shapes on purpose: "always on" is a
-                # yes/no an operator flips, the other two are numbers a bundle
-                # is judged on. Which *media* may be bundled is not here at all
-                # — that is the transport's own `mlo` option, because only the
-                # medium knows what a probe ten times a second costs on it.
-                data = _parse_json(body)
-                if not isinstance(data, dict):
-                    self._json(400, {"error": "object required"})
-                    return
-                self._from_plane("network.mlo", {
-                    name: data[name] for name in
-                    ("always", "skew_ms", "drop_percent", "keepalive_fast_min",
-                     "keepalive_fast_max", "keepalive_slow_min",
-                     "keepalive_slow_max") if name in data})
-                return
-            if path == "/api/punch":
-                data = _parse_json(body) or {}
-                self._from_plane("network.punch",
-                                 {"enabled": data.get("enabled")})
-                return
-            if path == "/api/udp":
-                data = _parse_json(body) or {}
-                params = {"action": data.get("action") or ""}
-                if data.get("port") is not None:
-                    params["port"] = data["port"]
-                self._from_plane("network.udp", params)
-                return
-            if path == "/api/listen":
-                data = _parse_json(body) or {}
-                self._from_plane("network.listen", {"uri": data.get("uri", "")})
-                return
-            if path == "/api/unlisten":
-                data = _parse_json(body) or {}
-                self._from_plane("network.unlisten", {"uri": data.get("uri", "")})
-                return
-            if path == "/api/net/recheck":
-                self._from_plane("network.recheck")
                 return
             if path == "/api/app-call":
                 data = _parse_json(body) or {}
@@ -2117,68 +1905,11 @@ def _make_handler(console: WebConsole):
                     return
                 self._handle_fleet_post(path, _parse_json(body))
                 return
-            if path.startswith("/api/apps/"):
-                data = _parse_json(body) or {}
-                # ``id`` is the registry key; ``name`` is accepted as the older
-                # spelling so a caller written against either keeps working.
-                app = data.get("id") or data.get("name") or ""
-                action = path.rsplit("/", 1)[1]
-                if action == "grant":
-                    self._from_plane("apps.grant",
-                                     {"app": app,
-                                      "capability": data.get("capability") or "",
-                                      "granted": data.get("granted") is True})
-                    return
-                self._from_plane("apps.set", {"app": app, "action": action})
-                return
-            if path == "/api/restart":
-                data = _parse_json(body) or {}
-                self._from_plane("node.restart",
-                                 {"confirm": data.get("confirm") is True})
-                return
-            if path.startswith("/api/packages/"):
-                self._handle_package_post(path, _parse_json(body))
-                return
-            if path == "/api/pseudo":
-                data = _parse_json(body) or {}
-                self._from_plane("pseudo.save", {"pseudo": data.get("pseudo", "")})
-                return
-            if path == "/api/config":
-                data = _parse_json(body) or {}
-                self._from_plane("config.save",
-                                 {"settings": data.get("settings") or {},
-                                  "revision": data.get("revision") or ""})
-                return
-            if path == "/api/transports":
-                data = _parse_json(body) or {}
-                self._from_plane("transports.save",
-                                 {"scheme": data.get("scheme") or "",
-                                  "values": data.get("values") or {}})
-                return
-            if path == "/api/trace":
-                data = _parse_json(body) or {}
-                self._from_plane("trace.set", {
-                    "action": data.get("action") or "",
-                    "seconds": _number(data.get("seconds")),
-                    "events": _number(data.get("events"))})
-                return
             if path == "/api/password":
                 self._handle_password(_parse_json(body))
                 return
-            if path == "/api/app/publish":
-                self._handle_app_publish(body)
-                return
             if path == "/api/app/fetch":
                 self._handle_app_fetch(body)
-                return
-            if path == "/api/store/publish":
-                self._handle_store_publish(body)
-                return
-            if path in ("/api/store/install", "/api/store/uninstall",
-                        "/api/store/update"):
-                data = _parse_json(body) or {}
-                self._from_plane("store." + path.rsplit("/", 1)[1],
-                                 {"app": data.get("app_id") or ""})
                 return
             self._json(404, {"error": "not found"})
 
@@ -2228,56 +1959,6 @@ def _make_handler(console: WebConsole):
                 return
             revoked = console._revoke_all_tokens_except(self._session_token())
             self._json(200, {"changed": True, "sessions_revoked": revoked})
-
-        def _handle_trace_export(self) -> None:
-            """The trace as a file.
-
-            The one migrated route that is not a plain unwrap: the *answer* is
-            the same document the plane returns, but it is served as an opaque
-            download rather than as JSON a page reads — a trace is routing
-            metadata and has no business being rendered inline by the browser."""
-            if not self._authed():
-                self._json(401, {"error": "unauthorized"})
-                return
-            reply = self._control_channel().call("trace.export")
-            if not reply.ok:
-                self._json(_STATUS_BY_CODE.get(reply.code, 500),
-                           {"error": reply.error})
-                return
-            self._send_file(
-                json.dumps(reply.result, indent=1).encode("utf-8"),
-                "nmesh-trace.json")
-
-        def _handle_package_post(self, path: str, data) -> None:
-            """Installing, pinning and subscribing from a package record.
-
-            One translation per route. What the operations own — and what this
-            used to spell out three times — is that the publisher key comes from
-            *inside the record*, checked against the signature it made, so
-            pinning is a confirmation of a record rather than a hex string
-            copied from a channel nobody could vouch for."""
-            data = data if isinstance(data, dict) else {}
-            record = data.get("id")
-            record = record if isinstance(record, str) else ""
-            action = path.rsplit("/", 1)[1]
-            if action == "install":
-                self._from_plane("packages.install",
-                                 {"record": record,
-                                  "confirm": data.get("confirm") is True})
-            elif action == "trust":
-                self._from_plane("packages.trust", {
-                    "record": record, "confirm": data.get("confirm") is True,
-                    "endorsed": data.get("endorsed") is True})
-            elif action == "subscribe":
-                quorum = data.get("quorum")
-                self._from_plane("packages.subscribe", {
-                    "record": record,
-                    "on": data.get("on") is not False,
-                    "auto": data.get("auto") is True,
-                    "quorum": quorum if isinstance(quorum, int)
-                    and not isinstance(quorum, bool) else 1})
-            else:
-                self._json(404, {"error": "not found"})
 
         # -- fleet (remote management) ------------------------------------
         #
@@ -2649,9 +2330,8 @@ def _make_handler(console: WebConsole):
                     result = fleet.api_invite(node, str(data.get("form") or "short"))
                     self._fleet_json(200 if not result.get("error") else 502, result)
                 elif action == "scan":
-                    # ``targets`` mixes subnets and precise machines; ``subnets``
-                    # is accepted as the older spelling of the same field.
-                    targets = data.get("targets") or data.get("subnets")
+                    # Subnets and precise machines, mixed.
+                    targets = data.get("targets")
                     if node and node != fleet.me:
                         self._fleet_json(200, {"rid": fleet.scan(node, targets)})
                     else:
@@ -2969,31 +2649,6 @@ def _make_handler(console: WebConsole):
             except Exception as exc:
                 self._failed(exc)
 
-        def _handle_app_publish(self, body: bytes) -> None:
-            data = _parse_json(body)
-            if (not data or not isinstance(data.get("name"), str)
-                    or not isinstance(data.get("version"), str)
-                    or not isinstance(data.get("files"), dict)):
-                self._json(400, {"error": "name, version, files required"})
-                return
-            try:
-                files: dict[str, bytes] = {}
-                total = 0
-                for p, b64 in data["files"].items():
-                    if not isinstance(p, str) or not isinstance(b64, str):
-                        raise ValueError("bad file entry")
-                    raw = base64.b64decode(b64, validate=True)
-                    total += len(raw)
-                    if total > _MAX_APP_BODY:
-                        raise ValueError("app too large")
-                    files[p] = raw
-                app_id = console._call(
-                    console._node.publish_app(data["name"], data["version"], files),
-                    timeout=_APP_CALL_TIMEOUT)
-                self._json(200, {"app_id": app_id.hex()})
-            except Exception as exc:
-                self._failed(exc)
-
         def _handle_app_fetch(self, body: bytes) -> None:
             data = _parse_json(body)
             try:
@@ -3022,34 +2677,6 @@ def _make_handler(console: WebConsole):
                 "files": {p: base64.b64encode(d).decode("ascii")
                           for p, d in files.items()},
             })
-
-        def _handle_store_publish(self, body: bytes) -> None:
-            data = _parse_json(body)
-            if (not data or not isinstance(data.get("name"), str)
-                    or not isinstance(data.get("version"), str)
-                    or not isinstance(data.get("files"), dict)):
-                self._json(400, {"error": "name, version, files required"})
-                return
-            try:
-                files: dict[str, bytes] = {}
-                total = 0
-                for p, b64 in data["files"].items():
-                    if not isinstance(p, str) or not isinstance(b64, str):
-                        raise ValueError("bad file entry")
-                    raw = base64.b64decode(b64, validate=True)
-                    total += len(raw)
-                    if total > _MAX_APP_BODY:
-                        raise ValueError("app too large")
-                    files[p] = raw
-                notes = data.get("notes")
-                info = console._call(
-                    console._node.publish_store_app(
-                        data["name"], data["version"], files,
-                        notes=notes if isinstance(notes, str) else ""),
-                    timeout=_APP_CALL_TIMEOUT)
-                self._json(200, {"ok": True, **info})
-            except Exception as exc:
-                self._failed(exc)
 
         def _handle_login(self, body: bytes) -> None:
             source = self._source()

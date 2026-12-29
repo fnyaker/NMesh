@@ -8,6 +8,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 
 from src import boot_guard, safe_file
 from src.updater import UpdateError
@@ -76,6 +77,26 @@ def _prepare(source: str, root: str) -> None:
         raise UpdateError(f"could not write the new version: {exc}") from exc
 
 
+def start_swap(root: str, version: str, previous: str, added=()) -> None:
+    """That updater's word that the tree is about to be replaced, before it is."""
+    shutil.copyfile(os.path.abspath(boot_guard.__file__),
+                    os.path.join(root, boot_guard.GUARD_COPY))
+    _write_trial(root, state=boot_guard.SWAPPING, version=version,
+                 previous=previous, added=list(added))
+
+
+def start_trial(root: str, version: str, previous: str, added=(), *,
+                needs_link: bool = False) -> None:
+    """…and that the new tree is in place, on trial from here on."""
+    _write_trial(root, version=version, previous=previous, added=list(added),
+                 needs_link=bool(needs_link))
+
+
+def _write_trial(root: str, **said) -> None:
+    boot_guard._write(os.path.join(root, boot_guard.TRIAL_FILE),
+                      {**said, "boots": 0, "at": int(time.time())})
+
+
 def _swap_tree(source: str, root: str, version: str = "", *,
                needs_link: bool = False) -> str:
     _prepare(source, root)
@@ -101,7 +122,7 @@ def _swap_tree(source: str, root: str, version: str = "", *,
                     or os.path.lexists(os.path.join(backup, entry))
                     or entry in added):
                 added.append(entry)
-        boot_guard.start_swap(root, version, previous, added)
+        start_swap(root, version, previous, added)
     except OSError as exc:
         raise UpdateError(f"could not prepare the installation: {exc}") from exc
     try:
@@ -117,7 +138,7 @@ def _swap_tree(source: str, root: str, version: str = "", *,
             shutil.move(os.path.join(source, entry), current)
         for directory in (backup, root):
             safe_file.sync_directory(directory)
-        boot_guard.start_trial(root, version, previous, added,
+        start_trial(root, version, previous, added,
                                needs_link=needs_link)
     except Exception as exc:
         # The same way back a power cut takes, so there is only one.

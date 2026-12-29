@@ -253,10 +253,6 @@ class PseudoBook(SignedBook):
         claims.reverse()
         return claims[:max(0, int(limit))]
 
-    def claim_of(self, node_id: bytes):
-        entry = self._entries.get(bytes(node_id))
-        return entry["raw"] if entry is not None else None
-
     def claims(self) -> list[bytes]:
         """Every claim we hold, the most valuable last: strangers before whom
         the node knows, then in the order they were last heard. A store that

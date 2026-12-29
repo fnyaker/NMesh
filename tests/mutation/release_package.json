@@ -316,7 +316,7 @@
     "old": "return (*numbers, not suffix, suffix)",
     "new": "return (*numbers, suffix)",
     "tests": [
-      "tests/test_release_package.py::test_newer_is_the_projects_rule"
+      "tests/test_updater.py::TestVersionComparison::test_prerelease_sorts_before_its_release"
     ]
   },
   {

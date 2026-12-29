@@ -201,26 +201,6 @@
     ]
   },
   {
-    "id": "TD10-complete",
-    "what": "The initiator of an app login accepts a proof signed by another node.",
-    "file": "src/app_auth.py",
-    "old": "        if principal is None or principal.node_id != peer:\n            return None\n        self._pending.pop(nonce_a, None)",
-    "new": "        if principal is None:\n            return None\n        self._pending.pop(nonce_a, None)",
-    "tests": [
-      "tests/test_app_auth.py::TestMutualLogin::test_third_party_cannot_answer"
-    ]
-  },
-  {
-    "id": "TD10-accept",
-    "what": "The responder of an app login accepts a proof signed by another node.",
-    "file": "src/app_auth.py",
-    "old": "        if principal is None or principal.node_id != peer:\n            return None\n        self._pending.pop(nonce_b, None)",
-    "new": "        if principal is None:\n            return None\n        self._pending.pop(nonce_b, None)",
-    "tests": [
-      "tests/test_app_auth.py::TestMutualLogin::test_third_party_cannot_finish_a_login"
-    ]
-  },
-  {
     "id": "B1-nothing-ticked",
     "what": "An approval with nothing ticked is read as \"as asked\" and grants everything.",
     "file": "src/apps/fleet.py",

@@ -5,7 +5,6 @@ import os
 import pytest
 
 from src import publisher_key
-from src.crypto import CryptoError, CryptoIdentity
 from src.publisher_key import PublisherKeyError
 
 # The real cost is about 128 MiB a call. It is stored in the file, so a test may
@@ -58,9 +57,6 @@ class TestPublisherKey:
         with pytest.raises(PublisherKeyError):
             publisher_key.load(saved, "x")
 
-    def test_the_public_half_needs_no_passphrase(self, saved):
-        assert publisher_key.public_of(saved) == PUBLIC
-
     def test_the_file_is_created_unreadable_to_others(self, saved):
         assert os.stat(saved).st_mode & 0o777 == 0o600
 
@@ -72,9 +68,8 @@ class TestPublisherKey:
     def test_a_hostile_file_raises_nothing_else(self, path, blob):
         with open(path, "wb") as stream:
             stream.write(blob)
-        for read in (publisher_key.public_of, lambda p: publisher_key.load(p, "x")):
-            with pytest.raises(PublisherKeyError):
-                read(path)
+        with pytest.raises(PublisherKeyError):
+            publisher_key.load(path, "x")
 
     def test_a_missing_file_says_so(self, path):
         with pytest.raises(PublisherKeyError, match="does not exist"):
@@ -87,10 +82,3 @@ class TestPublisherKey:
         with pytest.raises(PublisherKeyError):
             publisher_key.save(path, public, secret, passphrase, **CHEAP)
         assert not os.path.exists(path)
-
-    def test_a_mismatched_pair_is_refused(self):
-        """It would sign things nobody can verify."""
-        one, two = CryptoIdentity(), CryptoIdentity()
-        with pytest.raises(CryptoError):
-            CryptoIdentity.from_pair(one.dsa_public_key,
-                                     two._signer.export_secret_key())

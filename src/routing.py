@@ -392,15 +392,6 @@ class RoutingTable:
             del self._wrong[key]
         return len(gone)
 
-    def wrong_addresses(self) -> list[dict]:
-        """What we are currently refusing to dial, for a console to show."""
-        now = time.monotonic()
-        return [{"node": node_raw.hex(), "address": address,
-                 "answered_as": answered_as.hex(),
-                 "for_seconds": round(until - now, 1)}
-                for (node_raw, address), (answered_as, until, _s, _f)
-                in self._wrong.items() if now < until]
-
     def _prune_wrong(self, now: float) -> None:
         for key in [k for k, row in self._wrong.items() if now >= row[3]]:
             self._wrong.pop(key, None)
@@ -457,12 +448,6 @@ class RoutingTable:
         return heapq.nsmallest(
             count, (e for e in self._iter_entries() if not self.is_silent(e, now)),
             key=lambda e: target.distance(e.node_id))
-
-    def silent_ids(self) -> list[str]:
-        """The ids we have stopped asking after, for a console to show."""
-        now = time.monotonic()
-        return [e.node_id.raw.hex() for e in self._iter_entries()
-                if self.is_silent(e, now)]
 
     def _iter_entries(self):
         for bucket in self._buckets:

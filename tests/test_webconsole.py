@@ -11,13 +11,11 @@ run_coroutine_threadsafe bridge.
 import asyncio
 import base64
 import http.client
-import io
 import json
 import os
 import ssl
 import stat
 import sys
-import tarfile
 import tempfile
 import threading
 import time
@@ -87,6 +85,18 @@ def _request(console, method, path, token=None, body=None, raw=None, tls=False,
     return r.status, hdrs, payload, parsed
 
 
+def _op(console, name, params=None, token=None):
+    """One operation, as a page asks it: `_request`'s four, with the result (or
+    the refusal and what came with it) in place of the frame."""
+    status, headers, raw, frame = _request(
+        console, "POST", "/api/control", token,
+        {"v": 1, "id": "t", "op": name, "params": params or {}})
+    if frame and "ok" in frame:
+        frame = frame["result"] if frame["ok"] else {
+            "error": frame["error"], **frame.get("detail", {})}
+    return status, headers, raw, frame
+
+
 async def _login(console, password=PW):
     status, _, _, j = await asyncio.to_thread(
         _request, console, "POST", "/api/login", None, {"password": password})
@@ -101,6 +111,21 @@ class TestAuth:
         try:
             status, _, _, _ = await asyncio.to_thread(_request, console, "GET", "/api/state")
             assert status == 401
+        finally:
+            console.stop(); await node.stop()
+
+    async def test_no_operation_answers_without_a_session(self):
+        node, console = await _make_console()
+        try:
+            for name, params in (("node.state", {}), ("config.get", {}),
+                                 ("trace.export", {}), ("pseudo.save", {"pseudo": "x"}),
+                                 ("network.punch", {"enabled": False}),
+                                 ("trace.set", {"action": "start"}),
+                                 ("node.restart", {"confirm": True})):
+                status, _, _, _ = await asyncio.to_thread(_op, console, name, params)
+                assert status == 401, name
+            assert node.pseudo == "" and node._punch_enabled is True
+            assert node.trace.status()["running"] is False
         finally:
             console.stop(); await node.stop()
 
@@ -253,47 +278,37 @@ class TestAuth:
 
 
 class TestAppStore:
-    async def test_publish_install_uninstall_via_api(self):
+    async def test_install_uninstall_via_api(self):
         node, console = await _make_console()
         try:
             _, token = await _login(console)
-            files = {"main.py": base64.b64encode(b"print('hi')\n").decode()}
-            status, _, _, j = await asyncio.to_thread(
-                _request, console, "POST", "/api/store/publish", token,
-                {"name": "widget", "version": "1.0.0", "files": files})
-            assert status == 200 and j["ok"]
-            app_id = j["app_id"]
+            app_id = (await node.publish_store_app(
+                "widget", "1.0.0", {"main.py": b"print('hi')\n"}))["app_id"]
 
             # The catalog view (computed in Python) shows it as installable.
             status, _, _, view = await asyncio.to_thread(
-                _request, console, "GET", "/api/store", token)
+                _op, console, "store.overview", {}, token)
             assert status == 200
             entry = next(a for a in view["catalog"] if a["app_id"] == app_id)
             assert entry["state"] == "install" and entry["action"] == "install"
 
             # Install, then the view flips to installed with no action.
             status, _, _, j = await asyncio.to_thread(
-                _request, console, "POST", "/api/store/install", token, {"app_id": app_id})
+                _op, console, "store.install", {"app": app_id}, token)
             assert status == 200 and j["ok"]
-            _, _, _, view = await asyncio.to_thread(_request, console, "GET", "/api/store", token)
+            _, _, _, view = await asyncio.to_thread(
+                _op, console, "store.overview", {}, token)
             entry = next(a for a in view["catalog"] if a["app_id"] == app_id)
             assert entry["state"] == "installed" and entry["action"] is None
             assert any(m["app_id"] == app_id for m in view["installed"])
 
             # Uninstall.
             status, _, _, j = await asyncio.to_thread(
-                _request, console, "POST", "/api/store/uninstall", token, {"app_id": app_id})
+                _op, console, "store.uninstall", {"app": app_id}, token)
             assert status == 200 and j["ok"]
-            _, _, _, view = await asyncio.to_thread(_request, console, "GET", "/api/store", token)
+            _, _, _, view = await asyncio.to_thread(
+                _op, console, "store.overview", {}, token)
             assert not view["installed"]
-        finally:
-            console.stop(); await node.stop()
-
-    async def test_store_requires_auth(self):
-        node, console = await _make_console()
-        try:
-            status, _, _, _ = await asyncio.to_thread(_request, console, "GET", "/api/store")
-            assert status == 401
         finally:
             console.stop(); await node.stop()
 
@@ -302,24 +317,18 @@ class TestAppStore:
         try:
             _, token = await _login(console)
             status, _, _, _ = await asyncio.to_thread(
-                _request, console, "POST", "/api/store/install", token, {})
+                _op, console, "store.install", {}, token)
             assert status == 400
         finally:
             console.stop(); await node.stop()
 
 
 class TestListEndpoints:
-    @pytest.mark.parametrize("path", [
-        "/api/nodes?scope=active",
-        "/api/nodes?scope=known",
-        "/api/store/catalog",
-        "/api/store/installed",
-    ])
-    async def test_lists_require_auth(self, path):
+    async def test_the_installed_list_requires_auth(self):
         node, console = await _make_console()
         try:
             status, _, _, _ = await asyncio.to_thread(
-                _request, console, "GET", path)
+                _request, console, "GET", "/api/store/installed")
             assert status == 401
         finally:
             console.stop(); await node.stop()
@@ -342,8 +351,8 @@ class TestListEndpoints:
 
             _, token = await _login(console)
             status, _, _, page = await asyncio.to_thread(
-                _request, console, "GET",
-                "/api/nodes?scope=active&q=route-needle", token)
+                _op, console, "node.list",
+                {"scope": "active", "query": "route-needle"}, token)
             assert status == 200
             assert {"items", "total", "limit", "offset"} == set(page)
             assert page["total"] == 1 and page["limit"] == 20 and page["offset"] == 0
@@ -356,16 +365,16 @@ class TestListEndpoints:
                 "fake://direct.example:7", "tcp://Route-Needle.example:9000"]
 
             status, _, _, page = await asyncio.to_thread(
-                _request, console, "GET",
-                "/api/nodes?scope=known&q=ADDRESS-MATCH", token)
+                _op, console, "node.list",
+                {"scope": "known", "query": "ADDRESS-MATCH"}, token)
             assert status == 200 and page["total"] == 1
             assert page["items"][0]["id"] == known_id.raw.hex()
             assert page["items"][0]["addresses"] == [
                 "spool:///var/drop/address-match"]
 
             status, _, _, page = await asyncio.to_thread(
-                _request, console, "GET",
-                f"/api/nodes?scope=known&q={direct_id.raw.hex()[4:20]}", token)
+                _op, console, "node.list",
+                {"scope": "known", "query": direct_id.raw.hex()[4:20]}, token)
             assert status == 200 and page["total"] == 1
             assert page["items"][0]["connected"] is True
         finally:
@@ -400,8 +409,7 @@ class TestListEndpoints:
             _, token = await _login(console)
 
             status, _, _, page = await asyncio.to_thread(
-                _request, console, "GET",
-                "/api/store/catalog?q=needle", token)
+                _op, console, "store.list", {"scope": "catalog", "query": "needle"}, token)
             assert status == 200 and page["total"] == 1
             assert page["items"][0]["state"] == "installed"
             assert page["items"][0]["action"] is None
@@ -412,16 +420,16 @@ class TestListEndpoints:
             assert status == 200 and page["items"] == [installed]
 
             status, _, _, page = await asyncio.to_thread(
-                _request, console, "GET",
-                "/api/store/catalog?limit=100&offset=100", token)
+                _op, console, "store.list",
+                {"scope": "catalog", "limit": 100, "offset": 100}, token)
             assert status == 200
             assert page["total"] == 205 and len(page["items"]) == 100
             assert page["limit"] == 100 and page["offset"] == 100
             assert page["items"][0]["app_id"] == (104).to_bytes(20, "big").hex()
 
             status, _, _, page = await asyncio.to_thread(
-                _request, console, "GET",
-                "/api/store/catalog?limit=100&offset=200", token)
+                _op, console, "store.list",
+                {"scope": "catalog", "limit": 100, "offset": 200}, token)
             assert status == 200 and len(page["items"]) == 5
         finally:
             console.stop(); await node.stop()
@@ -430,21 +438,11 @@ class TestListEndpoints:
         node, console = await _make_console()
         try:
             _, token = await _login(console)
-            bad_paths = [
-                "/api/nodes",
-                "/api/nodes?scope=all",
-                "/api/nodes?scope=active&scope=known",
-                "/api/nodes?scope=known&q=" + "x" * 129,
-                "/api/nodes?scope=known&limit=0",
-                "/api/nodes?scope=known&limit=101",
-                "/api/nodes?scope=known&limit=-1",
-                "/api/nodes?scope=known&limit=1.5",
-                "/api/nodes?scope=known&offset=-1",
-                "/api/nodes?scope=known&offset=nope",
-                "/api/store/catalog?scope=known",
-                "/api/store/installed?q=a&q=b",
-                "/api/store/installed?q=%ZZ",
-            ]
+            bad_paths = ["/api/store/installed?" + query for query in (
+                "q=" + "x" * 129, "limit=0", "limit=101", "limit=-1", "limit=1.5",
+                "offset=-1", "offset=nope", "scope=known", "q=a&q=b", "q=%ZZ")]
+            assert (await asyncio.to_thread(
+                _op, console, "node.list", {"scope": "all"}, token))[0] == 400
             for path in bad_paths:
                 status, _, _, _ = await asyncio.to_thread(
                     _request, console, "GET", path, token)
@@ -461,7 +459,7 @@ class TestManagement:
             _, token = await _login(console_a)
             cert_hex = node_b.console_root_cert_hex()
             status, _, _, j = await asyncio.to_thread(
-                _request, console_a, "POST", "/api/trust", token, {"cert_hex": cert_hex})
+                _op, console_a, "trust.add", {"cert": cert_hex}, token)
             assert status == 200 and j["ok"] is True
             assert node_a._cert_store.is_root(node_b.id)
         finally:
@@ -472,7 +470,7 @@ class TestManagement:
         try:
             _, token = await _login(console)
             status, _, _, j = await asyncio.to_thread(
-                _request, console, "POST", "/api/trust", token, {"cert_hex": "deadbeef"})
+                _op, console, "trust.add", {"cert": "deadbeef"}, token)
             # A refusal is one shape on this API now: the status says what kind
             # it was, the sentence says why (`src/control/errors.py`).
             assert status == 400 and j["error"]
@@ -485,25 +483,16 @@ class TestManagement:
             _, token = await _login(console)
             assert node._punch_enabled is True  # on by default
             status, _, _, j = await asyncio.to_thread(
-                _request, console, "POST", "/api/punch", token, {"enabled": False})
+                _op, console, "network.punch", {"enabled": False}, token)
             assert status == 200 and j["enabled"] is False
             assert node._punch_enabled is False
             status, _, _, _ = await asyncio.to_thread(
-                _request, console, "POST", "/api/punch", token, {"enabled": True})
+                _op, console, "network.punch", {"enabled": True}, token)
             assert status == 200 and node._punch_enabled is True
             # type-checked input
             status, _, _, _ = await asyncio.to_thread(
-                _request, console, "POST", "/api/punch", token, {"enabled": "yes"})
+                _op, console, "network.punch", {"enabled": "yes"}, token)
             assert status == 400
-        finally:
-            console.stop(); await node.stop()
-
-    async def test_punch_requires_auth(self):
-        node, console = await _make_console()
-        try:
-            status, _, _, _ = await asyncio.to_thread(
-                _request, console, "POST", "/api/punch", None, {"enabled": False})
-            assert status == 401 and node._punch_enabled is True
         finally:
             console.stop(); await node.stop()
 
@@ -512,22 +501,20 @@ class TestManagement:
         try:
             _, token = await _login(console)
             status, _, _, _ = await asyncio.to_thread(
-                _request, console, "POST", "/api/udp", token,
-                {"action": "start", "port": 0})
+                _op, console, "network.udp", {"action": "start", "port": 0}, token)
             assert status == 400  # port 0 refused
             status, _, _, _ = await asyncio.to_thread(
-                _request, console, "POST", "/api/udp", token, {"action": "bogus"})
+                _op, console, "network.udp", {"action": "bogus"}, token)
             assert status == 400
             # pick an ephemeral free port by binding then releasing
             import socket as _socket
             s = _socket.socket(_socket.AF_INET, _socket.SOCK_DGRAM)
             s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]; s.close()
             status, _, _, _ = await asyncio.to_thread(
-                _request, console, "POST", "/api/udp", token,
-                {"action": "start", "port": port})
+                _op, console, "network.udp", {"action": "start", "port": port}, token)
             assert status == 200 and node._udp_server is not None
             status, _, _, _ = await asyncio.to_thread(
-                _request, console, "POST", "/api/udp", token, {"action": "stop"})
+                _op, console, "network.udp", {"action": "stop"}, token)
             assert status == 200 and node._udp_server is None
         finally:
             console.stop(); await node.stop()
@@ -537,24 +524,20 @@ class TestManagement:
         try:
             _, token = await _login(console)
             status, _, _, _ = await asyncio.to_thread(
-                _request, console, "POST", "/api/listen", token, {"uri": "garbage"})
+                _op, console, "network.listen", {"uri": "garbage"}, token)
             assert status == 400
             status, _, _, _ = await asyncio.to_thread(
-                _request, console, "POST", "/api/listen", token,
-                {"uri": "tcp://x:1"})
+                _op, console, "network.listen", {"uri": "tcp://x:1"}, token)
             assert status == 400  # tcp not registered on this test manager
             status, _, _, _ = await asyncio.to_thread(
-                _request, console, "POST", "/api/listen", token,
-                {"uri": "fake://addr:1"})
+                _op, console, "network.listen", {"uri": "fake://addr:1"}, token)
             assert status == 200
             assert "fake://addr:1" in node._transport_manager.listening_uris()
             status, _, _, j = await asyncio.to_thread(
-                _request, console, "POST", "/api/unlisten", token,
-                {"uri": "fake://addr:1"})
+                _op, console, "network.unlisten", {"uri": "fake://addr:1"}, token)
             assert status == 200 and j["ok"] is True
             status, _, _, _ = await asyncio.to_thread(
-                _request, console, "POST", "/api/unlisten", token,
-                {"uri": "fake://addr:1"})
+                _op, console, "network.unlisten", {"uri": "fake://addr:1"}, token)
             assert status == 404  # already gone
         finally:
             console.stop(); await node.stop()
@@ -564,7 +547,7 @@ class TestManagement:
         try:
             _, token = await _login(console)
             status, _, _, j = await asyncio.to_thread(
-                _request, console, "POST", "/api/net/recheck", token)
+                _op, console, "network.recheck", {}, token)
             assert status == 200 and j["ok"] is False  # monitor not started
         finally:
             console.stop(); await node.stop()
@@ -574,21 +557,20 @@ class TestManagement:
         try:
             # No token → unauthorized.
             status, _, _, _ = await asyncio.to_thread(
-                _request, console, "POST", "/api/ping")
+                _op, console, "node.ping")
             assert status == 401
             _, token = await _login(console)
             # Ping all peers: fake peer isn't authenticated → nothing sent.
             status, _, _, j = await asyncio.to_thread(
-                _request, console, "POST", "/api/ping", token)
+                _op, console, "node.ping", {}, token)
             assert status == 200 and j["ok"] is True and j["sent"] == 0
             # Ping a node by id: missing id → 400.
             status, _, _, _ = await asyncio.to_thread(
-                _request, console, "POST", "/api/ping/node", token, {})
+                _op, console, "node.ping_node", {}, token)
             assert status == 400
             # Unknown id → reachable False (no crash).
             status, _, _, j = await asyncio.to_thread(
-                _request, console, "POST", "/api/ping/node", token,
-                {"id": "aa" * 20})
+                _op, console, "node.ping_node", {"node": "aa" * 20}, token)
             assert status == 200 and j["reachable"] is False
         finally:
             console.stop(); await node.stop()
@@ -602,8 +584,7 @@ class TestManagement:
 
             # No token → unauthorized, and the entry survives.
             status, _, _, _ = await asyncio.to_thread(
-                _request, console, "POST", "/api/nodes/forget", None,
-                {"id": known_id.raw.hex()})
+                _op, console, "node.forget", {"node": known_id.raw.hex()})
             assert status == 401
             assert node._routing.contains(known_id)
 
@@ -615,32 +596,28 @@ class TestManagement:
             #
             # Missing id → 400.
             status, _, _, _ = await asyncio.to_thread(
-                _request, console, "POST", "/api/nodes/forget", token, {})
+                _op, console, "node.forget", {}, token)
             assert status == 400
 
             # Unknown id → 404, no crash.
             status, _, _, j = await asyncio.to_thread(
-                _request, console, "POST", "/api/nodes/forget", token,
-                {"id": "aa" * 20})
+                _op, console, "node.forget", {"node": "aa" * 20}, token)
             assert status == 404 and j["error"]
 
             # Malformed hex → 400: not a node identity at all, which is the
             # caller's mistake rather than a node we have never heard of.
             status, _, _, j = await asyncio.to_thread(
-                _request, console, "POST", "/api/nodes/forget", token,
-                {"id": "not-hex"})
+                _op, console, "node.forget", {"node": "not-hex"}, token)
             assert status == 400 and j["error"]
 
             # Own id → refused, no crash.
             status, _, _, j = await asyncio.to_thread(
-                _request, console, "POST", "/api/nodes/forget", token,
-                {"id": node._id.raw.hex()})
+                _op, console, "node.forget", {"node": node._id.raw.hex()}, token)
             assert status == 404 and j["error"]
 
             # Known id → removed from the routing table.
             status, _, _, j = await asyncio.to_thread(
-                _request, console, "POST", "/api/nodes/forget", token,
-                {"id": known_id.raw.hex()})
+                _op, console, "node.forget", {"node": known_id.raw.hex()}, token)
             assert status == 200 and j["ok"] is True
             assert not node._routing.contains(known_id)
         finally:
@@ -657,8 +634,7 @@ class TestManagement:
 
             _, token = await _login(console)
             status, _, _, j = await asyncio.to_thread(
-                _request, console, "POST", "/api/nodes/forget", token,
-                {"id": direct_id.raw.hex()})
+                _op, console, "node.forget", {"node": direct_id.raw.hex()}, token)
             assert status == 200 and j["ok"] is True
             assert not node._routing.contains(direct_id)
             assert peer not in node._peers
@@ -686,7 +662,7 @@ class TestHardening:
         try:
             _, token = await _login(console)
             status, _, _, _ = await asyncio.to_thread(
-                _request, console, "POST", "/api/trust", token, None, b"x" * (65 * 1024))
+                _request, console, "POST", "/api/control", token, None, b"x" * (65 * 1024))
             assert status == 413
         finally:
             console.stop(); await node.stop()
@@ -699,7 +675,7 @@ class TestHardening:
         try:
             _, token = await _login(console)
             status, _, _, body = await asyncio.to_thread(
-                _request, console, "POST", "/api/trust", token, None,
+                _request, console, "POST", "/api/control", token, None,
                 b"x" * (6 * 1024 * 1024))
             assert status == 413
             assert body["cause"] == "too_big" and body["limit"] == 64 * 1024
@@ -711,7 +687,7 @@ class TestHardening:
         node, console = await _make_console()
         try:
             status, _, _, body = await asyncio.to_thread(
-                _request, console, "POST", "/api/packages/import", None, None,
+                _request, console, "POST", "/api/chat/file", None, None,
                 b"x" * (6 * 1024 * 1024))
             assert status == 401 and body["error"]
         finally:
@@ -723,7 +699,7 @@ class TestHardening:
         try:
             _, token = await _login(console)
             status, _, _, body = await asyncio.to_thread(
-                _request, console, "POST", "/api/trust", token, None, None,
+                _request, console, "POST", "/api/control", token, None, None,
                 headers={"Content-Length": length})
             assert status == 400 and body["error"]
         finally:
@@ -749,14 +725,10 @@ class TestApps:
         try:
             _, token = await _login(console)
             files = {"main.py": b"print('hi')\n" * 100, "README": b"demo"}
-            payload = {"name": "chat", "version": "0.1.0",
-                       "files": {p: base64.b64encode(d).decode() for p, d in files.items()}}
-            status, _, _, j = await asyncio.to_thread(
-                _request, console, "POST", "/api/app/publish", token, payload)
-            assert status == 200 and len(j["app_id"]) == 40
+            app_id = (await node.publish_app("chat", "0.1.0", files)).hex()
 
             status, _, _, j2 = await asyncio.to_thread(
-                _request, console, "POST", "/api/app/fetch", token, {"app_id": j["app_id"]})
+                _request, console, "POST", "/api/app/fetch", token, {"app_id": app_id})
             assert status == 200 and j2["found"] is True
             assert j2["name"] == "chat"
             got = {p: base64.b64decode(b) for p, b in j2["files"].items()}
@@ -840,25 +812,6 @@ class TestApps:
         finally:
             console.stop(); await node.stop()
 
-    async def test_publish_requires_auth(self):
-        node, console = await _make_console()
-        try:
-            status, _, _, _ = await asyncio.to_thread(
-                _request, console, "POST", "/api/app/publish", None,
-                {"name": "x", "version": "1", "files": {}})
-            assert status == 401
-        finally:
-            console.stop(); await node.stop()
-
-    async def test_publish_bad_request(self):
-        node, console = await _make_console()
-        try:
-            _, token = await _login(console)
-            status, _, _, _ = await asyncio.to_thread(
-                _request, console, "POST", "/api/app/publish", token, {"name": "x"})
-            assert status == 400
-        finally:
-            console.stop(); await node.stop()
 
 
 class TestTLS:
@@ -998,30 +951,6 @@ class TestConfiguration:
     would refuse at startup, and it must never become a way of choosing what the
     node runs."""
 
-    async def test_reading_needs_a_session(self):
-        with tempfile.TemporaryDirectory() as d:
-            path = os.path.join(d, "nmesh.conf")
-            node, console = await _make_console(config_path=path)
-            try:
-                status, _, _, _ = await asyncio.to_thread(
-                    _request, console, "GET", "/api/config")
-                assert status == 401
-            finally:
-                console.stop(); await node.stop()
-
-    async def test_writing_needs_a_session(self):
-        with tempfile.TemporaryDirectory() as d:
-            path = os.path.join(d, "nmesh.conf")
-            node, console = await _make_console(config_path=path)
-            try:
-                status, _, _, _ = await asyncio.to_thread(
-                    _request, console, "POST", "/api/config", None,
-                    {"settings": {"fleet": True}})
-                assert status == 401
-                assert not os.path.exists(path)
-            finally:
-                console.stop(); await node.stop()
-
     async def test_a_round_trip_through_the_console(self):
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, "nmesh.conf")
@@ -1029,14 +958,14 @@ class TestConfiguration:
             try:
                 _, token = await _login(console)
                 status, _, _, body = await asyncio.to_thread(
-                    _request, console, "GET", "/api/config", token)
+                    _op, console, "config.get", {}, token)
                 assert status == 200 and body["available"] is True
                 names = {s["name"] for s in body["settings"]}
                 assert {"listen", "fleet", "console_port"} <= names
 
                 status, _, _, body = await asyncio.to_thread(
-                    _request, console, "POST", "/api/config", token,
-                    {"settings": {"fleet": True, "console_port": 9443}})
+                    _op, console, "config.save",
+                    {"settings": {"fleet": True, "console_port": 9443}}, token)
                 assert status == 200 and body["restart_required"] is True
 
                 from src import config as node_config
@@ -1053,11 +982,10 @@ class TestConfiguration:
             try:
                 _, token = await _login(console)
                 await asyncio.to_thread(
-                    _request, console, "POST", "/api/config", token,
-                    {"settings": {"fleet": True}})
+                    _op, console, "config.save", {"settings": {"fleet": True}}, token)
                 status, _, _, body = await asyncio.to_thread(
-                    _request, console, "POST", "/api/config", token,
-                    {"settings": {"console_port": 99999}})
+                    _op, console, "config.save",
+                    {"settings": {"console_port": 99999}}, token)
                 assert status == 400 and body["rejected"]
                 from src import config as node_config
                 stored, _ = node_config.load(path)
@@ -1075,8 +1003,8 @@ class TestConfiguration:
             try:
                 _, token = await _login(console)
                 status, _, _, body = await asyncio.to_thread(
-                    _request, console, "POST", "/api/config", token,
-                    {"settings": {"launch": "/bin/sh -c whatever"}})
+                    _op, console, "config.save",
+                    {"settings": {"launch": "/bin/sh -c whatever"}}, token)
                 assert status == 400
                 assert any("launch" in r for r in body["rejected"])
                 from src import config as node_config
@@ -1092,8 +1020,7 @@ class TestConfiguration:
             try:
                 _, token = await _login(console)
                 status, _, _, body = await asyncio.to_thread(
-                    _request, console, "POST", "/api/config", token,
-                    {"settings": {"backdoor": "1"}})
+                    _op, console, "config.save", {"settings": {"backdoor": "1"}}, token)
                 assert status == 400 and body["rejected"]
             finally:
                 console.stop(); await node.stop()
@@ -1103,11 +1030,10 @@ class TestConfiguration:
         try:
             _, token = await _login(console)
             status, _, _, body = await asyncio.to_thread(
-                _request, console, "GET", "/api/config", token)
+                _op, console, "config.get", {}, token)
             assert status == 200 and body["available"] is False
             status, _, _, _ = await asyncio.to_thread(
-                _request, console, "POST", "/api/config", token,
-                {"settings": {"fleet": True}})
+                _op, console, "config.save", {"settings": {"fleet": True}}, token)
             assert status == 409
         finally:
             console.stop(); await node.stop()
@@ -1121,7 +1047,7 @@ class TestConfiguration:
             try:
                 _, token = await _login(console)
                 _, _, _, body = await asyncio.to_thread(
-                    _request, console, "GET", "/api/config", token)
+                    _op, console, "config.get", {}, token)
                 assert len(body["problems"]) == 2
                 fleet = [s for s in body["settings"] if s["name"] == "fleet"][0]
                 assert fleet["value"] is True
@@ -1133,42 +1059,17 @@ class TestTrace:
     """The trace is a record of routing metadata: it requires the same session
     as everything else, and must never return a payload."""
 
-    async def test_reading_needs_a_session(self):
-        node, console = await _make_console()
-        try:
-            status, _, _, _ = await asyncio.to_thread(
-                _request, console, "GET", "/api/trace")
-            assert status == 401
-            status, _, _, _ = await asyncio.to_thread(
-                _request, console, "GET", "/api/trace/export")
-            assert status == 401
-        finally:
-            console.stop(); await node.stop()
-
-    async def test_starting_needs_a_session(self):
-        node, console = await _make_console()
-        try:
-            status, _, _, _ = await asyncio.to_thread(
-                _request, console, "POST", "/api/trace", None,
-                {"action": "start"})
-            assert status == 401
-            assert node.trace.status()["running"] is False
-        finally:
-            console.stop(); await node.stop()
-
     async def test_start_then_stop(self):
         node, console = await _make_console()
         try:
             _, token = await _login(console)
             status, _, _, body = await asyncio.to_thread(
-                _request, console, "POST", "/api/trace", token,
-                {"action": "start", "seconds": 30})
+                _op, console, "trace.set", {"action": "start", "seconds": 30}, token)
             assert status == 200 and body["running"] is True
             assert node.trace.status()["running"] is True
 
             status, _, _, body = await asyncio.to_thread(
-                _request, console, "POST", "/api/trace", token,
-                {"action": "stop"})
+                _op, console, "trace.set", {"action": "stop"}, token)
             assert status == 200 and body["running"] is False
         finally:
             console.stop(); await node.stop()
@@ -1178,8 +1079,7 @@ class TestTrace:
         try:
             _, token = await _login(console)
             status, _, _, _ = await asyncio.to_thread(
-                _request, console, "POST", "/api/trace", token,
-                {"action": "rm -rf"})
+                _op, console, "trace.set", {"action": "rm -rf"}, token)
             assert status == 400
             assert node.trace.status()["running"] is False
         finally:
@@ -1190,22 +1090,22 @@ class TestTrace:
         try:
             _, token = await _login(console)
             _, _, _, body = await asyncio.to_thread(
-                _request, console, "POST", "/api/trace", token,
-                {"action": "start", "seconds": 10 ** 9, "events": 10 ** 9})
+                _op, console, "trace.set",
+                {"action": "start", "seconds": 10 ** 9, "events": 10 ** 9}, token)
             from src import trace as trace_mod
             assert body["capacity"] <= trace_mod.MAX_EVENTS
             assert body["seconds_left"] <= trace_mod.MAX_SECONDS
         finally:
             console.stop(); await node.stop()
 
-    async def test_non_numeric_bounds_do_not_break_it(self):
+    async def test_non_numeric_bounds_are_refused(self):
         node, console = await _make_console()
         try:
             _, token = await _login(console)
-            status, _, _, body = await asyncio.to_thread(
-                _request, console, "POST", "/api/trace", token,
-                {"action": "start", "seconds": "banana", "events": None})
-            assert status == 200 and body["running"] is True
+            status, _, _, _ = await asyncio.to_thread(
+                _op, console, "trace.set",
+                {"action": "start", "seconds": "banana"}, token)
+            assert status == 400 and node.trace.status()["running"] is False
         finally:
             console.stop(); await node.stop()
 
@@ -1213,8 +1113,8 @@ class TestTrace:
         node, console = await _make_console()
         try:
             _, token = await _login(console)
-            await asyncio.to_thread(_request, console, "POST", "/api/trace",
-                                    token, {"action": "start", "seconds": 30})
+            await asyncio.to_thread(
+                _op, console, "trace.set", {"action": "start", "seconds": 30}, token)
 
             class _Packet:
                 type = 0x01
@@ -1225,7 +1125,7 @@ class TestTrace:
 
             node.trace.record("in", _Packet(), 80)
             _, _, raw, _ = await asyncio.to_thread(
-                _request, console, "GET", "/api/trace/export", token)
+                _op, console, "trace.export", {}, token)
             assert b"PLAINTEXT-MUST-NOT-APPEAR" not in raw
             assert b"nmesh-trace-1" in raw
         finally:
@@ -1235,8 +1135,8 @@ class TestTrace:
         node, console = await _make_console()
         try:
             _, token = await _login(console)
-            await asyncio.to_thread(_request, console, "POST", "/api/trace",
-                                    token, {"action": "start", "seconds": 30})
+            await asyncio.to_thread(
+                _op, console, "trace.set", {"action": "start", "seconds": 30}, token)
 
             class _Found:
                 type = 0x04          # FOUND_NODE
@@ -1247,7 +1147,7 @@ class TestTrace:
 
             node.trace.record("in", _Found(), 15000)
             _, _, _, body = await asyncio.to_thread(
-                _request, console, "GET", "/api/trace", token)
+                _op, console, "trace.status", {}, token)
             assert body["summary"]["rows"][0]["type"] == "FOUND_NODE"
         finally:
             console.stop(); await node.stop()
@@ -1784,15 +1684,6 @@ class TestRestartingOnDemand:
     "restarting" when nothing would bring the node back — it has to refuse and
     say why, or the operator is left with a node that is simply gone."""
 
-    async def test_it_needs_a_session(self):
-        node, console = await _make_console()
-        try:
-            status, _, _, _ = await asyncio.to_thread(
-                _request, console, "POST", "/api/restart", None, {"confirm": True})
-            assert status == 401
-        finally:
-            console.stop(); await node.stop()
-
     async def test_it_needs_confirmation(self, monkeypatch):
         node, console = await _make_console()
         try:
@@ -1802,7 +1693,7 @@ class TestRestartingOnDemand:
                                 lambda self, mode: left.append(mode))
             _, token = await _login(console)
             status, _, _, body = await asyncio.to_thread(
-                _request, console, "POST", "/api/restart", token, {})
+                _op, console, "node.restart", {}, token)
             assert status == 400
             await asyncio.sleep(0.05)
             assert left == []
@@ -1819,7 +1710,7 @@ class TestRestartingOnDemand:
                                 lambda self, mode: left.append(mode))
             _, token = await _login(console)
             status, _, _, body = await asyncio.to_thread(
-                _request, console, "POST", "/api/restart", token, {"confirm": True})
+                _op, console, "node.restart", {"confirm": True}, token)
             assert status == 409
             assert "no interpreter to start again" in body["error"]
             await asyncio.sleep(0.05)
@@ -1836,7 +1727,7 @@ class TestRestartingOnDemand:
                                 lambda self, mode: left.append(mode))
             _, token = await _login(console)
             status, _, _, body = await asyncio.to_thread(
-                _request, console, "POST", "/api/restart", token, {"confirm": True})
+                _op, console, "node.restart", {"confirm": True}, token)
             assert status == 200 and body["restarting"] is True
             for _ in range(50):
                 if left:
@@ -1972,8 +1863,8 @@ class TestNodesAreNotLinks:
             await self._two_links_to_one_node(node)
             _, token = await _login(console)
             status, _, _, body = await asyncio.to_thread(
-                _request, console, "GET",
-                "/api/nodes?scope=active&limit=1&offset=0", token)
+                _op, console, "node.list",
+                {"scope": "active", "limit": 1, "offset": 0}, token)
             assert status == 200
             assert body["total"] == 1                 # one node…
             assert len(body["items"]) == 2            # …carrying both its links
@@ -1987,8 +1878,8 @@ class TestNodesAreNotLinks:
         try:
             _, token = await _login(console)
             status, _, _, body = await asyncio.to_thread(
-                _request, console, "GET",
-                "/api/nodes?scope=known&limit=5&offset=0", token)
+                _op, console, "node.list",
+                {"scope": "known", "limit": 5, "offset": 0}, token)
             assert status == 200 and body["total"] == len(body["items"])
         finally:
             console.stop(); await node.stop()
@@ -2001,26 +1892,13 @@ class TestPseudoEndpoints:
     announces. What this layer owns is that a signed-in operator asked, and that
     a refusal comes back as a refusal rather than a half-applied rename."""
 
-    async def test_reading_needs_a_session(self):
-        node, console = await _make_console()
-        try:
-            status, _, _, _ = await asyncio.to_thread(
-                _request, console, "GET", "/api/pseudo", None)
-            assert status == 401
-            status, _, _, _ = await asyncio.to_thread(
-                _request, console, "POST", "/api/pseudo", None, {"pseudo": "x"})
-            assert status == 401
-            assert node.pseudo == ""
-        finally:
-            console.stop(); await node.stop()
-
     async def test_reading_reports_the_name_the_id_and_the_limit(self):
         node, console = await _make_console()
         node.set_pseudo("Alice Ada")
         try:
             _, token = await _login(console)
             status, _, _, body = await asyncio.to_thread(
-                _request, console, "GET", "/api/pseudo", token)
+                _op, console, "pseudo.get", {}, token)
             assert status == 200
             assert body["pseudo"] == "Alice Ada"
             assert body["id"] == node.id.raw.hex()
@@ -2033,8 +1911,7 @@ class TestPseudoEndpoints:
         try:
             _, token = await _login(console)
             status, _, _, body = await asyncio.to_thread(
-                _request, console, "POST", "/api/pseudo", token,
-                {"pseudo": "  Alice   Ada  "})
+                _op, console, "pseudo.save", {"pseudo": "  Alice   Ada  "}, token)
             assert status == 200 and body["pseudo"] == "Alice Ada"
             assert node.pseudo == "Alice Ada"
         finally:
@@ -2046,7 +1923,7 @@ class TestPseudoEndpoints:
         try:
             _, token = await _login(console)
             status, _, _, body = await asyncio.to_thread(
-                _request, console, "POST", "/api/pseudo", token, {"pseudo": ""})
+                _op, console, "pseudo.save", {"pseudo": ""}, token)
             assert status == 200 and body["pseudo"] == ""
             assert node.pseudo == "" and node.pseudo_of(node.id) == ""
         finally:
@@ -2059,7 +1936,7 @@ class TestPseudoEndpoints:
             _, token = await _login(console)
             for bad in ("x" * 51, "ali\u202ece", "bo\u200bb", 42):
                 status, _, _, body = await asyncio.to_thread(
-                    _request, console, "POST", "/api/pseudo", token, {"pseudo": bad})
+                    _op, console, "pseudo.save", {"pseudo": bad}, token)
                 assert status == 400 and body["error"]
             # …and the rename never half-happened.
             assert node.pseudo == "keep me"
@@ -2071,13 +1948,13 @@ class TestPseudoEndpoints:
         node.set_pseudo("Alice Ada")
         try:
             _, token = await _login(console)
-            for query in ("ali", "ADA", "alice%20ada"):
+            for query in ("ali", "ADA", "alice ada"):
                 status, _, _, body = await asyncio.to_thread(
-                    _request, console, "GET", "/api/pseudo?q=" + query, token)
+                    _op, console, "pseudo.search", {"query": query}, token)
                 assert status == 200
                 assert [r["id"] for r in body["results"]] == [node.id.raw.hex()]
             status, _, _, body = await asyncio.to_thread(
-                _request, console, "GET", "/api/pseudo?q=nobody", token)
+                _op, console, "pseudo.search", {"query": "nobody"}, token)
             assert status == 200 and body["results"] == []
         finally:
             console.stop(); await node.stop()
@@ -2108,7 +1985,16 @@ class TestRoutesThatAreGone:
                                  ("GET", "/api/update/check"),
                                  ("POST", "/api/update/apply"),
                                  ("POST", "/api/releases/install"),
-                                 ("POST", "/api/keys/create")):
+                                 ("POST", "/api/keys/create"),
+                                 # Doubles of an operation, until 0.5.0.
+                                 ("GET", "/api/nodes"), ("GET", "/api/config"),
+                                 ("GET", "/api/store"), ("GET", "/api/rootcert"),
+                                 ("GET", "/api/trace/export"),
+                                 ("GET", "/api/packages/" + "aa" * 20 + "/download"),
+                                 ("POST", "/api/trust"), ("POST", "/api/restart"),
+                                 ("POST", "/api/app/publish"),
+                                 ("POST", "/api/store/publish"),
+                                 ("POST", "/api/apps/enable")):
                 body = {} if method == "POST" else None
                 status, _, _, _ = await asyncio.to_thread(
                     _request, console, method, path, token, body)
@@ -2137,7 +2023,7 @@ class TestTheConsoleAlwaysAnswers:
                                 lambda record_id: {"id": record_id,
                                                    "release": b"\x00" * 20})
             status, _, _, _ = await asyncio.to_thread(
-                _request, console, "GET", "/api/packages/" + "aa" * 20, token)
+                _op, console, "packages.entry", {"record": "aa" * 20}, token)
             assert status == 500
         finally:
             console.stop(); await node.stop()
@@ -2153,7 +2039,7 @@ class TestTheConsoleAlwaysAnswers:
 
             monkeypatch.setattr(node, "package_entry", boom)
             status, _, _, body = await asyncio.to_thread(
-                _request, console, "GET", "/api/packages/" + "aa" * 20, token)
+                _op, console, "packages.entry", {"record": "aa" * 20}, token)
             # 503 from the route's own guard, or 500 from the floor — either is
             # an answer. What matters is that it says nothing about us.
             assert status in (500, 503)
@@ -2176,33 +2062,12 @@ class TestPackageEndpoints:
         [row] = node.find_packages("sketch")
         return row["id"]
 
-    async def test_reading_needs_a_session(self):
-        node, console = await _make_console()
-        try:
-            for path in ("/api/packages?q=nmesh", "/api/packages/" + "a" * 40):
-                status, _, _, _ = await asyncio.to_thread(
-                    _request, console, "GET", path, None)
-                assert status == 401, path
-        finally:
-            console.stop(); await node.stop()
-
-    async def test_every_write_needs_a_session(self):
-        node, console = await _make_console()
-        try:
-            for path in ("/api/packages/install", "/api/packages/trust",
-                         "/api/packages/subscribe"):
-                status, _, _, _ = await asyncio.to_thread(
-                    _request, console, "POST", path, None, {})
-                assert status == 401, path
-        finally:
-            console.stop(); await node.stop()
-
     async def test_a_search_with_no_question_is_refused(self):
         node, console = await _make_console()
         try:
             _, token = await _login(console)
             status, _, _, _ = await asyncio.to_thread(
-                _request, console, "GET", "/api/packages", token)
+                _op, console, "packages.search", {}, token)
             assert status == 400
         finally:
             console.stop(); await node.stop()
@@ -2212,7 +2077,7 @@ class TestPackageEndpoints:
         try:
             _, token = await _login(console)
             status, _, _, _ = await asyncio.to_thread(
-                _request, console, "GET", "/api/packages/" + "a" * 40, token)
+                _op, console, "packages.entry", {"record": "a" * 40}, token)
             assert status == 404
         finally:
             console.stop(); await node.stop()
@@ -2225,20 +2090,21 @@ class TestPackageEndpoints:
 
             # By name, and by the id of the node that published it, which is
             # what a details page has to hand.
-            for query in ("q=sketch", "node=" + node.id.raw.hex()):
+            for name, params in (("packages.search", {"query": "sketch"}),
+                                 ("packages.held", {"node": node.id.raw.hex()})):
                 status, _, _, body = await asyncio.to_thread(
-                    _request, console, "GET", "/api/packages?" + query, token)
+                    _op, console, name, params, token)
                 assert status == 200
                 assert [(row["id"], row["version"]) for row in body["results"]] == [
                     (record_id, "9.9.9")]
 
             status, _, _, body = await asyncio.to_thread(
-                _request, console, "GET", "/api/packages/" + record_id, token)
+                _op, console, "packages.entry", {"record": record_id}, token)
             assert status == 200 and body["subscription"] is None
 
             status, _, _, body = await asyncio.to_thread(
-                _request, console, "POST", "/api/packages/subscribe", token,
-                {"id": record_id, "on": True, "auto": True, "quorum": 2})
+                _op, console, "packages.subscribe",
+                {"record": record_id, "on": True, "auto": True, "quorum": 2}, token)
             assert status == 200 and body["subscription"]["quorum"] == 2
 
             # A subscription is named by the package, not by the record it was
@@ -2248,8 +2114,8 @@ class TestPackageEndpoints:
             assert watching["package"]["id"] == record_id
 
             status, _, _, body = await asyncio.to_thread(
-                _request, console, "POST", "/api/packages/subscribe", token,
-                {"id": record_id, "on": False})
+                _op, console, "packages.subscribe",
+                {"record": record_id, "on": False}, token)
             assert status == 200 and body["ok"] is True and node.subscriptions() == []
         finally:
             console.stop(); await node.stop()
@@ -2259,10 +2125,10 @@ class TestPackageEndpoints:
         try:
             _, token = await _login(console)
             record_id = await self._published(node)
-            for path in ("/api/packages/trust", "/api/packages/install"):
+            for name in ("packages.trust", "packages.install"):
                 status, _, _, _ = await asyncio.to_thread(
-                    _request, console, "POST", path, token, {"id": record_id})
-                assert status == 400, path
+                    _op, console, name, {"record": record_id}, token)
+                assert status == 400, name
             assert node.app_publishers() == []
         finally:
             console.stop(); await node.stop()
@@ -2273,8 +2139,8 @@ class TestPackageEndpoints:
             _, token = await _login(console)
             record_id = await self._published(node)
             status, _, _, body = await asyncio.to_thread(
-                _request, console, "POST", "/api/packages/trust", token,
-                {"id": record_id, "confirm": True, "endorsed": True})
+                _op, console, "packages.trust",
+                {"record": record_id, "confirm": True, "endorsed": True}, token)
             assert status == 200
             [pinned] = node.app_publishers()
             assert body["publisher"] == pinned and pinned["endorsed"] is True
@@ -2282,21 +2148,6 @@ class TestPackageEndpoints:
         finally:
             console.stop(); await node.stop()
 
-    async def test_a_package_downloads_as_an_opaque_archive(self):
-        node, console = await _make_console()
-        try:
-            _, token = await _login(console)
-            record_id = await self._published(node)
-            status, headers, raw, _ = await asyncio.to_thread(
-                _request, console, "GET",
-                "/api/packages/" + record_id + "/download", token)
-            assert status == 200
-            assert headers["content-type"] == "application/octet-stream"
-            assert headers["x-content-type-options"] == "nosniff"
-            with tarfile.open(fileobj=io.BytesIO(raw)) as archive:
-                assert "main.py" in archive.getnames()
-        finally:
-            console.stop(); await node.stop()
 
 
 class TestAddressRetryEndpoints:
@@ -2307,19 +2158,10 @@ class TestAddressRetryEndpoints:
         node, console = await _make_console()
         try:
             _, token = await _login(console)
-            for payload in ({}, {"id": ""}, {"id": 12}, {"id": "aa", "uri": 5}):
+            for payload in ({}, {"node": ""}, {"node": 12}, {"node": "aa", "uri": 5}):
                 status, _, _, _ = await asyncio.to_thread(
-                    _request, console, "POST", "/api/peers/retry", token, payload)
+                    _op, console, "node.retry", payload, token)
                 assert status == 400, payload
-        finally:
-            console.stop(); await node.stop()
-
-    async def test_retry_requires_auth(self):
-        node, console = await _make_console()
-        try:
-            status, _, _, _ = await asyncio.to_thread(
-                _request, console, "POST", "/api/peers/retry", None, {"id": "aa" * 20})
-            assert status == 401
         finally:
             console.stop(); await node.stop()
 
@@ -2328,8 +2170,7 @@ class TestAddressRetryEndpoints:
         try:
             _, token = await _login(console)
             status, _, _, body = await asyncio.to_thread(
-                _request, console, "POST", "/api/peers/retry", token,
-                {"id": "ab" * 20})
+                _op, console, "node.retry", {"node": "ab" * 20}, token)
             assert status == 400
             assert "no known address" in body["error"]
         finally:
@@ -2344,8 +2185,7 @@ class TestAddressRetryEndpoints:
             # names the problem, which is the point of the button.
             node._routing.add(target, ["nope://nowhere:1", "nope://elsewhere:2"])
             status, _, _, body = await asyncio.to_thread(
-                _request, console, "POST", "/api/peers/retry", token,
-                {"id": target.raw.hex()})
+                _op, console, "node.retry", {"node": target.raw.hex()}, token)
             assert status == 200 and body["ok"] is True
             assert body["connected"] is False
             assert {row["uri"] for row in body["results"]} == {
@@ -2363,8 +2203,8 @@ class TestAddressRetryEndpoints:
             target = NodeID(b"\x5b" * 20)
             node._routing.add(target, ["nope://known:1"])
             status, _, _, body = await asyncio.to_thread(
-                _request, console, "POST", "/api/peers/retry", token,
-                {"id": target.raw.hex(), "uri": "tcp://169.254.169.254:80"})
+                _op, console, "node.retry",
+                {"node": target.raw.hex(), "uri": "tcp://169.254.169.254:80"}, token)
             assert status == 400
             assert "not an address of that node" in body["error"]
         finally:
@@ -2378,8 +2218,8 @@ class TestAddressRetryEndpoints:
                 _request, console, "GET", "/api/state", token)
             assert state["mlo"]["always"] is False
             status, _, _, body = await asyncio.to_thread(
-                _request, console, "POST", "/api/mlo", token,
-                {"always": True, "skew_ms": 45, "drop_percent": 25})
+                _op, console, "network.mlo",
+                {"always": True, "skew_ms": 45, "drop_percent": 25}, token)
             assert status == 200
             assert body["mlo"]["always"] is True
             assert body["mlo"]["skew_ms"] == 45
@@ -2396,13 +2236,13 @@ class TestAddressRetryEndpoints:
             _, token = await _login(console)
             for payload in ({"skew_ms": "fast"}, {"drop_percent": None}):
                 status, _, _, _ = await asyncio.to_thread(
-                    _request, console, "POST", "/api/mlo", token, payload)
+                    _op, console, "network.mlo", payload, token)
                 assert status == 400, payload
             # …and an out-of-range number is bounded rather than refused: the
             # node owns the bounds, and a slider that can only be wrong is
             # worse than one that saturates.
             status, _, _, body = await asyncio.to_thread(
-                _request, console, "POST", "/api/mlo", token, {"drop_percent": 5000})
+                _op, console, "network.mlo", {"drop_percent": 5000}, token)
             assert status == 200 and body["mlo"]["drop_percent"] == 100
         finally:
             console.stop(); await node.stop()
@@ -2414,8 +2254,8 @@ class TestAddressRetryEndpoints:
         try:
             _, token = await _login(console)
             status, _, _, body = await asyncio.to_thread(
-                _request, console, "POST", "/api/mlo", token,
-                {"keepalive_fast_min": 250, "keepalive_slow_max": 45000})
+                _op, console, "network.mlo",
+                {"keepalive_fast_min": 250, "keepalive_slow_max": 45000}, token)
             assert status == 200
             bounds = body["mlo"]["bounds_ms"]
             assert bounds["fast_min"] == 250 and bounds["slow_max"] == 45000
@@ -2430,8 +2270,7 @@ class TestAddressRetryEndpoints:
         try:
             _, token = await _login(console)
             status, _, _, body = await asyncio.to_thread(
-                _request, console, "POST", "/api/addressing/balance", token,
-                {"value": 100})
+                _op, console, "network.balance", {"value": 100}, token)
             assert status == 200 and body["value"] == 100
             assert node.transport_balance == 100
             # The console receives the order the node computed, not an
@@ -2451,7 +2290,7 @@ class TestAddressRetryEndpoints:
             for payload in ({}, {"value": -1}, {"value": 101}, {"value": "half"},
                             {"value": None}):
                 status, _, _, _ = await asyncio.to_thread(
-                    _request, console, "POST", "/api/addressing/balance", token, payload)
+                    _op, console, "network.balance", payload, token)
                 assert status == 400, payload
             assert node.transport_balance == 50
         finally:

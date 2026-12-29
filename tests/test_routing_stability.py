@@ -865,7 +865,7 @@ class TestAnIdThatNeverAnswers:
         node._routing.note_answered(live)
         closest = [e.node_id for e in node._routing.get_closest(NodeID(b"\x00" * 20))]
         assert ghost not in closest and live in closest
-        assert node._routing.silent_ids() == [ghost.raw.hex()]
+        assert [e.node_id for e in node._routing._iter_entries() if e.unanswered] == [ghost]
         # The entry is still there: the id is real, and somebody else may reach
         # it. We have only stopped naming it.
         assert node._routing.contains(ghost)

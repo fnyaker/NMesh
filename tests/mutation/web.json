@@ -260,16 +260,6 @@
     ]
   },
   {
-    "id": "S12-old-routes",
-    "what": "`manage` alone reaches the older routes that need `govern`.",
-    "file": "src/webconsole.py",
-    "old": "if path in _GOVERN_ROUTES and not control.reaches(",
-    "new": "if False and not control.reaches(",
-    "tests": [
-      "tests/test_console_origin.py"
-    ]
-  },
-  {
     "id": "S10-separator",
     "what": "A value holding a line separator is written to the configuration.",
     "file": "src/config.py",

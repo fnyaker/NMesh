@@ -61,7 +61,7 @@ async def test_in_a_browser(scenario):
     node = MeshNode(transport_manager=make_manager())
     app = ChatApp(_StubClient(), node_id=ME)
     app.state.add_contact(PEER.raw.hex())
-    app.state.learn_pseudo(PEER.raw.hex(), "Ada")
+    app.state.learn_pseudos({PEER.raw.hex(): "Ada"})
     app.state.learn_profile(PEER.raw.hex(), avatar=PIXEL)
     bridge = ChatBridge(app)
     _history(bridge)

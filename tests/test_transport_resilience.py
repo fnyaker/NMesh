@@ -914,7 +914,7 @@ class TestTheOpeningOfALink:
         else:
             with pytest.raises(ConnectionError, match="not connected"):
                 await link.send(_packet())
-        assert link._link.pending_packets() == taken
+        assert link._link._send_queue.qsize() == taken
 
     async def test_a_far_end_that_never_answers_costs_nothing_afterwards(self, monkeypatch):
         monkeypatch.setattr(UDPTransport, "SETTINGS",

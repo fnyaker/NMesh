@@ -37,9 +37,6 @@ FIELDS = (
     "link_idle_minutes",
 )
 
-LOWEST = 1
-HIGHEST = 10
-
 # Step → (short name, one sentence, values). The idle cadence is what a link at
 # rest costs, and it is what moves most: a probe every minute against one every
 # five seconds is the difference a battery feels. Every idle ceiling is still

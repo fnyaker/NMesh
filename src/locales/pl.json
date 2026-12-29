@@ -1456,29 +1456,11 @@
     "many": "{count} kontaktów",
     "other": "{count} kontaktu"
   },
-  "count.container": {
-    "one": "{count} kontener",
-    "few": "{count} kontenery",
-    "many": "{count} kontenerów",
-    "other": "{count} kontenera"
-  },
   "count.day": {
     "one": "{count} dzień",
     "few": "{count} dni",
     "many": "{count} dni",
     "other": "{count} dnia"
-  },
-  "count.environment": {
-    "one": "{count} środowisko",
-    "few": "{count} środowiska",
-    "many": "{count} środowisk",
-    "other": "{count} środowiska"
-  },
-  "count.file": {
-    "one": "{count} plik",
-    "few": "{count} pliki",
-    "many": "{count} plików",
-    "other": "{count} pliku"
   },
   "count.hour": {
     "one": "{count} godzina",
@@ -1510,47 +1492,17 @@
     "many": "{count} komputerów",
     "other": "{count} komputera"
   },
-  "count.member": {
-    "one": "{count} członek",
-    "few": "{count} członkowie",
-    "many": "{count} członków",
-    "other": "{count} członka"
-  },
-  "count.message": {
-    "one": "{count} wiadomość",
-    "few": "{count} wiadomości",
-    "many": "{count} wiadomości",
-    "other": "{count} wiadomości"
-  },
   "count.minute": {
     "one": "{count} minuta",
     "few": "{count} minuty",
     "many": "{count} minut",
     "other": "{count} minuty"
   },
-  "count.node": {
-    "one": "{count} węzeł",
-    "few": "{count} węzły",
-    "many": "{count} węzłów",
-    "other": "{count} węzła"
-  },
   "count.older_line": {
     "one": "{count} starszy wiersz",
     "few": "{count} starsze wiersze",
     "many": "{count} starszych wierszy",
     "other": "{count} starszego wiersza"
-  },
-  "count.permission": {
-    "one": "{count} uprawnienie",
-    "few": "{count} uprawnienia",
-    "many": "{count} uprawnień",
-    "other": "{count} uprawnienia"
-  },
-  "count.stack": {
-    "one": "{count} stos",
-    "few": "{count} stosy",
-    "many": "{count} stosów",
-    "other": "{count} stosu"
   },
   "count.unread_message": {
     "one": "{count} nieprzeczytana wiadomość",
@@ -2818,7 +2770,6 @@
   "setting_help.updates": "Samodzielnie tylko wersję podpisaną przez dwie różne osoby, których klucze ten komputer przyjmuje.",
   "setting_help.veil": "Przyjmuje tam też połączenia, które dla obserwatora wyglądają jak losowe bajty. Wymaga wspólnego klucza medium veil.",
   "state.connected": "Połączono",
-  "state.disconnected": "Rozłączono",
   "state.offline": "Offline",
   "state.online": "Online",
   "term.back_to_the_bottom": "z powrotem na dół",
