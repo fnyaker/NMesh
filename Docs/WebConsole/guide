@@ -30,40 +30,56 @@ Options:
 
 ## Navigation
 
-Four sections, in the order you need them: what the node is doing, who it talks
-to, what runs on it, what you can change. **Every section is a route** —
-`#section/subsection` — so it is linkable, bookmarkable, and the browser's Back
-button works.
+Four screens, and a fifth in expert mode. **Every screen is a route** —
+`#screen/part` — so it is linkable, bookmarkable, and the browser's Back button
+works.
 
-| Section | Subsections | Route |
+| Screen | What it answers | Route |
 |---|---|---|
-| **Overview** | — | `#overview` |
-| **Network** | Peers · Reachability · Add a node | `#network/peers`, `#network/reach`, `#network/join` |
-| **Apps** | Installed · Find an app | `#apps/installed`, `#apps/store` |
-| **Settings** | Identity · Updates · Security · This browser · Configuration · Diagnostics · Advanced | `#settings/identity`, `#settings/updates`, `#settings/security`, `#settings/appearance`, `#settings/config`, `#settings/diagnostics`, `#settings/advanced` |
+| **Home** | is this machine all right, and what is the one thing to do if not; can others reach it; what wants attention; who it is connected to; the map | `#home` |
+| **Machines** | who it is connected to, who it knows of, finding one by name, and *Add a machine* | `#machines`, `#machines/add` |
+| **Apps** | what is installed and what each may do, then finding another | `#apps`, `#apps/find` |
+| **Settings** | one page: name, language, this browser, energy, password, updates, restart | `#settings`, or a card by name: `#settings/update` |
+| **Advanced** (expert mode) | Network · Trust · Publishing · Configuration · Diagnostics · Developer | `#advanced/network`, `trust`, `publishing`, `config`, `diagnostics`, `developer` |
 
-Joining a network is a **network** action, not a setting: tickets, QR codes,
-manual exchange, relays and certificates all live in *Network → Add a node*.
+Adding a machine is something done to the **machines**, not a setting: the
+invitation, the QR code and the exchange by hand are all under *Machines → Add a
+machine*. Anchors, memberships taken back and nodes under suspicion are under
+*Advanced → Trust*.
+
+**An address given out before still works.** `ROUTER.moved` in
+[`console.py`](../../src/webassets/console.py) maps every old one to the screen
+that took its place (`#network/join` → `#machines/add`, `#settings/updates` →
+`#settings/update`, `#settings/logs` → `#advanced/diagnostics/logs`…). An
+Advanced address opens its page in the simple view too: only the tab is hidden.
+
+**Home says one sentence and one thing to do.** Nothing connected leads to
+*Add a machine*, no network to a re-check, and a machine that is fine to
+nothing. *Can other machines reach this one?* is the node's own answer
+(`reachable` in `node.state`): yes, no, or not known yet, with the reason in
+words. A node too old to say leaves the card out instead of guessing.
 
 **Nodes and links are two counts, never one.** A node may hold several links at
-once — a LAN address and a punched UDP path, say — so "connected to 2 nodes" and
-"3 links up" are both true at the same time. Every number on screen names which
-one it is: the Overview headline and the **Network** tab badge count *nodes*;
-the rail line, the *Active links* card (expert mode) and each transport's badge count *links*.
-They come from two separate fields (`node_count`, `link_count`), because one
-field under two labels is a field that is wrong under one of them.
+once — a LAN address and a punched UDP path, say — so "connected to 2 machines"
+and "3 links up" are both true at the same time. Every number on screen names
+which one it is: Home's sentence and the badge on **Machines** count *nodes*;
+the rail line and each transport's badge count *links*. They come from two
+separate fields (`node_count`, `link_count`), because one field under two labels
+is a field that is wrong under one of them.
 
-**Simple and expert.** The console opens simple: the decisions a person makes
-(who to connect, how much the node may spend) and the four figures worth a
-glance. The **Expert mode** switch — in the rail, in the ⋯ menu on a phone, and
-under *Settings → This browser* — adds every number and setting those are made
-of: links against nodes, known nodes, sessions, relayed bytes, memory, the
-multi-link and transport cards, refused handshakes, the full configuration
-form. Remembered per browser; it changes what is shown, never what the node
-does.
+**Simple and expert.** The console opens simple: the four screens and the
+decisions a person makes. The **Expert mode** switch — in the rail, in the ⋯
+menu on a phone, and under *Settings → This browser* — adds the **Advanced**
+screen and the figures behind the simple ones: node ids, the medium, latency and
+jitter of each link, what an energy step stands for. Remembered per browser; it changes what is shown,
+never what the node does.
 
-**⌘K / Ctrl-K** opens a command palette: any section, plus the common actions
-(ping, create a ticket, check for updates, switch theme). **The theme** follows
+**Only the screen on show is asked for and drawn.** Each one declares what it
+paints, reads on arrival and drops on a switch of node (`SCREENS` in
+`console.py`); the rest cost nothing until somebody opens them.
+
+**⌘K / Ctrl-K** opens a command palette: any screen, plus the common actions
+(ping, add a machine, check for updates, switch theme). **The theme** follows
 the system by default; the top bar's button picks light or dark, and the choice
 stays in this browser.
 
@@ -162,7 +178,10 @@ about a node that had just rebuilt every link it has.
 
 The page does not rely on that alone. Whenever the stream comes back after
 having been down, it repaints every view once and re-reads the moving numbers
-(`EVENTS.dropped`): what moved during the gap was told to nobody. And a stream
+(`EVENTS.dropped`): what moved during the gap was told to nobody. A **hidden
+tab closes its stream** and reads everything once when it is looked at again: a
+browser holds about six connections to one site, and one stream per forgotten tab
+was enough for the next page never to load. And a stream
 the browser **gave up on** — it reconnects after a network error, never after a
 refusal such as a 503 (too many streams open) or a 401 — is opened again by the
 page, waiting longer each time (5 s doubling to 60 s), instead of leaving the
@@ -177,8 +196,8 @@ stream reconnects by itself after exactly that.
 When the fleet app is running and at least one node has granted the `manage`
 capability, a **context selector** appears in the top bar. Choosing it asks for
 **that node's console password** — the grant opens the channel, the password
-opens the session — and then the whole console talks about that node: overview,
-peers, transports, apps, configuration, trace.
+opens the session — and then the whole console talks about that node: every
+screen, its settings, its trace.
 
 A node that also granted `passwordless` asks for nothing: there, the grant *is*
 the second key. That right exists for machines nobody can type a password on —
@@ -239,17 +258,25 @@ never get wrong.
   snapshot, the throughput window, the map's names, the transport form, the
   configuration fields, what the apps offer, the trace poll) is dropped at the
   same moment, by a subscription rather than by a list somebody has to remember
-  to extend.
+  to extend. So is what the operator had typed, opened or been asked: a question
+  about one machine must not be answered over another. Each question names the
+  machine it is about. Every page but the console, which resets itself, is
+  simply **loaded again** (`CONTEXT.renew`), unless the browser keeps nothing
+  between loads: it would then reload for ever.
 
 - **The strip is on every page.** It is written once (`ui.CTX_BAR`) and embedded
   by the console, chat and fleet, so the three cannot say it differently. It
+  says *You are acting on* and the machine's name, for the whole time. It
   stays for as long as you are driving another machine, `Sign out` hands the
   remote session back and returns here, and the context survives a page reload —
   checked against the console that holds the session before it is believed.
 
 - **A node that stops answering hands the context back — once it has really
-  gone.** A session it dropped, or a relay with no session left to it, ends the
-  context at once and says so; silence is marked in the strip (*not answering*)
+  gone.** A session it dropped ends the context at once and says so. A `conflict`
+  means either that no session is left or that the node refused *that request*
+  (a file changed elsewhere, a job already running), so the page asks its own
+  console which (`CONTEXT.recheck`) and leaves only when the session is gone;
+  silence is marked in the strip (*not answering*)
   from the first miss and ends the context only after **90 seconds** in which
   nothing answered (`CHANNEL.LOST_AFTER`). It used to be two misses in a row,
   and a page asks several things at once — so one link being rebuilt failed two
@@ -384,7 +411,7 @@ not the same as being read.
 
 ## Watching the mesh live
 
-- **The map** (Overview → Topology) opens large in one click — on the map
+- **The map** (Home → Map) opens large in one click — on the map
   itself, or on **Expand**. The expanded map labels each link with its medium,
   latency and loss, thickens the stroke with the volume carried, turns a link
   losing probes amber and a failing one red and dashed, and draws a second line
@@ -473,7 +500,7 @@ not the same as being read.
   answers no question. Unfold the row to see each link. The unfolded state is
   per table (active and known are independent) and survives the refresh; a row
   folds back only when the node it belongs to is gone.
-  The count beside the heading, and the one on the Network tab, are therefore
+  The count beside the heading, and the one on the Machines tab, are therefore
   **nodes**; the page is paged by node too, so a node's links can never be split
   across two pages and show it twice.
 - **A node's card** is the *same* everywhere: the console's dialog, a panel
@@ -525,11 +552,11 @@ not the same as being read.
     by asking — the request lands on the other machine and a human there decides,
     and may grant less than was asked.
 - **Settings → This browser** keeps what belongs to this screen and not to the
-  node: the theme, the auto-refresh interval, and how a link into another app
+  node: the theme, expert mode, the auto-refresh interval, and how a link into another app
   opens (a window, a tab, or by screen size). Two machines connected to the same
   console each keep their own; nothing is sent anywhere.
 
-### Network → Reachability
+### Advanced → Network
 
 Reachability is organised as **one block per medium**. Unfolding a medium gives
 two views, chosen with a Status / Settings pair at the top of the block:
@@ -578,7 +605,8 @@ medium is backend work that has not been done.
 What belongs to no medium stays apart: the **Addressing** card says what this
 node claims about itself (advertised addresses, local IPs, schemes).
 
-The **Membership** card says what this node can prove about *itself*: where it
+The **Membership** card (*Advanced → Trust*) says what this node can prove about
+*itself*: where it
 stands, who admitted it, what its chain anchors on, and — the part that matters —
 how long its certificate has left. Standing is one of four words, and three of
 them look identical in every other field on the card:
@@ -601,11 +629,12 @@ node**, and every symptom of that turns up somewhere else looking like a broken
 network: links that will not form, a topology that stays empty, dials that all
 report no answer. So they are said in a bar across the top of whatever page you
 are on, with what to do next, rather than waiting to be found on this card. On a
-node with nothing connected, Overview says the same thing as an ordered list of
-the steps — and both disappear the moment a link authenticates.
+node with nothing connected, Home's sentence says so and leads to *Add a
+machine*; both disappear the moment a link authenticates.
 
-*Add a node* opens with **Invite a node** — one string, whichever way round the
-two machines are. It carries the inviter's own address when it has one, a relay
+*Machines → Add a machine* asks which way round first — invite another
+machine into this network, or bring this one into another. *Invite a node* makes
+one string. It carries the inviter's own address when it has one, a relay
 to reach it through when it does not, and the same single-use code either way,
 so there is nothing to choose before inviting anybody and no second exchange.
 Under it, *Use one* takes any of them in one field: an invitation, or a block
@@ -619,8 +648,8 @@ node which will **honour** a code is the node that mints it, so inviting
 somebody into a mesh reached through another machine means asking that machine.
 Choosing one sends the ask over the mesh and shows what comes back, once.
 
-**Anchors, and taking a membership back** is its own fold, and deliberately so:
-nothing in it adds a node. It holds the two ways trust is withdrawn, and they
+**Anchors, and taking a membership back** are under *Advanced → Trust*, and
+deliberately so: neither adds a node. There are the two ways trust is withdrawn, and they
 are not the same act:
 
 - **Take back a membership** revokes a node *this one admitted*. The statement is
@@ -781,7 +810,7 @@ node must not be something the network can do to it.
 | `/fleet`, `/fleet.css`, `/fleet.js` | the fleet app, if enabled |
 | `/term`, `/term.css`, `/term.js` | the terminal, full screen, under the fleet `shell` right |
 | `/node`, `/node.css`, `/node.js` | the node card as a page (`/node#<id>`) |
-| `/package`, `/package.css`, `/package.js` | one signed package, described (`/package#<record id>`) — mounted by Settings → Updates, Apps → Find an app and the node card, and served on its own for the window or tab an operator prefers |
+| `/package`, `/package.css`, `/package.js` | one signed package, described (`/package#<record id>`) — mounted by Advanced → Publishing, Apps → Find an app and the node card, and served on its own for the window or tab an operator prefers |
 | `/theme.js` | sets the chosen theme **before the first paint** (blocking in `<head>`) |
 | `/favicon.svg` | the icon; without it every load takes a 404 on `/favicon.ico` |
 
@@ -900,7 +929,7 @@ now answers `{"error": …}` with the same status.
 | GET     | `/api/trace`     | `?events=1` → state + totals per message type (and the events) — `trace.status` |
 | POST    | `/api/trace`     | `{action:start\|stop\|clear, seconds?, events?}` — requested bounds are **capped**, never obeyed (the trace owns the ceiling; the plane clamps to that same constant) — `trace.set` |
 | GET     | `/api/trace/export` | the whole trace as JSON (download) — `trace.export`, which is what the page now calls, so the download follows the node being driven |
-| —       | (plane only)     | `logs.status`, `logs.set`, `logs.query`, `logs.since`, `logs.sources` — the node's own log ring, held while somebody keeps it, bounded in megabytes; what Settings → Logs reads ([`../Architecture/logging.md`](../Architecture/logging.md)) |
+| —       | (plane only)     | `logs.status`, `logs.set`, `logs.query`, `logs.since`, `logs.sources` — the node's own log ring, held while somebody keeps it, bounded in megabytes; what Advanced → Diagnostics reads ([`../Architecture/logging.md`](../Architecture/logging.md)) |
 | —       | (plane only)     | `alerts.list`, `alerts.ack`, `alerts.drop` — the notice board, always on ([`../Architecture/alerts.md`](../Architecture/alerts.md)). It also rides `node.state` as `alerts`, so a page that reads the snapshot already has it |
 | POST    | `/api/apps/grant` | `{id, capability, granted}` — gives or takes back one grant from a built-in app — `apps.grant` |
 | POST    | `/api/password`  | `{current, new}` — changes the password; **the current one is required** even with a valid session |
@@ -920,15 +949,15 @@ is a machine that changed identity — the old id is still being gossiped, and
 answers nowhere. The snapshot carries it as `silent` on the routing row; see
 `Docs/Architecture/routing.md`.
 
-In a node's card (**Network → Peers**, the **Details** button), **Forget node**
+In a node's card (**Machines**, the **Details** button), **Forget node**
 removes that node from the local routing table and cuts its session if it is
 live. It is **not a ban**: automatic merging into the routing table on receiving
 an authenticated PONG (and neighbourhood maintenance) can learn the node again
 if it is still reachable — see `Docs/Architecture/gotchas.md`.
 
-The interface's **Apps (DHT)** section publishes an application (pick files → an
-identifier shared over the mesh) and fetches one by its identifier (files
-verified, then downloadable). See `Docs/AppSharing/guide`.
+**Content-addressed transfer** (*Advanced → Developer*) publishes files (pick
+them → an identifier shared over the mesh) and fetches some by their identifier
+(verified, then downloadable). See `Docs/AppSharing/guide`.
 
 **Find an app** does not list anything. A store is a list, and a list is a thing
 to flood — keeping one clean needs an authority nobody on a decentralised mesh
@@ -936,7 +965,7 @@ can be. So it asks: you type part of a name and signed records filed under it
 come back from the package directory, each carrying its author's key. Opening one
 gives the same page a node release opens (`/package#<id>`): what it is, what it
 says about itself, who else signed the same code, and download / install / watch.
-The **Installed** tab is still a list, because what is on this disk is a finite
+**Apps** itself is still a list, because what is on this disk is a finite
 set this operator put there. See `Docs/AppStore/guide` and
 `Docs/Updates/guide`.
 
@@ -1026,7 +1055,7 @@ the shared one), installed with a `nmesh.json`, or remembered — with its conne
 token (this machine only) and a way to forget it. The model, the tree and the
 manifest are in [`../AppPermissions/guide`](../AppPermissions/guide).
 
-### Apps → Internal API
+### The internal API (Advanced → Developer)
 
 Every operation the node exposes — the console's own, the operations apps declare,
 and the routes of apps that declare none (read off their page bundles) — with what
@@ -1040,9 +1069,9 @@ Wiring: pass an `app_host` (a `src.app_registry.AppHost`) to `WebConsole(...)`.
 `scripts/nmesh_node.py` does it; the `chat_bridge` parameter stays supported for
 a runner that hosts a single app itself.
 
-## This node's name (Settings → Identity)
+## This node's name (Settings → Name of this machine)
 
-Two cards. The first sets **what this node is called** — the name shown beside
+The card sets **what this node is called** — the name shown beside
 its id everywhere, in the console and in every app. Saving does two things: the
 node signs a new claim and announces it to the mesh straight away, and the name
 is written to the configuration file when there is one.
@@ -1057,17 +1086,17 @@ A name the network would refuse is refused here, in the same words: at most 50
 characters, nothing invisible or directional, plain spaces only. See
 [`Docs/Pseudos/guide`](../Pseudos/guide).
 
-The second card **finds a node by name**, whole or partial, ranked best-first
+*Machines* also **finds a machine by name**, whole or partial, ranked best-first
 and answered instantly from what this node already knows. *Ask the network* adds
 one directory lookup for the exact name, which reaches somebody this node has
 never met. Every result carries the node id and opens the node card.
 
-The **Connected nodes** and **Known nodes** tables filter on names too, through the
+The **Connected machines** and **Other machines this one knows** tables filter on names too, through the
 search box they already have.
 
 ## Updates (Settings → Updates)
 
-*Settings → Diagnostics* opens with **What is running**: every background job
+*Advanced → Diagnostics* carries **What is running**: every background job
 the node keeps, what it does, **what wakes it**, how many passes it has made and
 how long it has been idle. A process CPU figure says how much work is happening
 and never which part is doing it; this is the other half. Each loop declares
@@ -1077,38 +1106,34 @@ on* matters more than it looks: since these loops stopped polling, what each one
 waits for is a real question, and the answer is read off the loop rather than
 kept in a second list somebody has to remember to update.
 
-Overview also carries **Happening now**: the last handful of things this node
+It also carries **Happening now**: the last handful of things this node
 did or was told — a link up or lost, a handshake refused and why, an address
 dropped for answering as somebody else, its own code published. It is written
 where the node already knows something happened, never per packet, and the text
 is always the node's own words: nothing a peer wrote reaches it, which is what
 keeps a log an adversary can write into from existing. Repeats coalesce onto one
 row with a count, so a peer flapping twice a second cannot push everything else
-out of view, and the card is hidden entirely while nothing has happened. It sits
-**under** the graph and the map, so its coming and going never moves them.
+out of view, and the card is hidden entirely while nothing has happened.
 
-The **Throughput** graph carries its own scale: gridlines at round values (1,
+The **Throughput** graph (*Advanced → Diagnostics*) carries its own scale: gridlines at round values (1,
 2, 2.5 or 5 of a unit, every label in the one unit the top is named in), and
 the time span along the bottom read from the samples' own clock. The scale
 moves only when the traffic changes by a real amount, not with every sample.
 The current rates and the peak sit in the legend, each in a box as wide as its
 widest reading, so a figure growing a digit moves nothing beside it.
 
-Overview's tiles (expert mode; the simple view keeps nodes, the two rates and
-CPU) say **Relayed** — of what left this node, how much was carried
+Its figures say **Relayed** — of what left this node, how much was carried
 for somebody else. Relaying is the one thing a node spends bandwidth on with
 nothing of its own to show for it, and it used to be indistinguishable from its
 own traffic in every number on the page. **CPU** and **Memory** are this
 process, never the machine.
 
-*Settings → Updates* opens by saying which version is running, because that is
-the question the page exists to answer. Under it the two channels are grouped
-apart, since they are independent and neither is a fallback for the other:
-**getting an update** (the project's releases, and the mesh's), **who may
-replace this node's code** (the publishers), and **giving one** (publishing this
-node's own tree).
+*Settings → Updates* says which version is running and gets the project's
+releases. The other channel is independent and never a fallback for it, so it has
+its own page, *Advanced → Publishing*: updates that come from the mesh, whose
+signature this node accepts, and publishing its own tree.
 
-**From the project** carries a *Check for updates* button. If a newer GitHub release exists, it is shown with its notes; *Install*
+The card carries a *Check for updates* button. If a newer GitHub release exists, it is shown with its notes; *Install*
 opens a confirmation that **names the version**, and the request sent repeats
 that same version — a mismatch with what GitHub offers at click time is refused
 rather than installing something the operator has not seen. No update ever
@@ -1195,30 +1220,37 @@ carried, which is why a human saying yes is not a check but the thing that makes
 the transfer possible at all. The three messages and their signatures:
 [`../Updates/guide`](../Updates/guide).
 
-### Restarting on demand (⋯ → *Restart this node*)
+### Restarting on demand (Settings → Restart)
 
 The same mechanism, asked for outright rather than by an update: the node stops
 its links properly and then comes back — by exiting so a supervisor starts it
 again, or, when there is no supervisor, by **re-execing itself** (`os.execv`
 replaces the process image with a fresh interpreter on the same command line).
-It is in the **⋯** menu because it is a node action rather than a section of
-one, and because from there it is one click away wherever the operator is.
+A setting that waits for a restart also puts a bar at the top of every screen,
+naming what waits, with the button beside it. The bar is the node's own answer
+(`restart_needed`), so it survives a reload and shows whoever changed the
+setting.
 
 Only when *neither* route is available — no interpreter to run, or the script the
-node was started from is gone — is the item disabled and the reason said
+node was started from is gone — is the button disabled and the reason said
 underneath; `POST /api/restart` then answers **409** with that reason rather
 than "restarting" for a node that would simply stop. The page reads
 `can_restart` and `restart_blocked` from `/api/state`, which is that question
 asked rather than the narrower "is a service manager watching?" it used to be.
 
 Under a remote context it reaches the *managed* node's console, which is the
-point: it is that machine's service manager that answers for it. The console
-returns to the local node while the other one is away.
+point: it is that machine's service manager that answers for it.
+
+**After a restart or an installed update the page waits and comes back by
+itself** (`RETURNING` in `ui.py`): it asks every two seconds, for four minutes,
+until the node answers with a shorter uptime or another version, then loads
+itself again — or, for a node being driven, reads that one again and keeps
+driving it. Past the four minutes it says that the machine did not come back.
 
 What is replaced, what is not, and the refusal cases (container, non-writable
 directory): [`../Setup/guide`](../Setup/guide).
 
-## Node configuration (Settings → Configuration)
+## Node configuration (Advanced → Configuration)
 
 Every launch option is editable from the console and stored in
 `<prefix>/nmesh.conf`. The form is built from what the node declares
@@ -1235,14 +1267,28 @@ what waits. Applying is grouped where the values only make sense together — th
 four keepalive bounds move in one call, because `mlo.clamp_bounds` sorts them
 and moving them one at a time would clamp each against its old neighbours — and
 what the node actually took (bounds sorted into shape) is what the file
-records. Settings read only at startup — a socket already bound, an app already
+records.
+
+What the page adds to that:
+
+- **A box ticked means on.** The file spells some settings the other way round
+  (`no_udp`, `no_chat`, `no_tls`…). The page shows them turned round
+  (`CONFIG_POSITIVE`) and writes the file's own spelling.
+- **A setting fixed on the command line** is marked and cannot be moved here.
+- **A file changed elsewhere is not overwritten.** The page sends back the
+  `revision` it read; when the node refuses with a `conflict`, the form is read
+  again and the page says so. A node that sends no `revision` is not sent one.
+- **One setting, one place to meet it.** Those with a control of their own (name,
+  language, energy, address preference…) carry a link to it.
+
+Settings read only at startup — a socket already bound, an app already
 started — stay in the second group. A refused value applies nothing and writes
 nothing at all — one bad field does not carry the others with it, and the
 console cannot produce a file the node would refuse to start on.
 
 ### Energy and performance
 
-Above the form, one bar with ten steps from *Minimal* to *Maximum*: how much
+In *Settings*, one bar with ten steps from *Minimal* to *Maximum*: how much
 this node may spend to stay quick. A step is a named set of **live** settings
 (`src/power.py`: the four keepalive bounds, `mlo_always`, `dynamic_address`,
 `update_check_minutes`, `update_when_active`, `route_hold_minutes`, and the link budget: `leaf_size`, `finger_links`, `link_idle_minutes`) applied
@@ -1255,15 +1301,13 @@ Which step a node is on is **read off its values**, never stored beside them:
 a node whose settings match a step is on it, and one tuned by hand is *custom* —
 the bar says so, and moving it replaces the hand-tuned values. Without a
 configuration file a step still applies, and is forgotten at restart; the card
-says so. **Adaptive** (five tendencies, the node moving along the bar by itself)
-is shown and marked *Soon*: its control is disabled until it exists.
+says so.
 
 ### Simple and expert
 
-The simple view shows this card and nothing else on the page. **Expert mode**
-(the switch in the rail, in the ⋯ menu on a phone, and under *This browser*)
-adds the values each step stands for and the whole configuration form. It is a
-preference of this browser and changes what is shown, never what the node does.
+The simple view shows the bar alone. **Expert mode** adds the values each step
+stands for, and the whole configuration form under *Advanced*. It is a preference
+of this browser and changes what is shown, never what the node does.
 
 `launch` (what the node runs) and `data` (where the state lives) are **shown but
 not editable here**: the first belongs to whoever holds the file, the second to
@@ -1272,7 +1316,7 @@ the installer. The console password is not a setting.
 Format, bounds and the command line > file > default precedence:
 [`../Setup/guide`](../Setup/guide).
 
-## Fast join: ticket and QR code (Network → Add a node)
+## Fast join: ticket and QR code (Machines → Add a machine)
 
 A full join means moving two things by hand: an address and a code. An
 **invitation** packs them into one string — 34 characters for a direct IPv4 one,
@@ -1341,7 +1385,7 @@ lock out the person it belongs to.
 Password lost entirely → `./install.sh --reset-password` on the machine itself
 (see [`../Setup/guide`](../Setup/guide)).
 
-## Protocol trace (Settings → Protocol trace)
+## Protocol trace (Advanced → Diagnostics)
 
 The throughput graph says *how much*, never *what*. The trace records what the
 node really sends and receives, per message type — for questions like "why are
@@ -1376,9 +1420,9 @@ events that fit and says how many it left out (`omitted`, beside `exported`). It
 being driven — so on a console managing another machine it downloaded *this*
 machine's trace under the other one's page.
 
-## What wants attention (Overview)
+## What wants attention (Home)
 
-Above everything else on the overview, and hidden when there is nothing: one
+Right under Home's sentence, and hidden when there is nothing: one
 card listing what this node noticed about itself and about the machines it talks
 to — a peer whose standing crossed, a guard that swallowed a failure, a problem
 an app reported about itself.
@@ -1394,7 +1438,7 @@ a question about the count. *Dismiss* forgets it; whatever raised it raises it
 again if it is still true. Nothing on this card acts on anything — it is a
 sentence for a person, and what acts on a peer is the reputation book.
 
-## The node's log (Settings → Logs)
+## The node's log (Advanced → Diagnostics)
 
 Beside the trace, and answering the other half of the question: the trace says
 what crossed the wire, the log says what the node was thinking while it crossed

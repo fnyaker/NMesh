@@ -7,7 +7,8 @@ where, and what is not allowed.
 
 Code: [`src/webassets/`](../../src/webassets/) —
 [`ui.py`](../../src/webassets/ui.py) (the system),
-[`console.py`](../../src/webassets/console.py),
+[`console.py`](../../src/webassets/console.py) and its `console_*.py`, one per
+screen,
 [`chat.py`](../../src/webassets/chat.py),
 [`contacts.py`](../../src/webassets/contacts.py),
 [`fleet.py`](../../src/webassets/fleet.py) (one page each),
@@ -204,8 +205,10 @@ does not flash the simple view and then grow), remembered per browser as
 listens for all of them and `EXPERT.paint()` keeps them agreeing. Markup opts in
 with a class:
 
-- `.only-expert` — the numbers and settings a decision is made of (link counts,
-  the multi-link and transport cards, the configuration form);
+- `.only-expert` — the numbers a decision is made of (node ids, link counts, what
+  each energy step stands for);
+- `.expert-tab` — a screen the simple view does not list. Its address still opens
+  it;
 - `.only-simple` — what the simple view says instead, usually where to find the
   thing it hides.
 
@@ -280,8 +283,11 @@ What each of the pages used to solve on its own:
   looks for `section.panel[data-panel]` and nothing else: when it asked for the
   attribute alone, the Status / Settings pair inside a transport block (which
   wore the same one) was taken for the Settings screen, and every settings tab
-  was dead until a reload. A view *inside* a screen has its own attribute
+  was dead until a reload. `ROUTER.moved` maps an address a page no longer has
+  to the one that replaced it. A view *inside* a screen has its own attribute
   (`data-view-panel` there), never the router's;
+- `RETURNING` — waits for a node that was told to restart or update, and brings
+  the page back;
 - `signIn(password)` — the one way a page signs in: a token, or the sentence
   that says why not. Never through `api()`, which reads a 401 as a session that
   ended. `loginRefusal(status, data)` words the refusal, including how long a
@@ -303,23 +309,40 @@ list of caches, which is a list somebody has to remember to extend.
 
 The order is now fixed and the same everywhere, inside `CONTEXT.set`:
 
-1. every subscriber drops what it holds — the page's caches, `CHANNEL`'s
+1. a page other than the console is **loaded again** (`CONTEXT.renew`), so it
+   cannot keep anything; the console carries `data-ctx-stays` and goes on;
+2. every subscriber drops what it holds — the page's caches, `CHANNEL`'s
    catalogue (registered in `channel.JS`), the node view's card and apps
    (registered in `nodeview.JS`);
-2. **then** the stream restarts (`EVENTS.start()` — a socket here, a pull over
+3. **then** the stream restarts (`EVENTS.start()` — a socket here, a pull over
    there) and every registered view repaints at once (`REFRESH.run()`).
 
-Doing the repaint before step 1 would paint from what was about to be thrown
+Doing the repaint before step 2 would paint from what was about to be thrown
 away; leaving it to each view's next tick is what left the previous machine's
 numbers on screen with auto-refresh off.
 
-Two lists on the console page, and they are not the same list.
-`onRoute` is what a section reads **when you arrive on it** — a configuration
-file that can be edited by hand, a form that must not move under the pointer.
-`refreshLive` is what it re-reads **when the node says something moved**:
-everything whose truth is the node's rather than the operator's draft. The name
-changed from `/chat` used to sit unnoticed on the page that edits it until a
-reload.
+## The console's screens (`SCREENS`)
+
+`console.py` holds the shell, the router's hooks and what every screen shares;
+each screen is a file of its own exporting `HTML` and `JS`. It registers under
+its address:
+
+```
+SCREENS["advanced/network"] = {paint, enter, live, leave, forget}
+```
+
+- `paint(state)` — from the state already read, and only while it is on show;
+- `enter()` — what is read **on arrival**: a file that can be edited by hand, a
+  form that must not move under the pointer;
+- `live()` — what is read again **when the node says something moved**:
+  everything whose truth is the node's rather than the operator's draft;
+- `leave()` — stops what only this screen needed;
+- `forget()` — what it holds about the node just left.
+
+Anything typed, opened or shown that belongs to one machine and is not redrawn by
+a screen is marked `data-forget` in the markup, so a switch empties it. The
+invitation block is one file (`console_join.py`) that nothing else reaches into,
+except by the ids it carries.
 
 ## The channel (`channel.JS`)
 
@@ -341,8 +364,10 @@ reload.
   every frame. A counter that comes back **lower** than the one asked from is a
   node that restarted, and is asked again from zero;
 - `CHANNEL.judge` — what a refusal from *over there* means for being there at
-  all. A session that node dropped (`unauthorized`), or no session left to it
-  (`conflict`), ends the context immediately; silence (`unavailable`) is said in
+  all. A session that node dropped (`unauthorized`) ends the context immediately.
+  A `conflict` is either no session left to it or that node refusing this one
+  request, so `CONTEXT.recheck` asks this console which before leaving;
+  silence (`unavailable`) is said in
   the strip and ends it once nothing has answered for `LOST_AFTER` (90 s) — a
   run in time, not a count, because a page asks several things at once and one
   link being rebuilt fails them together. A page driving a node that has gone
