@@ -507,6 +507,7 @@ _NEIGHBOR_IDLE_MAX        = 300.0
 _NEIGHBOR_RETRY_MIN       = 2.0
 _NEIGHBOR_RETRY_MAX       = 60.0
 _NEIGHBOR_RETRY_TRACKED   = 128
+_NEIGHBOR_MAX_IN_FLIGHT   = 16     # near nodes being dialled at a time
 # Getting a node back after its link died under us. Neighbourhood maintenance
 # does not cover this and is not meant to: it dials to hold `_NEIGHBOR_FLOOR`
 # links and to promote an XOR-nearer identity, so the node a person was
@@ -719,6 +720,7 @@ _LOSS_RESCUE_PROBES       = 10     # …judged over at least this many outcomes
 _RESCUE_TRACKED           = 16     # identities remembered, in either book
 _RESCUE_MIN               = 60.0   # backoff after a rescue that changed nothing…
 _RESCUE_MAX               = 900.0  # …doubling to here
+_RESCUE_PER_PASS          = 1      # nodes being rescued at a time
 _RESCUE_DIALS_PER_PASS    = 4      # addresses one rescue may try before giving up
 _RESCUE_FLOOR             = 5.0    # shortest gap between two passes
 _RESCUE_IDLE_MAX          = 300.0  # ceiling on a wait nothing is expected to end
@@ -1025,6 +1027,7 @@ __all__ = [
     "_MLO_SOURCES_MAX",
     "_MSG_DEDUP_MAX",
     "_NEIGHBOR_FLOOR",
+    "_NEIGHBOR_MAX_IN_FLIGHT",
     "_NEIGHBOR_IDLE_MAX",
     "_NEIGHBOR_MIN_INTERVAL",
     "_NEIGHBOR_REFRESH",
@@ -1117,6 +1120,7 @@ __all__ = [
     "_RESCUE_IDLE_MAX",
     "_RESCUE_MAX",
     "_RESCUE_MIN",
+    "_RESCUE_PER_PASS",
     "_RESCUE_TRACKED",
     "_RETRY_DIAL_TIMEOUT",
     "_RETRY_IDLE_MAX",
