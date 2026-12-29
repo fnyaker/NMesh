@@ -5,6 +5,7 @@ every run is cheap: every entry still applies, and still names tests that exist.
 """
 import ast
 import pathlib
+import queue
 import subprocess
 
 import pytest
@@ -77,6 +78,20 @@ def test_an_entry_the_code_moved_away_from_is_refused(tree):
     (tree / "src" / "door.py").write_text("def opens(key): return True\n")
     with pytest.raises(CatalogueError):
         tool.judge(tree, _door("test_door.py::test_opens"))
+
+
+def test_a_red_or_endless_test_on_the_unaltered_tree_is_found(tree, monkeypatch):
+    """File by file: one that fails does not hide behind the others."""
+    trees = queue.Queue()
+    trees.put(tree)
+    assert tool._not_green(trees, ["test_door.py::test_opens", "test_door.py::test_refuses"]) == []
+    (tree / "test_red.py").write_text("def test_no(): assert False\n")
+    red = tool._not_green(trees, ["test_door.py::test_opens", "test_red.py"])
+    assert len(red) == 1 and "1 failed" in red[0]
+    (tree / "test_slow.py").write_text("import time\ndef test_long(): time.sleep(30)\n")
+    monkeypatch.setattr(tool, "_LIMIT", 1.0)
+    assert tool._not_green(trees, ["test_slow.py"]) == ["over 1 s: test_slow.py"]
+    assert trees.qsize() == 1, "the tree is given back"
 
 
 def test_changed_lines_make_their_own_mutants(tree):
