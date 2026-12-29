@@ -29,7 +29,7 @@ _EXAMPLE = ipaddress.ip_network("93.184.216.0/24")
 _LANDMARKS = {"1.1.1.1", "8.8.8.8", "8.8.8.0", "9.9.9.9", "1.2.3.4"}
 _TEXT = (".py", ".md", ".MD", ".sh", ".txt", ".yml", ".yaml", ".toml", ".js",
          ".html", ".css", ".json", ".cfg", ".conf", ".lock", ".base", ".accepted",
-         ".ql", ".qll", ".service", ".ps1", ".bat")
+         ".in", ".test", ".ql", ".qll", ".service", ".ps1", ".bat")
 
 
 # Walked rather than asked of git: CI runs the suite in a container where the
