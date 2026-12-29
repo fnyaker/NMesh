@@ -97,7 +97,8 @@ writes. A node that cannot take a security update is a worse outcome than a
 node that can, and what is granted is one fixed script and nothing else (below).
 `--no-allow-update` is how to say no: it removes the sudoers rule **and**
 restores the hardened unit, because the two cannot be chosen separately or one
-would silently undo the other.
+would silently undo the other. The refusal is remembered, like `--no-docker`:
+running the installer again to upgrade does not grant it back.
 
 The symptom and the fix: [`FAQ.md`](../../FAQ.md).
 
@@ -496,7 +497,12 @@ on: something else may rely on it (`loginctl disable-linger`).
 
 `--purge` also deletes the state directory (following a link to it), the
 settings, the record and the account. It refuses a `--data` that does not look
-like a node's state, and keeps a prefix that holds *another* node's identity.
+like a node's state, and keeps a prefix that holds *another* node's identity, or anything NMesh did not
+put there. Uninstalling takes the `nmesh` account out of the `docker` group.
+
+As root, the installer refuses a prefix that already holds somebody's files, a
+prefix inside the state directory, a system directory however it is spelled, and
+paths or a service name that a service definition could misread.
 
 ### Service managers handled
 
@@ -733,7 +739,7 @@ compiled: a node that has its library starts without them.
 | **Interactive `apt`** | Debian/Ubuntu | `DEBIAN_FRONTEND=noninteractive` |
 | **A partial upgrade** | Arch (`pacman -Sy` then install = a broken system) | `pacman -Syu --needed` before any install |
 | **A package name this release does not know** | `ninja` vs `ninja-build`, `python3-dev` vs `python3-devel` | The batch is retried **package by package**: one unknown name does not cancel the others |
-| **`cmake` too old** | CentOS 7 and friends (2.8) — liboqs will not configure | The version is checked (≥ 3.18), otherwise `pip install cmake ninja` inside the venv |
+| **`cmake` too old** | CentOS 7 and friends (2.8) — liboqs will not configure | The version is checked (≥ 3.18), otherwise cmake and ninja from pip inside the venv, by the digests in `scripts/build-tools.lock` |
 | **An unknown distro** | Exotic derivatives | `ID`/`ID_LIKE` first, otherwise the package manager actually installed; as a last resort cmake/ninja through pip |
 | **Declarative distros** | NixOS, Gentoo | We install nothing behind the user's back: a `nix-shell` / `emerge` command is printed |
 | **No wheel for the platform** | 32-bit ARM, RISC-V: `cryptography` compiles | On a `pip install` failure, installs Rust + the OpenSSL/FFI headers (`pkg_names native`) and retries from the locked sources, then, there only, with whatever pip finds — and says so |

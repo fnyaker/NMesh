@@ -643,6 +643,41 @@ class TestARootInstall:
             f"root boot.py install-tree --prefix {self.prefix} --data {self.data} "
             f"--user {ACCOUNT}")
 
+    def test_it_takes_over_nobody_else_s_directory(self, make):
+        machine = make(as_root=True)
+        theirs = machine.base / "theirs"
+        theirs.mkdir()
+        (theirs / "thesis.txt").write_text("precious")
+        os.chown(theirs, machine.user.pw_uid, machine.user.pw_gid)
+        result = machine.install("--prefix", str(theirs), "--data",
+                                 str(machine.base / "state"), "--run-as", ACCOUNT, check=False)
+        assert result.returncode != 0 and "not NMesh's" in result.stdout
+        assert theirs.stat().st_uid == machine.user.pw_uid
+
+    def test_the_program_is_never_inside_the_state(self, make):
+        machine = make(as_root=True)
+        state = machine.base / "state"
+        result = machine.install("--prefix", str(state / "app"), "--data", str(state),
+                                 "--run-as", ACCOUNT, check=False)
+        assert result.returncode != 0 and "outside the state" in result.stdout
+        assert not (state / "app").exists()
+
+    def test_a_purge_leaves_what_is_not_ours(self, make):
+        machine = self._installed(make)
+        (self.prefix / "thesis.txt").write_text("precious")
+        (self.prefix / ".room").write_text("")
+        out = machine.install(*self.flags, "--uninstall", "--purge").stdout
+        assert os.listdir(self.prefix) == ["thesis.txt"] and "not NMesh's" in out
+        assert not self.data.exists()
+
+    @pytest.mark.parametrize("args", (
+        ("--service", ""), ("--service", "../x"), ("--service", "a b"),
+        ("--prefix", "/srv/$(id)"), ("--data", '/srv/a"b')))
+    def test_what_a_service_definition_cannot_hold(self, make, args):
+        for more in ((), ("--uninstall",)):
+            result = make().install(*args, *more, check=False)
+            assert result.returncode != 0 and "[fail]" in result.stdout
+
     def test_root_s_umask_does_not_close_the_program_to_the_node(self, make):
         machine = make(as_root=True)
         self.prefix, self.data = machine.base / "opt", machine.base / "state"

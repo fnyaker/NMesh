@@ -476,7 +476,7 @@ class TestAsAccount:
 
     _ROOT = ("id", '#!/bin/sh\n[ "$*" = -u ] && { echo 0; exit; }\n'
                    'case "$2" in nmesh) echo 996;; *) echo 0;; esac\n')
-    _RUNUSER = ("runuser", '#!/bin/sh\necho "[$*]"\n')
+    _RUNUSER = ("runuser", '#!/bin/sh\necho "[$*]"; env\n')
 
     def _run(self, tmp_path, snippet, *fakes, **env):
         return run_snippet(
@@ -486,9 +486,27 @@ class TestAsAccount:
     def test_it_changes_account_and_keeps_only_the_way_out(self, tmp_path):
         out = self._run(tmp_path, "as_account do it", self._RUNUSER,
                         HTTPS_PROXY="http://192.0.2.1:3128", GH_TOKEN="secret")
-        assert out.startswith("[-u nmesh -- env -i PATH=/s HOME=/i ")
-        assert out.endswith("HTTPS_PROXY=http://192.0.2.1:3128 do it]")
-        assert "secret" not in out
+        command, *kept = out.splitlines()
+        # What names a proxy may hold its password: never in a command line.
+        assert command == "[-u nmesh -- env PATH=/s HOME=/i USER=nmesh LOGNAME=nmesh do it]"
+        assert "HTTPS_PROXY=http://192.0.2.1:3128" in kept
+        assert "secret" not in out and not any("()" in line for line in kept)
+
+    @pytest.mark.parametrize("path, shared", (
+        ("/var/log", 0), ("/etc/.", 0), ("there", 0), ("/srv/nmesh", 1)))
+    def test_a_shared_directory_is_seen_whatever_its_spelling(self, tmp_path, path, shared):
+        (tmp_path / "there").symlink_to("/etc")
+        assert run_snippet(tmp_path, f"shared_dir {tmp_path / path} && echo 0 || echo 1"
+                           ).stdout.strip() == str(shared)
+
+    def test_a_refused_update_grant_stays_refused(self, tmp_path):
+        run = """SERVICE=x
+            again() { ALLOW_UPDATE="$1"; ALLOW_UPDATE_ASKED="$2"; settle_update >/dev/null
+                      printf '%s ' "$ALLOW_UPDATE"; }
+            cd "$(mktemp -d)"; NMESH_CHOICES="$PWD/choices"
+            again true false; again false true; again true false; again true true; again true false"""
+        assert run_snippet(tmp_path, run).stdout.split() == [
+            "true", "false", "false", "true", "true"]
 
     def test_it_says_when_the_command_failed(self, tmp_path):
         out = self._run(tmp_path, "as_account x && echo OK || echo FAILED",

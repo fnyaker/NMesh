@@ -56,6 +56,13 @@ class TestTheLockAgrees:
         for entry in packages:
             assert "--hash=sha256:" in entry, entry.splitlines()[0]
 
+    def test_what_compiles_it_is_locked_too(self):
+        lock = (ROOT / "scripts" / "build-tools.lock").read_text()
+        names = re.findall(r"^([a-z]+)==[0-9.]+ \\\n    --hash=sha256:[0-9a-f]{64}", lock, re.M)
+        assert names == ["cmake", "ninja"]
+        script = (ROOT / "start.sh").read_text()
+        assert "--require-hashes" in script[script.index("ensure_build_tools() {"):][:900]
+
     def test_every_requirement_is_in_the_lock(self):
         lock = (ROOT / "scripts" / "requirements.lock").read_text().lower()
         for line in (ROOT / "requirements.txt").read_text().splitlines():

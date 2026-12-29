@@ -180,8 +180,8 @@ OLD_ENTRIES=(start.sh install.sh scripts requirements.txt pyproject.toml
 BUILT_ENTRIES=(.venv .venv.old _oqs _oqs.next _oqs.unproven _oqs_build .cache
                __pycache__ .nmesh-previous .nmesh-failed .nmesh-trial.json
                .nmesh-rolledback.json .nmesh-boot-guard.py)
-VERSION_ENTRIES=(service state.json lock keys.json previous envs boot.py current
-                 versions)
+VERSION_ENTRIES=(.room service state.json lock keys.json previous envs boot.py
+                 current versions)
 
 there() { [ -e "$1" ] || [ -L "$1" ]; }
 
@@ -198,17 +198,29 @@ holds_identity() {
 looks_like_state() {
     local found
     [ -z "$(ls -A "$1" 2>/dev/null)" ] && return 0
-    for found in "$1"/node.* "$1"/console.* "$1/$CONFIG_NAME"; do [ -e "$found" ] && return 0; done
+    for found in "$1"/node.key* "$1"/console.cred "$1/$CONFIG_NAME"; do [ -e "$found" ] && return 0; done
     return 1
+}
+
+# A directory with something in it, none of it ours: root would take it over.
+somebody_elses() {
+    local entry
+    [ -n "$(ls -A "$1" 2>/dev/null | grep -vx 'lost+found')" ] || return 1
+    for entry in versions envs boot.py src/version.py .venv _oqs data "$CONFIG_NAME" .git; do
+        ! there "$1/$entry" || return 1
+    done
 }
 
 # Directories that hold other people's files. Handing one to the node's account,
 # or deleting it, is never what a mistyped option meant.
 shared_dir() {
+    local real
+    real="$(cd "$1" 2>/dev/null && pwd -P)" || real="$1"
+    [ "$real" = "$1" ] || ! shared_dir "$real" || return 0
     case "$1" in
         /|/bin|/boot|/dev|/etc|/home|/lib|/lib64|/mnt|/media|/opt|/proc|/root|/run|\
         /sbin|/srv|/sys|/tmp|/usr|/usr/local|/usr/bin|/usr/lib|/var|/var/lib|\
-        /var/cache|/var/tmp|/Users|/Applications|/Library|/System) return 0;;
+        /var/cache|/var/tmp|/var/log|/var/spool|/var/run|/Users|/Applications|/Library|/System) return 0;;
     esac
     [ "$1" = "$(caller_home)" ]
 }
@@ -369,7 +381,7 @@ run_as() {
     elif su -s /bin/sh root -c true >/dev/null 2>&1; then
         detached su -s /bin/sh "$user" -c "exec $(shell_quote "$@")"
     elif command -v sudo >/dev/null 2>&1; then
-        detached sudo -n -u "$user" -- "$@"
+        detached sudo -n "--preserve-env=$(IFS=,; echo "${PASSED_ENV[*]}")" -u "$user" -- "$@"
     else
         warn "none of runuser, su -s and sudo can run a command as $user"
         return 1
@@ -385,12 +397,17 @@ other_account() {
 # the one already here.
 as_account() {
     if ! other_account; then "$@"; return; fi
-    local name env=(env -i "PATH=$SYSTEM_PATH" "HOME=$DATA"
-                    "USER=$RUN_USER" "LOGNAME=$RUN_USER")
-    for name in "${PASSED_ENV[@]}"; do
-        [ -n "${!name:-}" ] && env+=("$name=${!name}")
-    done
-    ( cd / && run_as "$RUN_USER" "${env[@]}" "$@" )
+    local name
+    # Handed on through the environment, never as arguments: a proxy's password
+    # in a command line is everybody's to read.
+    ( cd / || exit 1
+      # shellcheck disable=SC2046  # names, one a word
+      export -nf $(compgen -A function)
+      for name in $(compgen -e); do
+          case " ${PASSED_ENV[*]} " in *" $name "*) ;; *) export -n "${name?}";; esac
+      done
+      export PATH
+      run_as "$RUN_USER" env "PATH=$SYSTEM_PATH" "HOME=$DATA" "USER=$RUN_USER" "LOGNAME=$RUN_USER" "$@" )
 }
 
 owned_by() {
@@ -739,6 +756,18 @@ settle_docker() {
     fi
 }
 
+# The same for the update grant, which is the default: `--no-allow-update` holds
+# until somebody says `--allow-update`.
+settle_update() {
+    if [ "$ALLOW_UPDATE_ASKED" = true ]; then
+        remember allow_update "$([ "$ALLOW_UPDATE" = true ] && echo yes || echo no)" \
+            || warn "Could not record the update choice in $(choices_file)"
+    elif [ "$(remembered allow_update)" = no ]; then
+        info "System updates stay refused, as on an earlier run (--allow-update grants them)"
+        ALLOW_UPDATE=false
+    fi
+}
+
 delete_service_user() {
     local name="$1"
     user_exists "$name" || return 0
@@ -1055,7 +1084,13 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-case "$INSTALL_DIR$DATA$SERVICE" in *$'\n'*) fail "A path cannot span two lines";; esac
+# These end up in files a shell, systemd or launchd reads.
+case "$INSTALL_DIR$DATA" in
+    *[$'\n"`$\\%<>&']*) fail "A path cannot hold a line break or any of: \" \` \$ \\ % < > &";;
+esac
+case "$SERVICE" in
+    ""|[.-]*|*[!A-Za-z0-9_.@-]*) fail "--service '$SERVICE': letters, digits and _ . @ - only";;
+esac
 
 detect_sudo
 INIT="$(detect_init)"
@@ -1191,6 +1226,11 @@ if [ "$UNINSTALL" = true ]; then
     fi
     remove_traces
     if remove_update_grant; then ok "Removed the update grant (sudoers rule and script)"; fi
+    # A person's own account may have been in that group before NMesh.
+    if is_root && [ "$RUN_USER" = "$SERVICE_ACCOUNT" ] && user_exists "$RUN_USER" \
+       && remove_from_group "$RUN_USER" docker; then
+        info "Took $RUN_USER out of the docker group"
+    fi
 
     if [ "$PURGE" = true ]; then
         # The identity is what makes this node *this* node on the mesh: deleting
@@ -1207,11 +1247,12 @@ if [ "$UNINSTALL" = true ]; then
         if [ -d "$INSTALL_DIR" ]; then
             if holds_identity "$INSTALL_DIR"; then
                 warn "Kept $INSTALL_DIR: it holds the identity of another node (--data names the one to purge)"
-            elif [ "$HAD_PROGRAM" = true ] && [ ! -e "$INSTALL_DIR/.git" ]; then
-                remove_path "$INSTALL_DIR"
             else
+                # What is NMesh's went above; anything else there is somebody's.
                 remove_path "$INSTALL_DIR/$CONFIG_NAME"
-                rmdir "$INSTALL_DIR" 2>/dev/null || true
+                [ "$HAD_PROGRAM" = false ] || rm -f "$INSTALL_DIR/$CONFIG_NAME".*
+                rmdir "$INSTALL_DIR" 2>/dev/null || [ -e "$INSTALL_DIR/.git" ] \
+                    || warn "Kept $INSTALL_DIR: something that is not NMesh's is in it"
             fi
         fi
         # What was refused for that node goes with it: a fresh install is a
@@ -1263,7 +1304,10 @@ if is_root; then
     if WHO="$(moved_by_others "$INSTALL_DIR")"; then
         fail "Root runs the program in $INSTALL_DIR, and others than root can write in $WHO. Install elsewhere (--prefix /opt/nmesh), or without sudo."
     fi
-    [ "$INSTALL_DIR" != "$DATA" ] || fail "--data $DATA: the program is root's and the state the node's — name two directories"
+    case "$INSTALL_DIR/" in "$DATA"/*) INSIDE=true;; *) INSIDE=false;; esac
+    case "$DEST_REAL/" in "$(cd "$DATA" 2>/dev/null && pwd -P || echo "$DATA")"/*) INSIDE=true;; esac
+    [ "$INSIDE" = false ] || fail "--data $DATA: the program is root's and the state the node's — name two directories, the program outside the state"
+    ! somebody_elses "$INSTALL_DIR" || fail "--prefix $INSTALL_DIR: there are files in it that are not NMesh's — name a new directory"
 fi
 
 # ── the account the node runs under ──────────────────────────────────────────
@@ -1485,6 +1529,7 @@ fi
 # Fleet's `update` runs the system package manager, with no human there. A general
 # sudo rule would make any bug in the node root; this is one script, without
 # arguments, running a fixed sequence, where only root writes.
+settle_update
 if [ "$ALLOW_UPDATE" = true ]; then
     if [ -z "$RUN_USER" ]; then
         if [ "$ALLOW_UPDATE_ASKED" = true ]; then
@@ -1566,6 +1611,12 @@ fi
 
 # ── service ──────────────────────────────────────────────────────────────────
 ARGS="${LEFTOVER[*]:-}"
+for leftover in ${LEFTOVER[@]+"${LEFTOVER[@]}"}; do
+    case "$leftover" in
+        ""|*[!A-Za-z0-9_.,:/=@+-]*) [ "$INIT" = none ] \
+            || fail "'$leftover' cannot be written in a service definition — run the node by hand with it, or leave it out";;
+    esac
+done
 STEP_PYTHON=""
 if is_root; then
     STEP_PYTHON="$PYTHON"

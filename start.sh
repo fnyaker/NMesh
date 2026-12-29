@@ -555,8 +555,10 @@ ensure_build_tools() {
     # Unknown distro, or one whose cmake is too old: pip ships official cmake
     # and ninja wheels, and the venv is ours to install into.
     if [ -n "${VIRTUAL_ENV:-}" ]; then
-        warn "No usable system build tooling — taking cmake and ninja from pip, at whatever version it has"
-        python -m pip install --quiet cmake ninja >/dev/null 2>&1 || true
+        info "No usable system build tooling — taking cmake and ninja from pip"
+        # By digest or not at all: what compiles liboqs could change it.
+        python -m pip install --quiet --only-binary :all: --require-hashes \
+            -r "$NMESH_TREE/scripts/build-tools.lock" >/dev/null 2>&1 || true
         hash -r
         have_build_tools && return 0
     fi

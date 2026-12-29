@@ -218,5 +218,35 @@
     "tests": [
       "tests/test_install_script.py::TestHomebrewIsNeverRoot::test_it_runs_as_the_account"
     ]
+  },
+  {
+    "id": "install-foreign",
+    "what": "Root takes over a directory full of somebody's files.",
+    "file": "install.sh",
+    "old": "    ! somebody_elses \"$INSTALL_DIR\" ||",
+    "new": "    true ||",
+    "tests": [
+      "tests/test_install_lifecycle.py::TestARootInstall::test_it_takes_over_nobody_else_s_directory"
+    ]
+  },
+  {
+    "id": "install-inside-state",
+    "what": "The program root runs may be inside what the node owns.",
+    "file": "install.sh",
+    "old": "[ \"$INSIDE\" = false ] ||",
+    "new": "true ||",
+    "tests": [
+      "tests/test_install_lifecycle.py::TestARootInstall::test_the_program_is_never_inside_the_state"
+    ]
+  },
+  {
+    "id": "install-refusal-kept",
+    "what": "A plain re-run grants again the system updates somebody refused.",
+    "file": "install.sh",
+    "old": "(--allow-update grants them)\"\n        ALLOW_UPDATE=false",
+    "new": "(--allow-update grants them)\"\n        :",
+    "tests": [
+      "tests/test_install_script.py::TestAsAccount::test_a_refused_update_grant_stays_refused"
+    ]
   }
 ]
