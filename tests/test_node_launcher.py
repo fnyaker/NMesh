@@ -561,6 +561,36 @@ class TestShutdown:
         assert await stop.for_restart() is False      # asked to end: it ends
         assert "NMESH_CONSOLE_PASSWORD" not in os.environ
 
+    async def test_only_a_stop_somebody_asked_for_is_a_clean_one(self, launcher,
+                                                                 monkeypatch):
+        """A start that failed ends in the same order, and that is a failure: said
+        to be a stop on purpose, a version that crashes is started for ever."""
+        said = []
+        monkeypatch.setattr(launcher, "_clean_stop", lambda: said.append("clean"))
+        failed = launcher.Shutdown()
+        await failed.run()
+        assert said == []
+        asked = launcher.Shutdown()
+        monkeypatch.setattr(asked, "arm", lambda: None)
+        asked.started = True
+        asked._on_signal(signal.SIGTERM, None)
+        await asked.run()
+        assert said == ["clean"]
+
+    async def test_a_version_of_an_installation_speaks_for_itself(self, launcher,
+                                                                 monkeypatch):
+        said = []
+
+        class Versions:
+            def note_stopped(self):
+                said.append("stopped")
+        monkeypatch.setattr(launcher, "_VERSIONS", Versions())
+        monkeypatch.setattr(launcher, "_boot_guard", None)      # the old layout's
+        launcher._clean_stop()
+        assert said == ["stopped"]
+        monkeypatch.setattr(launcher, "ROOT", "/app/versions/1.2.3-0123456789ab")
+        launcher._count_this_start()
+
     async def test_a_second_signal_does_not_wait(self, launcher, monkeypatch):
         class Left(BaseException):
             pass

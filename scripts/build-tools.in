@@ -1,0 +1,4 @@
+# What compiles liboqs where the system has no usable cmake (start.sh):
+#   uv pip compile scripts/build-tools.in --universal --generate-hashes --python-version 3.10 --no-header -o scripts/build-tools.lock
+cmake
+ninja

@@ -72,7 +72,7 @@ import time
 import urllib.error
 import urllib.request
 
-from . import boot_guard, config, safe_file
+from . import boot, boot_guard, config, safe_file
 from .version import __version__, is_newer, parse as parse_version
 
 DEFAULT_REPO = "fnyaker/NMesh"
@@ -183,13 +183,67 @@ _LAUNCH = (sys.executable, list(sys.argv), os.getcwd())
 # fresh interpreter on the same command line.
 RESTART_SERVICE = "service"
 RESTART_REEXEC = "reexec"
+RESTART_WATCHED = "watched"     # `start.sh` is our parent and starts us again
+
+# How the running tree got here. Only the first takes a signed package.
+VERSIONS, OLD, CHECKOUT, CONTAINER, LOOSE = (
+    "versions", "old", "checkout", "container", "loose")
+
+
+def in_container() -> bool:
+    return any(map(os.path.exists, ("/.dockerenv", "/run/.containerenv")))
+
+
+def installed_prefix() -> str:
+    """The installation the running tree is a version of, or ``""``."""
+    holder, name = os.path.split(os.path.realpath(install_root()))
+    if os.path.basename(holder) == "versions" and boot._is_id(name):
+        return os.path.dirname(holder)
+    return ""
+
+
+def layout() -> str:
+    """``versions`` side by side, the ``old`` layout (one tree, replaced in
+    place), somebody's ``checkout``, a ``container`` image, or a ``loose`` copy."""
+    root = install_root()
+    if installed_prefix():
+        return VERSIONS
+    if os.path.lexists(os.path.join(root, ".git")):
+        return CHECKOUT
+    if os.path.isdir(os.path.join(root, ".venv")):
+        return OLD
+    return CONTAINER if in_container() else LOOSE
+
+
+def _entry(argv: list) -> tuple | None:
+    """The launch that goes through `start.sh`: it decides which version runs,
+    so replacing this process without it would start the same one for ever.
+    None when this node was not started by one."""
+    prefix, args = installed_prefix(), list(argv[1:])
+    if prefix:
+        shell = shutil.which("sh")
+    else:
+        # The layout before: its `start.sh` is what turns it into this one.
+        prefix, shell = install_root(), shutil.which("bash")
+        if layout() != OLD or args[:1] != ["--data"] or os.environ.get("NMESH_VENV"):
+            return None
+    script = os.path.join(prefix, "start.sh")
+    if not shell or not os.path.isfile(script):
+        return None
+    if args[:1] == ["--data"]:
+        del args[:2]                # `start.sh` puts it there itself
+    return shell, [script, *args], prefix
 
 
 def restart_plan() -> tuple[str, tuple, str]:
     """How this node can come back on freshly installed code.
 
-    ``(mode, launch, reason)`` — ``mode`` is one of the two constants above, or
+    ``(mode, launch, reason)`` — ``mode`` is one of the constants above, or
     ``""`` when there is no way back and the reason says why.
+
+    **An installation always comes back through its `start.sh`**, whoever runs
+    it: the parent that watches a trial, the service manager, or this process
+    replacing itself with it. That is where the version to run is decided.
 
     **A supervisor is preferred whenever there is one.** Exiting is the clean
     route: the whole process image goes, along with any file descriptor, thread
@@ -208,8 +262,14 @@ def restart_plan() -> tuple[str, tuple, str]:
     stops the node first, because a peer deserves a closed link rather than a
     reset one."""
     executable, argv, cwd = _LAUNCH
+    if os.environ.get("NMESH_WATCHED") == "1":
+        return RESTART_WATCHED, (executable, argv, cwd), ""
     if service_managed():
         return RESTART_SERVICE, (executable, argv, cwd), ""
+    if argv:
+        entry = _entry(argv)
+        if entry is not None:
+            return RESTART_REEXEC, entry, ""
     if not executable or not os.path.isfile(executable):
         return "", (), "this process has no interpreter to start again"
     if not argv or not argv[0]:
@@ -251,12 +311,15 @@ def updatable() -> tuple[bool, str]:
     root = install_root()
     if not os.path.isdir(os.path.join(root, "src")):
         return False, "the running tree has no src/ directory"
-    if not os.access(root, os.W_OK):
-        return False, f"{root} is not writable by this process"
-    if os.path.exists("/.dockerenv") and not os.path.exists(
+    if installed_prefix():
+        # A version's directory is never modified: another one goes beside it.
+        return False, "this installation takes signed packages: nmeshctl update"
+    if in_container() and not os.path.exists(
             os.path.join(root, ".git")):
         return False, ("this node runs from a container image — update it by "
                        "pulling a newer image, not from here")
+    if not os.access(root, os.W_OK):
+        return False, f"{root} is not writable by this process"
     return True, ""
 
 

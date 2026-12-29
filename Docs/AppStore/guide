@@ -119,8 +119,7 @@ back as watched. The front end only **renders** that view.
 
 ## Console API (Bearer/cookie auth)
 
-The package routes are shared with node releases and are listed in
-[`../Updates/guide`](../Updates/guide#console-api): `/api/packages` to ask,
+The package routes are: `/api/packages` to ask,
 `/api/packages/<id>` to read, `…/download` to fetch the archive,
 `…/install`, `…/trust` and `…/subscribe` to act.
 

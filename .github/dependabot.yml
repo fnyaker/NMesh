@@ -6,8 +6,8 @@
 # the day it appeared is how it reaches the jobs that publish. Security updates
 # are not held back.
 #
-# The pip entry reads requirements.txt. The hash-locked set the image installs
-# (docker/requirements.lock) is in a format Dependabot does not update; it is
+# The pip entry reads requirements.txt. The hash-locked set a node installs
+# (scripts/requirements.lock) is in a format Dependabot does not update; it is
 # moved with `uv pip compile --generate-hashes`, and audit.yml's pip-audit fails
 # on a known vulnerability in it, on every change and every week.
 version: 2

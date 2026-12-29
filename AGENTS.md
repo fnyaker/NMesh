@@ -154,7 +154,7 @@ design wish: it is the map a change has to agree with.
   update to this list. When in doubt, reimplement on the stdlib.
 - **What is fetched is proven, not named.** liboqs is built from the commit and
   archive digest in `scripts/liboqs.lock`; the wrapper never fetches it
-  itself. The base image installs `docker/requirements.lock` under
+  itself. Every installation and the base image take `scripts/requirements.lock` under
   `--require-hashes`. A version bump moves the lock, its hashes and its digest
   together.
 - **CI tools are dependencies too.** Actions are pinned by commit, tool images

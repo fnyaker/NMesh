@@ -377,6 +377,8 @@ What each of them covers:
 |---|---|
 | `releases.trust` `untrust` `auto` `endorse` | which signing keys this node accepts a program from |
 | `releases.apply` `publish` `install` | what program it becomes, and what it signs in its own name |
+| `updates.install` `rollback` `send` | what program this machine becomes |
+| `updates.mode` `trust` `untrust` | whose signature decides that, and whether a person is asked |
 | `packages.trust` `subscribe` `install` | the same decision, reached through a record |
 | `keys.*` (bar the overview) | private keys this node holds, and the passphrases over them |
 | `join.invite` `ticket` `block` | who is let into its network — a credential, not a setting |
@@ -388,7 +390,8 @@ What each of them covers:
 over the whole file, and while it asked for `manage` alone, `release_quorum`,
 `release_auto_publish` and `update_branch` were the first two rows of this table
 through another door. So `MANAGED` (`src/control/modules/settings.py`) names the
-settings `manage` may write; every other one — those three, `no_abuse_gossip`,
+settings `manage` may write; every other one — those three, `updates` (what
+installs with nobody asking), `no_abuse_gossip`,
 and what opens or moves the door the node is managed through (`console_host`,
 `console_port`, `no_tls`, `connector_port`) — needs `govern`, and so does one
 added tomorrow until somebody classifies it. What counts is what *changes*: a
@@ -396,7 +399,7 @@ form sends every field back, and leaving a value alone takes no right. A refused
 save applies nothing, names the settings in `detail.rejected`, and `config.get`
 answers `editable: false` for them to a console that may not write them. An app
 is asked for the permission that names the decision instead: `control.updates`
-for the first three, `control.trust` for the gossip. `launch` and the other
+for the first three and `updates`, `control.trust` for the gossip. `launch` and the other
 file-only settings are nobody's to write from here, whatever they hold.
 
 **What the settings page is told beside the values** (`config.get`):
@@ -524,6 +527,7 @@ keeps working, with one implementation behind it.
 | `jobs` | `start` `poll` `list` `forget` | — (new) |
 | `apps` | `catalogue` `call` `list` `set` `grant`\* `permissions` `permit`\* `forget`\* `token`° `api` | `/api/app-api`, `/api/app-call`, `/api/apps/*` |
 | `releases` | `overview` `check`~ `apply`\*~ `publish`\*~ `install`\*~ `trust`\* `untrust`\* `auto`\* `endorse`\* | `/api/releases`, `/api/releases/*`, `/api/update/check`, `/api/update/apply` |
+| `updates` | `status` `check`~ `install`\* `rollback`\* `send`\* `mode`\* `keys` `trust`\* `untrust`\* | — (new) |
 | `packages` | `search` `held` `entry` `lookup`~ `describe`~ `install`\*~ `trust`\* `subscribe`\* | `/api/packages`, `/api/packages/<id>`, `/api/packages/*` |
 | `keys` | `overview` `create`\*~ `adopt`\*~ `offer`\*~ `accept`\*~ `refuse`\* `forget`\* | `/api/keys`, `/api/keys/*` |
 | `store` | `overview` `list` `install` `update` `uninstall` | `/api/store`, `/api/store/catalog`, `/api/store/installed`, `/api/store/install|update|uninstall` |

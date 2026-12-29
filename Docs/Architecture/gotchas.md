@@ -2683,6 +2683,12 @@ running X.
   after an update to be restarted — by nothing. Every unit written now has a
   supervisor behind that variable, and a test per unit says which.
 
+- **An orderly stop is not a stop on purpose.** A version that dies on an
+  exception goes through the same `Shutdown` as `systemctl stop`, and that stop
+  took its start off the trial's count: a release that raised at every start was
+  started for ever and never undone. Only a signal or a restart says "clean"
+  (`Shutdown.asked`). The tests had only ever killed the process.
+
 ## Running out of descriptors
 
 A node that had run for days failed to start a command with `Too many open
@@ -2789,10 +2795,11 @@ a mount, goes through `fleet_host.HostWorker`. Two traps in doing so:
   published only on dependency updates; the application image builds FROM it),
   by `scripts/build_liboqs.sh` into `OQS_INSTALL_PATH=/opt/liboqs`, **before**
   anything imports the wrapper: `import oqs` with no library fetches and builds
-  one itself, unchecked. The packages come from `docker/requirements.lock`
+  one itself, unchecked. The packages come from `scripts/requirements.lock`
   under `--require-hashes`; regenerate it with
-  `uv pip compile requirements.txt --universal --generate-hashes --python-version 3.10 --no-header -o docker/requirements.lock`
-  — from the oldest Python `start.sh` accepts, so the markers cover every
+  `uv pip compile requirements.txt --universal --generate-hashes --python-version 3.10 --no-header -o scripts/requirements.lock`
+  — then `docker/requirements-test.lock`, whose command is in
+  `docker/requirements-test.in` — from the oldest Python `start.sh` accepts, so the markers cover every
   interpreter that may read it, the audit runner's included.
   The base build needs `make` → `build-essential`, not `gcc` alone (otherwise
   CMake: "CMAKE_MAKE_PROGRAM is not set").

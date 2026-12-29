@@ -219,6 +219,6 @@ deployment has got to.
 |---|---|
 | the tree | `/opt/nmesh` |
 | the state (identity, sessions, certificates) | `/var/lib/nmesh`, mode 700 |
-| the configuration | `<prefix>/nmesh.conf` |
+| the configuration | `<data>/nmesh.conf`, with a link in `/opt/nmesh` |
 | the update wrapper | `/usr/local/lib/nmesh/nmesh-update` (root) |
 | the sudoers rule | `/etc/sudoers.d/nmesh` |

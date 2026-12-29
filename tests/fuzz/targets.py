@@ -13,15 +13,17 @@ inside the format rather than at its first length check.
 from __future__ import annotations
 
 import functools
+import gzip
 import json
 import socket
 import struct
 import time
 import zlib
 
-from src import (accusation, app_auth, app_package, app_perms, console_feed,
+from src import (accusation, app_auth, app_package, app_perms, boot, console_feed,
                  core_release, dht, features, invite, join_ticket, key_share, lan_discovery,
-                 own_addresses, pkg_dir, pseudo_dir, revocation, stop_relay, stun)
+                 own_addresses, pkg_dir, pseudo_dir, release_package, release_transfer,
+                 revocation, stop_relay, stun, update_service)
 from src.apps import (call, chat, fleet, fleet_host, fleet_provision,
                       fleet_report)
 from src.cert import Certificate
@@ -201,6 +203,33 @@ def _core_release_seeds():
     return [lambda: core_release.build_release(
         core_release.build_package({"src/version.py": b'__version__ = "9.9.9"\n'}),
         "9.9.9", _pub(), _sign)]
+
+
+def _boot_state_seeds():
+    one, two = "0.5.0-" + "a" * 12, "0.4.120-legacy"
+    trial = {"id": one, "from": two, "boots": 1, "needs_link": True, "at": 5}
+    last = {"action": "install", "version": "0.5.0", "outcome": "trial",
+            "reason": "", "at": 5}
+    return [lambda doc=doc: json.dumps({"format": 1, "refused": [], **doc}).encode()
+            for doc in ({}, {"trial": trial, "last": last,
+                             "refused": [{"id": one, "reason": "x", "at": 5}],
+                             "switch": {"current": one, "previous": two}})]
+
+
+def _boot_request(data: bytes):
+    """What a node's account leaves for the step, which may be root."""
+    for parse in (boot.parse_request, boot.parse_note):
+        try:
+            parse(data)
+        except boot.StateError:
+            pass
+
+
+def _boot_request_seeds():
+    return [lambda doc=doc: json.dumps({"format": 1, **doc}).encode() for doc in (
+        {"action": "install", "version": "0.5.0", "person": True, "unsigned": False,
+         "needs_link": True}, {"action": "rollback"},
+        {"id": "0.5.0-" + "a" * 12, "reason": "it never got back on the mesh"})]
 
 
 def _app_release_seeds():
@@ -447,6 +476,76 @@ def _address(data: bytes):
     resolve.host_port(text)
 
 
+# -- a release ---------------------------------------------------------------
+
+def _release_tar(tar: bytes):
+    """Past the compression, whose own checksum would stop every mutant."""
+    for _entry in release_package._entries(gzip.compress(tar, 1)):
+        pass
+
+
+def _release_tar_seeds():
+    def tar(*files):
+        return b"".join(release_package._header(path, len(body), False) + body
+                        + bytes(-len(body) % 512) for path, body in files) + bytes(1024)
+    return [lambda: tar(("src/version.py", b'__version__ = "1.2.3"\n')),
+            lambda: tar(("a/b", b""), ("a/c", b"x"))]
+
+
+def _github_release(data: bytes):
+    try:
+        document = json.loads(data)
+    except (ValueError, RecursionError):
+        return None
+    return update_service.github_release(document)
+
+
+def _github_release_seeds():
+    return [lambda: json.dumps({"tag_name": "v1.2.3", "body": "notes", "assets": [
+        {"name": "nmesh-1.2.3.json"}]}).encode()]
+
+
+def _release_envelope_seeds():
+    def manifest():
+        return release_package.build_manifest(
+            "1.2.3", "notes", {"any": gzip.compress(_release_tar_seeds()[0]())}, 1)
+    return [lambda: release_package._envelope(manifest(), []),
+            lambda: release_package.sign(manifest(), _pub(), _sign)]
+
+
+def _transfer_seeds(kind):
+    number, sha = bytes(range(16)), bytes(range(32))
+    seeds = {
+        release_transfer.ANNOUNCE: [
+            release_transfer.pack_announce("1.2.3", sha, sha),
+            release_transfer.pack_announce("1.2.3-rc1", sha, None)],
+        release_transfer.ENVELOPE_ASK: [number + sha],
+        release_transfer.SLICE_ASK: [release_transfer._SLICE_ASK.pack(number, sha, 0, 32768)],
+        release_transfer.SLICE: [number + b"\0data", number + b"\1\0\0\1\0",
+                                 number + b"\2"]}
+    return lambda: seeds[kind]
+
+
+async def _nothing(*_args):
+    pass
+
+
+def _transfer_message(kind):
+    """Past the shape too: whatever it is, the source takes it without a word."""
+    parse = {release_transfer.ANNOUNCE: release_transfer.parse_announce,
+             release_transfer.ENVELOPE_ASK: release_transfer.parse_envelope_ask,
+             release_transfer.SLICE_ASK: release_transfer.parse_slice_ask,
+             release_transfer.ENVELOPE: release_transfer.parse_answer,
+             release_transfer.SLICE: release_transfer.parse_answer}[kind]
+
+    def run(data):
+        source = release_transfer.MeshSource(_nothing, lambda: [b"a"], dict, _trust_all)
+        source._spawn = lambda coro: coro.close()
+        source.on_message(b"a", kind, data)
+        parse(data)
+    return run
+
+
 TARGETS = [
     # The core: what any peer, authenticated or not, can put on a link.
     Target("packet", lambda d: Packet.unpack(d), (PacketError,), _seeds(_packet_seeds)),
@@ -483,10 +582,27 @@ TARGETS = [
     Target("directory_answer", _directory_answer, (), _seeds(_directory_answer_seeds)),
     Target("core_release", _core_release, (core_release.ReleaseError,),
            _seeds(_core_release_seeds), max_len=16384),
+    Target("boot_state", boot.parse_state, (boot.StateError,), _seeds(_boot_state_seeds)),
+    Target("boot_request", _boot_request, (), _seeds(_boot_request_seeds)),
     Target("app_release", _app_release, (app_package.AppPackageError,),
            _seeds(_app_release_seeds), max_len=16384),
     Target("app_manifest", _app_manifest, (app_package.AppPackageError,),
            _seeds(_app_package_seeds)),
+    Target("release_envelope", lambda d: release_package.parse(d, _trust_all),
+           (release_package.PackageError,), _seeds(_release_envelope_seeds),
+           max_len=16384),
+    Target("github_release", _github_release, (update_service.UpdateProblem,),
+           _seeds(_github_release_seeds)),
+    Target("release_artifact", _release_tar, (release_package.PackageError,),
+           _seeds(_release_tar_seeds)),
+    *(Target("release_" + name, _transfer_message(kind),
+             (release_transfer.MessageError,), _transfer_seeds(seed))
+      for name, kind, seed in (
+          ("announce", release_transfer.ANNOUNCE, release_transfer.ANNOUNCE),
+          ("envelope_ask", release_transfer.ENVELOPE_ASK, release_transfer.ENVELOPE_ASK),
+          ("envelope_answer", release_transfer.ENVELOPE, release_transfer.SLICE),
+          ("slice_ask", release_transfer.SLICE_ASK, release_transfer.SLICE_ASK),
+          ("slice_answer", release_transfer.SLICE, release_transfer.SLICE))),
     # The edges: the control plane, an invitation pasted in, a file a
     # provisioner left, a STUN server's answer, a LAN neighbour, a call.
     Target("control_frame", _frame_decode, (), _seeds(_frame_seeds)),

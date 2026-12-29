@@ -368,6 +368,16 @@ def _as_language(raw: str) -> str:
     return value
 
 
+UPDATE_MODES = ("manual", "auto")
+
+
+def _as_updates(raw: str) -> str:
+    value = raw.strip().lower()
+    if value not in UPDATE_MODES:
+        raise ConfigError("expected one of: " + ", ".join(UPDATE_MODES))
+    return value
+
+
 def _as_branch(raw: str) -> str:
     """A branch to follow instead of the published releases. Empty = releases.
 
@@ -553,6 +563,11 @@ SETTINGS = {
     # publish. A branch is whatever was pushed to it a minute ago, so following
     # one is a deliberate choice — a test fleet tracking `main` — and the answer
     # then comes from `src/version.py` at that branch, not from a release.
+    # Whether a signed release installs with nobody asking. That takes two
+    # accepted signatures; a person takes one (Docs/Architecture/updates.md).
+    "updates":         (_as_updates, "manual", True,
+                        "Install signed releases without asking (auto), or "
+                        "only when somebody does (manual)"),
     # How often this node goes looking for an update, and whether it bothers
     # when nobody is using it. Announcements still arrive and still wake the
     # pass; this is the sweep that covers what a missed announcement dropped.
@@ -608,7 +623,7 @@ LIVE = frozenset({
     "keepalive_slow_min_ms", "keepalive_slow_max_ms",
     "pseudo", "no_abuse_gossip", "release_quorum", "release_auto_publish",
     "update_check_minutes", "update_when_active", "recommend_version",
-    "update_branch", "language",
+    "updates", "update_branch", "language",
 })
 
 # Keys the launcher takes on the command line, spelled as CLI flags.

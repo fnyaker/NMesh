@@ -51,6 +51,8 @@ def _count_this_start() -> None:
     replaces itself with that tree's launcher rather than go on with this one."""
     if os.environ.pop("NMESH_BOOT_COUNTED", None) == "1":
         return
+    if os.path.basename(os.path.dirname(os.path.realpath(ROOT))) == "versions":
+        return          # `boot.py` counted it (Docs/Architecture/updates.md)
     try:
         guard = _boot_guard()
         outcome = guard.begin(ROOT)
@@ -90,7 +92,8 @@ from src.apps.fleet_state import FleetState
 from src.apps.fleet_web import FleetBridge
 from src.apps.mcp import McpApp, McpBridge
 from src.apps import fleet_provision
-from src import alerts, config, fd_limit, safe_file
+from src import alerts, boot, config, fd_limit, safe_file, updater
+from src.update_service import GitHubSource, UpdateService
 
 
 def _chat_factory(node, connector, host=None, perms=None):
@@ -448,6 +451,39 @@ def _settle(args) -> tuple:
     return path, problems, overridden, values.get("transports") or {}
 
 
+# The installation this process is a version of, or None: a checkout, a
+# container, or the layout before, which still has the guard above.
+_VERSIONS = None
+
+
+def _find_versions(data_dir) -> None:
+    global _VERSIONS
+    if data_dir:
+        try:
+            _VERSIONS = boot.Versions.here(data_dir)
+        except Exception as exc:
+            print(f"  NOTE          : no updates here ({_why(exc)})", flush=True)
+
+
+def _update_service(node, args, config_path, restart) -> UpdateService:
+    def settings() -> dict:
+        return {**config.defaults(), **config.load(config_path)[0]}
+
+    def tell(level: str, summary: str, detail: str) -> None:
+        print(f"  Updates       : {summary}" + (f" — {detail}" if detail else ""),
+              flush=True)
+        node.log(f"{summary}: {detail}" if detail else summary, source="updates",
+                 level=level)
+        if level == "error":
+            node.alerts.raise_alert("updates", summary, level=alerts.ERROR,
+                                    source="updates", detail=detail)
+
+    return UpdateService(
+        _VERSIONS, data=args.data, linked=node.linked, restart=restart,
+        sources=[GitHubSource(lambda: updater.update_branch(config_path))],
+        settings=settings, awake=node.awake, tell=tell)
+
+
 def _settle_the_trial(node) -> None:
     """Say what the boot guard did, and end a trial this start has passed.
 
@@ -521,8 +557,11 @@ def _claim_identity(data_dir):
 
 
 def _clean_stop() -> None:
-    """Tell the boot guard this start ended on purpose, if it can be told."""
+    """Say that this start ended on purpose, if there is anyone to tell."""
     try:
+        if _VERSIONS is not None:
+            _VERSIONS.note_stopped()
+            return
         told = getattr(_boot_guard(), "clean_stop", None)
         if told is not None:
             told(ROOT)
@@ -1036,6 +1075,7 @@ async def main() -> None:
 
     if args.data:
         os.makedirs(args.data, exist_ok=True)
+    _find_versions(args.data)
     lock = _claim_identity(args.data)
     shutdown = Shutdown(args.console_password)
     shutdown.watch_signals()
@@ -1232,6 +1272,10 @@ async def _run(args, settled, shutdown) -> None:
         host.register("mcp", _mcp_factory(node, connector))
         await host.apply()
 
+    # What installs versions, and proves or gives up on this one.
+    updates = _update_service(node, args, config_path, lambda: (
+        shutdown.console is not None and shutdown.console.restart()))
+
     def build_console():
         console = WebConsole(node, host=args.console_host, port=args.console_port,
                              state_dir=args.data, use_tls=not args.no_tls,
@@ -1245,6 +1289,7 @@ async def _run(args, settled, shutdown) -> None:
         console.attach(asyncio.get_running_loop())
         # Everything that stops this node stops it the same way.
         console.set_shutdown(shutdown.for_restart, shutdown.abandon)
+        console.bind_updates(updates)
         shutdown.console = console
         local_console.bind(console)
         if connector is not None:
@@ -1263,7 +1308,9 @@ async def _run(args, settled, shutdown) -> None:
     if not await keeper.open():
         shutdown.background.add(asyncio.ensure_future(_keep_trying(keeper.open)))
     console = keeper.console
-    _settle_the_trial(node)
+    if _VERSIONS is None:
+        _settle_the_trial(node)
+    shutdown.background.add(asyncio.ensure_future(updates.run()))
 
     if preauth is not None and host is not None:
         started = time.monotonic()
