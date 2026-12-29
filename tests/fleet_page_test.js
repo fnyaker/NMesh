@@ -123,7 +123,7 @@ function docker(body){
 
 // ---- driving the page --------------------------------------------------------
 async function open(browser, server, where){
-  const page = await browser.newPage({viewport:{width:1300, height:900}});
+  const page = await browser.newPage();
   page.setDefaultTimeout(4000);
   page.errors = [];
   page.on("pageerror", (error) => page.errors.push(String(error)));
@@ -795,6 +795,30 @@ scenarios.an_upload_over_a_file_asks_first = async (browser, server) => {
   await until("it is over", () => toasts(page), (seen) => seen.includes("sent"));
   await page.setInputFiles("#files-file", [file("fresh")]);
   await until("the upload", async () => server.sent("/api/fleet/upload", A).length === 2);
+  check(server.sent("/api/fleet/upload", A).map((call) => call.body.overwrite).join() === "true,false",
+        "only what was agreed to may be replaced");
+};
+// The machine has the last word: a file put there after the folder was read is
+// refused, asked about by name, and sent again only on a yes.
+scenarios.an_upload_refused_as_already_there_asks = async (browser, server) => {
+  server.on["/api/fleet/upload"] = ({body}) => body.name === "late" && !body.overwrite
+    ? {status:502, body:{ok:false, error:"a file with that name is already there", code:"file_exists"}} : undefined;
+  const page = await open(browser, server, "/term");
+  await pick(page, "#node", A);
+  await page.click("#files-open");
+  await until("the files", () => text(page, "#files-list"), (seen) => seen.includes("notes-a"));
+  const sent = () => server.sent("/api/fleet/upload", A).map((call) => call.body.name + call.body.overwrite).join();
+  await page.setInputFiles("#files-file", [file("late"), file("other")]);
+  await until("a question", () => asking(page));
+  const said = await text(page, "#confirm-dialog");
+  check(said.includes("late") && !said.includes("other") && said.includes("alpha"), "the file and the machine", said);
+  await page.click("#confirm-cancel");
+  await until("the other one", async () => sent(), (seen) => seen === "latefalse,otherfalse");
+  await until("it is over", () => toasts(page), (seen) => seen.includes("1 file"));
+  await page.setInputFiles("#files-file", [file("late")]);
+  await until("a question", () => asking(page));
+  await page.click("#confirm-ok");
+  await until("it is replaced", async () => sent(), (seen) => seen.endsWith("latefalse,latetrue"));
 };
 scenarios.an_upload_checks_what_is_there_now = async (browser, server) => {
   let entries = [];
@@ -847,11 +871,21 @@ scenarios.rights_are_three_levels_and_a_warning = async (browser, server) => {
 };
 scenarios.the_levels_a_console_says_are_the_ones_used = async (browser, server) => {
   server.state.capabilities = ALL;
-  server.state.levels = [{name:"see", caps:["status"]}, 7, {name:"maintain", caps:["status", "update"]}];
+  server.state.levels = {see:["status"], maintain:["status", "update"], full:7};
   const page = await open(browser, server, "/fleet");
   await page.click('[data-rights="' + A + '"]');
   await page.locator('#rt-caps input[value="maintain"]').check();
   check((await ticked(page, "#rt-caps")).sort().join() === "status,update", "the console's own list");
+  await page.locator('#rt-caps input[value="full"][type="radio"]').check();
+  check((await ticked(page, "#rt-caps")).join() === "full", "a list that is none is ours");
+  // And what a right weighs: a new one is a danger the day the console says so.
+  server.state = Object.assign({}, server.state, {capabilities:[{name:"status", level:"see"},
+    {name:"govern", level:"full"}, {name:"telepathy", level:"full", description:"reads minds"}]});
+  await page.click("#rt-no"); await poll(page);
+  await page.click('[data-rights="' + A + '"]');
+  await customise(page, "#rt-caps");
+  await page.locator('#rt-caps input[value="telepathy"]').check();
+  check((await text(page, "#rt-caps .notice")).includes("telepathy"), "its weight is the console's to say");
 };
 scenarios.both_directions_are_said_apart = async (browser, server) => {
   server.state.managed[0].caps = ["status", "logs", "links"];
@@ -866,10 +900,13 @@ scenarios.both_directions_are_said_apart = async (browser, server) => {
 };
 // ---- an answer that never came -----------------------------------------------------
 scenarios.an_unanswered_question_can_be_asked_again = async (browser, server) => {
-  server.state.jobs = [{rid:"r1", kind:"status", node:A, state:"timeout", detail:"", at:2}];
+  server.state.jobs = [{rid:"r1", kind:"status", node:A, state:"failed", why:"no_answer",
+    detail:"that machine did not answer", at:2}, {rid:"r0", kind:"update", node:A, state:"failed", why:"auth_failed",
+    detail:"no", at:2}];
   const page = await open(browser, server, "/fleet");
   const card = page.locator("#nodes article").first();
   check((await card.innerText()).includes("no answer"), "the card says so", await card.innerText());
+  check(!(await page.locator('[data-retry="r0"]').count()), "a refusal is no silence");
   await card.locator('[data-retry="r1"]').click();
   await until("it is asked again", async () => server.sent("/api/fleet/status", A).length === 1);
   server.state = Object.assign({}, server.state, {jobs:server.state.jobs.concat(
@@ -1026,11 +1063,10 @@ scenarios.a_list_that_did_not_change_is_not_rebuilt = async (browser, server) =>
   check(same.every(Boolean), "an open list closes at every poll", same);
 };
 // ---- logs: the cards know the rule before the log is opened --------------------------------
-const POLICY = {lines:[], defaults:{policy:"always", megabytes:1}, policies:{[A]:{policy:"never", megabytes:1,
-  own:["policy"]}}, status:{nodes:{}}};
 scenarios.a_card_says_what_is_done_about_its_log = async (browser, server) => {
   server.state.managed[0].allows = CAPS.concat(["logs"]);
-  server.on["/api/fleet/logs"] = () => POLICY;
+  server.state.managed[0].log_policy = {policy:"never", megabytes:4, own:["policy"]};
+  server.state.log_defaults = {policy:"active", megabytes:4};
   server.on["/api/fleet/logs-policy"] = () => refuse("no such machine");
   const page = await open(browser, server, "/fleet");
   const picker = '[data-log-policy="' + A + '"]';
@@ -1047,19 +1083,30 @@ scenarios.a_card_says_what_is_done_about_its_log = async (browser, server) => {
 // ---- groups read their answer ---------------------------------------------------------------
 scenarios.a_refused_group_stays_on_screen = async (browser, server) => {
   server.state.groups = [{name:"web", nodes:[A]}, {name:"db", nodes:[B]}];
-  server.on["/api/fleet/groups"] = ({body}) => body.op === "set" ? refuse("too many groups") : undefined;
+  server.on["/api/fleet/groups"] = ({body}) => refuse(body.to === "db" || body.group === "db"
+    ? "there is already a group with that name" : "too many groups");
   const page = await open(browser, server, "/fleet");
+  const ops = () => server.sent("/api/fleet/groups").map((call) => call.body.op).join();
   await page.evaluate(() => groupDialog("web"));
   await page.fill("#gp-name", "db");
   await page.click("#gp-ok");
-  await until("the name is taken", () => text(page, "#gp-msg"), (seen) => seen.includes("already"));
-  check(!server.sent("/api/fleet/groups").length, "a group was written over another");
+  await until("the name is taken", () => text(page, "#gp-msg"), (seen) => seen.includes("Another group"));
   await page.fill("#gp-name", "web2");
   await page.click("#gp-ok");
   await until("the reason", () => text(page, "#gp-msg"), (seen) => seen.includes("too many groups"));
-  check(server.sent("/api/fleet/groups").every((call) => call.body.op !== "remove"),
-        "the old group was removed though the new name was refused");
-  await page.click("#modal-close");
+  check(ops() === "rename,rename", "a refused name went further", ops());
+  server.on["/api/fleet/groups"] = undefined;
+  await page.click("#gp-ok");
+  await until("both steps", async () => ops(), (seen) => seen === "rename,rename,rename,set");
+  const [renamed, set] = server.sent("/api/fleet/groups").slice(-2).map((call) => call.body);
+  check(renamed.group === "web" && renamed.to === "web2" && set.group === "web2" && set.create === false,
+        "renamed, then what is in it", [renamed, set]);
+  await until("it closes", async () => !(await page.locator("#modal").isVisible()));
+  await page.evaluate(() => groupDialog(""));
+  await page.fill("#gp-name", "db");
+  await page.click("#gp-ok");
+  await until("a new one", async () => server.sent("/api/fleet/groups").pop().body.create === true);
+  await until("it closes", async () => !(await page.locator("#modal").isVisible()));
   server.on["/api/fleet/groups"] = () => ({ok:true, groups:["web"]});
   await page.evaluate((id) => nodeGroupsDialog(id), A);
   await page.fill("#ng-new", "bad/name");
@@ -1162,6 +1209,118 @@ scenarios.what_was_unfolded_stays_open_when_the_card_is_drawn_again = async (bro
   check(kept, "it folded under the reader");
 };
 
+// ---- a refusal with a word ----------------------------------------------------------
+scenarios.a_stack_of_that_name_is_replaced_only_when_asked = async (browser, server) => {
+  server.on["/api/fleet/docker"] = ({body}) => body.op !== "deploy_stack" || body.replace ? undefined
+    : {status:502, body:{ok:false, error:"there is already one", code:"stack_exists"}};
+  const page = await openDocker(browser, server);
+  await page.click("#dk-stack-new");
+  await page.fill("#sk-name", "web"); await page.fill("#sk-body", "services: {}");
+  await page.click("#sk-go");
+  await until("a question", () => asking(page));
+  const said = await text(page, "#confirm-dialog");
+  check(said.includes("web") && said.includes("alpha") && said.includes("Replace the existing stack"), "what, and where", said);
+  await page.click("#confirm-cancel");
+  await pause(100);
+  check(acts(server, "deploy_stack").length === 1, "replaced without a yes");
+  await page.click("#sk-go");
+  await until("a question", () => asking(page));
+  await page.click("#confirm-ok");
+  await until("the replacement", async () => acts(server, "deploy_stack").map((call) => call.body.replace).join(),
+              (seen) => seen === "false,false,true");
+};
+const OTHER_KEY = [{type:"ed25519", line:"ssh-ed25519 BBBB", fingerprint:"SHA256:two"}];
+for(const far of [false, true])
+  scenarios["a_key_that_changed_is_compared_again" + (far ? "_remotely" : "")] = async (browser, server) => {
+    const row = {host:"192.0.2.7", ok:false, code:"host_key_changed", error:"raw words", keys:OTHER_KEY};
+    server.on["/api/fleet/provision"] = () => far ? {rid:"p1"} : {results:[row]};
+    if(far) server.state.jobs = [{rid:"p1", kind:"provision", node:A, state:"failed", why:"", detail:"0/1", results:[row], at:2}];
+    const page = await readyToInstall(browser, server, {});
+    await until("a question", () => asking(page));
+    await page.click("#confirm-ok");
+    await until("what failed", () => text(page, "#deploy-failed"),
+                (seen) => seen.includes("another key") && seen.includes("192.0.2.7"));
+    await page.click("[data-compare]");
+    await until("the new key", () => text(page, "#confirm-dialog"),
+                (seen) => seen.includes("SHA256:two") && seen.includes("another machine answers"));
+    await page.click("#confirm-cancel");
+    check(provisions(server).length === 1 && await page.locator("[data-compare]").count() === 1, "a no changes nothing");
+    await page.click("[data-compare]");
+    await page.click("#confirm-ok");
+    await until("it says what is next", () => text(page, "#deploy-state"), (seen) => seen.includes("password again"));
+    check(provisions(server).length === 1, "it was sent again unasked");
+    await page.fill("#ssh-pass", "x");
+    await page.click("#deploy-btn");
+    await until("the second try", async () => provisions(server).length === 2);
+    check(JSON.stringify(provisions(server)[1].body.targets[0].known_hosts) === '["ssh-ed25519 BBBB"]',
+          "the key agreed to is the one pinned", provisions(server)[1].body.targets);
+  };
+scenarios.a_failed_installation_says_what_to_do = async (browser, server) => {
+  server.on["/api/fleet/provision"] = () => ({results:[
+    {host:"192.0.2.7", ok:false, code:"auth_failed", error:"Permission denied", keys:[]},
+    {host:"192.0.2.8", ok:false, code:"constructor", error:"<b>odd</b>", keys:7}, {host:"192.0.2.9", ok:true}]});
+  const page = await readyToInstall(browser, server, {});
+  await until("a question", () => asking(page));
+  await page.click("#confirm-ok");
+  const seen = await until("what failed", () => text(page, "#deploy-failed"), (said) => said.includes("192.0.2.8"));
+  check(seen.includes("Check the user name") && seen.includes("Permission denied") && seen.includes("<b>odd</b>") &&
+        !seen.includes("192.0.2.9"), "each in words", seen);
+  check((await text(page, "#deploy-state")).includes("1"), "and how many went well");
+  check(!(await page.locator("[data-compare]").count()), "no key to compare there");
+};
+// ---- what this node runs in is not stopped from here ------------------------------------
+scenarios.the_nodes_own_container_and_stack_are_left_alone = async (browser, server) => {
+  const own = (extra) => ({body}) => {
+    const said = docker(body);
+    if(body.op === "containers") said.items[0].own = true;
+    if(body.op === "stacks") Object.assign(said.items[0], {own:true}, extra);
+    return said;
+  };
+  for(const method of ["compose", "portainer"]){
+    server.on["/api/fleet/docker"] = own({method});
+    const page = await openDocker(browser, server);
+    await until("the stacks", () => stacks(page), (seen) => seen.length === 2);
+    const card = page.locator("#dk-stacks article").first();
+    await unfold(page, "stack " + A + " web");
+    check((await card.innerText()).includes("NMesh runs in this stack"), "why, in a line", await card.innerText());
+    check(!(await card.locator('[data-dk="stack"]').count()), "it could be stopped");
+    check(await card.locator('[data-dk="update"]').count() === (method === "portainer" ? 1 : 0), "updated by " + method);
+    await page.evaluate(() => ROUTER.go("docker", "containers"));
+    await until("the container", () => text(page, "#dk-containers"), (seen) => seen.includes("NMesh runs in this container"));
+    check(!(await page.locator('#dk-containers [data-dk="act"], #dk-containers [data-dk="recreate"], ' +
+      '#dk-containers [data-dk="remove"]').count()), "it could be stopped");
+    check(await page.locator('#dk-containers [data-dk="logs"]').count() === 1, "its log is still there");
+    await page.close();
+  }
+};
+// ---- what the snapshot says and nobody asked ---------------------------------------------
+scenarios.what_nobody_would_have_known_is_said = async (browser, server) => {
+  server.state.turned_away = 3;
+  server.state.to_tell = {[C]:"cut-off"};
+  server.state.passwords = [{node:A, label:"alpha", host:"", at:1, read_at:100, forget_at:700},
+                            {node:B, label:"beta", host:"", at:1, read_at:0, forget_at:0}];
+  server.on["/api/fleet/password"] = () => ({password:"s3cret", label:"beta", forget_at:700});
+  server.state.groups = [{name:"web", nodes:[A, B]}];
+  server.state.managed[1].allows = ["status"];
+  server.on["/api/fleet/update-group"] = () => ({ok:true, started:[A], refused:[B, C],
+    why:{[B]:"that node has not granted updates", [C]:"it could not be asked"}});
+  const page = await open(browser, server, "/fleet");
+  check((await text(page, "#to-tell")).includes("cccc"), "who has not heard", await text(page, "#to-tell"));
+  const waiting = await text(page, "#passwords");
+  check(waiting.includes("Already shown") && waiting.includes("ten minutes"), "how long is left", waiting);
+  await page.locator("[data-reveal-password]").nth(1).click();
+  await until("the password", () => text(page, "#modal"), (seen) => seen.includes("s3cret") && seen.includes("forgotten here at"));
+  await page.click("#modal-close");
+  await page.evaluate(() => { document.querySelector("#groups").closest("details").open = true; });
+  await page.click('[data-group-update="web"]');
+  await pause(100);
+  if(await asking(page)) await page.click("#confirm-ok");
+  await until("who was left out", () => toasts(page),
+              (seen) => seen.includes("beta: it does not allow") && seen.includes("could not be asked"));
+  await page.evaluate(() => ROUTER.go("access"));
+  check((await text(page, "#turned-away")).includes("3 requests"), "requests nobody saw");
+};
+
 (async () => {
   const browser = await chromium.launch(
     {executablePath: process.env.NMESH_CHROMIUM || undefined});
@@ -1169,7 +1328,7 @@ scenarios.what_was_unfolded_stays_open_when_the_card_is_drawn_again = async (bro
   for(const [name, run] of Object.entries(scenarios)){
     if(ONLY.length && !ONLY.includes(name)) continue;
     const server = new Console();
-    const context = await browser.newContext();
+    const context = await browser.newContext({viewport:{width:1300, height:900}});
     let error = "";
     try{
       await Promise.race([run(context, server), pause(30000).then(() => {

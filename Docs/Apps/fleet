@@ -360,19 +360,15 @@ machine that bears it.
 
 A grant is a list of capabilities: that is what travels and what is stored. The
 page shows a **level**, three lists with a name, and keeps the capabilities
-behind **Customise**:
+behind **Customise**. The words, the grouping and the picker are written once
+(`nodeview.py`, `rightsPicker`), for this page and for a machine's own sheet.
 
-| Level | Capabilities |
-|---|---|
-| See | `status`, `logs`, `links` |
-| Maintain | See, and `update`, `invite`, `scan`, `manage` |
-| Full control | `full` |
-
-The lists are the console's when its snapshot carries `levels`, and these when it
-does not (an older node). A level only ticks boxes; the boxes are the answer. A
+The lists and what each right weighs are the console's (`levels` and
+`capabilities[].level`, above), and the same ones written in the page for an older
+node that sends neither. A level only ticks boxes; the boxes are the answer. A
 grant that is none of the three reads "Customised", never the nearest level, and a
 level needing a capability that is not on offer (an approval can only narrow)
-cannot be chosen. `full`, and `shell`, `docker` or `provision` in any list, show
+cannot be chosen. `full`, and `shell`, `docker`, `provision` or `govern` in any list, show
 in red as full control, because that is what each of them gives.
 
 A machine's card says both directions on two lines, each with its own **Change**:
@@ -799,7 +795,9 @@ refused before any byte is sent and again, atomically, when the upload lands, so
 file that appears in between is safe. The console sends `overwrite: false` unless
 the page says the person agreed. A frame with no such field comes from an older
 console and replaces, as it always did; towards an older node, which ignores the
-field, this console lists the folder first.
+field, this console lists the folder first. The refusal carries the code
+`file_exists`, and the page then asks about that one file and sends it again with
+`overwrite` on a yes.
 
 Four operations, and deliberately only four for now: **list**, **download**,
 **upload**, **new folder**.
@@ -994,7 +992,7 @@ no frames, no state, nothing kept.
 | Operation | Answers |
 |---|---|
 | `map_links` | the edges being reported right now, each with who said it and how old their word is; also what is being followed and which machines may be asked |
-| `map_targets` | machines that granted `manage`, and whether one can be driven now |
+| `map_targets` | machines that granted `manage`, and whether each opens without a password. Not whether a session is open: that belongs to a sign-in, which an app call does not carry (`GET /api/remote/targets` says it) |
 | `map_overlay` | what fleet knows about each node — managed, controls this node, log being collected — in fleet's words |
 
 None of the three travels. That is the harder half of the decision and it is
@@ -1133,6 +1131,8 @@ hostname against each container's description. These are refused, with the code
   another file under its name;
 - through Portainer: stop, and so restart, which is a stop and a start.
 
+Rows about it carry `own`, and the page then offers none of these and says why.
+
 Update it from the machine: `docker compose pull && docker compose up -d`. One way
 is safe from here and stays: the **update** of a stack a connected Portainer owns,
 since Portainer does the work and survives it. A container's row and a stack's row
@@ -1202,12 +1202,17 @@ Stopping, restarting and removing ask first, for a stack and for a container, an
 the question names the machine and the thing: two machines often have a stack of
 the same name.
 
+A container's ports are kept or refused, never dropped (`bad_port`): an entry that
+is not a port, an address that is not one (left out, it would open the port on
+every address), more than `MAX_PORTS`. One container port may be opened in several
+places.
+
 **Run a container** reads its lines strictly, and a line it does not understand
 stops the whole thing. A port is `[address:]host:container[/udp]`; the address is
 an IPv4 one, a bracketed IPv6 one or `localhost`, and it travels as `address`,
 which every version of the engine side reads. Under the field, each port says who
 will be able to reach it. A second line for the same container port is refused
-here, because the engine side keeps one per port. This window and **Deploy a
+here, because an older machine keeps one per port and loses the other silently. This window and **Deploy a
 stack** stay open until the machine has answered; a refusal is shown in them with
 what was typed still there. Closed by hand, the work goes on, the end is a toast,
 and what was typed comes back the next time unless it succeeded.
@@ -1255,9 +1260,8 @@ why the whole of it lives in our ledger.
 - A group only ever names nodes this console still manages: a membership
   pointing at a node whose grant is gone is a row that looks like a machine and
   is not one, so revoking removes it.
-- Every edit reads its answer. A refusal stays in the window, a name another group
-  holds is refused before anything is sent, and a rename removes the old group only
-  once the new one is accepted.
+- Every edit reads its answer, and a refusal stays in the window. A new name is
+  given with `rename` before the members are written with `set`.
 - **Update the group** runs the same act as *Update* on each node in turn, each with
   its own chosen stacks. A node that never granted `update` is skipped and said
   so, rather than sent a request that can only come back denied. The answer's
@@ -1516,7 +1520,7 @@ output}`. `error` is a sentence, `code` the same reason for a page to act on:
 |---|---|
 | `""` | installed |
 | `host_key_unconfirmed` | no confirmed host key came with the request; **nothing was sent**. `keys` lists what the machine presents (`{type, line, fingerprint}`): show the fingerprints, and ask again with the confirmed `line`s as `known_hosts` |
-| `host_key_changed` | the machine did not present a confirmed key; nothing was sent. Scan again |
+| `host_key_changed` | the machine did not present a confirmed key; nothing was sent. `keys` lists what it presents now (empty from an older node: scan again) |
 | `auth_failed` | the SSH login was refused |
 | `passphrase_refused`, `key_unusable` | the private key could not be opened; no connection was made |
 | `elevation_refused` | the administrator password is wrong, or that account may not become root |
@@ -1908,7 +1912,9 @@ kept as they were.
 An action sent to a remote node answers **asynchronously**: the HTTP request
 returns at once, the answer arrives later over the mesh. The console bridge
 therefore keeps a register of operations (`jobs` in the snapshot): `rid`, type,
-the node targeted, state (`running` / `ok` / `failed` / `timeout`) and a detail. The
+the node targeted, state (`running` / `ok` / `failed`), a `detail` (a sentence) and a `why` (a word:
+`no_answer`, or the code the machine refused with). An installation also keeps
+`results`, one row for each machine with its `code` and the `keys` to compare. The
 deployment and scan panels follow their own instead of staying frozen on "in
 progress", and a request the console refuses outright is shown as refused, with
 the reason — never as running.
@@ -1925,7 +1931,7 @@ concerned.
 > The list is bounded (`NOTIF_MAX`), and so is the set of read keys
 > (`NOTIF_SEEN_MAX`).
 
-A machine that never answered (`timeout`) is neither a success nor a refusal: its
+A machine that never answered (`failed`, with `why` `no_answer`) is neither a success nor a refusal: its
 card says "no answer" for that act, with **Retry**, until the same act gets an
 answer.
 
@@ -1980,13 +1986,21 @@ request that is no longer waiting, a deployment with no right chosen. An action
 that travels answers `ok` with a `rid` once it is **sent**; what the far node
 says about it arrives in `jobs` (see "Tracking operations").
 
+**A refusal may carry a `code`** beside its sentence: `stack_exists`,
+`file_exists`, `host_key_changed`, `bad_port`… The machine that refused puts it in
+its `ERROR` frame, and it is kept to the page, which acts on it and says it in the
+reader's language. A code is a lowercase word of at most 48 letters or it is
+dropped (`fleet_report.clean_code`); `no_answer` is this node's own and is never
+taken from a machine. An older one sends none, and the sentence is then all there
+is. Input past `SHELL_PASTE_MAX` answers 413, `input_too_long`: nothing was sent.
+
 | Method | Route | Role |
 |---|---|---|
 | GET | `/api/fleet/state?since=` | snapshot (nodes, notifications, log, capabilities, facts, **jobs**, scans) |
 | GET | `/api/fleet/shell?sid=&offset=[&wait=1]` | terminal bytes (base64); `wait=1` holds the answer until there are some |
 | POST | `/api/fleet/docker` | `{node, op, …}` → one docker operation. The reads are waited on; the slow ones (pulls, updates, checks, deploys) hand back a `rid`, and `{node, op: "answer", rid}` returns their answer once it is in, `{pending: true}` until then |
 | POST | `/api/fleet/stacks` | `{node, stacks[]}` → which stacks *Update* also brings up there |
-| POST | `/api/fleet/groups` | `{op:set\|remove\|node\|rename, …}` → groups, local to this console |
+| POST | `/api/fleet/groups` | `{op:"set", group, nodes, create?}`, `{op:"rename", group, to}`, `{op:"remove", group}`, `{op:"node", node, groups}` → groups, local to this console |
 | POST | `/api/fleet/update-group` | `{group}` → *Update* on every node in it: `{ok, started, refused, why, error?}` |
 | GET | `/api/fleet/keys` | local SSH keys — **metadata only** |
 | POST | `/api/fleet/enrol` / `approve` / `deny` / `revoke` | enrolment |
@@ -2066,6 +2080,9 @@ says about it arrives in `jobs` (see "Tracking operations").
   not stay up), the states a check tells apart, and the compose argv.
 - [`tests/test_console_fleet.py`](../../tests/test_console_fleet.py) — routes and
   app toggles.
+- [`tests/test_fleet_codes.py`](../../tests/test_fleet_codes.py) — a refusal's code
+  from the machine to the page, ports, what a replacement needs said, one sign-in's
+  sessions, and the relay handing a far refusal on untouched.
 - [`tests/test_fleet_page.py`](../../tests/test_fleet_page.py) with
   [`tests/fleet_page_test.js`](../../tests/fleet_page_test.js) — the page and the
   terminal in a real browser, against a console answered from the test: refusals,

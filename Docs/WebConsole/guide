@@ -910,7 +910,7 @@ now answers `{"error": …}` with the same status.
 | POST    | `/api/fleet/logs-forget` | `{node?}` → drop what was collected, from one machine or from all |
 | POST    | `/api/fleet/links-forget` | `{node?}` → drop the links being reported; whatever is still true is reported again within seconds |
 | POST    | `/api/fleet/stacks` | `{node, stacks[]}` → which of that node's docker stacks *Update* also brings up |
-| POST    | `/api/fleet/groups` | `{op:set\|remove\|node, …}` → this console's own names for sets of machines; nothing about a group travels |
+| POST    | `/api/fleet/groups` | `{op:set\|rename\|remove\|node, …}` → this console's own names for sets of machines; nothing about a group travels |
 | POST    | `/api/fleet/update-group` | `{group}` → *Update* on every node in that group |
 | GET     | `/api/transports` | what each transport declares it takes, with the values in force — `transports.options` |
 | POST    | `/api/transports` | `{scheme, values}` → applies then persists; returns `applied` / `rejected` — `transports.save` |
@@ -923,7 +923,7 @@ now answers `{"error": …}` with the same status.
 | POST    | `/api/fleet/status` / `update` / `scan` | actions on a managed node. `scan` takes `targets` (subnets **and/or** precise machines: `10.0.0.5`, `nas.lan:2222`); empty → **every** attached network |
 | POST    | `/api/fleet/shell` / `input` / `resize` / `close` | remote shell |
 | POST    | `/api/fleet/provision` | SSH deployment: `{username, password?, key_id?, can_sudo, sudo_user?, sudo_password?, mode:system\|user, caps}` — `caps` defaults to `full` |
-| POST    | `/api/fleet/password` | `{node}` → the console password a machine provisioned from here generated and sent back, **read once** (404 after) ([`../Apps/fleet`](../Apps/fleet)) |
+| POST    | `/api/fleet/password` | `{node}` → the console password a machine provisioned from here generated and sent back, readable for ten minutes after the first time (404 after) ([`../Apps/fleet`](../Apps/fleet)) |
 | POST    | `/api/apps/enable` / `disable` / `install` / `uninstall` | `{id}` — **built-in** apps; the answer carries the new list — `apps.set` |
 | GET     | `/api/releases`  | mesh-native releases: what the network offers, the publishers pinned here, what this node watches, when it next looks, and its own publisher key — `releases.overview`, the one operation here a console *managing* this node may read |
 | POST    | `/api/releases/publish` | `{notes, key_id?, passphrase?}` — signs the installed tree with the node identity or with a publisher key held here, announces it, and files it in the package directory — `releases.publish`, local only, and the passphrase is the one field never trimmed |

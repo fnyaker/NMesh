@@ -2515,30 +2515,38 @@ $("files-file").addEventListener("change", async (event) => {
   event.target.value = "";
   // Where they go is settled now: the page may have moved on before they arrive.
   const {node, path} = FILES;
-  if(!files.length || !node || !await mayReplace(node, path, files)) return;
+  if(!files.length || !node) return;
+  const agreed = await mayReplace(node, path, files);
+  if(!agreed) return;
+  let sent = 0;
   for(const file of files){
-    setMessage("files-msg", t("term.sending", {name: file.name}));
-    let answer;
-    try{
-      answer = await apiJson("/api/fleet/upload", "POST", {
-        node, path, name:file.name,
-        data:await base64Of(file)});
-    }catch(_){
-      setMessage("files-msg", t("term.that_upload_could_not_be_sent"), true);
-      return;
+    const send = async (overwrite) => {
+      setMessage("files-msg", t("term.sending", {name: file.name}));
+      try{
+        return await apiJson("/api/fleet/upload", "POST",
+          {node, path, name:file.name, data:await base64Of(file), overwrite});
+      }catch(_){ return {ok:false, data:{error:t("term.that_upload_could_not_be_sent")}}; }
+    };
+    let answer = await send(agreed.has(file.name));
+    // Put there since the folder was read: one more question, and only for it.
+    if(!answer.ok && (answer.data || {}).code === "file_exists"){
+      if(!await agreeToReplace(node, path, [file], false)) continue;
+      answer = await send(true);
     }
     if(!answer.ok){
-      setMessage("files-msg", answer.data.error || t("term.that_upload_was_refused"), true);
+      setMessage("files-msg", (answer.data || {}).error || t("term.that_upload_was_refused"), true);
       return;
     }
+    sent++;
   }
   if(FILES.node === node) await loadFiles(FILES.path);
-  toast(t("term.files_sent", {count: files.length}), "ok");
+  if(sent) toast(t("term.files_sent", {count: sent}), "ok");
 });
 // An upload replaces a file of the same name, and nothing brings the old one
 // back. So the folder is read again first — not the listing on screen, which may
 // be old — and what would be replaced is named, with the machine it is on. A
-// listing cut short cannot say a name is free, so it asks as well.
+// listing cut short cannot say a name is free, so it asks as well. The answer is
+// the names that may be replaced: any other is refused by the machine itself.
 async function mayReplace(node, path, files){
   let answer;
   try{ answer = await readFolder(node, path); }
@@ -2546,17 +2554,20 @@ async function mayReplace(node, path, files){
   if(!answer || !answer.ok){
     setMessage("files-msg", (answer && answer.data.error) ||
                t("term.that_node_could_not_be_reached"), true);
-    return false;
+    return null;
   }
   const there = new Set((answer.data.entries || []).map((entry) => entry.name));
   const cut = !!answer.data.truncated;
   const taken = cut ? files : files.filter((file) => there.has(file.name));
-  if(!taken.length) return true;
+  if(taken.length && !await agreeToReplace(node, path, taken, cut)) return null;
+  return new Set(taken.map((file) => file.name));
+}
+async function agreeToReplace(node, path, files, maybe){
   const machine = optionName($("node"), node);
   const agreed = await confirmAction({title:t("term.replace_what_is_there"),
-    body:'<p class="small">' + esc(t(cut ? "term.these_may_be_replaced"
+    body:'<p class="small">' + esc(t(maybe ? "term.these_may_be_replaced"
       : "term.these_will_be_replaced", {machine, path})) + "</p><ul>" +
-      taken.map((file) => '<li class="mono tiny">' + esc(file.name) + "</li>").join("") + "</ul>",
+      files.map((file) => '<li class="mono tiny">' + esc(file.name) + "</li>").join("") + "</ul>",
     confirmLabel:t("term.replace"), danger:true});
   if(!agreed) setMessage("files-msg", t("term.nothing_was_sent"));
   return agreed;

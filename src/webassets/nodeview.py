@@ -93,8 +93,23 @@ CSS = """
 .nv-state::before{content:"";width:9px;height:9px;border-radius:50%;flex:none;
   background:var(--text-faint)}
 .nv-state.ok::before{background:var(--ok)}
-.nv-levels{display:flex;flex-direction:column;gap:var(--s-2);margin:var(--s-3) 0;
-  border:0;padding:0}
+/* What sits behind the one obvious action. */
+.fold>summary{cursor:pointer;color:var(--text-muted);font-size:var(--fs-sm);font-weight:560;
+  min-height:var(--tap);display:flex;align-items:center;gap:var(--s-2);list-style:none}
+.fold>summary::-webkit-details-marker{display:none}
+.fold>summary::before{content:"";width:6px;height:6px;flex:none;
+  border-right:1.6px solid var(--text-faint);border-bottom:1.6px solid var(--text-faint);
+  transform:rotate(-45deg)}
+.fold[open]>summary::before{transform:rotate(45deg)}
+.fold>.stack{padding-top:var(--s-2)}
+.fold .btn-row{flex-wrap:wrap}
+/* A choice of rights: three levels, then the rights themselves. */
+.rights .notice:empty{display:none}
+.rights{display:flex;flex-direction:column;gap:var(--s-3)}
+.levels{display:grid;gap:var(--s-2);grid-template-columns:repeat(auto-fit,minmax(min(180px,100%),1fr))}
+.levels .check b{display:block}
+.check .risk{display:inline-block;color:var(--danger);font-size:var(--fs-xs);font-weight:600}
+.cap-pick{display:grid;gap:var(--s-2);grid-template-columns:repeat(auto-fit,minmax(min(200px,100%),1fr))}
 /* A row the mode hides must not leave its gap: the column spaces what shows. */
 .nv-block{display:flex;flex-direction:column;gap:var(--s-4);min-width:0}
 
@@ -138,7 +153,6 @@ CSS = """
 .nodeview details.card>.card-body{padding:var(--s-4)}
 .nodeview details.card>summary .tail{margin-left:auto;color:var(--text-muted);
   font-weight:500;font-size:var(--fs-xs)}
-.nv-pick{display:grid;gap:var(--s-2);grid-template-columns:repeat(auto-fit,minmax(min(200px,100%),1fr))}
 
 /* -- speed test ---------------------------------------------------------- */
 /* Its own block under the buttons, not a line in the status: a measurement is
@@ -177,34 +191,123 @@ const addressState = (said) => {
   const known = ADDRESS_STATES.get(said);
   return known ? {text: t(known[0]), tone: known[1]} : {text: String(said || "—"), tone: ""};
 };
-// What a machine may be given over another, as three levels. The ledger and the
-// wire keep the names.
+const listOf = (value) => (Array.isArray(value) ? value : [])
+  .filter((entry) => typeof entry === "string" || typeof entry === "number").map(String);
+
+// ---- rights ----------------------------------------------------------------
+// A grant is a list of rights, and that is what travels and what is stored. What
+// a person reads is a level: three lists with a name. A grant that is none of
+// them is "customised", never rounded to the nearest one.
+//
+// Written once, for this sheet and for the fleet page. `said` is the fleet app's
+// answer (its snapshot, or `fleet.relation`): the lists (`levels`) and what each
+// right weighs (`capabilities[].level`) are its to say, and these are the same
+// for one too old to say them.
 const RIGHT_LEVELS = [
-  {name:"see", title:"node.level_see", hint:"node.level_see_hint",
-   caps:["status", "logs", "links"]},
-  {name:"maintain", title:"node.level_maintain", hint:"node.level_maintain_hint",
-   caps:["status", "logs", "links", "update", "invite", "scan", "manage"]},
-  {name:"full", title:"node.level_full", hint:"node.level_full_hint",
-   caps:["full"]},
+  {name:"see", caps:["status", "logs", "links"], label:"fleet.level_see", does:"fleet.level_see_does"},
+  {name:"maintain", caps:["status", "logs", "links", "invite", "update", "scan", "manage"],
+   label:"fleet.level_maintain", does:"fleet.level_maintain_does"},
+  {name:"full", caps:["full"], label:"fleet.level_full", does:"fleet.level_full_does"},
 ];
-const RIGHT_WORDS = {status:"node.right_status", logs:"node.right_logs", links:"node.right_links",
-  invite:"node.right_invite", update:"node.right_update", scan:"node.right_scan",
-  provision:"node.right_provision", shell:"node.right_shell", docker:"node.right_docker",
-  manage:"node.right_manage", govern:"node.right_govern",
-  passwordless:"node.right_passwordless", apps:"node.right_apps", full:"node.right_full"};
-const listOf = (value) => Array.isArray(value) ? value.map(String) : [];
-// The level a list of rights amounts to: the highest any one of them reaches.
-// A terminal, docker, installing on other machines or deciding whose code runs
-// there are each a way to do anything, and so is a right this page has never
-// heard of until somebody says otherwise: all of them read as full control.
-function rightLevel(caps){
-  const held = listOf(caps);
+// The whole machine, under its own name or a smaller one: a terminal, the docker
+// socket, a program installed as an administrator, and the say over whose code
+// runs each lead to the rest.
+const HEAVY_RIGHTS = ["shell", "docker", "provision", "govern", "full"];
+// A right this page has no words for is shown under its own name, with what the
+// console says of it.
+const RIGHTS = {
+  status:["fleet.right_status", "fleet.right_status_does"],
+  logs:["fleet.logs", "fleet.right_logs_does"],
+  links:["fleet.right_links", "fleet.right_links_does"],
+  invite:["fleet.right_invite", "fleet.right_invite_does"],
+  update:["fleet.right_update", "fleet.right_update_does"],
+  scan:["fleet.right_scan", "fleet.right_scan_does"],
+  provision:["fleet.right_provision", "fleet.right_provision_does"],
+  shell:["term.terminal", "fleet.right_shell_does"],
+  docker:["", "fleet.right_docker_does"],          // a name, and not a word
+  manage:["fleet.right_manage", "fleet.right_manage_does"],
+  govern:["fleet.right_govern", "fleet.right_govern_does"],
+  passwordless:["fleet.right_passwordless", "fleet.right_passwordless_does"],
+  apps:["fleet.right_apps", "fleet.right_apps_does"],
+  full:["fleet.level_full", "fleet.level_full_does"],
+};
+// A word a machine sent is looked up through here: only our own entries count, or
+// one named `constructor` finds something nobody wrote.
+const known = (table, word) => Object.prototype.hasOwnProperty.call(table, word);
+const capabilitiesOf = (said) => ((said && Array.isArray(said.capabilities)) ? said.capabilities : [])
+  .filter((entry) => entry && typeof entry.name === "string" && entry.name);
+function rightLevels(said){
+  const lists = (said && said.levels) || {};
+  return RIGHT_LEVELS.map((level) => {
+    const caps = known(lists, level.name) ? listOf(lists[level.name]) : [];
+    return caps.length ? Object.assign({}, level, {caps}) : level;
+  });
+}
+function heavyRights(said){
+  const weighed = capabilitiesOf(said).filter((entry) => entry.level);
+  return weighed.length ? weighed.filter((entry) => entry.level === "full").map((entry) => entry.name)
+                        : HEAVY_RIGHTS;
+}
+const rightName = (cap) => cap === "docker" ? "Docker" : known(RIGHTS, cap) ? t(RIGHTS[cap][0]) : String(cap);
+const rightNames = (caps) => listOf(caps).map(rightName).join(", ");
+// The level a list of rights *is*, or none of them.
+function levelOf(caps, said){
+  const held = listOf(caps), all = rightLevels(said);
+  if(held.includes("full")) return all[2];
+  return all.find((level) => level.caps.length === held.length &&
+    level.caps.every((cap) => held.includes(cap))) || null;
+}
+// The level it *amounts to*: the highest any right in it reaches, and one this
+// page has never heard of reaches the top until somebody says otherwise.
+function rightLevel(caps, said){
+  const held = listOf(caps), all = rightLevels(said), heavy = heavyRights(said);
   if(!held.length) return "";
-  const below = (name) => RIGHT_LEVELS.find((level) => level.name === name).caps;
-  if(held.every((cap) => below("see").includes(cap))) return "see";
-  if(held.every((cap) => below("maintain").includes(cap) ||
-                         cap === "passwordless")) return "maintain";
-  return "full";
+  if(held.every((cap) => all[0].caps.includes(cap))) return "see";
+  return held.some((cap) => heavy.includes(cap) || !known(RIGHTS, cap)) ? "full" : "maintain";
+}
+// The picker: three levels, and the rights themselves behind "Customise". What
+// is ticked is the answer — a level only ticks for you — so the two cannot
+// disagree. `offered` is the rights there are to choose from; a level that needs
+// one that is not among them is shown and cannot be taken.
+let PICKERS = 0;
+function rightsPicker(box, checked, said, offered){
+  const all = rightLevels(said), heavy = heavyRights(said).filter((cap) => cap !== "full");
+  const names = offered ? listOf(offered) : capabilitiesOf(said).map((entry) => entry.name);
+  const does = (cap) => known(RIGHTS, cap) ? t(RIGHTS[cap][1])
+    : String((capabilitiesOf(said).find((entry) => entry.name === cap) || {}).description || "");
+  const group = "level-" + (++PICKERS);
+  box.innerHTML = '<div class="levels" role="radiogroup" aria-label="' + esc(t("fleet.level")) + '">' +
+    all.map((level) => '<label class="check card-like"><input type="radio" name="' + group +
+      '" value="' + level.name + '"' + (level.caps.every((cap) => names.includes(cap)) ? "" : " disabled") +
+      "><span><b>" + esc(t(level.label)) + "</b>" + esc(t(level.does)) + "</span></label>").join("") +
+    '</div><details class="fold"><summary>' + esc(t("fleet.customise")) + '</summary><div class="cap-pick">' +
+    names.map((cap) => '<label class="check card-like" title="' + esc(cap) + '">' +
+      '<input type="checkbox" value="' + esc(cap) + '"' +
+      (listOf(checked).includes(cap) ? " checked" : "") + "><span><b>" + esc(rightName(cap)) +
+      "</b><br>" + esc(does(cap)) + (heavy.includes(cap)
+        ? '<br><span class="risk">' + esc(t("fleet.same_as_full")) + "</span>" : "") +
+      "</span></label>").join("") + '</div></details><div class="notice danger"></div>';
+  const paint = () => {
+    const held = capsOf(box), level = levelOf(held, said);
+    $$('input[type="radio"]', box).forEach((radio) => { radio.checked = !!level && radio.value === level.name; });
+    const risky = heavy.filter((cap) => held.includes(cap));
+    box.querySelector(".notice").textContent = held.includes("full") ? t("fleet.full_control_warning")
+      : risky.length ? t("fleet.these_are_full_control", {rights: rightNames(risky)}) : "";
+    if(held.length && !level) box.querySelector(".fold").open = true;
+  };
+  box.onchange = (event) => {
+    if(event.target.type === "radio"){
+      const level = all.find((entry) => entry.name === event.target.value);
+      $$('input[type="checkbox"]', box).forEach((tick) => {
+        tick.checked = !!level && level.caps.includes(tick.value);
+      });
+    }
+    paint();
+  };
+  paint();
+}
+function capsOf(container){
+  return $$('input[type="checkbox"]:checked', container).map((input) => input.value);
 }
 // A number a node sent, or `null`. Everything drawn into markup or computed
 // with goes through here: a counter that arrives as text would otherwise be
@@ -569,7 +672,7 @@ const NODEVIEW = {
       lines.push('<li' + (tone ? ' class="' + tone + '"' : "") + ">" +
                  icon(name) + "<span>" + esc(text) + (more || "") + "</span></li>");
     const rights = (caps) => '<span class="only-expert tiny muted"> ' +
-      esc(t("node.rights_listed", {rights: listOf(caps).join(", ")})) + "</span>";
+      esc(t("node.rights_listed", {rights: rightNames(caps)})) + "</span>";
     if(extras.lookalike)
       say("person", t("node.same_name_as_a_contact", {name: extras.lookalike}), "danger");
     if(this.saved(extras)) say("person", t("node.in_your_contacts"));
@@ -579,7 +682,7 @@ const NODEVIEW = {
     if(chat && num(chat.unread)) say("send", plural(chat.unread, "unread message"));
 
     if(fleet && hide.indexOf("fleet") < 0){
-      const held = rightLevel(fleet.caps), holds = rightLevel(fleet.operator_caps);
+      const held = rightLevel(fleet.caps, fleet), holds = rightLevel(fleet.operator_caps, fleet);
       if(fleet.managed && held)
         say("server", t(held === "see" ? "node.you_can_see_it"
           : held === "maintain" ? "node.you_can_maintain_it" : "node.you_control_it"),
@@ -1258,43 +1361,18 @@ const NODEVIEW = {
   // thing anybody can answer.
   async enrol(element, button, id, options){
     const fleet = (this.current && this.current.extras.fleet) || {};
-    const known = (Array.isArray(fleet.capabilities) ? fleet.capabilities : [])
-      .map((cap) => String((cap || {}).name || "")).filter(Boolean);
-    if(!known.length){ this.say(element, t("node.fleet_is_off"), true); return; }
-    const words = (cap) => Object.prototype.hasOwnProperty.call(RIGHT_WORDS, cap)
-      ? t(RIGHT_WORDS[cap]) : "";
+    if(!capabilitiesOf(fleet).length){ this.say(element, t("node.fleet_is_off"), true); return; }
     const agreed = confirmAction({
       title:t("node.ask_to_manage_name", {name: this.titled(id)}),
       confirmLabel:t("node.send_the_request"),
       body:'<p class="muted small">' + esc(t("node.nothing_is_granted_by_asking")) + "</p>" +
-        '<fieldset class="nv-levels">' + RIGHT_LEVELS.map((level, index) =>
-          '<label class="check card-like"><input type="radio" name="nv-level" value="' +
-          level.name + '"' + (index ? "" : " checked") + "><span><b>" + esc(t(level.title)) +
-          "</b><br>" + esc(t(level.hint)) + "</span></label>").join("") + "</fieldset>" +
-        "<details><summary>" + esc(t("node.customise")) + '</summary><div class="nv-pick">' +
-        known.map((cap) =>
-          '<label class="check card-like"><input type="checkbox" data-nv-cap value="' +
-          esc(cap) + '"><span>' + esc(words(cap) || cap) +
-          (words(cap) ? ' <code class="tiny">' + esc(cap) + "</code>" : "") +
-          "</span></label>").join("") + "</div></details>",
+        '<div class="rights"></div>',
     });
-    // The level fills the list and the list is what is sent: what somebody sees
-    // ticked under "Customise" is exactly what they ask for.
-    const boxes = () => $$("#confirm-body [data-nv-cap]");
-    const levels = $$('#confirm-body [name="nv-level"]').map((radio, index) =>
-      ({radio, caps: RIGHT_LEVELS[index].caps}));
-    const fill = () => {
-      const level = levels.find((row) => row.radio.checked);
-      boxes().forEach((box) => { box.checked = level.caps.includes(box.value); });
-    };
-    fill();
-    levels.forEach((row) => row.radio.addEventListener("change", fill));
-    boxes().forEach((box) => box.addEventListener("change", () => levels.forEach((row) => {
-      row.radio.checked = boxes().every((one) => one.checked === row.caps.includes(one.value));
-    })));
+    const box = $("confirm-body").querySelector(".rights");
+    rightsPicker(box, rightLevels(fleet)[0].caps, fleet);
     if(!(await agreed)) return;
-    const wanted = boxes().filter((box) => box.checked).map((box) => box.value);
-    if(!wanted.length){ this.say(element, t("node.pick_at_least_one_right"), true); return; }
+    const wanted = capsOf(box);
+    if(!wanted.length){ this.say(element, t("fleet.tick_at_least_one_right"), true); return; }
     await withBusy(button, async () => {
       try{
         const result = await this.call("fleet", "enrol", {node:id, caps:wanted});

@@ -461,7 +461,9 @@ and a *relayed* one with **200 carrying whatever the far node said**. That is
 not cosmetic: every client here reads an HTTP 401 as "this console signed me
 out", so a managed node dropping our session used to sign the operator out of
 their own console. Now that arrives as `{"ok": false, "code": "unauthorized"}`
-and the page asks for that node's password again.
+and the page asks for that node's password again. A refusal the far plane made is
+handed on as it is, whatever status carried it, so its `detail` and `id` survive;
+only a failure of the pipe itself is phrased here.
 
 ## Calling it from Python
 

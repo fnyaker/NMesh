@@ -488,8 +488,8 @@
     "id": "S70-level",
     "what": "Docker over a machine reads as less than full control of it.",
     "file": "src/webassets/nodeview.py",
-    "old": "                         cap === \"passwordless\")) return",
-    "new": "                         cap === \"docker\" || cap === \"passwordless\")) return",
+    "old": "held.some((cap) => heavy.includes(cap) || !known(RIGHTS, cap)) ? \"full\"",
+    "new": "held.some((cap) => !known(RIGHTS, cap)) ? \"full\"",
     "tests": [
       "tests/test_people_pages.py::test_the_page[rights_read_as_the_level_they_amount_to]"
     ]
@@ -682,6 +682,86 @@
     "new": "addEventListener(\"closed\"",
     "tests": [
       "tests/test_console_browser.py::test_driving_another_machine[small]"
+    ]
+  },
+  {
+    "id": "fleet-upload-overwrites-unasked",
+    "what": "A file on a machine is replaced though nobody agreed to it.",
+    "file": "src/webconsole.py",
+    "old": "overwrite=data.get(\"overwrite\") is True",
+    "new": "overwrite=True",
+    "tests": [
+      "tests/test_fleet_codes.py::TestTheRoutes"
+    ]
+  },
+  {
+    "id": "remote-session-of-another",
+    "what": "A browser is told it holds a session another one opened.",
+    "file": "src/webconsole.py",
+    "old": "fleet.remote_targets(self._session_token() or \"\")",
+    "new": "fleet.remote_targets()",
+    "tests": [
+      "tests/test_fleet_codes.py::TestTheRoutes"
+    ]
+  },
+  {
+    "id": "group-create-empties",
+    "what": "Naming a new group like an old one empties the old one.",
+    "file": "src/webconsole.py",
+    "old": "create=data.get(\"create\") is True",
+    "new": "create=False",
+    "tests": [
+      "tests/test_fleet_codes.py::TestTheRoutes"
+    ]
+  },
+  {
+    "id": "relay-loses-far-refusal",
+    "what": "What a driven node's plane refused with loses its details.",
+    "file": "src/webconsole.py",
+    "old": "if (note.get(\"v\") == control.frame.VERSION and note.get(\"ok\") is False",
+    "new": "if (False and note.get(\"ok\") is False",
+    "tests": [
+      "tests/test_fleet_codes.py::TestTheRelayIsAPipe"
+    ]
+  },
+  {
+    "id": "fleet-new-key-pinned-unasked",
+    "what": "A machine's changed key is taken without anybody having compared it.",
+    "file": "src/webassets/fleet.py",
+    "old": "  if(!agreed || HOSTS[index].ip !== shown.ip) return;",
+    "new": "  if(HOSTS[index].ip !== shown.ip) return;",
+    "tests": [
+      "tests/test_fleet_page.py"
+    ]
+  },
+  {
+    "id": "fleet-own-container-offered",
+    "what": "The page offers to stop the container the node itself runs in.",
+    "file": "src/webassets/fleet.py",
+    "old": "(entry.own === true ? row(\"logs\", \"\", \"fleet.logs\", \"ghost\")",
+    "new": "(false ? row(\"logs\", \"\", \"fleet.logs\", \"ghost\")",
+    "tests": [
+      "tests/test_fleet_page.py"
+    ]
+  },
+  {
+    "id": "fleet-stack-replaced-unasked",
+    "what": "A stack of the same name is replaced without a question.",
+    "file": "src/webassets/fleet.py",
+    "old": "    const problem = await send(false);",
+    "new": "    const problem = await send(true);",
+    "tests": [
+      "tests/test_fleet_page.py"
+    ]
+  },
+  {
+    "id": "rights-weight-unread",
+    "what": "A right that is worth the machine is shown as a small one.",
+    "file": "src/webassets/nodeview.py",
+    "old": "weighed.filter((entry) => entry.level === \"full\")",
+    "new": "weighed.filter((entry) => entry.level === \"whole\")",
+    "tests": [
+      "tests/test_fleet_page.py"
     ]
   }
 ]
