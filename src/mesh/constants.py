@@ -218,6 +218,12 @@ _MAX_KEY_OFFERS      = 8
 _PSEUDO_SYNC_MAX     = 128      # claims pushed at a peer when it authenticates
 _REVOKE_RATE_WINDOW  = 10.0     # seconds
 _REVOKE_RATE_MAX     = 64       # revocations one link may gossip at us per window
+# End-to-end handshakes: each costs several post-quantum operations. Per link,
+# wide enough for a hub whose whole mesh re-keys at once; per claimed sender on
+# that link, so that one does not spend the allowance of the others behind it.
+_E2E_RATE_WINDOW     = 10.0
+_E2E_RATE_MAX        = 128
+_E2E_RATE_PER_SENDER = 8
 _REVOKE_SYNC_MAX     = 256      # revocations pushed at a peer when it authenticates
 _ABUSE_RATE_WINDOW   = 10.0     # seconds
 _ABUSE_RATE_MAX      = 32       # accusations one link may gossip at us per window
@@ -285,6 +291,9 @@ _MAX_PEERS             = 128    # open links, not distinct nodes: a node may hol
 # never be able to crowd out the ones that have: a full `_peers` also stops
 # `_dial_uri` dialling, so the node cannot re-join the mesh it was pushed out of.
 _MAX_UNAUTH_PEERS      = 32
+# …and how many of them one address (an IPv6 /64) may hold. Past it, that
+# address's oldest makes room for its newest, and nobody else's does.
+_MAX_UNAUTH_PER_SOURCE = 16
 # How long a link has to finish its handshake before the sweep above cuts it.
 # Generous: a relayed join crosses the mesh, and a slow medium is the normal
 # case here, not the exception.
@@ -846,6 +855,9 @@ _PUNCH_REQ_MAX            = 32
 _PUNCH_DGRAM_WINDOW       = 10.0
 _PUNCH_DGRAM_MAX          = 64
 _PUNCH_DGRAM_TRACKED      = 256
+# …and over every address together, since an address costs nothing to forge.
+# An address we are punching towards is outside it.
+_PUNCH_DGRAM_TOTAL        = 512
 
 # Invite blocks (base64 join bundles: advertised URIs + invite code)
 _JOIN_BLOCK_MAX_LEN  = 8192   # base64 length cap before decode
@@ -1146,6 +1158,11 @@ __all__ = [
     "_MAX_PENDING_TARGETS",
     "_MAX_RELAY_PEERS",
     "_MAX_UNAUTH_PEERS",
+    "_MAX_UNAUTH_PER_SOURCE",
+    "_E2E_RATE_WINDOW",
+    "_E2E_RATE_MAX",
+    "_E2E_RATE_PER_SENDER",
+    "_PUNCH_DGRAM_TOTAL",
     "_MLO_AWAKE_TTL",
     "_MLO_DIAL_FLOOR",
     "_MLO_DIAL_IDLE_MAX",

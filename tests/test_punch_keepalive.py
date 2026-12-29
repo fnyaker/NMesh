@@ -250,9 +250,6 @@ class TestWhoseAddressARelayedPunchTeaches:
         await requester.stop()
         await target.stop()
 
-    @pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
-        "T11: PUNCH_RELAY makes a node record the other end's address as its "
-        "own"))
     @pytest.mark.parametrize("end", ["requester", "target"])
     async def test_neither_end_takes_the_other_s_address_for_its_own(self, end):
         requester, target = await self._coordinate()

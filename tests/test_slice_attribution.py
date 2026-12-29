@@ -77,15 +77,17 @@ class TestWhoIsCharged:
         await node._handle_release_data(peer, _slice())
         assert peer._malformed == 0
 
-    async def test_the_node_claiming_to_be_the_source_is_still_charged(self):
-        """Where `src_id` is checked against the link, the attribution holds —
-        and the denial this guards against is real: without it any peer could
-        race the real answer with rubbish and make every download of a release
-        fail, for ever, at one packet per slice."""
+    async def test_nor_is_the_source_itself(self):
+        """It may well be answering a question. The sender of a RELEASE_FETCH is
+        only claimed, so anybody can have an honest node send us slices we never
+        asked for; charged for them, it was cut off for being helpful. What
+        keeps rubbish out of a download is the source in the key."""
         node = _node()
         peer = _link(node, SOURCE)
-        await node._handle_release_data(peer, _slice())
-        assert peer._malformed == 1
+        for _ in range(50):
+            await node._handle_release_data(peer, _slice())
+        assert peer._malformed == 0
+        assert node._pending_slices == {}
 
     async def test_a_slice_we_asked_for_is_delivered_and_charges_nobody(self):
         import asyncio

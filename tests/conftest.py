@@ -158,6 +158,9 @@ class ConnectableFakeTransportManager:
     def is_supported(self, scheme: str) -> bool:
         return True
 
+    def dialable_from_gossip(self, uri: str) -> bool:
+        return True
+
     async def connect(self, uri: str) -> BaseTransport:
         self.connect_calls += 1
         if uri not in self._targets:

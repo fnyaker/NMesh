@@ -58,8 +58,6 @@ async def test_a_path_that_answered_its_probe_leads():
     assert _lead(node) == DEAD_END
 
 
-@pytest.mark.xfail(strict=True, reason="new: a path never answered for is taken "
-                                       "as measured and leads over the hint")
 async def test_a_path_nobody_answered_on_does_not():
     node = _node()
     _heard_through(node, WORKING)

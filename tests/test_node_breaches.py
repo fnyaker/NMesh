@@ -1,0 +1,459 @@
+"""
+What one node may do to another, and what it may not.
+
+Each class is a way in, or a way to shut somebody out, that worked: a
+revocation signed by nobody in particular, a membership renewed after it was
+taken back, a door held shut by silent sockets, an allowance shed by changing
+port. The packets are real and accepted as they stand except for the one thing
+the test names (`refusal_kit`).
+"""
+import os
+import tempfile
+import time
+
+import pytest
+
+from src import cert_store as cert_store_module
+from src import node as node_module
+from src.cert_store import CertStore
+from src.mesh.codecs import (_decode_punch_relay, _encode_chain,
+                             _encode_e2e_handshake, _encode_punch_relay,
+                             _encode_punch_request)
+from src.node import (
+    CERT_RENEW, CERT_RENEWED, CERT_REVOKE, E2E_HANDSHAKE, PUNCH_RELAY,
+    PUNCH_REQUEST, _BROADCAST_ID, _COMPACT_MAGIC, _E2E_RATE_PER_SENDER,
+    _MAX_UNAUTH_PEERS, _MAX_UNAUTH_PER_SOURCE, _PUNCH_DGRAM_MAX,
+    _PUNCH_DGRAM_TOTAL, _PUNCH_REQ_MAX, _PunchState,
+)
+from src.node_id import NodeID
+from src.packet import Packet, PacketError
+from src.transports.manager import TransportManager
+from src.transports.spool import SpoolServer, SpoolTransport
+from tests.conftest import FakeTransport, FakeUDPServer, make_node, settle
+from tests.refusal_kit import CARRIERS, Membership, Person, World, link_as
+
+
+@pytest.fixture(scope="module")
+def world():
+    return World()
+
+
+class Addressed(FakeTransport):
+    """A link with an address behind it."""
+
+    def __init__(self, ip: str, port: int = 40000) -> None:
+        super().__init__()
+        self.remote = (ip, port)
+
+    def endpoints(self) -> dict:
+        return {"local": None, "remote": f"{self.remote[0]}:{self.remote[1]}"}
+
+    def remote_ip(self) -> str:
+        return self.remote[0]
+
+
+class TestARevocationIsOnlyWorthWhatItTakesBack:
+    async def test_a_stranger_s_goes_no_further(self, world):
+        held = await Membership.make(world)
+        before = len(held.member_link.transport.sent)
+        await held.hears(world.stranger.revokes(world.third.id))
+        assert not [p for p in held.member_link.transport.sent[before:]
+                    if p.type == CERT_REVOKE]
+        assert held.node._cert_store.revocations_to_share(10) == []
+        await held.node.stop()
+
+    async def test_a_member_s_goes_on_even_about_a_node_we_never_met(self, world):
+        """Its subject may be linked to somebody further on."""
+        held = await Membership.make(world)
+        raw = world.root.revokes(NodeID.generate())
+        await held.hears(raw)
+        assert [p.payload for p in held.member_link.transport.sent
+                if p.type == CERT_REVOKE] == [raw]
+        await held.node.stop()
+
+    async def test_a_member_s_word_about_a_node_we_cannot_place_changes_nothing(
+            self, world):
+        """No chain held for it is not the same as its chain having been
+        voided, and only the second is a reason to let go of it."""
+        held = await Membership.make(world)
+        store = held.node._cert_store
+        store.add(world.third_cert)
+        del store._certs[world.member.id.raw]
+        store._chains.clear()
+        await held.hears(world.third.revokes(world.member.id))
+        kept = held.keeps()
+        assert kept["link"] and kept["session"] and kept["route"]
+        await held.node.stop()
+
+    async def test_a_link_we_hold_no_certificate_for_falls_with_its_own(self, world):
+        """The store is bounded and may have dropped the member's certificate.
+        What the link was opened on is remembered with the link."""
+        held = await Membership.make(world)
+        held.member_link.admitted_by = tuple(world.member_chain)
+        del held.node._cert_store._certs[world.member.id.raw]
+        held.node._cert_store._chains.clear()
+        await held.hears(world.root.revokes(world.member.id))
+        assert not held.keeps()["link"]
+        await held.node.stop()
+
+    async def test_another_membership_keeps_the_node_and_not_the_link(self, world):
+        """Admitted by the root and by a member. One takes it back: the link
+        opened on that one goes, the node stays somebody we know."""
+        held = await Membership.make(world)
+        store = held.node._cert_store
+        for cert in (world.middle_cert, world.middle.admits(world.member)):
+            store.add(cert)
+        held.member_link.admitted_by = tuple(world.member_chain)
+        await held.hears(world.root.revokes(world.member.id))
+        kept = held.keeps()
+        assert not kept["link"]
+        assert kept["session"] and kept["route"]
+        await held.node.stop()
+
+    @pytest.mark.parametrize("carrier", ["Handshake", "HandshakeAck"])
+    async def test_the_handshake_remembers_what_let_the_link_in(
+            self, world, carrier, monkeypatch):
+        opened = []
+        monkeypatch.setattr(node_module.MeshNode, "_log_link_up",
+                            lambda _node, peer, _how: opened.append(peer))
+        await CARRIERS[carrier]().deliver(world, world.member,
+                                          world.member_chain)
+        peer, = opened
+        assert [c.subject_id for c in peer.admitted_by] == [
+            world.member.id, world.root.id]
+
+    async def test_a_stranger_cannot_have_us_revoke_whoever_is_below(self, world):
+        """A root that shortened a chain passes revocations on to the members it
+        signed itself. On a stranger's word it cut off a whole branch."""
+        node, _fake = await make_node()
+        middle, deep = Person(), Person()
+        node._cert_store.add(node._identity.issue_cert(middle.id, middle.pub))
+        node._cert_store.add(node._identity.issue_cert(deep.id, deep.pub))
+        node._cert_store.lineage.record(deep.id.raw, [middle.id.raw])
+        link_as(node._peers[0], world.relay)
+
+        async def hear(raw):
+            await node._handle_packet(node._peers[0], Packet.create(
+                CERT_REVOKE, world.relay.id.raw, _BROADCAST_ID, raw))
+        await hear(world.stranger.revokes(middle.id))
+        assert node._cert_store.get_chain_to_root(deep.id) is not None
+        assert node._cert_store.lineage.ancestors(deep.id.raw)
+        assert node.console_revoke_member(middle.id.raw.hex())
+        assert node._cert_store.get_chain_to_root(deep.id) is None
+        await node.stop()
+
+    async def test_the_console_says_no_for_a_member_that_is_not_ours(self, world):
+        held = await Membership.make(world)
+        assert held.node.console_revoke_member(world.member.id.raw.hex()) is False
+        assert held.node._cert_store.revocations() == []
+        await held.node.stop()
+
+
+class TestTheRevocationTable:
+    @staticmethod
+    def _heard(store, person, count, verify) -> None:
+        for _ in range(count):
+            assert store.revoke(person.revokes(NodeID.generate()), verify)
+
+    def _store(self, world, monkeypatch, *, most=12, strangers=4):
+        monkeypatch.setattr(cert_store_module, "MAX_STRANGER_REVOCATIONS",
+                            strangers)
+        store = CertStore(NodeID.generate(), max_revocations=most)
+        store.add_root(world.root.id)
+        store.add_all([*world.member_chain, world.third_cert])
+        return store, world.root.identity.verify
+
+    def test_strangers_have_a_small_share_and_spend_only_that(self, world,
+                                                             monkeypatch):
+        store, verify = self._store(world, monkeypatch)
+        real = world.member.revokes(world.deep.id)
+        store.revoke(real, verify)
+        self._heard(store, world.stranger, 10, verify)
+        assert real in store.revocations()
+        assert len(store.revocations()) == 5
+
+    def test_a_loud_member_pushes_out_its_own(self, world, monkeypatch):
+        store, verify = self._store(world, monkeypatch)
+        real = world.member.revokes(world.deep.id)
+        store.revoke(real, verify)
+        self._heard(store, world.third, 20, verify)
+        assert real in store.revocations()
+        assert len(store.revocations()) == 12
+
+    def test_a_restart_does_not_mistake_members_for_strangers(self, world,
+                                                             monkeypatch):
+        """The file gives revocations before certificates, so while it is read
+        nobody can be placed yet."""
+        store, verify = self._store(world, monkeypatch)
+        self._heard(store, world.member, 8, verify)
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "certs.json")
+            store.save(path)
+            back = CertStore.load(path, store._own_id)
+        assert sorted(back.revocations()) == sorted(store.revocations())
+        assert len(back.revocations()) == 8
+
+    def test_the_roots_come_first_when_there_is_no_time_for_all(self, world,
+                                                                monkeypatch):
+        store, verify = self._store(world, monkeypatch)
+        self._heard(store, world.member, 3, verify)
+        real = world.root.revokes(world.deep.id)
+        store.revoke(real, verify)
+        assert store.revocations_to_share(1) == [real]
+
+
+class TestAMembershipTakenBackIsNotGivenAgain:
+    async def _asks(self, node, fake, member, payload) -> list:
+        link_as(node._peers[0], member)
+        await node._handle_packet(node._peers[0], Packet.create(
+            CERT_RENEW, member.id.raw, node.id.raw, payload))
+        return [p for p in fake.sent if p.type == CERT_RENEWED]
+
+    @pytest.mark.parametrize("revoked", [False, True])
+    async def test_by_renewing_the_certificate_that_was_revoked(self, revoked):
+        node, fake = await make_node()
+        member = Person()
+        cert = node._identity.issue_cert(member.id, member.pub,
+                                         ttl_seconds=10 * 86400)
+        node._cert_store.add(cert)
+        if revoked:
+            assert node.console_revoke_member(member.id.raw.hex())
+        answers = await self._asks(node, fake, member, cert.serialize())
+        await node.stop()
+        assert bool(answers) is not revoked
+
+    @pytest.mark.parametrize("revoked", [False, True])
+    async def test_by_asking_for_a_shorter_chain(self, revoked):
+        """The other hand that admitted it still vouches for it. We do not, so
+        we do not sign it ourselves."""
+        node, fake = await make_node()
+        middle, member = Person(), Person()
+        ours = node._identity.issue_cert(middle.id, middle.pub)
+        node._cert_store.add(ours)
+        theirs = middle.admits(member)
+        if revoked:
+            node._cert_store.add(node._identity.issue_cert(member.id, member.pub))
+            assert node.console_revoke_member(member.id.raw.hex())
+        chain = [theirs, ours, node._identity.self_signed_cert()]
+        answers = await self._asks(node, fake, member,
+                                   _COMPACT_MAGIC + _encode_chain(chain))
+        await node.stop()
+        assert bool(answers) is not revoked
+
+
+class TestTheDoor:
+    async def _fill(self, node, count, ip) -> list:
+        links = [Addressed(ip, 40000 + n) for n in range(count)]
+        for link in links:
+            await node._on_new_transport(link)
+        return links
+
+    async def test_one_address_does_not_keep_others_out(self):
+        node, _fake = await make_node()
+        node._peers.clear()
+        await self._fill(node, _MAX_UNAUTH_PEERS * 2, "198.51.100.7")
+        held = [p for p in node._peers if p.authenticated_id is None]
+        assert len(held) == _MAX_UNAUTH_PER_SOURCE
+        newcomer = Addressed("203.0.113.9")
+        await node._on_new_transport(newcomer)
+        assert any(p.transport is newcomer for p in node._peers)
+        assert len(node._peers) == _MAX_UNAUTH_PER_SOURCE + 1
+        await node.stop()
+
+    async def test_at_the_ceiling_the_greediest_makes_room(self):
+        node, _fake = await make_node()
+        node._peers.clear()
+        quiet = (await self._fill(node, 1, "192.0.2.1"))[0]
+        for n in range(3):
+            await self._fill(node, _MAX_UNAUTH_PER_SOURCE, f"198.51.100.{n + 1}")
+        newcomer = Addressed("203.0.113.9")
+        await node._on_new_transport(newcomer)
+        here = [p.transport for p in node._peers]
+        assert newcomer in here and quiet in here
+        assert len(here) <= _MAX_UNAUTH_PEERS
+        await node.stop()
+
+    async def test_the_silent_ones_go_before_one_that_is_talking(self):
+        node, _fake = await make_node()
+        node._peers.clear()
+        links = await self._fill(node, _MAX_UNAUTH_PER_SOURCE, "198.51.100.7")
+        node._peers[0].counters.pkts_in = 3
+        await self._fill(node, 1, "198.51.100.7")
+        here = [p.transport for p in node._peers]
+        assert links[0] in here and links[1] not in here
+        await node.stop()
+
+    async def test_an_authenticated_link_is_never_the_one_to_go(self, world):
+        node, _fake = await make_node()
+        node._peers.clear()
+        member = (await self._fill(node, 1, "198.51.100.7"))[0]
+        link_as(node._peers[0], world.member)
+        await self._fill(node, _MAX_UNAUTH_PEERS * 2, "198.51.100.7")
+        assert any(p.transport is member for p in node._peers)
+        await node.stop()
+
+
+class TestAnEndToEndHandshakeIsCheapToRefuse:
+    @staticmethod
+    def _packet(node, who, chain, *, sign=None) -> Packet:
+        nonce = os.urandom(32)
+        kem_pub, _secret = who.identity.generate_kem_keypair()
+        body = nonce + kem_pub + who.pub
+        return Packet.create(E2E_HANDSHAKE, who.id.raw, node.id.raw,
+                             _encode_e2e_handshake(
+                                 nonce, kem_pub, who.pub, chain,
+                                 (sign or who.identity.sign)(body)))
+
+    async def test_a_bad_signature_costs_one_check_and_no_chain(self, world,
+                                                               monkeypatch):
+        node, _fake = await world.node_behind_relay()
+        parsed = []
+        monkeypatch.setattr(node_module, "_decode_chain", parsed.append)
+        await node._handle_packet(node._peers[0], self._packet(
+            node, world.deep, world.deep_chain, sign=lambda body: b"\0" * 3309))
+        await node.stop()
+        assert parsed == []
+
+    async def test_one_sender_is_bounded_and_the_next_is_served(self, world,
+                                                               monkeypatch):
+        node, _fake = await world.node_behind_relay()
+        checks = []
+        real = node._identity.verify
+        monkeypatch.setattr(node._identity, "verify",
+                            lambda *a: checks.append(1) or real(*a))
+        for _ in range(_E2E_RATE_PER_SENDER * 3):
+            await node._handle_packet(node._peers[0], self._packet(
+                node, world.member, world.member_chain))
+        assert len(checks) == _E2E_RATE_PER_SENDER
+        await node._handle_packet(node._peers[0], self._packet(
+            node, world.third, world.third_chain))
+        assert world.third.id in node._e2e_sessions
+        await node.stop()
+
+    async def test_varying_the_sender_meets_the_link_s_ceiling(self, world,
+                                                              monkeypatch):
+        monkeypatch.setattr(node_module, "_E2E_RATE_MAX", 3)
+        node, _fake = await world.node_behind_relay()
+        people = [world.member, world.third, world.middle, world.deep]
+        for who in people:
+            await node._handle_packet(node._peers[0], self._packet(
+                node, who, {world.member: world.member_chain,
+                            world.third: world.third_chain,
+                            world.middle: [world.middle_cert, world.root_cert],
+                            world.deep: world.deep_chain}[who]))
+        assert [who.id in node._e2e_sessions for who in people] == [
+            True, True, True, False]
+        await node.stop()
+
+
+class TestAnAddressTheNetworkNames:
+    @staticmethod
+    async def _node():
+        from src.node import MeshNode
+        manager = TransportManager()
+        manager.register("spool", SpoolTransport, SpoolServer)
+        return MeshNode(transport_manager=manager)
+
+    async def test_a_spool_makes_nothing_on_this_disk(self, world, tmp_path):
+        node = await self._node()
+        target = tmp_path / "planted"
+        node._routing.add(world.member.id, [f"spool://{target}"], b"")
+        assert await node._dial_uri(world.member.id, f"spool://{target}",
+                                    0.2) is None
+        assert not target.exists()
+        await node.stop()
+
+    async def test_one_we_joined_through_is_dialled_again(self, world, tmp_path):
+        node = await self._node()
+        uri = f"spool://{tmp_path / 'ours'}"
+        node._routing.add(world.member.id, [uri], b"", verified=True)
+        assert node._may_dial(world.member.id, uri)
+        assert not node._may_dial(world.third.id, uri)
+        await node.stop()
+
+
+class TestPunching:
+    async def _relay(self, world):
+        node, _fake = await make_node()
+        node._peers.clear()
+        for who, ip in ((world.member, "198.51.100.7"),
+                        (world.third, "203.0.113.9")):
+            peer = await node._inject_peer(Addressed(ip))
+            link_as(peer, who)
+        return node, *node._peers
+
+    async def test_each_side_is_told_its_own_address(self, world):
+        """The last field. Older builds keep it as an address of their own, and
+        it held the other node's."""
+        node, asker, target = await self._relay(world)
+        await node._handle_packet(asker, Packet.create(
+            PUNCH_REQUEST, world.member.id.raw, node.id.raw,
+            _encode_punch_request(world.third.id.raw, 9001)))
+        told = {}
+        for name, peer in (("asker", asker), ("target", target)):
+            sent, = [p for p in peer.transport.sent if p.type == PUNCH_RELAY]
+            told[name] = _decode_punch_relay(sent.payload)
+        assert told["asker"][2] == "198.51.100.7"
+        assert told["target"][1:] == ("198.51.100.7:9001", "203.0.113.9")
+        await node.stop()
+
+    async def test_no_port_is_not_a_port(self, world):
+        node, asker, target = await self._relay(world)
+        await node._handle_packet(asker, Packet.create(
+            PUNCH_REQUEST, world.member.id.raw, node.id.raw,
+            _encode_punch_request(world.third.id.raw, 0)))
+        assert not [p for p in target.transport.sent if p.type == PUNCH_RELAY]
+        await node.stop()
+
+    async def test_a_peer_cannot_aim_our_probes_for_ever(self, world, monkeypatch):
+        node, asker, _target = await self._relay(world)
+        node._udp_server = FakeUDPServer()
+        aimed = []
+
+        async def probes(state):
+            aimed.append(state)
+        monkeypatch.setattr(node, "_send_punch_probes", probes)
+        for _ in range(_PUNCH_REQ_MAX * 2):
+            node._punch_pending.clear()
+            await node._handle_packet(asker, Packet.create(
+                PUNCH_RELAY, world.member.id.raw, node.id.raw,
+                _encode_punch_relay(os.urandom(20), "198.51.100.9:1", "")))
+        await settle(node)
+        assert len(aimed) == _PUNCH_REQ_MAX
+        await node.stop()
+
+    async def test_changing_port_buys_nothing(self):
+        node, _fake = await make_node()
+        allowed = sum(node._punch_datagram_allowed(("198.51.100.7", port))
+                      for port in range(1, _PUNCH_DGRAM_MAX * 3))
+        assert allowed == _PUNCH_DGRAM_MAX
+        assert node._punch_datagram_allowed(("203.0.113.9", 1))
+        await node.stop()
+
+    async def test_nor_does_an_ipv6_customer_s_own_block(self):
+        node, _fake = await make_node()
+        allowed = sum(node._punch_datagram_allowed((f"2001:db8::{n:x}", 9001))
+                      for n in range(1, _PUNCH_DGRAM_MAX * 3))
+        assert allowed == _PUNCH_DGRAM_MAX
+        await node.stop()
+
+    async def test_forged_addresses_meet_a_ceiling_a_real_punch_does_not(self, world):
+        node, _fake = await make_node()
+        state = _PunchState(world.member.id, "203.0.113.9:40000", "")
+        state.deadline = time.monotonic() + 60
+        node._punch_pending[world.member.id] = state
+        allowed = sum(node._punch_datagram_allowed((f"10.{n >> 8}.{n & 255}.1", 1))
+                      for n in range(_PUNCH_DGRAM_TOTAL * 2))
+        assert allowed == _PUNCH_DGRAM_TOTAL
+        assert node._punch_datagram_allowed(("203.0.113.9", 40000))
+        await node.stop()
+
+
+class TestTheVersionByte:
+    @pytest.mark.parametrize("version", [0, 2, 255])
+    def test_another_protocol_s_frame_is_not_read_as_ours(self, version):
+        raw = bytearray(Packet.create(1, b"\1" * 20, b"\2" * 20, b"x").pack())
+        assert Packet.unpack(bytes(raw)).payload == b"x"
+        raw[0] = version
+        with pytest.raises(PacketError):
+            Packet.unpack(bytes(raw))

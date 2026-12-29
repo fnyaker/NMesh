@@ -1,7 +1,7 @@
 import json
 import os
 import time
-from collections import deque
+from collections import Counter, deque
 from .node_id import NodeID
 from .cert import Certificate
 from .lineage import Lineage
@@ -22,6 +22,10 @@ MAX_PER_SUBJECT = 8          # certificates kept for one subject
 # pinned: an attacker minting revocations of its own members must not be able to
 # push out the one that matters.
 MAX_REVOCATIONS = 4096
+# Of those, how many may be signed by a node we cannot place in our network.
+# They are kept because the issuer's own certificate may reach us later; they
+# are few because minting an identity to sign them with costs nothing.
+MAX_STRANGER_REVOCATIONS = 256
 
 
 def _life(cert) -> float:
@@ -72,7 +76,10 @@ class CertStore:
         # re-signing somebody else's statement is not something we could do, and
         # a revocation nobody passes on protects only the node that heard it.
         self._revoked: dict[tuple[bytes, bytes], dict] = {}
+        self._bounding = True
         self._max_revocations = max_revocations
+        self._max_stranger_revocations = min(MAX_STRANGER_REVOCATIONS,
+                                             max_revocations)
         # The issuers each member we signed directly had been vouched through,
         # so their revocation still reaches it (`lineage.py`). Empty everywhere
         # but on a root that has shortened chains.
@@ -118,7 +125,15 @@ class CertStore:
         out instead of circulating for ever — the same shape as a pseudo claim.
         And like a pseudo claim, a revocation may only move **forward** in time
         per issuer/subject pair: replaying an older one must not walk back a
-        newer statement by the same issuer."""
+        newer statement by the same issuer.
+
+        Two more answers come with it. Anybody can sign "I no longer vouch for
+        this node", so a good signature alone decides nothing:
+
+        ``reaches``  the issuer had vouched for this subject, as far as we can
+                     see, so the statement takes something back.
+        ``known``    the issuer is a member of our network, so the statement is
+                     worth passing on to nodes that may see more than we do."""
         parsed = revocation.parse(record, verify)
         if parsed is None:
             return None
@@ -130,7 +145,6 @@ class CertStore:
                               "reason": parsed["reason"],
                               "record": bytes(record)}
         self._chains.clear()
-        self._enforce_revocation_bound()
         # Drop what it just voided. Filtering them out of every walk would be
         # enough to be *correct*, but they would go on occupying slots in a
         # bounded list and being written to disk for ever — the same reason
@@ -144,19 +158,44 @@ class CertStore:
                 self._certs[parsed["subject_id"].raw] = live
             else:
                 del self._certs[parsed["subject_id"].raw]
+            self._chains.clear()
+        parsed["reaches"] = bool(voided) or self.lineage.vouched(
+            parsed["issuer_id"].raw, parsed["subject_id"].raw)
+        parsed["known"] = self.places(parsed["issuer_id"])
+        if self._bounding:
+            self._enforce_revocation_bound()
         return parsed
 
-    def _enforce_revocation_bound(self) -> None:
-        """Oldest heard goes first, except what a trusted root said.
+    def places(self, node_id: NodeID) -> bool:
+        """Is this node a member of our network, as far as we can prove?"""
+        return (node_id.raw in self._roots
+                or self.get_chain_to_root(node_id) is not None)
 
-        Without the exception, anyone able to mint revocations of their own
-        members could flush the table and bring a revoked node back."""
+    def _enforce_revocation_bound(self) -> None:
+        """Make room at the expense of whoever is taking it up.
+
+        Strangers first, within their own small share. Then the member that
+        said the most, its oldest first: evicting the oldest of everybody let
+        one member mint revocations of nodes that never existed until the one
+        that mattered fell out, and the node it named came back. What a trusted
+        root said is never dropped."""
+        if len(self._revoked) <= self._max_stranger_revocations:
+            return
+        placed: dict[bytes, bool] = {}
+        for issuer, _subject in self._revoked:
+            if issuer not in placed:
+                placed[issuer] = self.places(NodeID(issuer))
+        strangers = deque(k for k in self._revoked if not placed[k[0]])
+        while strangers and (len(strangers) > self._max_stranger_revocations
+                             or len(self._revoked) > self._max_revocations):
+            del self._revoked[strangers.popleft()]
         while len(self._revoked) > self._max_revocations:
-            victim = next((k for k in self._revoked if k[0] not in self._roots),
-                          None)
-            if victim is None:
+            said = Counter(k[0] for k in self._revoked
+                           if k[0] not in self._roots)
+            if not said:
                 return          # everything left was said by an anchor we trust
-            del self._revoked[victim]
+            loudest = said.most_common(1)[0][0]
+            del self._revoked[next(k for k in self._revoked if k[0] == loudest)]
 
     def is_revoked(self, cert: Certificate) -> bool:
         """Has this certificate's issuer taken it back?
@@ -181,9 +220,32 @@ class CertStore:
                 best = held
         return best
 
+    def is_disowned(self, subject: NodeID) -> bool:
+        """Was this node's membership taken back, and has it no other?
+
+        `revocation_for` alone answers "did anybody say so", and anybody can."""
+        return (self.revocation_for(subject) is not None
+                and self.get_chain_to_root(subject) is None)
+
+    def took_back(self, issuer: NodeID, cert: Certificate) -> bool:
+        """Has ``issuer`` disowned this certificate's subject since it was
+        signed, whoever signed it?"""
+        held = self._revoked.get((issuer.raw, cert.subject_id.raw))
+        return held is not None and cert.issued_at <= held["issued_at"]
+
     def revocations(self) -> list[bytes]:
-        """Every record we hold, verbatim — for catching a peer up."""
+        """Every record we hold, verbatim."""
         return [held["record"] for held in self._revoked.values()]
+
+    def revocations_to_share(self, limit: int) -> list[bytes]:
+        """For catching a peer up: what members of our network said, the roots'
+        first. A stranger's is ours to keep, not to spread."""
+        issuers = {issuer for issuer, _subject in self._revoked}
+        placed = {raw for raw in issuers if self.places(NodeID(raw))}
+        rows = [(key[0] not in self._roots, held["record"])
+                for key, held in self._revoked.items() if key[0] in placed]
+        rows.sort(key=lambda row: row[0])       # stable: heard order within
+        return [record for _, record in rows[:limit]]
 
     def ancestors(self, node_id: NodeID) -> set[bytes]:
         """Who vouched for this node, directly or through however many hands.
@@ -559,6 +621,19 @@ class CertStore:
 
         return last.subject_id
 
+    def verify_chain_of(self, holder: NodeID,
+                        chain: list[Certificate]) -> NodeID | None:
+        """`verify_chain`, for a chain somebody **presents as their own**.
+
+        Chains travel in the clear and are handed out in every routing answer,
+        so a valid one proves that some node is a member and nothing about who
+        is holding it out. The first certificate has to be the holder's: its
+        subject id is the hash of the key the holder just signed with. Every
+        handshake asks this one and never `verify_chain`."""
+        if not chain or chain[0].subject_id != holder:
+            return None
+        return self.verify_chain(chain)
+
     def save(self, path: str) -> None:
         roots = [r.hex() for r in self._roots]
         certs_json: dict[str, list[dict]] = {
@@ -586,6 +661,9 @@ class CertStore:
         the one moment a compromised member most wants us to have."""
         from .crypto import verify_signature
         store = cls(own_id)
+        # Who a revocation's issuer is cannot be told before the certificates
+        # are in, and bounding the table without knowing would drop real ones.
+        store._bounding = False
         try:
             with open(path) as f:
                 data = json.load(f)
@@ -609,4 +687,6 @@ class CertStore:
                         pass
         except FileNotFoundError:
             pass
+        store._bounding = True
+        store._enforce_revocation_bound()
         return store

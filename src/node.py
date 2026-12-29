@@ -494,6 +494,9 @@ class MeshNode:
         self._pending_pkg: dict[bytes, asyncio.Future] = {}
         self._pkg_rate: OrderedDict[bytes, tuple] = OrderedDict()
         self._revoke_rate: OrderedDict[bytes, tuple] = OrderedDict()
+        self._e2e_rate: OrderedDict[bytes, tuple] = OrderedDict()
+        # Oldest window first: an entry keeps its place while it counts.
+        self._e2e_sender_rate: OrderedDict[tuple, tuple] = OrderedDict()
         self._detached: set = set()   # fire-and-forget tasks, bounded
         self._closing: set = set()    # …those of them closing a link: never refused
         self._transport_manager = transport_manager
@@ -683,6 +686,8 @@ class MeshNode:
         self._query_rate: OrderedDict[bytes, tuple] = OrderedDict()  # _rate_key(peer)->(n,win)
         self._store_rate: OrderedDict[bytes, tuple] = OrderedDict()
         self._punch_req_rate: OrderedDict[bytes, tuple] = OrderedDict()
+        self._punch_relay_rate: OrderedDict[bytes, tuple] = OrderedDict()
+        self._punch_dgram_total: tuple = (0, 0.0)
         # Raw UDP punch datagrams, keyed by source address: they arrive with no
         # link, no session and no handshake, so there is no peer to key on.
         self._punch_dgram_rate: OrderedDict[bytes, tuple] = OrderedDict()
@@ -3883,7 +3888,7 @@ class MeshNode:
             return                      # it told us it was closing this on purpose
         if peer.tarpit_until or peer._malformed > _MAX_MALFORMED:
             return                      # we cut this one; getting it back is not a goal
-        if self._cert_store.revocation_for(node_id) is not None:
+        if self._cert_store.is_disowned(node_id):
             return                      # its issuer took the membership back
         if not self._running or self._link_to(node_id, exclude=peer) is not None:
             return                      # still reached — the node is not lost
@@ -4606,6 +4611,11 @@ class MeshNode:
         lookup on the packet path."""
         if not self._paths.has(target):
             return []
+        if all(path.unproven() for path in self._paths.live(target)):
+            # Opened, probed at best, answered on never. Sent down as if it had
+            # been measured, the first message of a conversation went to a
+            # neighbour with no way there, and nobody told the sender.
+            return []
         out: list[_Peer] = []
         lead = self._route_lead(target)
         if lead is not None:
@@ -5229,11 +5239,9 @@ class MeshNode:
         # refuses to dial at all once `_peers` is full, so the node cannot even
         # re-join the mesh. The transport read timeout is no defence: any packet
         # resets it, including one the gates drop at the first test.
-        if self._unauthenticated_peers() >= _MAX_UNAUTH_PEERS:
-            self._reap_stale_unauthenticated()
-            if self._unauthenticated_peers() >= _MAX_UNAUTH_PEERS:
-                await transport.close()
-                return
+        if not self._make_room_for_stranger(transport):
+            await transport.close()
+            return
         if self._double_accept_held(transport):
             await transport.close()
             return
@@ -5312,6 +5320,48 @@ class MeshNode:
                    if p.authenticated_id is None
                    and not isinstance(p.transport, RelayedTransport))
 
+    @staticmethod
+    def _stranger_source(transport) -> bytes:
+        """What an unauthenticated link is counted under: its address, or its
+        medium when that medium has none."""
+        return (source_key(medium.remote_ip(transport))
+                or b"medium:" + type(transport).__name__.encode())
+
+    def _make_room_for_stranger(self, transport: BaseTransport) -> bool:
+        """Room for one more link that has proved nothing, at the expense of
+        whoever holds the most of them.
+
+        Refusing the newcomer at the ceiling handed the door to the first
+        thirty-two sockets that said nothing: one machine kept everybody else
+        out for a minute, every minute. The oldest link of the greediest
+        address goes instead, silent ones first — a real handshake takes well
+        under a second, so the oldest is the least likely to be one."""
+        if self._unauthenticated_peers() >= _MAX_UNAUTH_PEERS:
+            self._reap_stale_unauthenticated()
+        held: dict[bytes, list] = {}
+        for peer in self._peers:
+            if (peer.authenticated_id is None and not peer.is_client_side
+                    and not isinstance(peer.transport, RelayedTransport)):
+                held.setdefault(self._stranger_source(peer.transport),
+                                []).append(peer)
+        source = self._stranger_source(transport)
+        if (len(held.get(source, ())) >= _MAX_UNAUTH_PER_SOURCE
+                and not source.startswith(b"medium:")):
+            crowd = held[source]
+        elif self._unauthenticated_peers() >= _MAX_UNAUTH_PEERS:
+            crowd = max(held.values(), key=len, default=[])
+        else:
+            return True
+        if not crowd:
+            return False            # all of them are dials of our own
+        victim = min(crowd, key=lambda p: (p.counters.pkts_in > 0,
+                                           p.connected_at))
+        self._peers.remove(victim)
+        self._note_change("links")
+        self._spawn_closing(self._safe_stop_peer(
+            victim, "never authenticated, and its address held the most such links"))
+        return True
+
     def _reap_stale_unauthenticated(self) -> None:
         """Cut links that have had long enough to authenticate and have not.
 
@@ -5385,6 +5435,11 @@ class MeshNode:
         if not self._transport_manager.is_supported(scheme):
             self._note_dial(node_hex, uri, "no transport", scheme)
             return None
+        if not self._may_dial(node_id, uri):
+            # A medium that acts on this machine to be dialled (a spool makes
+            # directories) is dialled where we were told to by our operator.
+            self._note_dial(node_hex, uri, "local only", scheme)
+            return None
         if self._is_own_address(uri):
             # Answered by the identity guard in `_handle_handshake_ack` — but
             # only after both halves of this node have built, sent and read a
@@ -5433,6 +5488,14 @@ class MeshNode:
                 del self._dials_in_flight[key]
             if not shared.done():
                 shared.set_result(peer)
+
+    def _may_dial(self, node_id: NodeID | None, uri: str) -> bool:
+        """Everything here was named by the network, except an address this
+        node was already reached at: that one came from a join of ours."""
+        if self._transport_manager.dialable_from_gossip(uri):
+            return True
+        entry = self._routing.get(node_id) if node_id is not None else None
+        return entry is not None and uri in entry.verified
 
     async def _open_dial(self, node_id: NodeID | None, node_hex: str, uri: str,
                          timeout: float, probe: bool) -> _Peer | None:
@@ -10236,26 +10299,12 @@ class MeshNode:
                int.from_bytes(payload[_RELEASE_ID_LEN:_RELEASE_ID_LEN + 4], "big"))
         future = self._pending_slices.get(key)
         if future is None:
-            # An answer we cannot match is only an accusation when we can say
-            # **whose** it is. `RELEASE_DATA` is routable, so the link it
-            # arrived on is usually a relay and `src_id` on a routed packet is
-            # not authenticated — charging the link charged whoever carried it.
-            #
-            # And the common unmatched answer is not an attack at all: a slice
-            # that arrives after `_pull_slice` timed out and popped its key.
-            # Over a slow multi-hop path — which is exactly the path a mesh
-            # update takes — a hundred-slice download therefore handed an
-            # honest relay a hundred protocol violations, enough to make it
-            # *suspect*, which drops its traffic and cuts its link. Two nodes
-            # could take each other off the mesh by updating from each other.
-            #
-            # So it is charged only where it can be attributed: a direct link
-            # from the node claiming to be the source, where `src_id` is
-            # checked against the link (`_DIRECT_TYPES`-style). Anywhere else
-            # it is dropped in silence, like every other answer to a question
-            # we did not ask.
-            if peer.authenticated_id == source and not peer.relay_only:
-                self._charge_abuse(peer)
+            # Never charged, whoever sent it. Most often it is a slice that
+            # arrived after `_pull_slice` stopped waiting, which a slow path
+            # does a hundred times in one download. And the sender of a
+            # RELEASE_FETCH is only claimed: anybody can write our id on one,
+            # have an honest node send us a package we never asked for, and
+            # leave us punishing that node for it.
             return
         if not future.done():
             future.set_result(payload[_RELEASE_ID_LEN + 4:])
@@ -11151,19 +11200,29 @@ Hints come first (the ``have`` byte on an announce, from an
                                     _REVOKE_RATE_WINDOW, _REVOKE_RATE_MAX,
                                     plane="revoke")
 
-    def _absorb_claim(self, peer: '_Peer', raw: bytes):
+    def _charge_author(self, peer: '_Peer', packet: Packet) -> None:
+        """Charge a bad record to the link it came down, when that link's owner
+        answers for it.
+
+        It does for a plane it re-sends in its own name: an honest node verifies
+        before passing one on. It does not for a routed packet, which a relay
+        carries without reading and whose sender is only claimed — nine of
+        those from a third party had an honest relay cut off."""
+        if packet.type in _DIRECT_TYPES:
+            self._charge_abuse(peer)
+
+    def _absorb_claim(self, peer: '_Peer', packet: Packet):
         """Verify a claim that arrived from ``peer`` and file it.
 
         Returns the claim if our view changed (so gossip should continue), None
-        otherwise. A claim that does not verify is charged to the peer that sent
-        it: an honest relay verifies before re-sending, so whoever handed us a
-        bad one either forged it or forwarded without checking."""
+        otherwise. One that does not verify is charged by `_charge_author`."""
+        raw = packet.payload
         if not raw or len(raw) > _MAX_CLAIM:
-            self._charge_abuse(peer)
+            self._charge_author(peer, packet)
             return None
         claim = _dir_parse_claim(raw, self._identity.verify)
         if claim is None:
-            self._charge_abuse(peer)
+            self._charge_author(peer, packet)
             return None
         changed = self._pseudo_book.offer(claim, bytes(raw))
         self._note_equivocation("node", claim["node_id"],
@@ -11390,7 +11449,7 @@ Hints come first (the ``have`` byte on an announce, from an
             return
         # Re-gossip only when our view actually changed, so the epidemic dies
         # out instead of circulating forever (same shape as the catalog).
-        if self._absorb_claim(peer, packet.payload) is not None:
+        if self._absorb_claim(peer, packet) is not None:
             self._spawn_bounded(self._gossip_pseudo(packet.payload, exclude=peer))
 
     def _gossip_targets(self, exclude: '_Peer | None', fanout: int,
@@ -11484,7 +11543,7 @@ Hints come first (the ``have`` byte on an announce, from an
             return
         # Same gate as the gossip plane: only a self-consistent, canonically
         # named claim is stored, and a bad one is charged to its sender.
-        self._absorb_claim(peer, packet.payload)
+        self._absorb_claim(peer, packet)
 
     async def _handle_dir_find(self, peer: '_Peer', packet: Packet) -> None:
         if len(packet.payload) != 20 + _QID_LEN:
@@ -11791,7 +11850,7 @@ Hints come first (the ``have`` byte on an announce, from an
         offer = _key_share.parse_offer(packet.payload, packet.src_id,
                                        self._id.raw, self._identity.verify)
         if offer is None:
-            self._charge_abuse(peer)
+            self._charge_author(peer, packet)
             return
         if offer["offer_id"] in self._key_offers_in:
             return                    # already waiting for a human
@@ -11813,7 +11872,7 @@ Hints come first (the ``have`` byte on an announce, from an
         self._sweep_key_shares()
         offer_id = _key_share.accept_offer_id(packet.payload)
         if offer_id is None:
-            self._charge_abuse(peer)
+            self._charge_author(peer, packet)
             return
         pending = self._key_offers_out.get(offer_id)
         if pending is None:
@@ -11823,7 +11882,7 @@ Hints come first (the ``have`` byte on an announce, from an
             self._identity.verify,
             lambda public: NodeID.from_public_key(public).raw)
         if accept is None:
-            self._charge_abuse(peer)
+            self._charge_author(peer, packet)
             return
         try:
             grant = _key_share.seal_grant(
@@ -11851,7 +11910,7 @@ Hints come first (the ``have`` byte on an announce, from an
         self._sweep_key_shares()
         offer_id = _key_share.grant_offer_id(packet.payload)
         if offer_id is None:
-            self._charge_abuse(peer)
+            self._charge_author(peer, packet)
             return
         pending = self._key_accepts.get(offer_id)
         if pending is None:
@@ -11861,7 +11920,7 @@ Hints come first (the ``have`` byte on an announce, from an
             pending["publisher"], pending["kem_secret"],
             self._identity.kem_decapsulate)
         if secret is None:
-            self._charge_abuse(peer)
+            self._charge_author(peer, packet)
             return
         self._key_accepts.pop(offer_id, None)
         try:
@@ -12052,18 +12111,18 @@ Hints come first (the ``have`` byte on an announce, from an
                                     _PKG_RATE_WINDOW, _PKG_RATE_MAX,
                                     plane="pkg")
 
-    def _absorb_package(self, peer: '_Peer', raw: bytes):
+    def _absorb_package(self, peer: '_Peer', packet: Packet):
         """Verify a record that arrived from ``peer`` and file it.
 
         Returns the record if our view changed (so gossip should continue), None
-        otherwise. A record that does not verify is charged to the peer that
-        sent it: an honest relay verifies before re-sending."""
+        otherwise. One that does not verify is charged by `_charge_author`."""
+        raw = packet.payload
         if not raw or len(raw) > _MAX_PKG_RECORD:
-            self._charge_abuse(peer)
+            self._charge_author(peer, packet)
             return None
         record = _pkg_parse(raw, self._identity.verify)
         if record is None:
-            self._charge_abuse(peer)
+            self._charge_author(peer, packet)
             return None
         changed = self._package_book.offer(record, bytes(raw))
         self._note_equivocation(
@@ -12079,13 +12138,13 @@ Hints come first (the ``have`` byte on an announce, from an
             return
         # Re-gossip only when our view actually changed, so the epidemic dies
         # out instead of circulating for ever.
-        if self._absorb_package(peer, packet.payload) is not None:
+        if self._absorb_package(peer, packet) is not None:
             self._spawn_bounded(self._gossip_package(packet.payload, exclude=peer))
 
     async def _handle_pkg_store(self, peer: '_Peer', packet: Packet) -> None:
         if not self._pkg_allowed(peer):
             return
-        self._absorb_package(peer, packet.payload)
+        self._absorb_package(peer, packet)
 
     async def _handle_pkg_find(self, peer: '_Peer', packet: Packet) -> None:
         if len(packet.payload) != 20 + _QID_LEN:
@@ -13245,22 +13304,31 @@ Hints come first (the ``have`` byte on an announce, from an
             peer.invite_refused = True
 
     async def _handle_e2e_handshake(self, peer: _Peer, packet: Packet) -> None:
+        # Cheapest test first: the fields, one hash, our own state, the
+        # allowance, one signature — and only then the chain, whose parsing
+        # verifies a post-quantum signature per certificate.
         try:
-            nonce, kem_pub, dsa_pub, cert_chain, signature = _decode_e2e_handshake(packet.payload)
+            nonce, kem_pub, dsa_pub, chain_bytes, signature = _split_e2e(packet.payload)
         except Exception:
             return
         src = NodeID(packet.src_id)
         if NodeID.from_public_key(dsa_pub) != src:
-            return
-        if self._cert_store.verify_chain(cert_chain) is None:
-            return
-        if not self._identity.verify(nonce + kem_pub + dsa_pub, signature, dsa_pub):
             return
         # Simultaneous-open (glare) resolution: if we also have a handshake
         # in flight to this peer, only one may win or the two ends settle on
         # different keys and deadlock. The lower NodeID is the canonical
         # initiator; if that's us, ignore their handshake and let ours win.
         if src in self._e2e_pending_nonce and self._id.raw < src.raw:
+            return
+        if not self._e2e_handshake_allowed(peer, src):
+            return
+        if not self._identity.verify(nonce + kem_pub + dsa_pub, signature, dsa_pub):
+            return
+        try:
+            cert_chain = _decode_chain(chain_bytes)
+        except Exception:
+            return
+        if self._cert_store.verify_chain_of(src, cert_chain) is None:
             return
         self._e2e_pending_nonce.pop(src, None)
         self._e2e_pending_kem.pop(src, None)
@@ -13301,6 +13369,30 @@ Hints come first (the ``have`` byte on an announce, from an
                                           self._e2e_sessions[src])
             await self._route_outbound(pkt, blocking=False)
         self._persist_state()
+
+    def _e2e_handshake_allowed(self, peer: '_Peer', src: NodeID) -> bool:
+        """May this link have one more end-to-end handshake verified?
+
+        Per claimed sender first, so that one sender over its share does not
+        spend what the others behind the same relay are owed. The sender is a
+        claim at this point and costs nothing to vary; the link's own ceiling
+        is what bounds that. Whoever is refused asks again: the initiator
+        retries until it is answered."""
+        now = time.monotonic()
+        table = self._e2e_sender_rate
+        while table and now - next(iter(table.values()))[1] > _E2E_RATE_WINDOW:
+            table.popitem(last=False)
+        while len(table) >= _MSG_DEDUP_MAX:
+            table.popitem(last=False)
+        key = (self._rate_key(peer), src.raw)
+        count, since = table.get(key, (0, now))
+        if count >= _E2E_RATE_PER_SENDER:
+            return False
+        if not self._gossip_allowed(self._e2e_rate, peer, _E2E_RATE_WINDOW,
+                                    _E2E_RATE_MAX, plane="e2e handshake"):
+            return False
+        table[key] = (count + 1, since)
+        return True
 
     def _e2e_keep_replaced_attempt(self, target: NodeID) -> None:
         """Keep the attempt this new one replaces answerable a little longer.
@@ -13377,7 +13469,7 @@ Hints come first (the ``have`` byte on an announce, from an
 
     async def _handle_e2e_handshake_ack(self, peer: _Peer, packet: Packet) -> None:
         try:
-            nonce, ciphertext, dsa_pub, cert_chain, signature = _decode_e2e_handshake_ack(packet.payload)
+            nonce, ciphertext, dsa_pub, chain_bytes, signature = _split_e2e(packet.payload)
         except Exception:
             return
         src = NodeID(packet.src_id)
@@ -13389,9 +13481,13 @@ Hints come first (the ``have`` byte on an announce, from an
             return
         if NodeID.from_public_key(dsa_pub) != src:
             return
-        if self._cert_store.verify_chain(cert_chain) is None:
-            return
         if not self._identity.verify(nonce + ciphertext + dsa_pub, signature, dsa_pub):
+            return
+        try:
+            cert_chain = _decode_chain(chain_bytes)
+        except Exception:
+            return
+        if self._cert_store.verify_chain_of(src, cert_chain) is None:
             return
         self._e2e_drop_attempts(src)
         shared_secret = self._identity.kem_decapsulate(ciphertext, kem_secret)
@@ -13510,14 +13606,17 @@ Hints come first (the ``have`` byte on an announce, from an
         else:
             if not chain:
                 return self._refuse_handshake(packet, "no certificate chain was presented")
-            anchor = self._cert_store.verify_chain(chain)
+            anchor = self._cert_store.verify_chain_of(claimed_id, chain)
             if anchor is None:
                 return self._refuse_handshake(
-                    packet, "the certificate chain reaches no root we trust")
+                    packet, "the certificate chain reaches no root we trust"
+                    if chain[0].subject_id == claimed_id else
+                    "the certificate chain belongs to another node")
             for cert in chain:
                 self._cert_add(cert)
 
         peer.authenticated_id = claimed_id
+        peer.admitted_by = tuple(chain if issued_cert is None else [issued_cert])
         peer.dsa_pub = bob_dsa_pub
         ciphertext, shared_secret = self._identity.kem_encapsulate(kem_pub)
         peer.session = SessionKey(shared_secret)
@@ -13689,14 +13788,17 @@ Hints come first (the ``have`` byte on an announce, from an
             if not server_chain:
                 return self._refuse_handshake(
                     packet, "the answer presented no certificate chain")
-            anchor = self._cert_store.verify_chain(server_chain)
+            anchor = self._cert_store.verify_chain_of(server_id, server_chain)
             if anchor is None:
                 return self._refuse_handshake(
-                    packet, "the answer's chain reaches no root we trust")
+                    packet, "the answer's chain reaches no root we trust"
+                    if server_chain[0].subject_id == server_id else
+                    "the answer's chain belongs to another node")
             for cert in server_chain:
                 self._cert_add(cert)
 
         peer.authenticated_id = server_id
+        peer.admitted_by = tuple(server_chain)
         peer.dsa_pub = alice_dsa_pub
         self._activity.note("link", "link up with " + server_id.raw.hex()[:16])
         self._log_link_up(peer, "our handshake was answered")
@@ -13984,6 +14086,10 @@ Hints come first (the ``have`` byte on an announce, from an
             return          # only the subject may ask for its own
         if self._cert_store.verify_chain(chain) is None:
             return          # a chain that does not hold, or not to a root we trust
+        if self._cert_store.took_back(self._id, member):
+            # Its chain through somebody else still holds. That is theirs to
+            # say; signing it ourselves would undo what we said.
+            return
         # We must be on it — above the member's own inviter, or there is
         # nothing to shorten — and our own chain must make it shorter.
         position = next((index for index, cert in enumerate(chain[1:], 1)
@@ -14026,28 +14132,35 @@ Hints come first (the ``have`` byte on an announce, from an
         book = self._cert_store.lineage
         if not len(book):
             return 0
-        affected = list(book.descendants(subject.raw))
-        if issuer != self._id and issuer.raw in book.ancestors(subject.raw):
-            affected.insert(0, subject.raw)
-        book.forget(subject.raw)
         revoked = 0
-        for raw in dict.fromkeys(affected):
-            book.forget(raw)
-            member = NodeID(raw)
-            if member == self._id:
-                continue
-            try:
-                record = revocation.build(member, self._identity.dsa_public_key,
-                                          self._identity.sign)
-            except (ValueError, TypeError):
-                continue
-            if self._cert_store.revoke(record, self._identity.verify) is None:
-                continue
-            self._announce_revocation(record)
-            self._enforce_revocation(member)
-            revoked += 1
+        if issuer != self._id and issuer.raw in book.ancestors(subject.raw):
+            revoked += self._take_back(subject)
+        if self._cert_store.get_chain_to_root(subject) is not None:
+            return revoked  # a member by another hand, and so is who it invited
+        below = book.descendants(subject.raw)
+        book.forget(subject.raw)
+        for raw in below:
+            revoked += self._take_back(NodeID(raw))
         self._note_cert_change()
         return revoked
+
+    def _take_back(self, member: NodeID) -> bool:
+        """Revoke the membership we signed for ``member``, and say so."""
+        self._cert_store.lineage.forget(member.raw)
+        if member == self._id:
+            return False
+        try:
+            record = revocation.build(member, self._identity.dsa_public_key,
+                                      self._identity.sign)
+        except (ValueError, TypeError):
+            return False
+        parsed = self._cert_store.revoke(record, self._identity.verify)
+        if parsed is None:
+            return False
+        self._note_cert_change()
+        self._announce_revocation(record)
+        self._act_on_revocation(parsed)
+        return True
 
     def _claim_renewal(self, subject: NodeID) -> bool:
         """One renewal served per subject per `_CERT_RENEW_MIN_GAP`.
@@ -14091,6 +14204,8 @@ Hints come first (the ``have`` byte on an announce, from an
             return          # not a binding of ours to re-make
         if cert.subject_id != NodeID(packet.src_id):
             return          # only the subject may ask for its own
+        if self._cert_store.is_revoked(cert):
+            return          # we took it back: a new date would give it again
         # An expired membership is not renewed. It is how a node that left stops
         # being a member, and re-signing one would be a readmission with no
         # human anywhere in it — the way back in is an invitation.
@@ -14158,9 +14273,11 @@ Hints come first (the ``have`` byte on an announce, from an
                 self._charge_abuse(peer)
             return
         self._note_cert_change()
-        self._announce_revocation(raw, exclude=peer)
-        self._enforce_revocation(parsed["subject_id"])
-        self._cascade_revocation(parsed["subject_id"], parsed["issuer_id"])
+        # A stranger's is kept — its certificate may reach us later — and goes
+        # no further: nobody we could pass it to is better placed to use it.
+        if parsed["known"]:
+            self._announce_revocation(raw, exclude=peer)
+        self._act_on_revocation(parsed)
 
     def _announce_revocation(self, raw: bytes,
                              exclude: '_Peer | None' = None) -> None:
@@ -14189,8 +14306,32 @@ Hints come first (the ``have`` byte on an announce, from an
             except Exception:
                 pass
 
+    def _act_on_revocation(self, parsed: dict) -> None:
+        """Do what a revocation just accepted takes back, and nothing more.
+
+        Its signature proves who speaks. Whether they had a say about this node
+        is ours to check: anybody can sign "I no longer vouch for X", and
+        cutting X off on that word let one member isolate any node it named,
+        over and over. So the node goes when the statement reaches a
+        certificate or a lineage we know **and** leaves it no other chain, and
+        a link goes when it was opened on what has just been voided."""
+        subject = parsed["subject_id"]
+        store = self._cert_store
+        stale = [p for p in self._peers if p.authenticated_id == subject
+                 and any(store.is_revoked(cert) for cert in p.admitted_by)]
+        reaches = parsed["reaches"] or bool(stale)
+        if not reaches:
+            return
+        if store.get_chain_to_root(subject) is None:
+            self._enforce_revocation(subject)
+        else:
+            for peer in stale:
+                self._spawn_closing(self._reap_peer(
+                    peer, "the membership it was opened on was revoked"))
+        self._cascade_revocation(subject, parsed["issuer_id"])
+
     def _enforce_revocation(self, subject: NodeID) -> None:
-        """Act on a revocation we have just accepted.
+        """This node is a member no more: end what it still holds here.
 
         A revocation that only changes what future handshakes decide has revoked
         nothing an attacker is currently using: the compromised node already
@@ -14226,7 +14367,7 @@ Hints come first (the ``have`` byte on an announce, from an
             pass          # no running loop (teardown) — nothing to sync
 
     async def _sync_revocations_to(self, peer: '_Peer') -> None:
-        for raw in self._cert_store.revocations()[:_REVOKE_SYNC_MAX]:
+        for raw in self._cert_store.revocations_to_share(_REVOKE_SYNC_MAX):
             try:
                 await peer.send(Packet.create(CERT_REVOKE, self._id.raw,
                                               _BROADCAST_ID, raw))
@@ -14247,17 +14388,20 @@ Hints come first (the ``have`` byte on an announce, from an
             return False
         if subject == self._id:
             return False
+        held = self._cert_store.certs_for(subject)
+        if held and not any(cert.issuer_id == self._id for cert in held):
+            return False    # admitted by somebody else, and only by them
         try:
             raw = revocation.build(subject, self._identity.dsa_public_key,
                                    self._identity.sign, reason=int(reason))
         except (ValueError, TypeError):
             return False
-        if self._cert_store.revoke(raw, self._identity.verify) is None:
+        parsed = self._cert_store.revoke(raw, self._identity.verify)
+        if parsed is None:
             return False
         self._note_cert_change()
         self._announce_revocation(raw)
-        self._enforce_revocation(subject)
-        self._cascade_revocation(subject, self._id)
+        self._act_on_revocation(parsed)
         return True
 
     # -----------------------------------------------------------------------
@@ -14761,6 +14905,8 @@ Hints come first (the ``have`` byte on an announce, from an
         if decoded is None:
             return
         target_id_raw, requester_udp_port = decoded
+        if not requester_udp_port:
+            return          # no such port: nothing could be sent to it
         target_id = NodeID(target_id_raw)
 
         # Find the target among our authenticated peers
@@ -14768,6 +14914,9 @@ Hints come first (the ``have`` byte on an announce, from an
         if target_peer is None:
             return  # can't relay if we don't have a link to the target
 
+        # The last field of a PUNCH_RELAY is where we see its **receiver**.
+        # Filled with the other node's address, it made every receiver of an
+        # older build take that address for its own.
         # Observe the requester's source IP
         requester_ip = medium.remote_ip(peer.transport)
         if requester_ip is None or not _is_ip_address(requester_ip):
@@ -14783,7 +14932,7 @@ Hints come first (the ``have`` byte on an announce, from an
         # with its own PUNCH_REQUEST if it wants to punch back.
         # For now, send the target the requester's UDP address.
         target_payload = _encode_punch_relay(
-            packet.src_id, requester_udp_addr, requester_ip,
+            packet.src_id, requester_udp_addr, target_ip,
         )
         target_pkt = Packet.create(PUNCH_RELAY, self._id.raw,
                                    target_id.raw, target_payload)
@@ -14794,7 +14943,7 @@ Hints come first (the ``have`` byte on an announce, from an
         # relay. We include the target's observed IP.
         target_tcp_addr = target_peer.remote_addr or ""
         requester_payload = _encode_punch_relay(
-            target_id.raw, target_tcp_addr, target_ip,
+            target_id.raw, target_tcp_addr, requester_ip,
         )
         requester_pkt = Packet.create(PUNCH_RELAY, self._id.raw,
                                       packet.src_id, requester_payload)
@@ -14813,10 +14962,16 @@ Hints come first (the ``have`` byte on an announce, from an
         """
         if not self._punch_enabled:
             return
+        # Nobody has to have asked for this one, and each buys a burst of
+        # datagrams towards an address of the sender's choosing.
+        if not self._gossip_allowed(self._punch_relay_rate, peer,
+                                    _PUNCH_REQ_WINDOW, _PUNCH_REQ_MAX,
+                                    plane="punch_relay"):
+            return
         decoded = _decode_punch_relay(packet.payload)
         if decoded is None:
             return
-        peer_id_raw, peer_addr_str, observed_ip = decoded
+        peer_id_raw, peer_addr_str, _observed = decoded
         peer_id = NodeID(peer_id_raw)
 
         if peer_id == self._id:
@@ -14845,9 +15000,9 @@ Hints come first (the ``have`` byte on an announce, from an
             _, opaque = result
             udp_addr = opaque
 
-        # `observed_ip` is where the relay sees *the other node*. It is never an
-        # address of ours, though each side used to keep it as one.
-        state = _PunchState(peer_id, udp_addr, observed_ip)
+        # The last field is never kept: an older relay fills it with where it
+        # sees *the other node*, and one peer's word is not our address anyway.
+        state = _PunchState(peer_id, udp_addr, _observed)
         state.deadline = time.monotonic() + _PUNCH_TIMEOUT
         self._punch_pending[peer_id] = state
         self._punch_stats["attempted"] += 1
@@ -14972,15 +15127,33 @@ Hints come first (the ``have`` byte on an announce, from an
             del table[k]
         while len(table) > _PUNCH_DGRAM_TRACKED:
             table.popitem(last=False)
-        key = f"{addr[0]}:{addr[1]}".encode("utf-8", "replace")
+        # The address without its port: a port is free to change, and keyed on
+        # both, one machine had as many allowances as it had ports.
+        key = (source_key(addr[0])
+               or str(addr[0]).encode("utf-8", "replace")[:64])
         cnt, ws = table.get(key, (0, now))
         if now - ws > _PUNCH_DGRAM_WINDOW:
             cnt, ws = 0, now
         if cnt >= _PUNCH_DGRAM_MAX:
             table[key] = (cnt, ws)
             return False
+        # An address is forged for nothing, so there is a ceiling over all of
+        # them — and it must not become the way to stop a punch under way.
+        total, since = self._punch_dgram_total
+        if now - since > _PUNCH_DGRAM_WINDOW:
+            total, since = 0, now
+        if total >= _PUNCH_DGRAM_TOTAL and not self._punching_towards(addr[0]):
+            return False
+        self._punch_dgram_total = (total + 1, since)
         table[key] = (cnt + 1, ws)
         return True
+
+    def _punching_towards(self, host: str) -> bool:
+        for state in self._punch_pending.values():
+            named = split_host_port(state.remote_udp_addr or "")
+            if named is not None and named[0] == host:
+                return True
+        return False
 
     def _handle_stun_keepalive_response(self, data: bytes,
                                         addr: tuple[str, int] | None = None) -> None:

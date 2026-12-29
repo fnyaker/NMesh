@@ -84,6 +84,9 @@ class _Peer:
         self.pending_challenge: bytes | None = None
         self.received_challenge: bytes | None = None
         self.authenticated_id: NodeID | None = None
+        # The certificates that let this link in, so a revocation can tell the
+        # links it takes back from those standing on another membership.
+        self.admitted_by: tuple = ()
         # Who this link proved to be, whether or not we went on to serve it.
         # `authenticated_id` is only set for a link we keep; one refused because
         # it answered as somebody else — or as us — has still proved an identity

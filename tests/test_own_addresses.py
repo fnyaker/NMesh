@@ -142,7 +142,8 @@ class TestNoiseDoesNotEraseTheProof:
         monitor._last_full_mono -= 10_000
         await monitor._check()
         assert monitor.full_checks == 2
-        assert seen == [{"local_ips", "public_ip", "stun_addr", "internet"}]
+        # What this machine holds is told first, before the slower probes run.
+        assert seen == [{"local_ips"}, {"public_ip", "stun_addr", "internet"}]
         assert monitor.stun_addr == (OURS, 40001)
 
 

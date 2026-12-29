@@ -556,8 +556,6 @@ class TestAMembershipTakenBackEndsIt:
         _lose(node, _link(node, member))
         assert not node._reconnect
 
-    @pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
-        "TD14: a stranger's revocation stops us ever dialling a node back"))
     def test_a_stranger_s_revocation_does_not_stop_the_chase(self):
         """Anyone can sign "I no longer vouch for this node". From a key that
         never vouched for it, that is not a reason to abandon it."""
