@@ -635,10 +635,10 @@ class TestChannels:
         assert reply.ok is False and reply.code == "unavailable"
 
     def test_a_relay_that_answers_nonsense_never_crashes_the_caller(self):
-        for answer in (None, "", b"not json", b'{"ok": true}', 7):
+        for answer in (None, "", b"", b"not json", b"[]", b"{}", b'{"ok": 1}', 7):
             chan = control.RemoteChannel("ab" * 20, lambda n, r, a=answer: a)
             reply = chan.call("sample.read")
-            assert isinstance(reply.ok, bool)
+            assert reply.ok is False and reply.code, answer
 
     def test_the_relay_carries_the_frame_it_was_given(self):
         seen = {}

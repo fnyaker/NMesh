@@ -10,8 +10,8 @@ between them, and how it stays in step with the node holding the truth, is the
 other half and is `src/console_feed.py`: the protocol version and the build on
 every answer, the named sections sent only when their content moved, and the
 rule that an answer which is not one never replaces what a page has. The two
-meet at the routes that have not moved onto the plane yet — the fleet state feed
-and chat's are the two that carry a page's whole world.
+meet at the routes outside the plane — the fleet state feed and chat's are the
+two that carry a page's whole world.
 
 > **Read this before adding an operation to the console, before changing what a
 > remote operator may do, and before touching `_from_plane`.**
@@ -429,11 +429,6 @@ another node open a connection to this one? Read off the same snapshot as the
 details under it (`modules/node.py:reachable`, which lists the codes). `null`
 is "nothing says": a listener nobody has tried is not a closed door.
 
-**The older routes outside the plane ask for the same.** `/api/app/publish` and
-`/api/store/publish` sign in the node's name; the relay reaches them by path, so
-the console holds a replayed call to `govern` there itself
-(`webconsole._GOVERN_ROUTES`).
-
 `store` stays on `manage`, and the distinction is worth stating: installing a
 **version of the program** replaces the code this process is running, while installing an
 **app** writes a directory and starts something beside it. Managing a machine is
@@ -498,36 +493,35 @@ call that ran out of time says it may still be going on), and
 every module goes through it so that "the node is stopping" reads the same
 whichever operation the operator happened to press.
 
-## What is on the plane, and what is not yet
+## What is on the plane, and what is not
 
-The console still serves its older routes. They are **not a second
-implementation**: a migrated route is a thin adapter (`_from_plane`) that asks
-the plane exactly what a frame would and unwraps the answer into the shape that
-route always had — so a script, a runbook `curl` or a page nobody has rewritten
-keeps working, with one implementation behind it.
+The raw `/api/…` route a module used to have is gone once no page, no terminal
+and no console since 0.4.78 calls it: ask `POST /api/control` instead. The
+"Older route" column is what is left, each a thin adapter (`_from_plane`) that
+asks the plane exactly what a frame would.
 
 | Module | Operations | Older route |
 |---|---|---|
-| `node` | `state` `list` `ping` `ping_node` `speedtest`~ `forget` `rootcert` `restart` `retry`~ | `/api/state`, `/api/nodes`, `/api/ping`, `/api/ping/node`, `/api/nodes/forget`, `/api/rootcert`, `/api/restart`, `/api/peers/retry` |
-| `trust` | `add`\* `untrust`\* `revoke`\* `forgive`\* | `/api/trust`, `/api/trust/*` |
-| `network` | `probe` `recheck` `balance` `mlo` `punch` `udp` `listen` `unlisten` | `/api/reachability/probe`, `/api/net/recheck`, `/api/addressing/*`, `/api/mlo`, `/api/punch`, `/api/udp`, `/api/listen`, `/api/unlisten` |
-| `config` | `get` `save` `profile` | `/api/config` |
-| `transports` | `options` `save` | `/api/transports` |
-| `trace` | `status` `set` `export` | `/api/trace`, `/api/trace/export` |
-| `logs` | `status` `set` `query` `since` `sources` | — (new) |
-| `alerts` | `list` `ack` `drop` | — (new) |
-| `pseudo` | `get` `search` `save` `lookup`~ | `/api/pseudo` (`?q=`, `?wide=1`) |
+| `node` | `state` `list` `ping` `ping_node` `speedtest`~ `forget` `rootcert` `restart` `retry`~ | `/api/state` — outside monitoring reads it, no page does |
+| `trust` | `add`\* `untrust`\* `revoke`\* `forgive`\* | — |
+| `network` | `probe` `recheck` `balance` `mlo` `punch` `udp` `listen` `unlisten` | — |
+| `config` | `get` `save` `profile` | — |
+| `transports` | `options` `save` | — |
+| `trace` | `status` `set` `export` | — |
+| `logs` | `status` `set` `query` `since` `sources` | — |
+| `alerts` | `list` `ack` `drop` | — |
+| `pseudo` | `get` `search` `save` `lookup`~ | — |
 | `control` | `catalogue` `changes` | — |
-| `jobs` | `start` `poll` `list` `forget` | — (new) |
-| `apps` | `catalogue` `call` `list` `set` `grant`\* `permissions` `permit`\* `forget`\* `token`° `api` | `/api/app-api`, `/api/app-call`, `/api/apps/*` |
-| `updates` | `status` `check`~ `install`\* `rollback`\* `send`\* `mode`\* `keys` `trust`\* `untrust`\* | — (new) |
-| `packages` | `search` `held` `entry` `lookup`~ `describe`~ `install`\*~ `trust`\* `publishers` `untrust`\* `endorse`\* `subscriptions` `subscribe`\* | `/api/packages`, `/api/packages/<id>`, `/api/packages/*` |
-| `store` | `overview` `list` `install` `update` `uninstall` | `/api/store`, `/api/store/catalog`, `/api/store/installed`, `/api/store/install|update|uninstall` |
-| `transfer` | `kinds` `fetch`~ `take` `offer` `put` `commit`~ `drop` | `/api/packages/<id>/download`, `/api/app/publish`, `/api/store/publish` |
-| `join` | `read` `start` `status` | — (new) |
-| `invite` | `create`\*~ `list`\* `withdraw`\* `hosts`\* `set_hosts`\* | — (new) |
-| `members` | `status` `list` `create`\* `adopt`\* `leave`\* `ban`\* `unban`\* `accept`\* `falls_with` `authority`\* `commit`\* `forget_commit`\* | — (new) |
-| `web` | `routes` `request`° | — (new) |
+| `jobs` | `start` `poll` `list` `forget` | — |
+| `apps` | `catalogue` `call` `list` `set` `grant`\* `permissions` `permit`\* `forget`\* `token`° `api` | `/api/app-api`, `/api/app-call` — how a script drives an app |
+| `updates` | `status` `check`~ `install`\* `rollback`\* `send`\* `mode`\* `keys` `trust`\* `untrust`\* | — |
+| `packages` | `search` `held` `entry` `lookup`~ `describe`~ `install`\*~ `trust`\* `publishers` `untrust`\* `endorse`\* `subscriptions` `subscribe`\* | — |
+| `store` | `overview` `list` `install` `update` `uninstall` | `/api/store/installed` — the console, this one and older |
+| `transfer` | `kinds` `fetch`~ `take` `offer` `put` `commit`~ `drop` | — |
+| `join` | `read` `start` `status` | — |
+| `invite` | `create`\*~ `list`\* `withdraw`\* `hosts`\* `set_hosts`\* | — |
+| `members` | `status` `list` `create`\* `adopt`\* `leave`\* `ban`\* `unban`\* `accept`\* `falls_with` `authority`\* `commit`\* `forget_commit`\* | — |
+| `web` | `routes` `request`° | — |
 
 `join.start` answers before anything was dialled: `{"ok": true, "running": true}`
 is neither a success nor a failure, and `join.status` says how it ends
@@ -560,18 +554,19 @@ list than it used to be, and each entry is outside for a reason that is not
   key rather than the node's state. A managed node's password is typed once, by
   the operator, into their own console (`/api/remote/connect`); `passwordless`
   is the grant that replaces even that.
-* **Bytes.** Publishing an app's files, downloading a package, a
-  chat file, an avatar. A control frame is capped to fit `fleet.CONSOLE_REQ_MAX`
+* **Bytes the pages ask for by path.** A chat file, an avatar, a file fetched
+  from another node for *Advanced → Developer* (`/api/app/fetch`). A control frame is capped to fit `fleet.CONSOLE_REQ_MAX`
   (24 kB) and a reply to `CONSOLE_RESP_MAX`; a 64 MB upload is not a sentence,
-  and cutting it into frames would be a transport written twice. The fleet app
+  so what the plane does carry of this — publishing an app, a package's bytes —
+  goes a piece at a time through `transfer`. The fleet app
   already carries files to a machine you manage, and that is where it belongs.
 * **Chat and fleet's own page surfaces.** Relayed by path, each behind a grant
   of its own: chat's with `apps`, fleet's with `full` — the one grant that
   makes a managed node a jump host. What those apps choose to expose *as
   operations* travels on the plane like everything else.
 
-The path relay (`console_path_refusal`) therefore still governs the older routes
-that have not moved, and shrinks as they do. The rule to hold on to: **a route
+The path relay (`console_path_refusal`) therefore still governs the routes that
+are left. The rule to hold on to: **a route
 that moves onto the plane loses its prefix-based remote permission and gains a
 declared one.**
 
@@ -635,23 +630,20 @@ modding it, and the MCP tool it becomes. It is what *Advanced → Developer* sho
 the same derivation the MCP app's tools come from (`Docs/Apps/mcp`), so the two
 cannot disagree.
 
-## Two changes to what the API answers
+## What the API answers
 
 * A refusal is one shape everywhere: `{"error": "…"}` plus whatever `detail`
-  the module attached, and the status from the code. `/api/nodes/forget` used to
-  answer `{"ok": false}` for a node it did not know; it now answers
-  `{"error": …}` with the same 404, and a malformed id is a 400 rather than a
-  404 (it is not a node identity at all, which is the caller's mistake rather
-  than a node we have never heard of).
+  the module attached, and the status from the code: a node nobody has heard of
+  is a 404, and a malformed id a 400 (it is not a node identity at all, which
+  is the caller's mistake).
 * `/api/app-call` answers **404** for an operation that does not exist — an app
   that is not running, or a name nobody declared — where it used to answer 400
   for both that and a malformed call. Naming nothing at all is still 400: an
   operator reading a 404 would go looking for a missing app rather than at what
   their client sent.
-* `/api/pseudo?q=…&wide=1` maps to `pseudo.lookup`, `?q=…` alone to
-  `pseudo.search`. They were one route with two costs, which meant one ceiling
-  for both — the cheap question inherited the expensive one's timeout, and
-  neither could be given one that fitted the relay.
+* A cheap question and a dear one are two operations, never one with a flag:
+  `pseudo.search` reads what this node knows, `pseudo.lookup` asks the network.
+  One route with both meant one ceiling for both.
 
 ## The bounds, and where they come from
 

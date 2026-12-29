@@ -122,12 +122,12 @@ class TestInstalledApps:
             reg = InstalledApps(path, os.path.join(d, "apps"))
             meta = {"app_id": "aa" * 8, "name": "x", "version": "1", "ts": 5}
             assert reg.record(meta) is True
-            assert reg.is_installed("aa" * 8)
+            assert reg.get("aa" * 8) is not None
             # Reload from disk → survives.
             reg2 = InstalledApps(path, os.path.join(d, "apps"))
             assert reg2.get("aa" * 8)["name"] == "x"
             assert reg2.remove("aa" * 8) is True
-            assert not InstalledApps(path).is_installed("aa" * 8)
+            assert InstalledApps(path).get("aa" * 8) is None
 
     def test_capacity_bounded(self):
         reg = InstalledApps(None, None, max_installed=2)

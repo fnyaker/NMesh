@@ -353,9 +353,6 @@ that record is the one that counts: until then the claim is unsigned, so a
 machine in the middle could strip names from it. Stripping can only ever take
 away an optional plane, which is exactly why rule 3 is not optional.
 
-`node.negotiation_status()` shows, per link, what is shared, what they have that
-we do not, and what we have that they do not.
-
 **A fixed-size body is not an exemption.** Every message on a negotiated plane
 reads *too short* as malformed and *longer than we understand* as a newer build
 — including the ones whose body is a fixed struct today. An exact length check
@@ -442,7 +439,7 @@ sealed link:
 | What is counted | Why it is certain | Where |
 |---|---|---|
 | a frame that opens under the link's own key and holds no packet | only the far end has that key | `_Peer._loop` |
-| a message too short to be what it says, or that carries what it may not | longer is a newer build, and is read | handlers, `_charge_abuse` |
+| a message too short or in a form its kind does not allow | longer is a newer build, and is read | handlers, `_charge_abuse` |
 | a signed record that does not verify, on a plane re-sent in one's own name | an honest relay verifies before passing on | `_charge_author`, `_on_gov` |
 | a piece of a release that is not what was asked for | it answers our own question | `mesh/releases.py` |
 | what an app reports, up to half the limit | the app's word, see below | `report_abuse` |
@@ -686,7 +683,7 @@ dozen tests, and nothing anywhere names the test.
 Both handlers now call `_refuse_handshake(packet, reason)`. It changes nothing
 on the wire — no reply, no side effect, the packet is still dropped — and
 records the reason for the operator (`node.handshake_refusals()`, shown in the
-console under Advanced → Network). Counted **per reason, never per peer**:
+console under Advanced → Trust, *Refused connections*). Counted **per reason, never per peer**:
 the reasons are this file's own words, so nothing a peer sends can grow the
 store, and `_REFUSALS_KEPT` bounds it regardless. The most recent id refused
 under each reason is kept, which is a fixed 20 bytes.
@@ -695,8 +692,11 @@ Telling an operator why *their own node* refused is not telling an attacker
 anything: the console is authenticated, and the refusing node sends nothing
 back.
 
-From then on `peer.authenticated_id` is set on both sides. Trust is **mutual** (each
-side challenges the other). **The frames of a version-1 link are not encrypted**: a
+From then on `peer.authenticated_id` is set on both sides. Both sides sign, but only
+the side that accepted the link sends a challenge: the answer signs that same challenge
+back, so the side that dialled gets **no proof that the answer is fresh** beyond the key
+exchange it carries. Version 2 makes both sides contribute.
+**The frames of a version-1 link are not encrypted**: a
 key is agreed and seals nothing (`BUGSVULNS.MD`, finding 173). Application data is
 end-to-end encrypted all the same.
 
@@ -704,7 +704,7 @@ end-to-end encrypted all the same.
 > full set of announced addresses. After authentication we only know the address
 > that was dialled (client) or none at all (server: `_routing.add(id, [],
 > pub)`). The full set arrives by **gossip** (a PING carrying
-> `advertised_uris`, FOUND_NODE). See `routing.md` §address propagation for the
+> `announced_uris`, FOUND_NODE). See `routing.md` §address propagation for the
 > intended invariant and its mechanism.
 
 ## Version-1 sessions
@@ -781,9 +781,12 @@ presented, so there is no id to lie about (the same invariant as the handshake).
 **The signing domains, in one place.** One identity key signs everything, so
 each use gets its own domain and none of them can be replayed as another:
 `nmesh-app-auth-v1` (assertions), `nmesh-app-release-v1` (app packages),
-`nmesh-pseudo-v2` (a node's claim to a name — see below), the two halves of a package
-record ([`routing.md`](routing.md#the-package-directory-who-publishes-what)), plus the
-certificate body and the handshake input. A new use means a new domain, not reusing the
+`nmesh-pseudo-v2` (a node's claim to a name — see below), `nmesh-revocation-v1`,
+the two halves of a package
+record (`nmesh-package-dir-v2`, [`routing.md`](routing.md#the-package-directory-who-publishes-what)),
+the `nmesh2 …` contexts of version 2, one per document and one per side of an exchange
+(`src/proto2/documents.py`, `exchange.py`), plus the two inputs of version 1 that carry
+no domain: the certificate body and the handshake. A new use means a new domain, not reusing the
 nearest one. A release of the program is signed by other keys altogether, under
 `nmesh-release-v2` ([`updates.md`](updates.md#the-package)).
 
@@ -881,7 +884,9 @@ may allow: that name is not kept, and nobody is charged.
 increase per node id, so a relay replaying an old claim cannot roll somebody
 back to a name they abandoned.
 
-**No app can rename the node.** The connector exposes reading and searching
-pseudos and nothing else. The node's name is shown in its console and used by
+**No app can rename the node unless a person let it.** The connector exposes reading and
+searching pseudos and nothing else. The node's name is shown in its console and used by
 every app, so choosing it belongs to whoever runs the node — not to any app that
-happens to hold a connector token.
+happens to hold a connector token. The one way in is the permission `control.node`
+("Restart, rename, reconnect", marked dangerous): an app granted it can call
+`pseudo.save`.

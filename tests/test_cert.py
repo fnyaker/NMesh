@@ -1,5 +1,5 @@
 """
-Tests des classes Certificate et CertStore (plan section 8).
+The Certificate and CertStore classes.
 """
 import asyncio
 import os
@@ -321,7 +321,8 @@ class TestTheBoundNeverCostsUsOurOwnChain:
         own_id = line[-1]
         store = CertStore(own_id, max_subjects=6)
         store.add_root(root_id)
-        store.add_all(certs)
+        for cert in certs:
+            store.add(cert)
         assert store.get_chain_to_root(own_id) is not None
         self._fill(store, 20)          # far past the bound
         chain = store.get_chain_to_root(own_id)
@@ -334,7 +335,8 @@ class TestTheBoundNeverCostsUsOurOwnChain:
         own_id = line[-1]
         store = CertStore(own_id, max_subjects=6)
         store.add_root(root_id)
-        store.add_all(certs)
+        for cert in certs:
+            store.add(cert)
         self._fill(store, 20)
         far_end = CertStore(NodeID(b"\x09" * 20))
         far_end.add_root(root_id)
@@ -345,7 +347,8 @@ class TestTheBoundNeverCostsUsOurOwnChain:
         root_id, line, certs, _issuer = self._fleet(1)
         store = CertStore(line[-1], max_subjects=4)
         store.add_root(root_id)
-        store.add_all(certs)
+        for cert in certs:
+            store.add(cert)
         self._fill(store, 30)
         assert len(store._certs) <= 4
 
@@ -356,7 +359,8 @@ class TestTheBoundNeverCostsUsOurOwnChain:
         own_id = line[-1]
         store = CertStore(own_id, max_per_subject=3)
         store.add_root(root_id)
-        store.add_all(certs)
+        for cert in certs:
+            store.add(cert)
         in_use = store.get_chain_to_root(own_id)[0]
         for _ in range(10):
             spare = CryptoIdentity()

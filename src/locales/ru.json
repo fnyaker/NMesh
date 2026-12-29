@@ -1435,29 +1435,11 @@
     "many": "{count} контактов",
     "other": "{count} контакта"
   },
-  "count.container": {
-    "one": "{count} контейнер",
-    "few": "{count} контейнера",
-    "many": "{count} контейнеров",
-    "other": "{count} контейнера"
-  },
   "count.day": {
     "one": "{count} день",
     "few": "{count} дня",
     "many": "{count} дней",
     "other": "{count} дня"
-  },
-  "count.environment": {
-    "one": "{count} окружение",
-    "few": "{count} окружения",
-    "many": "{count} окружений",
-    "other": "{count} окружения"
-  },
-  "count.file": {
-    "one": "{count} файл",
-    "few": "{count} файла",
-    "many": "{count} файлов",
-    "other": "{count} файла"
   },
   "count.hour": {
     "one": "{count} час",
@@ -1489,47 +1471,17 @@
     "many": "{count} компьютеров",
     "other": "{count} компьютера"
   },
-  "count.member": {
-    "one": "{count} участник",
-    "few": "{count} участника",
-    "many": "{count} участников",
-    "other": "{count} участника"
-  },
-  "count.message": {
-    "one": "{count} сообщение",
-    "few": "{count} сообщения",
-    "many": "{count} сообщений",
-    "other": "{count} сообщения"
-  },
   "count.minute": {
     "one": "{count} минута",
     "few": "{count} минуты",
     "many": "{count} минут",
     "other": "{count} минуты"
   },
-  "count.node": {
-    "one": "{count} узел",
-    "few": "{count} узла",
-    "many": "{count} узлов",
-    "other": "{count} узла"
-  },
   "count.older_line": {
     "one": "{count} более старая строка",
     "few": "{count} более старые строки",
     "many": "{count} более старых строк",
     "other": "{count} более старые строки"
-  },
-  "count.permission": {
-    "one": "{count} разрешение",
-    "few": "{count} разрешения",
-    "many": "{count} разрешений",
-    "other": "{count} разрешения"
-  },
-  "count.stack": {
-    "one": "{count} стек",
-    "few": "{count} стека",
-    "many": "{count} стеков",
-    "other": "{count} стека"
   },
   "count.unread_message": {
     "one": "{count} непрочитанное сообщение",
@@ -2790,7 +2742,6 @@
   "setting_help.updates": "Самостоятельно — только версию, подписанную двумя разными людьми, чьи ключи принимает этот компьютер.",
   "setting_help.veil": "Принимает там и соединения, которые для наблюдателя выглядят как случайные данные. Нужен общий ключ среды veil.",
   "state.connected": "Подключено",
-  "state.disconnected": "Отключено",
   "state.offline": "Не в сети",
   "state.online": "В сети",
   "term.back_to_the_bottom": "вниз",

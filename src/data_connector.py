@@ -218,9 +218,6 @@ _REFUSED_ANSWER = {
     _PROFILE: (_PROFILE_OK, b"\x00"),
     _AUTH_ASSERT: (_AUTH_ASSERTION, b""), _AUTH_VERIFY: (_AUTH_PRINCIPAL, b"null"),
 }
-# The two grants that came before permissions, for a connector built with the
-# older `grants=` callable and no permission book.
-_LEGACY_GRANT = {"readstate.logs": "logs", "readstate.links": "links"}
 
 
 def _number(raw) -> float:
@@ -237,22 +234,6 @@ def _number(raw) -> float:
 # Lines of a link list one answer may carry. A node with more links than this
 # has a map problem, not a listing problem.
 _MAX_LINKS = 256
-
-
-def _grant_check(log_access, grants):
-    """One callable answering ``(app_id, capability) -> bool``.
-
-    ``grants`` is what a node is built with now. ``log_access`` is the older
-    spelling — a callable that answered the *log* question alone — and it is
-    still honoured, because a runner written against it is not wrong, it is
-    early. Neither present means nothing is granted, which is the only safe
-    default for a question about somebody else's data."""
-    if callable(grants):
-        return grants
-    if callable(log_access):
-        return lambda app_id, capability: (capability == "logs"
-                                           and log_access(app_id))
-    return None
 
 
 def _fit(answer: dict) -> bytes:
@@ -291,8 +272,7 @@ async def _write_frame(writer: asyncio.StreamWriter, ftype: int, body: bytes) ->
 class DataConnector:
     def __init__(self, node, *, host: str = "127.0.0.1", port: int = 0,
                  unix_path: str | None = None, token: str | None = None,
-                 ssl_context=None, log_access=None, grants=None,
-                 perms=None, app_secret: bytes | None = None,
+                 ssl_context=None, perms=None, app_secret: bytes | None = None,
                  reserved_names=()) -> None:
         self._node = node
         # What each app asked for and was granted (`src/app_perms.py`). With
@@ -323,15 +303,6 @@ class DataConnector:
         # Control calls running: held so a task is never collected mid-call.
         self._control_tasks: set = set()
         self.hooks = ModHooks(self)
-        # What an app may *read* of the node's own data — its log, its links.
-        # Writing is open to every app, because what an app writes is stamped
-        # with its own id here and can only ever be attributed to it; reading
-        # is somebody else's data (the core's lines, every other app's, this
-        # machine's neighbours), which is a different question with a different
-        # answer. Closed unless somebody opens it: the callable is supplied by
-        # whoever builds the node — the registry's per-app grants — and no
-        # callable means nothing is granted.
-        self._grants = _grant_check(log_access, grants)
         # Clients that asked to be pushed new lines, and the floor each wants.
         self._log_watchers: dict = {}
         self._host = host
@@ -975,26 +946,10 @@ class DataConnector:
         if app_id is None or self._lapsed(writer):
             return False
         if self._perms is None:
-            if app_perms.level(permission) == app_perms.NORMAL:
-                return True
-            legacy = _LEGACY_GRANT.get(permission)
-            return legacy is not None and self._may(app_id, legacy)
+            return app_perms.level(permission) == app_perms.NORMAL
         try:
             return bool(self._perms.allows(app_id.hex(), permission,
                                            identified=writer in self._identified))
-        except Exception:               # noqa: BLE001 — a refusal, never a crash
-            return False
-
-    def _may(self, app_id: bytes, capability: str) -> bool:
-        """Does this app hold this grant? **No** unless somebody says yes.
-
-        One question for every grant rather than one callable per grant: the
-        answer belongs to whoever built the node (the registry), and a second
-        way to ask it would be a second place for the answer to be wrong."""
-        if self._grants is None:
-            return False
-        try:
-            return bool(self._grants(app_id, capability))
         except Exception:               # noqa: BLE001 — a refusal, never a crash
             return False
 

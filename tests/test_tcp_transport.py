@@ -26,6 +26,7 @@ async def transport_pair():
     # read it back once the server socket is bound (set before listen() blocks).
     server_task = asyncio.create_task(server.listen("127.0.0.1:0"))
     while server._server is None:
+        assert not server_task.done(), "the listener ended before it was bound"
         await asyncio.sleep(0.001)
     port = server._server.sockets[0].getsockname()[1]
     await client.connect(f"127.0.0.1:{port}")

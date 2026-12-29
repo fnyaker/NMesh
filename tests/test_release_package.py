@@ -478,15 +478,6 @@ def test_a_keys_file_that_is_not_a_file(tmp_path):
 
 # -- versions, and loading by path --------------------------------------------
 
-def test_newer_is_the_projects_rule():
-    seen = ["1.2.3", "v1.2.3", "1.2.4", "1.10.0", "1.2.3-rc1", "1.2.3-rc2", "1.2.3+b",
-            "1.2", "1", " 1.2.3 ", "", "x", "latest", None, 3, "9" * 5000, "1.2.3.4",
-            "2.0.0-a", "0.4.99", "0.4.100"]
-    for a in seen:
-        for b in seen:
-            assert rp.newer(a, b) == project_version.is_newer(a, b), (a, b)
-
-
 def test_it_loads_by_path_and_pulls_nothing_of_the_tree(manifest, people, tmp_path):
     envelope = tmp_path / "e"
     envelope.write_bytes(rp.sign(manifest, people[0].dsa_public_key, people[0].sign))

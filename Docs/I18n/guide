@@ -67,8 +67,8 @@ when the node being driven has not granted the page its apps
 (`data-ctx-local-key="chat.ctx_local"`); `data-ctx-local` stays for a sentence
 written in place.
 
-`tests/test_i18n.py` also reads the **chat and contacts pages** for every key
-they ask for (`data-i18n`, `data-i18n-attr`, `t("…")`, both arms of
+`tests/test_i18n.py` also reads **every page** for the keys
+it asks for (`data-i18n`, `data-i18n-attr`, `t("…")`, both arms of
 `t(flag ? "a" : "b")`) and requires each in all seven languages, and every
 refusal code the contacts bridge can send (`contacts.err.<why>`). A page that
 builds a key from a code lists the codes there.
@@ -115,10 +115,9 @@ for a refusal, `saidIn(row, "text")` for a row (`src/control/said.py`).
 catalogue for it: a new setting, permission, step, option or job does not pass
 without its seven translations.
 
-Two things are **not** done yet and are the next ones to migrate, in this order:
-paragraphs that mix text with inline markup (`<p>… <code>x</code> …</p>`), and
-JS strings composed outside `toast()`, `setMessage()` and `.textContent =`. A
-test refuses any new literal in those three calls. Text a *machine* reads
+A test refuses a sentence written in a `toast()`, a `setMessage()` or a
+`.textContent =`; `python -m tests.tools.hardcoded_text` lists what is left elsewhere. Text a
+*machine* reads
 (protocol names, log lines, the operation list for developers) stays English.
 
 ## In an app
@@ -129,9 +128,8 @@ test refuses any new literal in those three calls. Text a *machine* reads
   told at start and on every change; an app that raises costs only itself.
 * **An app's own page** is served by the same console and loads the same
   `/i18n.js`, so `t()` and `data-i18n` work there as they do in the console.
-* An app ships its own sentences in its own catalogues under the same rule;
-  the shared ones (`common.*`, `state.*`, `count.*`, `language.*`) are for
-  everybody.
+* The catalogues hold the apps shipped here. An outside app brings its own words and
+  translates them itself, from the language it is told; nothing loads a catalogue for it.
 
 ## Adding a language
 

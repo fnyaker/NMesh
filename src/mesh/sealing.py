@@ -33,7 +33,6 @@ from .constants import (V2_EXCHANGE_SECONDS, V2_INIT_PER_SOURCE, V2_INIT_WINDOW,
 from .messages import LINK2
 
 _NOBODY = bytes(20)
-_HELD_MAX = 32              # sealed packets that overtook WELCOME, kept for after it
 _REFUSAL_LINGER = 0.5       # seconds a refusal is given to leave before the close
 
 _WHY = {
@@ -302,7 +301,6 @@ class SealingMixin:
             # Unsealed, anybody on the path can have written it: on a stream it
             # ends this attempt and proves nothing, elsewhere it is not even that.
             peer.refusal, peer.refusal_code = _WHY[code], code
-            peer.refusal_proved = sealed
             if sealed or peer.ordered:
                 self._end_exchange(peer, _WHY[code], refusal=code)
 

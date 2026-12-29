@@ -558,7 +558,6 @@ async def provision_host(host: str, creds: SshCredentials, *,
                          data_dir: str | None = None,
                          setup_only: bool = False,
                          mode: str = "system",
-                         run_as: str | None = None,
                          options: dict | None = None,
                          timeout: float = PROVISION_TIMEOUT,
                          on_progress=None) -> dict:

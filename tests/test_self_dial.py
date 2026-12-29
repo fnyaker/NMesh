@@ -25,6 +25,7 @@ ourselves rather than on something a peer claimed.
 """
 import asyncio
 import os
+import time
 
 import pytest
 
@@ -324,7 +325,7 @@ class TestRememberingAWrongAddress:
         for i in range(routing_mod.MAX_WRONG_ADDRESSES + 20):
             node._routing.note_wrong_address(NodeID(bytes([i % 256]) * 20),
                                              f"fake://h:{i}", other)
-        assert len(node._routing.wrong_addresses()) <= routing_mod.MAX_WRONG_ADDRESSES
+        assert len(node._routing._wrong) <= routing_mod.MAX_WRONG_ADDRESSES
 
     def test_the_node_is_still_there_with_no_addresses_left(self):
         """A punch can still reach it, and it is still a real id."""
@@ -345,9 +346,9 @@ class TestAnAddressSharedWithAnotherNode:
 
     @staticmethod
     def _held(node: MeshNode, target: NodeID) -> float:
-        [row] = [r for r in node._routing.wrong_addresses()
-                 if r["node"] == target.raw.hex()]
-        return row["for_seconds"]
+        [until] = [row[1] for (raw, _address), row in node._routing._wrong.items()
+                   if raw == target.raw]
+        return until - time.monotonic()
 
     def test_the_same_answer_again_is_held_twice_as_long(self):
         node = _node()

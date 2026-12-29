@@ -32,9 +32,9 @@ therefore cannot steer the signer outside the app-auth namespace.
 Reject by default
 -----------------
 Every field is length-checked before use, every parse failure returns ``None``
-rather than raising into a caller, and the replay cache, the session table and
-the pending-challenge table are all hard-bounded — a hostile peer cannot grow
-memory through us, and a malformed assertion never reaches the verifier.
+rather than raising into a caller, and the replay cache is hard-bounded — a
+hostile peer cannot grow memory through us, and a malformed assertion never
+reaches the verifier.
 """
 from __future__ import annotations
 
@@ -64,11 +64,8 @@ DEFAULT_TTL = 120                 # seconds an assertion stays valid
 MAX_TTL = 86400
 MAX_SKEW = 60                     # tolerated clock skew, seconds
 
-# Replay cache / session table ceilings (anti-exhaustion).
+# The replay cache's ceiling (anti-exhaustion).
 MAX_NONCES = 8192
-MAX_SESSIONS = 512
-MAX_PENDING = 512
-SESSION_TTL = 3600.0
 
 _HEAD = struct.Struct("!BB8sH")          # version, flags(reserved), app_id, pub_len
 _MID = struct.Struct("!20sB")            # audience, purpose_len
@@ -322,69 +319,21 @@ class NonceCache:
         return len(self._seen)
 
 
-# ---------------------------------------------------------------------------
-# Mutual app-level sessions (the "sign-on" itself)
-# ---------------------------------------------------------------------------
-#
-# Three messages, each side proving liveness on a nonce the *other* chose, so
-# neither can be replayed and neither side authenticates alone:
-#
-#   A → B   HELLO      nonce_a
-#   B → A   CHALLENGE  nonce_b ‖ assertion_b(audience=A, ctx=H(nonce_a‖nonce_b))
-#   A → B   PROVE      assertion_a(audience=B, ctx=H(nonce_a‖nonce_b))
-#
-# Both ends then hold the same session id = H(nonce_a ‖ nonce_b), bound to two
-# proven identities. This is defence in depth on top of the E2E session, not a
-# replacement: it survives a restart as an auditable record, and it states what
-# the peer meant to authorise.
-
-PURPOSE_LOGIN = "auth.login"
-
-_HELLO = 0x01
-_CHALLENGE = 0x02
-_PROVE = 0x03
-
-
-def session_id(nonce_a: bytes, nonce_b: bytes) -> bytes:
-    return ctx_hash(b"session", nonce_a, nonce_b)[:16]
-
-
-@dataclass
-class AuthSession:
-    """A mutually authenticated app-level session between two nodes."""
-
-    sid: bytes
-    peer: NodeID
-    peer_key: bytes
-    established_at: float
-    expires_at: float
-
-    def alive(self, now: float | None = None) -> bool:
-        return (now if now is not None else time.monotonic()) < self.expires_at
-
-
 class AppAuth:
-    """Per-app authentication service: mints our assertions, verifies peers',
-    and drives the three-message mutual login.
+    """Per-app authentication service: mints our assertions and verifies peers'.
 
     One instance per app section. ``identity`` is the node's
     :class:`~src.crypto.CryptoIdentity`; the app never touches it directly, and
     every signature it can cause is confined to the app-auth domain.
     """
 
-    def __init__(self, identity, app_id: bytes, node_id: NodeID, *,
-                 session_ttl: float = SESSION_TTL,
-                 max_sessions: int = MAX_SESSIONS) -> None:
+    def __init__(self, identity, app_id: bytes, node_id: NodeID) -> None:
         if len(app_id) != APP_ID_LEN:
             raise AppAuthError("app_id must be APP_ID_LEN bytes")
         self._identity = identity
         self._app_id = bytes(app_id)
         self._node_id = node_id
-        self._ttl = session_ttl
-        self._max_sessions = max(1, max_sessions)
         self._nonces = NonceCache()
-        self._sessions: dict[bytes, AuthSession] = {}       # sid -> session
-        self._pending: dict[bytes, tuple[NodeID, bytes, float]] = {}  # nonce_a -> …
 
     @property
     def app_id(self) -> bytes:
@@ -416,103 +365,3 @@ class AppAuth:
             blob, self._identity.verify, app_id=self._app_id,
             audience=self._node_id if audience is None else audience,
             purpose=purpose, ctx=ctx, nonces=self._nonces)
-
-    # -- mutual login -----------------------------------------------------
-
-    def start_login(self, peer: NodeID) -> bytes:
-        """Step 1 (initiator). Returns the HELLO frame to send to ``peer``."""
-        nonce_a = os.urandom(NONCE_LEN)
-        self._prune_pending()
-        self._pending[nonce_a] = (peer, b"", time.monotonic() + self._ttl)
-        return bytes([_HELLO]) + nonce_a
-
-    def answer_login(self, peer: NodeID, frame: bytes) -> bytes | None:
-        """Step 2 (responder). Consumes a HELLO, returns the CHALLENGE frame."""
-        if len(frame) != 1 + NONCE_LEN or frame[0] != _HELLO:
-            return None
-        nonce_a = frame[1:]
-        nonce_b = os.urandom(NONCE_LEN)
-        self._prune_pending()
-        if len(self._pending) >= MAX_PENDING:
-            return None
-        proof = self.assert_to(peer, PURPOSE_LOGIN,
-                               ctx_hash(b"login", nonce_a, nonce_b))
-        self._pending[nonce_b] = (peer, nonce_a, time.monotonic() + self._ttl)
-        return bytes([_CHALLENGE]) + nonce_b + proof
-
-    def complete_login(self, peer: NodeID, frame: bytes) -> tuple[bytes, AuthSession] | None:
-        """Step 3 (initiator). Verifies the responder's proof and returns the
-        PROVE frame plus *our* established session. ``None`` if it fails."""
-        if len(frame) < 1 + NONCE_LEN or frame[0] != _CHALLENGE:
-            return None
-        nonce_b, proof = frame[1:1 + NONCE_LEN], frame[1 + NONCE_LEN:]
-        # The HELLO nonce we are still waiting on for this peer.
-        nonce_a = next((n for n, (p, prior, _) in self._pending.items()
-                        if p == peer and not prior), None)
-        if nonce_a is None:
-            return None
-        principal = self.verify(proof, purpose=PURPOSE_LOGIN,
-                                ctx=ctx_hash(b"login", nonce_a, nonce_b))
-        if principal is None or principal.node_id != peer:
-            return None
-        self._pending.pop(nonce_a, None)
-        reply = self.assert_to(peer, PURPOSE_LOGIN,
-                               ctx_hash(b"login", nonce_a, nonce_b))
-        session = self._store_session(session_id(nonce_a, nonce_b), principal)
-        return bytes([_PROVE]) + reply, session
-
-    def accept_login(self, peer: NodeID, frame: bytes) -> AuthSession | None:
-        """Step 4 (responder). Verifies the initiator's proof, returns the
-        established session."""
-        if len(frame) < 1 or frame[0] != _PROVE:
-            return None
-        entry = next(((n, prior) for n, (p, prior, _) in self._pending.items()
-                      if p == peer and prior), None)
-        if entry is None:
-            return None
-        nonce_b, nonce_a = entry
-        principal = self.verify(frame[1:], purpose=PURPOSE_LOGIN,
-                                ctx=ctx_hash(b"login", nonce_a, nonce_b))
-        if principal is None or principal.node_id != peer:
-            return None
-        self._pending.pop(nonce_b, None)
-        return self._store_session(session_id(nonce_a, nonce_b), principal)
-
-    # -- session table ----------------------------------------------------
-
-    def _store_session(self, sid: bytes, principal: Principal) -> AuthSession:
-        now = time.monotonic()
-        self._prune_sessions(now)
-        while len(self._sessions) >= self._max_sessions:
-            self._sessions.pop(next(iter(self._sessions)), None)
-        session = AuthSession(sid, principal.node_id, principal.public_key,
-                              now, now + self._ttl)
-        self._sessions[sid] = session
-        return session
-
-    def session(self, sid: bytes) -> AuthSession | None:
-        session = self._sessions.get(bytes(sid))
-        if session is None:
-            return None
-        if not session.alive():
-            self._sessions.pop(bytes(sid), None)
-            return None
-        return session
-
-    def drop_session(self, sid: bytes) -> None:
-        self._sessions.pop(bytes(sid), None)
-
-    def _prune_sessions(self, now: float) -> None:
-        for sid in [s for s, sess in self._sessions.items() if sess.expires_at <= now]:
-            self._sessions.pop(sid, None)
-
-    def _prune_pending(self) -> None:
-        now = time.monotonic()
-        for nonce in [n for n, (_, _, deadline) in self._pending.items()
-                      if deadline <= now]:
-            self._pending.pop(nonce, None)
-        while len(self._pending) > MAX_PENDING:
-            self._pending.pop(next(iter(self._pending)), None)
-
-    def __len__(self) -> int:
-        return len(self._sessions)

@@ -18,15 +18,12 @@ payload.
 | msg_id | 8 | uint64, see below — **per link**, rewritten at each hop like the TTL |
 | nonce | 12 | `os.urandom(12)`, unique per packet (AES-GCM) |
 | gcm_tag | 16 | AES-256-GCM authenticity tag |
-| payload | ≤ 60000 | in the clear for control, encrypted for DATA/E2E. On a version-2 link the whole frame, header included, is sealed again and grows by 26 bytes |
-
-> **Correction.** The old "75 bytes / CRC32" note is wrong: it is 79 bytes and a uint64
-> `msg_id` derived from sha256.
+| payload | ≤ 60000 | encrypted for `DATA`; in the clear for everything else, `E2E_HANDSHAKE` included (its version-2 body seals its own parts). On a version-2 link the whole frame, header included, is sealed again and grows by 26 bytes |
 
 ### Every expensive plane has a valve
 
 Answering costs more than asking, everywhere: a `FIND_NODE` buys a chain-building
-sweep, a `DIR_FIND` buys up to 56 kB of signed claims, a `STORE` buys a slot in a store whose eviction is one global LRU,
+sweep, a `DIR_FIND` buys up to 56 kB of signed claims, a `STORE` buys a slot in a store that everybody shares,
 and a `MEET` buys a hundred small datagrams. So each of them is metered: a `MEET` per
 member (`_on_meeting`), the others per ingress link, through one implementation
 (`_gossip_allowed`), with the constants stated next to what they protect. Slices of a
@@ -41,7 +38,7 @@ Two rules about those meters:
   peer it described, so an honest peer could be born already throttled and an
   adversary could shed an exhausted budget by reconnecting.
 - **A bound set at the legitimate peak breaks legitimate traffic** — see
-  `gotchas.md` §12, which is why `_QUERY_RATE_MAX` is 512 and not 64. These are
+  `gotchas.md` §13, which is why `_QUERY_RATE_MAX` is 512 and not 64. These are
   flood valves, not traffic shaping.
 
 ### `msg_id` (anti-replay / anti-amplification)
@@ -98,7 +95,7 @@ and gone once they update.
 
 - **AAD** (authenticated, not encrypted) = `version‖type‖src‖dst‖nonce` — **the
   TTL is not in it** (it changes at every hop).
-- The DATA/E2E payload is encrypted with AES-256-GCM under the session key; the
+- The `DATA` payload is encrypted with AES-256-GCM under the session key; the
   `gcm_tag` covers AAD + payload.
 - The header is therefore *in the clear but authenticated* to the relays, and to
   anybody watching a version-1 link. A version-2 link hides it from the wire.
@@ -149,7 +146,8 @@ Groupings (constants):
   peer and `src_id == the authenticated peer`**. Only what is intrinsically
   per-link: `PING`/`PONG` (keepalive), `OBSERVED_ADDR`, `REACH_PROBE*`, the keepalive accord (`KA_PROPOSE`,
   `KA_REQUEST` — a cadence is a property of the pair, so it can only ever be
-  stated by the peer at the other end of it), `GOV`, `HAVE`, the four `RELEASE2_*` (an
+  stated by the peer at the other end of it), `GOV`, `HAVE`,
+  `LINK_RELEASE`, the four `RELEASE2_*` (an
   answer goes to the link that asked, so it cannot be aimed at a third party), and the
   four gossip planes `CATALOG_ANNOUNCE` / `PSEUDO_ANNOUNCE` / `PKG_ANNOUNCE` /
   `CERT_REVOKE` (re-stamped at every hop during epidemic
@@ -163,6 +161,9 @@ Groupings (constants):
   `A→X` through relays, not only towards a direct peer.
 - `LINK2` is handled **before** the gates: it is what proves who a peer is. Each
   step is bounded, and INIT is counted per source before any cryptography.
+- In **neither** set, so nothing but their own handler checks who sent them:
+  `CHALLENGE`, `HANDSHAKE`/`_ACK`, `CAPABILITIES`, `SPEED_PROBE`/`SPEED_ECHO`. A new
+  type belongs in one of the two sets, or its handler starts with that check.
 - `SPEED_PROBE` / `SPEED_ECHO` (0x31/0x32) are the one plane whose *purpose*
   is to spend a link, so the design is the list of what it refuses: a direct
   authenticated link or nothing, addressed to us or nothing, one echo per probe
@@ -228,26 +229,50 @@ by opening: an unsealed one is dropped by the link itself.
    `src_id != authenticated_id`. ("reject by default".)
 4. If `type ∈ _ROUTABLE_TYPES`:
    - an authenticated peer is required;
+   - `_refuse_routed`: what the header alone is enough to refuse (a banned source or
+     destination among them), before any hash is computed;
    - `replay_key()` — the header `msg_id` is the content's SHA-256 *or*
      BLAKE2b id, or reject (anti-amplification);
-   - `_is_seen(replay_key)` → already seen → reject (bounded deduplication,
+   - `_is_seen(replay_key)` → already seen (bounded deduplication,
      `_MSG_DEDUP_MAX = 10 000`, generational eviction — see `seen.py` and the
-     note below);
+     note below). A copy for us or for everybody is dropped; one for somebody else
+     may be sent down a neighbour it has not taken (`_reroute_looped`, see
+     [`routing.md`](routing.md#a-copy-that-comes-back-round-a-cycle-is-sent-another-way-_reroute_looped));
    - `_learn_reverse_path`: the ingress link is remembered as the return path
      towards `src_id` (bounded/dated, see `routing.md`);
    - if `dst_id` is neither us nor broadcast → `_forward_packet`, then return.
-5. Otherwise, dispatch to the type's handler.
+5. Otherwise, dispatch to the type's handler (`_HANDLERS`); an unknown type is
+   ignored.
+
+### Naming a handler
+
+A handler's name and parameters are read by the static analysis: the CodeQL model
+(`.github/codeql/nmesh/NMeshSources.qll`) finds what a peer sent by them, because the
+dispatch tables hide it from a call graph. It knows three shapes:
+
+- `_handle_*(self, peer, packet)` in the core;
+- `_on_*(self, src, …)` in an app and in `src/mesh/`, the message being a parameter
+  called `document`, `body`, `payload`, `raw` or `data`;
+- `_dispatch(self, src, payload)`.
+
+A handler spelled another way works, and silently leaves the analysis.
 
 ## Forwarding (`_forward_packet`) — greedy routing
 
-For a packet we are not the destination of (TTL > 1):
-1. A **direct peer** towards `dst` (authenticated, with a session) → send
-   (TTL-1).
-2. Otherwise the **observed return path** towards `dst` (`_route_hints`), if it
-   is fresh and its link alive — proof beats an XOR guess.
-3. Otherwise the **nearest neighbour** by XOR distance
-   (`min(distance(dst, peer))`).
-4. No candidate → `_defer_route`: a Kademlia lookup plus an on-demand route in a
+For a packet we are not the destination of (TTL > 1), `_route_candidates` lists up to
+`_ROUTE_SEND_FANOUT` = 5 first hops, the ingress link excluded, and the packet goes
+(TTL-1) to the first that takes it:
+1. A **direct peer** towards `dst` (authenticated, with a session).
+2. Otherwise the first hops this node has **measured** towards `dst`
+   (`_measured_first_hops`, see `routing.md`).
+3. With none measured, the **observed return path** towards `dst` (`_route_hints`), if
+   it is fresh and its link alive — proof beats an XOR guess.
+4. Then the **nearest neighbours** by XOR distance.
+
+When candidates exist and all of them are full, the packet is dropped: a link that is
+busy is not a missing route.
+
+No candidate at all → `_defer_route`: a Kademlia lookup plus an on-demand route in a
    **bounded background task**, never inside the receive loop of the incoming
    link (it used to sit there frozen for several seconds, and the `FOUND_NODE`
    it waited for often had to come back over that very link — see `routing.md`

@@ -18,6 +18,7 @@ from src.node_id import NodeID
 from src.transports.manager import TransportManager
 from src.transports.registry import register_all
 from tests import network_kit
+from tests.integration import free_port
 
 
 class _Node:
@@ -145,7 +146,7 @@ class TestTheWholeWay:
         """From the document the provisioner writes to a session, on two nodes."""
         operator, there, here = (CryptoIdentity(), *(
             MeshNode(register_all(TransportManager())) for _ in range(2)))
-        uri = "tcp://127.0.0.1:19487"
+        uri = f"tcp://127.0.0.1:{free_port()}"
         try:
             await there.start([uri])
             document, _token = fleet_provision.make_preauth(

@@ -19,7 +19,7 @@ from ..node_id import NodeID
 from ..packet import Packet
 from ..proto2 import documents as docs
 from ..proto2.codes import network_mark
-from ..proto2.registry import (HAVE_ORDER, Alert, NotAllowed, Reason, Registry,
+from ..proto2.registry import (HAVE_ORDER, Alert, NotAllowed, Registry,
                                clean_name, may_adopt_first)
 from ..proto2.wire import Later, Refused, key_hash
 from .codecs import _decode_chain, _encode_chain

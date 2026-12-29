@@ -383,8 +383,8 @@ class LinksMixin:
         chooses which link carries traffic and which address gets dialled —
         because "this medium is preferred", "this address is faster" and "this
         link works" are one question, and a second rule here would contradict
-        the first the day either changes. One verdict differs from steering's:
-        an incumbent that answers **nothing** loses outright, since that
+        the first the day either changes. An
+        incumbent that answers **nothing** loses outright, since that
         silence is the entire reason we dialled."""
         peer = self._link_to(target)
         if peer is None:

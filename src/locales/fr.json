@@ -1387,21 +1387,9 @@
     "one": "{count} contact",
     "other": "{count} contacts"
   },
-  "count.container": {
-    "one": "{count} conteneur",
-    "other": "{count} conteneurs"
-  },
   "count.day": {
     "one": "{count} jour",
     "other": "{count} jours"
-  },
-  "count.environment": {
-    "one": "{count} environnement",
-    "other": "{count} environnements"
-  },
-  "count.file": {
-    "one": "{count} fichier",
-    "other": "{count} fichiers"
   },
   "count.hour": {
     "one": "{count} heure",
@@ -1423,33 +1411,13 @@
     "one": "{count} machine",
     "other": "{count} machines"
   },
-  "count.member": {
-    "one": "{count} membre",
-    "other": "{count} membres"
-  },
-  "count.message": {
-    "one": "{count} message",
-    "other": "{count} messages"
-  },
   "count.minute": {
     "one": "{count} minute",
     "other": "{count} minutes"
   },
-  "count.node": {
-    "one": "{count} nœud",
-    "other": "{count} nœuds"
-  },
   "count.older_line": {
     "one": "{count} ligne plus ancienne",
     "other": "{count} lignes plus anciennes"
-  },
-  "count.permission": {
-    "one": "{count} autorisation",
-    "other": "{count} autorisations"
-  },
-  "count.stack": {
-    "one": "{count} stack",
-    "other": "{count} stacks"
   },
   "count.unread_message": {
     "one": "{count} message non lu",
@@ -2668,7 +2636,6 @@
   "setting_help.updates": "Toute seule, uniquement une version signée par deux personnes différentes dont cette machine accepte les clés.",
   "setting_help.veil": "Accepte aussi à cette adresse des connexions qui ressemblent à des octets aléatoires pour qui observe. Demande la clé partagée du support veil.",
   "state.connected": "Connexion active",
-  "state.disconnected": "Connexion coupée",
   "state.offline": "Hors ligne",
   "state.online": "En ligne",
   "term.back_to_the_bottom": "retour en bas",

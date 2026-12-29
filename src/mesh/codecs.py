@@ -8,7 +8,6 @@ reads it — this is the module `tests/test_fuzz.py` exists for.
 """
 
 import struct
-import time
 
 from ..cert import Certificate, FINGERPRINT_LEN
 from ..ip_utils import split_host_port

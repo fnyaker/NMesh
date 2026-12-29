@@ -1387,21 +1387,9 @@
     "one": "{count} contact",
     "other": "{count} contacts"
   },
-  "count.container": {
-    "one": "{count} container",
-    "other": "{count} containers"
-  },
   "count.day": {
     "one": "{count} day",
     "other": "{count} days"
-  },
-  "count.environment": {
-    "one": "{count} environment",
-    "other": "{count} environments"
-  },
-  "count.file": {
-    "one": "{count} file",
-    "other": "{count} files"
   },
   "count.hour": {
     "one": "{count} hour",
@@ -1423,33 +1411,13 @@
     "one": "{count} machine",
     "other": "{count} machines"
   },
-  "count.member": {
-    "one": "{count} member",
-    "other": "{count} members"
-  },
-  "count.message": {
-    "one": "{count} message",
-    "other": "{count} messages"
-  },
   "count.minute": {
     "one": "{count} minute",
     "other": "{count} minutes"
   },
-  "count.node": {
-    "one": "{count} node",
-    "other": "{count} nodes"
-  },
   "count.older_line": {
     "one": "{count} older line",
     "other": "{count} older lines"
-  },
-  "count.permission": {
-    "one": "{count} permission",
-    "other": "{count} permissions"
-  },
-  "count.stack": {
-    "one": "{count} stack",
-    "other": "{count} stacks"
   },
   "count.unread_message": {
     "one": "{count} unread message",
@@ -2668,7 +2636,6 @@
   "setting_help.updates": "By itself, only a version signed by two different people whose keys this machine accepts.",
   "setting_help.veil": "Also accepts connections there that look like random bytes to anyone watching. Needs the shared key of the veil medium.",
   "state.connected": "Connected",
-  "state.disconnected": "Disconnected",
   "state.offline": "Offline",
   "state.online": "Online",
   "term.back_to_the_bottom": "back to the bottom",

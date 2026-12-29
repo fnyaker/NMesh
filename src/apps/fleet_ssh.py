@@ -253,10 +253,6 @@ class SshCredentials:
             return self._sudo_password
         return self._sudo_password or self._password
 
-    @property
-    def has_key(self) -> bool:
-        return self.key_path is not None or self._key_data is not None
-
     def wipe(self) -> None:
         self._password = None
         self._key_passphrase = None

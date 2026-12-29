@@ -3530,7 +3530,10 @@ packages come from a hash-locked set (`docker/requirements.lock`) audited weekly
 
 ## 93 — medium — A liboqs built before the lock, or left in a cache, is reused unproven
 
-> **Status — open.**
+> **Status — fixed.** Each build carries `nmesh-liboqs.lock`; `start.sh`
+> (`liboqs_proven_at`) adopts no library without the current one, nor one another
+> account could have rewritten, and rebuilds instead. Tests:
+> `tests/test_start_script.py`, `tests/test_liboqs_lock.py`.
 
 **Where** — `start.sh`: `adopt_liboqs`, `liboqs_candidates`, `cache_liboqs`.
 

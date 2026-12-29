@@ -117,17 +117,6 @@ def save(path: str, public_key: bytes, secret_key: bytes, passphrase: str, *,
             f"the key could not be written ({exc.strerror or exc})") from None
 
 
-def public_of(path: str) -> bytes:
-    """The public half, without the passphrase.
-
-    A publisher has to be able to say which key it is — to show an operator, to
-    compare against a pin — and needing the secret for that would mean typing
-    the passphrase to answer a question that is public by definition."""
-    header, public, _sealed = _read(path)
-    del header
-    return public
-
-
 def load(path: str, passphrase: str) -> tuple[bytes, bytes]:
     """Unlock and return ``(public_key, secret_key)``.
 

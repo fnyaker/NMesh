@@ -11,6 +11,36 @@
     ]
   },
   {
+    "id": "found-node-ourselves",
+    "what": "An answer naming this node counts as a discovery, and starts the next search.",
+    "file": "src/node.py",
+    "old": "news = entry.node_id != self._id and not",
+    "new": "news = not",
+    "tests": [
+      "tests/test_routing_stability.py::TestNoSelfInflictedLookupLoop::test_only_a_node_we_did_not_know_is_a_discovery"
+    ]
+  },
+  {
+    "id": "reach-probe-metered",
+    "what": "A peer may have this node dial it back as often as it likes.",
+    "file": "src/node.py",
+    "old": "return self._within_budget(peer, \"reach probe\", _REACH_PROBE_RATE_MAX,\n                                   _SEEK_RATE_WINDOW)",
+    "new": "return True",
+    "tests": [
+      "tests/test_ipv6_autonat.py::TestAutoNAT::test_reach_probe_rate_limited"
+    ]
+  },
+  {
+    "id": "ka-negotiation-metered",
+    "what": "A peer may change the cadence of a link as often as it likes.",
+    "file": "src/node.py",
+    "old": "return self._within_budget(peer, \"keepalive\", _KA_REQUEST_MAX,\n                                   _KA_REQUEST_WINDOW)",
+    "new": "return True",
+    "tests": [
+      "tests/test_mlo.py::TestNegotiatingTheCadence::test_the_plane_is_metered_like_every_other"
+    ]
+  },
+  {
     "id": "cert-subject-id",
     "what": "A certificate's subject id need not be the hash of its key.",
     "file": "src/cert.py",
@@ -1239,6 +1269,16 @@
     "new": "b\"\"",
     "tests": [
       "tests/test_duplicate_links.py::TestWhichLinkSurvives::test_both_ends_order_two_sealed_links_alike"
+    ]
+  },
+  {
+    "id": "nonce-pool-fork",
+    "what": "A forked child hands out the nonces its parent is about to use.",
+    "file": "src/packet.py",
+    "old": "    os.register_at_fork(after_in_child=_reset_nonce_pool)\n",
+    "new": "    pass\n",
+    "tests": [
+      "tests/test_packet.py::TestBuildingAPacketCheaply::test_the_pool_is_dropped_in_a_forked_child"
     ]
   }
 ]

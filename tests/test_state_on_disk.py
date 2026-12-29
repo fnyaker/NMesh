@@ -602,7 +602,7 @@ class TestSmallStores:
         (Subscriptions, lambda s: s.add(2, "notes"), lambda s: len(s) == 1),
         (AppPublishers, lambda s: s.add(b"p" * 40, "ada"), lambda s: len(s) == 1),
         (InstalledApps, lambda s: s.record({"app_id": "ab" * 8, "name": "x"}),
-         lambda s: s.is_installed("ab" * 8)),
+         lambda s: s.get("ab" * 8) is not None),
     ])
     def test_a_list_survives_unreadable_full_and_damaged(
             self, tmp_path, disk, make, change, holds):

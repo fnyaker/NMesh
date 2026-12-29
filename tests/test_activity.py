@@ -73,10 +73,13 @@ class TestTheRegistry:
         This is the check that it stayed that way — not a benchmark, a ceiling:
         anything that made a pass expensive would be orders out."""
         job = Job("x", "w", "t")
-        started = time.perf_counter()
-        for _ in range(200_000):
-            job.ran()
-        each = (time.perf_counter() - started) / 200_000
+        # The best of a few: another process may take the processor from one.
+        each = float("inf")
+        for _ in range(10):
+            started = time.perf_counter()
+            for _ in range(20_000):
+                job.ran()
+            each = min(each, (time.perf_counter() - started) / 20_000)
         assert each < 5e-6, f"{each * 1e9:.0f} ns a pass"
 
 
@@ -120,9 +123,9 @@ class TestTheNodeDeclaresItsLoops:
             # describes it in words rather than by attribute name.
             said = " ".join(job["wakes_on"] for job in node._activity.jobs())
             assert events, "the node holds no wake events at all any more"
-            assert len(node._activity.wake_sources()) >= len(events), (
-                f"{len(events)} wake events but only "
-                f"{len(node._activity.wake_sources())} distinct descriptions: "
+            described = {job["wakes_on"] for job in node._activity.jobs()}
+            assert len(described) >= len(events), (
+                f"{len(events)} wake events but only {len(described)} distinct descriptions: "
                 "a loop is describing somebody else's wake")
             assert "timer" in said        # the ones that must stay periodic
         finally:
@@ -195,9 +198,12 @@ class TestTheNodeSaysWhatItDid:
         an adversary can write into from existing at all."""
         node = _node()
         try:
+            # What a peer writes of itself: any twenty bytes it likes.
+            written = b"written by them!!!!!"
             node._refuse_handshake(
-                type("P", (), {"src_id": b"\x02" * 20})(), "handshake was malformed")
-            for row in node._activity.recent():
-                assert row["kind"] in {"link", "refused", "release", "warn"}
+                type("P", (), {"src_id": written})(), "handshake was malformed")
+            rows = [row for row in node._activity.recent() if row["kind"] == "refused"]
+            assert [row["text"] for row in rows] == [
+                "handshake refused: handshake was malformed"]
         finally:
             await node.stop()

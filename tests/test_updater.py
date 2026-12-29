@@ -18,7 +18,8 @@ from pathlib import Path
 import pytest
 
 from src import updater
-from src.version import __version__, is_newer, parse
+from src.release_package import newer as is_newer
+from src.version import __version__, parse
 
 ROOT = Path(__file__).resolve().parent.parent
 

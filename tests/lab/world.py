@@ -487,11 +487,12 @@ class Machine:
         """A question sent to *other* through the mesh, and its answer back: a
         link object can outlive the network it was made on, an answer cannot."""
         try:
-            status, answer = self.ask("POST", "/api/ping/node",
-                                      {"id": other.known_id or other.id}, timeout=timeout)
+            _status, answer = self.ask("POST", "/api/control", {
+                "v": 1, "id": "lab", "op": "node.ping_node",
+                "params": {"node": other.known_id or other.id}}, timeout=timeout)
         except LabError:                       # no answer in time
             return False
-        return status == 200 and bool(answer.get("reachable"))
+        return bool(answer.get("ok") and answer["result"].get("reachable"))
 
     def linked_to(self, other: "Machine", timeout: float = 45) -> None:
         wanted = other.id

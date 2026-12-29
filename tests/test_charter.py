@@ -128,6 +128,34 @@ def test_everything_is_written_in_english(where):
     assert offenders == {}, f"not English: {offenders}"
 
 
+# Words of French prose that English does not have. Two of them on one line is a
+# sentence somebody wrote in another language, not a loan word or a test's data.
+_FRENCH = re.compile(
+    r"\b(les|des|une|dans|avec|qui|pour|sur|pas|du|un|sans|par|deux|et|aussi|"
+    r"jamais|reste|lien|est|sont|que|le|la)\b", re.IGNORECASE)
+
+
+@pytest.mark.parametrize("line, french", [
+    ("# Seules les copies vers le dossier comptent", True),
+    ("# One word on its own, ``les``, is data", False),
+    ("# En route to the far side, vis-a-vis a relay", False),
+])
+def test_what_counts_as_french(line, french):
+    assert (len({w.lower() for w in _FRENCH.findall(line)}) >= 2) is french
+
+
+@pytest.mark.parametrize("where", ["src", "tests", "scripts"])
+def test_no_comment_is_in_french(where):
+    """The alphabet cannot tell, and docstrings and comments in French had
+    stayed in a dozen files."""
+    found = [f"{path.relative_to(ROOT)}:{number}"
+             for path in sorted((ROOT / where).rglob("*.py"))
+             if path != pathlib.Path(__file__).resolve()
+             for number, line in enumerate(path.read_text().splitlines(), 1)
+             if len({w.lower() for w in _FRENCH.findall(line)}) >= 2]
+    assert found == []
+
+
 # ---------------------------------------------------------------------------
 # "Hot paths with no superfluous allocation, no needless copy, no redundant
 #  crypto."
@@ -150,11 +178,14 @@ def test_framing_a_packet_stays_fast_enough_to_be_beside_the_point():
 
     src, dst = NodeID.generate().raw, NodeID.generate().raw
     payload = b"x" * 1200
-    rounds = 5000
-    started = time.perf_counter()
-    for _ in range(rounds):
-        Packet.unpack(Packet.create(0x00, src, dst, payload).pack())
-    seconds = max(1e-9, time.perf_counter() - started)
+    rounds = 1000
+    seconds = float("inf")
+    # The best of a few: another process may take the processor from one of them.
+    for _ in range(5):
+        started = time.perf_counter()
+        for _ in range(rounds):
+            Packet.unpack(Packet.create(0x00, src, dst, payload).pack())
+        seconds = min(seconds, max(1e-9, time.perf_counter() - started))
     rate = rounds * len(payload) / seconds / 1e6
     assert rate > 20, (
         f"packet framing runs at {rate:.1f} MB/s. It measures in the hundreds; "
@@ -170,12 +201,33 @@ class TestASessionTokenIsASecret:
     lookup — which compares strings. The charter states the rule without an
     exception, so this is the exception nobody had written down."""
 
-    def test_the_table_is_not_keyed_by_the_token(self):
+    async def test_the_constant_time_comparison_is_what_decides(self, monkeypatch):
+        import hmac
+        node, console = await _console()
+        try:
+            issued = console._issue_token()
+            assert console._valid_token(issued) is True
+            compared = []
+            monkeypatch.setattr(hmac, "compare_digest",
+                                lambda a, b: bool(compared.append((a, b))))
+            # It says no, so the token this console issued is refused.
+            assert console._valid_token(issued) is False
+            assert compared == [(issued.encode(), issued.encode())]
+        finally:
+            monkeypatch.undo()
+            console.stop()
+            await node.stop()
+
+    async def test_the_table_is_not_keyed_by_the_token(self):
         from src.webconsole import WebConsole
 
-        source = (SRC / "webconsole.py").read_text()
-        assert "_handle(token)" in source
-        assert "hmac.compare_digest" in source
+        node, console = await _console()
+        try:
+            issued = console._issue_token()
+            assert list(console._tokens) == [WebConsole._handle(issued)]
+        finally:
+            console.stop()
+            await node.stop()
         # The handle is a digest, so what indexes the table cannot be inverted
         # into a session by anybody who can time a lookup.
         assert WebConsole._handle("abc") != "abc"

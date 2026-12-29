@@ -45,7 +45,7 @@ class TestSendData:
         await node_a.stop()
         await node_b.stop()
         data_pkt = next(p for p in fake_a.sent if p.type == DATA)
-        assert data_pkt.payload != plaintext
+        assert plaintext not in data_pkt.pack()
 
 
 class TestReceiveData:

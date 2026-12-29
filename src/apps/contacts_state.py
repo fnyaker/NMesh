@@ -913,10 +913,6 @@ class ContactsState:
             self._changed()
             return True
 
-    def mirrors_of(self, owner: str) -> list[str]:
-        with self._lock:
-            return [b for b, m in self._books.items() if m["role"] != OWNER and m["owner"] == owner]
-
     def dirty_entries(self, book_id: str, limit: int) -> list[dict]:
         with self._lock:
             meta = self._books.get(book_id)

@@ -260,10 +260,6 @@ class ChatState:
             self._save_locked()
             return True
 
-    def learn_pseudo(self, id_hex: str, pseudo: str) -> None:
-        """One name (:meth:`learn_pseudos`)."""
-        self.learn_pseudos({id_hex: pseudo})
-
     def learn_pseudos(self, names: dict) -> None:
         """Record the pseudos the node verified. Confirmed contacts are updated
         in place; others go to the bounded 'known' directory (LRU by last seen).

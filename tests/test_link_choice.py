@@ -168,16 +168,3 @@ class TestScoringOnlyWhatIsBeingCompared:
         first = _link(node, TARGET, "fake://a:1", rtt_ms=10, pings=9, pongs=9)
         _link(node, TARGET, "fake://a:1", rtt_ms=10, pings=9, pongs=9)
         assert node._authenticated_peers() == [first]
-
-
-class TestSteering:
-    def test_a_lossy_incumbent_is_worth_leaving(self):
-        """Steering exists to move off a bad link; if loss did not count there,
-        the one link it most needs to leave is the one it never would."""
-        node = _node()
-        lossy = _link(node, TARGET, "fake://a:1", rtt_ms=10, pings=20, pongs=10)
-        candidate = _link(node, TARGET, "fake://b:2", rtt_ms=12, pings=4, pongs=4)
-        gain = (node._address_score("fake://b:2", 12) * node._loss_factor(candidate)
-                - node._address_score("fake://a:1", 10) * node._loss_factor(lossy))
-        from src.node import _LINK_MIN_GAIN
-        assert gain >= _LINK_MIN_GAIN

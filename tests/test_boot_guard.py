@@ -108,7 +108,7 @@ class TestATreeOnTrial:
 
     def test_with_nothing_to_go_back_to_it_stops_counting(self, tmp_path):
         _tree(tmp_path, "new")
-        guard.start_trial(str(tmp_path), "9.9.9", "0.0.1")
+        old_updater.start_trial(str(tmp_path), "9.9.9", "0.0.1")
         for _ in range(guard.MAX_TRIAL_BOOTS):
             guard.begin(str(tmp_path))
         assert guard.begin(str(tmp_path)) == guard.NOT_ON_TRIAL
@@ -269,7 +269,7 @@ def test_start_sh_goes_back_when_src_went_with_the_installation(tmp_path):
     (root / "src" / "mark").write_text("old")
     with open(os.path.join(ROOT, "start.sh")) as source:
         (root / "start.sh").write_text(source.read())
-    guard.start_swap(str(root), "2.0.0", "1.0.0")
+    old_updater.start_swap(str(root), "2.0.0", "1.0.0")
     (root / guard.BACKUP_DIR).mkdir()
     os.replace(root / "src", root / guard.BACKUP_DIR / "src")
     # The restored script is replaced by one that only says it was run.

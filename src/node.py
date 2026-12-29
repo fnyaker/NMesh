@@ -26,17 +26,17 @@ from .packet import Packet
 from .seen import SeenSet
 from .activity import Activity
 from .crypto import CryptoIdentity, SessionKey
-from .cert import Certificate, FINGERPRINT_LEN
+from .cert import Certificate
 from .cert_store import CertStore
 from . import revocation
 from .revocation import MAX_RECORD as _REVOCATION_MAX
 from .conduct import (LIMIT as FAULT_LIMIT, FALSE_RECORD, FROM_APP, MALFORMED,
-                      REFUSED_HERE, Budget, Conduct, RateGate)
+                      REFUSED_HERE, Budget, Conduct)
 from . import features
 from . import mlo
 from .features import MAX_RECORD as _FEATURES_MAX
 from .transports.manager import TransportManager
-from .metrics import NodeMetrics, Counters, LinkQuality
+from .metrics import NodeMetrics
 from . import dht as directories
 from .dht import ContentStore
 from .ip_utils import (link_source, link_stranded, on_a_network_of,
@@ -56,7 +56,7 @@ from .app_package import (
     reassemble_bytes as _app_reassemble_bytes,
     build_release as _app_build_release, parse_release as _app_parse_release,
 )
-from .app_dht import frame as _app_dht_frame, read as _app_dht_read, AppDHTError
+from .app_dht import frame as _app_dht_frame, read as _app_dht_read
 from .app_catalog import AppCatalog, InstalledApps
 from .app_publishers import AppPublishers
 from .subscriptions import (Subscriptions, SubscriptionError,
@@ -139,14 +139,7 @@ def _slept_total() -> float | None:
 _NOTE_RESERVED = frozenset({"message", "source", "level", "topic", "node", "link"})
 
 
-def _running_version() -> str:
-    """The version this process is running.
 
-    Read through the module rather than captured at import: a test (and an
-    operator reading the console after an install) needs "what am I running"
-    to be one lookup, not a constant copied at startup."""
-    from .version import __version__
-    return __version__
 
 
 # ---------------------------------------------------------------------------
@@ -314,12 +307,7 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
         self._directory_wake = asyncio.Event()
         self._directory_filed_with = 0      # links there were the last time
         self._pending_echo: OrderedDict[bytes, tuple[NodeID, asyncio.Future]] = OrderedDict()
-        # Echoes we have answered, per identity, per window. The speedtest is
-        # the one plane whose purpose is to spend a link, so the side being
-        # measured keeps its own ceiling and the side measuring cannot raise it.
-        self._speed_seen: OrderedDict[bytes, float] = OrderedDict()
-        # The same count kept by the side measuring, per target: see
-        # _speed_spend.
+        # What we asked of each target, per window: see _speed_spend.
         self._speed_spent: OrderedDict[bytes, tuple] = OrderedDict()
         # Pseudos: the changeable name beside the unchangeable id. One book
         # holds every claim we have verified — our own included — and answers
@@ -2211,29 +2199,6 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
         peer.ka_told_at = time.monotonic()
         self._wake_keepalive()
 
-    async def request_keepalive(self, target: NodeID, wanted_ms: int) -> bool:
-        """Ask a peer to slow its probes on the link we share. Returns whether
-        the request went out.
-
-        Deliberate, never automatic, and that is a design decision rather than
-        an omission: a node that asked automatically would meet a node that
-        automatically takes the fast lane back — one announces the floor, the
-        other asks again — and the pair would spend the link arguing about how
-        often to probe it. Somebody decides, and it is the operator or an app
-        that knows the machine is going to sleep."""
-        peer = self._link_to(target)
-        if peer is None or not self.peer_announces(peer, features.KEEPALIVE):
-            return False
-        low, high = self._accord_with(peer).window
-        wanted = min(max(int(wanted_ms), low), high)
-        try:
-            await peer.send(Packet.create(KA_REQUEST, self._id.raw,
-                                          _BROADCAST_ID,
-                                          _KA_WANTED.pack(wanted)))
-        except Exception:
-            return False
-        return True
-
     # -----------------------------------------------------------------------
     # Bundles — two links carrying one node's traffic together
     # -----------------------------------------------------------------------
@@ -3013,7 +2978,7 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
         an iterative lookup refreshes its own neighborhood, then it dials the
         XOR-nearest identities it knows (with no known or discoverable identity
         there is intentionally nothing to dial). At or above the floor it is
-        joined and stays quiet — no lookup, no dial — except for *promotions*:
+        joined and stays quiet, except for *promotions*:
         identities seen carrying traffic that are closer to us than the least
         interesting slot we hold. Dialling one makes it a maintained neighbour
         and pushes that worst slot out of the set.
@@ -6798,8 +6763,7 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
         # Content addressing stops a peer *choosing* a key, which is what closes
         # the poisoning vector — but it does not stop them filling the store:
         # random bytes hash to random keys and every one is accepted. Eviction
-        # is a single global LRU over the app chunks and release content that
-        # actually matter, so an unmetered STORE is an eviction lever.
+        # takes from whoever stored most, and app chunks are in the same store, so an unmetered STORE is an eviction lever.
         if not self._store_allowed(peer):
             return
         key = packet.payload[:20]
@@ -9244,25 +9208,6 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
         would have made the negotiation an upgrade that cuts off everyone who
         has not taken it — which is the failure it is meant to prevent."""
         return peer.agreed is None or feature in peer.agreed
-
-    def negotiation_status(self) -> list[dict]:
-        """What each live link agreed to, for the console."""
-        rows = []
-        for peer in self._peers:
-            if peer.authenticated_id is None:
-                continue
-            rows.append({
-                "node": peer.authenticated_id.raw.hex(),
-                "announced": peer.features is not None,
-                "shared": sorted(peer.agreed) if peer.agreed else [],
-                # What they have and we do not: the honest reading of a node
-                # that is ahead of us, or one that is simply not us.
-                "theirs_only": (sorted(peer.features - features.SPOKEN)
-                                if peer.features else []),
-                "ours_only": (sorted(features.SPOKEN - peer.features)
-                              if peer.features else []),
-            })
-        return rows
 
     # -----------------------------------------------------------------------
     # Certificate renewal

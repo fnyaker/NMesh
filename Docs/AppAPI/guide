@@ -2,20 +2,9 @@
 
 `src/app_api.py`
 
-## Why it exists
-
-The console used to reach chat and fleet through routes written by hand: one
-`elif` per action, in a file with no business knowing what a capability or a
-conversation is. That holds while there are two apps and one caller.
-
-It stops holding the moment a *page* wants something from an app it does not
-own. The node details view wants to know whether chat has a conversation with
-this node, and whether fleet manages it. Neither belongs in the console's
-routing table, and neither should mean editing `webconsole.py` every time an app
-learns a new trick.
-
-So an app declares what it exposes, once, next to itself — and everything else
-reaches it the same way.
+An app declares, next to itself, the operations others may ask of it. A page, the
+node details view, another app or the MCP server then reaches them all the same
+way, and nothing in the console has to know what a conversation or a capability is.
 
 ## Declaring
 
@@ -48,19 +37,14 @@ whatever that app holds. For an answer that is a credential: the MCP app's beare
 token is readable by whoever runs the node, and an app that could read it would
 hold every permission the MCP app holds.
 
-`remote=True` says an operator at **another node's console** may ask for this
-one. It defaults to no, and that default is the interesting half: an app added
-tomorrow is unreachable from a distance until its author decides, operation by
-operation, what may travel. The flag is declared here and enforced by the
-control plane — the layer that knows where a call came from — so an app never
-has to ask who is calling
-([`../Architecture/control-plane.md`](../Architecture/control-plane.md)).
+`remote=True` says an operator at **another node's console** may ask for this one.
+It defaults to no: nothing travels until its author decides so. The control plane
+enforces it ([`../Architecture/control-plane.md`](../Architecture/control-plane.md)),
+so an app never has to ask who is calling.
 
 ### Parameter kinds
 
-A short, closed list. A general type system was the other option and it would
-have been the wrong one: what actually crosses this boundary is identities,
-short strings, flags, counts and capability tokens.
+A short, closed list:
 
 | kind | accepts | bounded by |
 |---|---|---|
@@ -69,9 +53,6 @@ short strings, flags, counts and capability tokens.
 | `flag` | a boolean, or the spellings a form sends (`yes`/`on`/`1`…) | — |
 | `count` | a whole number | `0 … MAX_COUNT` |
 | `tokens` | a list of short lowercase tokens, de-duplicated | `MAX_TOKENS` × `MAX_TOKEN` |
-
-Giving `node` its own kind means the shape of an identity is checked **once**,
-here, instead of in every operation that takes one.
 
 ## Calling
 
@@ -90,9 +71,8 @@ From a browser, the console exposes exactly those two:
 
 Both require a console session, like everything else the console serves.
 
-A page reads the catalogue to decide what to **offer**: a button that calls an
-app which is not installed should not be drawn at all, rather than drawn and
-then failing when pressed.
+A page reads the catalogue to decide what to **offer**: do not draw a button that
+calls an app which is not running.
 
 ## The rules
 
@@ -155,51 +135,14 @@ permission is the node's to name, not a thing a package states about itself.
 one breaks a page, and *widening* one — `changes` or `remote` — is a security
 change.
 
-Only one is reachable from a console managing this node, and the reasons for
-the rest are the same two the relay has always had: chat's operations are
-somebody's conversations, and fleet's three actions each *act* through this
-node's identity towards another — a node one operator manages must not become a
-way to reach the nodes it manages. `relation` is a read of this node's own
-ledger, which is exactly what somebody managing this machine needs to see.
+Only `relation` is reachable from a console managing this node: it reads this node's
+own ledger about one node already named. Chat's operations are somebody's
+conversations. Fleet's others act towards the machines this one manages, or list
+them, and a managed node must not become a way to reach those. An operator who was
+granted `apps` on this node reaches them all ([`../Apps/fleet`](../Apps/fleet)).
 
-## What it built
-
-The node view (`webassets/nodeview.py`) is the first thing on top of this. It is
-one description of a node, mounted in four places, and what it *offers* comes
-from the catalogue rather than from a list in its own source:
-
-| from | mounted in | what is dropped |
-|---|---|---|
-| the console | its node dialog | nothing |
-| chat | a panel beside the conversation | Message — you are already there |
-| fleet | its sheet | the fleet buttons — likewise |
-| a window or a tab | `/node#<id>?from=…` | whatever `from` names |
-
-**Two depths.** In simple view the card says which machine this is (the name this
-person gave it, always with its identifier), how it stands in one sentence, what
-the two machines may do to each other, and four actions: Message, Manage, Test,
-Forget. Links, addresses, packages, identity, session and the speed test are
-`.only-expert`. `/node` and `/package` carry their own expert switch.
-
-**Rights are three levels**, See, Maintain and Full control, when asking to manage
-a machine and when saying what is held; the names the wire uses are behind
-*Customise*. Any right that amounts to a way to do anything (`shell`, `docker`,
-`provision`, `govern`) or that the page does not know reads as full control.
-
-**What another console answers is text.** Values go through `esc()`, `num()` or
-`plain()`: `patchValues` takes `{html: …}` as markup, so an object passed on as it
-came would be somebody else's markup in this page. The catalogue of apps is read
-again at each opening, so an app started or stopped since is known.
-
-Mounting rather than framing is deliberate. An `<iframe>` would have needed
-`frame-ancestors 'self'`, and it would have bought nothing: this is the same
-code in the same document either way. So every page this console serves keeps
-`frame-ancestors 'none'`.
-
-Where a link *leaves* the app — Message opens chat, Manage opens fleet —
-the operator chooses a window or a tab (Settings → This browser), and chat has
-its own choice for where node details appear. Both live in `localStorage`, like
-the theme: they are preferences about one screen, not properties of the node.
+The node details view (`src/webassets/nodeview.py`), shown by the console, chat,
+fleet and `/node`, takes the buttons it offers from this catalogue.
 
 ## The language an app speaks
 

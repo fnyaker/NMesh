@@ -9,7 +9,8 @@ you are doing.
 |---|---|
 | New to the code | [`../AGENTS.md`](../AGENTS.md) → [`Architecture/README.md`](Architecture/README.md) → [`Architecture/protocol.md`](Architecture/protocol.md) → [`../TEST.md`](../TEST.md) |
 | Debugging a hang or a flaky test | [`Architecture/gotchas.md`](Architecture/gotchas.md) (its *Start here* section) → [`../TEST.md`](../TEST.md) |
-| Installing or operating a node | [`../README.md`](../README.md) → [`Setup/guide`](Setup/guide) → [`../FAQ.md`](../FAQ.md) |
+| New to NMesh | [`Start/guide`](Start/guide): two machines, step by step |
+| Installing or operating a node | [`Start/guide`](Start/guide) → [`Setup/guide`](Setup/guide) → [`../FAQ.md`](../FAQ.md) |
 | Writing an app | [`DataConnector/guide`](DataConnector/guide) → [`AppAPI/guide`](AppAPI/guide) → [`AppPermissions/guide`](AppPermissions/guide) → [`AppStorage/guide`](AppStorage/guide) |
 | Writing a transport | [`Transports/guide`](Transports/guide) → [`Transports/template.py`](Transports/template.py) → [`Architecture/transports.md`](Architecture/transports.md) |
 | Working on the console | [`WebConsole/guide`](WebConsole/guide) → [`WebConsole/design`](WebConsole/design) → [`Architecture/control-plane.md`](Architecture/control-plane.md) |
@@ -42,6 +43,10 @@ document **in the same commit**.
 - [`Architecture/control-plane.md`](Architecture/control-plane.md) — the frame,
   operation declarations, origins and grants, jobs, transfers, the operation
   ledger.
+- [`Architecture/updates.md`](Architecture/updates.md) — versions side by side, the
+  trial, signatures, going back.
+- [`Architecture/state-on-disk.md`](Architecture/state-on-disk.md) — every file of the
+  state directory, and what its loss costs.
 - [`Architecture/logging.md`](Architecture/logging.md) — the log engine: what is
   kept, when, and by whom.
 - [`Architecture/alerts.md`](Architecture/alerts.md) — the notice board.
@@ -64,9 +69,10 @@ Each is a usage guide, not a description of internals.
 
 | Folder | Covers |
 |---|---|
+| [`Start/guide`](Start/guide) | The first two machines: install, create the network, invite, check, update, back up. |
 | [`Setup/guide`](Setup/guide) | `install.sh`, `start.sh`, the service, the configuration file, liboqs. |
 | [`CLI/guide`](CLI/guide) | `nmeshctl`, signing in, managing another node from a terminal. |
-| [`WebConsole/guide`](WebConsole/guide) | Every page and route of the console. |
+| [`WebConsole/guide`](WebConsole/guide) | The console, screen by screen, its security, and the routes for scripts. |
 | [`WebConsole/design`](WebConsole/design) | The design system, tokens, components, shell, shared runtime. |
 | [`DataConnector/guide`](DataConnector/guide) | Plugging an external app into the mesh, and launching a child app with the node. |
 | [`AppAPI/guide`](AppAPI/guide) | An app declaring operations other apps, pages and the core can call. |
@@ -89,9 +95,8 @@ Each is a usage guide, not a description of internals.
   live field report, and an implemented design. Read for context, never as a
   statement about today.
 - [`Ideas/`](Ideas/README.md) — research notes, nothing implemented.
-- [`Contributing/agent-mistakes.md`](Contributing/agent-mistakes.md) — every
-  mistake an agent has made here, with the rule that would have prevented it.
-  Read it before you start.
+- [`Contributing/agent-mistakes.md`](Contributing/agent-mistakes.md) — the
+  rules that agents' mistakes here have left. Read it before you start.
 
 ## Conventions
 

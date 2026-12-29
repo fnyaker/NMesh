@@ -344,7 +344,7 @@ _MLO_SOURCES_MAX = 16       # distinct things that can say "somebody is here"
 # link is all routing needs. So a bundle only ever formed when the pair
 # happened to dial each other over two media, or when an operator pressed
 # "retry every address" by hand.
-# What the map calls a lossy link: more than one probe in fifty lost recently,
+# What the map calls a lossy link: more than three probes in a hundred lost recently,
 # or a jitter that a call would hear. A failing one is the sweep's own verdict.
 _LINK_LOSSY_SHARE = 0.03
 _LINK_JITTER_MS = 150.0
@@ -743,14 +743,10 @@ _FIND_NODE_SCAN           = 64
 _QUERY_RATE_WINDOW        = 10.0
 _QUERY_RATE_MAX           = 512
 # Storing is cheap for us and cheap for the sender, but the store it fills is
-# where app chunks and release content live and eviction is one global LRU — so
-# a peer that can spray STOREs can evict the distribution layer. Well above any
+# where app chunks live, and room is made at the expense of whoever stored most. Well above any
 # legitimate publish (`dht_put_many` sends `_PUBLISH_CONCURRENCY` at a time).
 _STORE_RATE_WINDOW        = 10.0
 _STORE_RATE_MAX           = 256
-
-# Invite blocks (base64 join bundles: advertised URIs + invite code)
-_JOIN_BLOCK_MAX_LEN  = 8192   # base64 length cap before decode
 
 # Neighbours one seek is handed to at each hop. One was greedy XOR, which fails
 # precisely when that neighbour has no path — and a seek has no reply, no retry
@@ -773,18 +769,9 @@ _REACH_DIALS_MAX      = 8      # concurrent dial-backs across all peers (bounded
 # twice over, so anything much later than this is not an answer to our question.
 _REACH_PENDING_TTL    = 30.0
 _REACH_PENDING_MAX    = 64
-# A rendezvous an inviter left with a relay: "a joiner will come asking for
-# this code; here is the proof I authorised it". It is what lets an invitation
-# reach a node with no address of its own from a string short enough to put in a
-# QR code — the heavy part (an ML-DSA key and a signature, five kilobytes) stays
-# with the relay, and the ticket carries an identity and a seed.
-_RELAY_BLOCK_MAX_LEN = 32768   # v3 block cap (carries an ML-DSA key + signature)
 # How long a join from a ticket is waited for before the caller is told it is
 # still running. Under the 15 s a control operation may take from a distance.
 _JOIN_ANSWER_WITHIN = 12.0
-
-# Invitation codes (`invite.py`). Every limit is on whoever is presenting them.
-_INVITE_MAX_TTL    = 3 * 3600  # a provisioned machine installs before it joins
 
 # How long a dial waits for a link made by a meeting (`mesh/traversal.py`). The
 # meeting goes on without it: a link that comes later is as good.
@@ -901,9 +888,7 @@ __all__ = [
     "_HINTS_OK",
     "_HINT_PEERS_MAX",
     "_HS_HEADER",
-    "_INVITE_MAX_TTL",
     "_JOIN_ANSWER_WITHIN",
-    "_JOIN_BLOCK_MAX_LEN",
     "_KAD_LOOKUP_MAX_ROUNDS",
     "_KAD_LOOKUP_TIMEOUT",
     "_KA_GRACE",
@@ -1041,7 +1026,6 @@ __all__ = [
     "_RECONNECT_WINDOW",
     "_RECOVERY_TIMEOUT",
     "_REFUSALS_KEPT",
-    "_RELAY_BLOCK_MAX_LEN",
     "_RESCUE_ADDRESSES",
     "_RESCUE_PER_PASS",
     "_RESCUE_FLOOR",

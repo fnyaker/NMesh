@@ -1,0 +1,613 @@
+# Fleet — how it works inside
+
+For whoever changes Fleet, or wants to check what it promises. How to use it is
+in [`fleet`](fleet).
+
+| Module | Holds |
+|---|---|
+| [`fleet.py`](../../src/apps/fleet.py) | the protocol, and both roles |
+| [`fleet_state.py`](../../src/apps/fleet_state.py) | the ledger: who may do what |
+| [`fleet_requests.py`](../../src/apps/fleet_requests.py) | what was asked, and how long it may stay silent |
+| [`fleet_outbox.py`](../../src/apps/fleet_outbox.py) | what is waiting to be sent to each peer |
+| [`fleet_report.py`](../../src/apps/fleet_report.py) | what a managed node says, typed before it is kept |
+| [`fleet_host.py`](../../src/apps/fleet_host.py) | machine facts and the update plan |
+| [`fleet_files.py`](../../src/apps/fleet_files.py) | the file operations |
+| [`fleet_console.py`](../../src/apps/fleet_console.py) | replaying a console call on loopback |
+| [`fleet_logs.py`](../../src/apps/fleet_logs.py), [`fleet_links.py`](../../src/apps/fleet_links.py) | collected logs, reported links |
+| [`fleet_docker.py`](../../src/apps/fleet_docker.py), [`fleet_stacks.py`](../../src/apps/fleet_stacks.py), [`fleet_portainer.py`](../../src/apps/fleet_portainer.py) | the Engine API, stacks and updates, Portainer |
+| [`fleet_ssh.py`](../../src/apps/fleet_ssh.py), [`fleet_provision.py`](../../src/apps/fleet_provision.py) | the search and SSH, the bootstrap |
+| [`fleet_web.py`](../../src/apps/fleet_web.py) | the console bridge |
+
+## Authorisation
+
+A command runs only if all three hold:
+
+1. **The mesh authenticated the sender**: the DATA payload carries a `src_id`
+   proven by the end-to-end session.
+2. **The ledger holds this capability for it.** It is local, and grows only by a
+   local decision.
+3. **The request carries a fresh signature over its own bytes**: an app-auth
+   assertion ([`../AppAuth/guide`](../AppAuth/guide)) whose audience is this node,
+   whose `purpose` names the capability and whose `ctx` is the hash of the body.
+   Replayed, redirected or altered, it does not verify.
+
+The third is a portable proof: "this node authorised exactly this command, then"
+can be checked once the session is gone.
+
+**One exception, the shell.** Opening one is signed. The keystrokes after it are
+bound to the returned `sid`, from the same authenticated peer; input naming a
+`sid` of another node is dropped.
+
+### Capabilities and levels
+
+`fleet_state.CAPABILITIES` is the list, `CAP_LEVEL` what each weighs, `LEVELS`
+the three choices of the page. A level is never checked: only capabilities are.
+`full` is read through `effective_caps`, so every check goes through
+`FleetState.allows`. An unknown capability name refuses the request — it is never
+read as "none", nor as "all".
+
+`caps` in the snapshot is the list a human ticked; `allows` is that list with
+`full` expanded, the one a page asks before offering an action.
+
+### Enrolment and changes of rights
+
+- An `ENROL_REQUEST` is parked for a human, and repeating it refreshes the entry.
+  An approval is accepted only for a request of ours, and gives at most what we
+  asked.
+- **Places in the queue are kept apart.** A machine already dealt with always gets
+  one. Strangers have `MAX_STRANGERS` among machines directly linked to us and as
+  many among the others; in a full pool the oldest gives way once `PENDING_HOLD`
+  has passed since it **first** asked. `turned_away` counts the rest.
+- **There is no path that widens a grant without a human on the machine that
+  carries it.** `caps-set` is that human's own act; asking for more is an
+  `ENROL_REQUEST` with the complete set wanted.
+- `ENROL_NARROW` is the one change accepted with no human, because it is
+  intersected with what the sender holds: at worst it removes rights from its own
+  sender. An empty list ends that half.
+- After a change here, `ENROL_GRANT` restates the grant to the operator. When the
+  last right goes it is an `ENROL_REVOKE`, which ends both directions, unless the
+  two nodes manage each other: then the grant is restated empty. Versions up to
+  0.4.123 ignore an empty grant.
+- **A right that goes takes what it opened with it**: shells and unfinished
+  uploads (`shell`), console sessions (`manage`, `passwordless`), follows (`logs`,
+  `links`). Whatever waited on the node reads the ledger again after the wait.
+
+**Telling a machine that is off.** An end is written in `fleet-notices` and said
+again until it is heard: after `NOTICE_FIRST` (20 s), then three times longer each
+time up to an hour. Nothing acknowledges a revocation, so each is followed by a
+status request, whose refusal is the proof. A new agreement settles the notice.
+Cancelling a request sends `ENROL_NARROW` with no rights and `withdraw`.
+
+## Protocol
+
+Everything travels in `DATA`, section `builtin_id("fleet")`. There is no mesh
+packet type of its own.
+
+```
+a signed request : type(1) ‖ alen(2) ‖ assertion ‖ json_body
+a reply          : type(1) ‖ json_body
+the shell stream : type(1) ‖ sid(16) ‖ raw bytes
+```
+
+| Type | Val | Direction | Signed |
+|---|---|---|---|
+| `ENROL_REQUEST` | 0x01 | operator → node | signed, `fleet.enrol` |
+| `ENROL_GRANT` / `_DENY` / `_REVOKE` | 0x02–0x04 | ↔ | signed, `fleet.grant` |
+| `PREAUTH_CLAIM` | 0x05 | new node → operator | signed, `fleet.preauth`: `{token, caps, host, console_password?}` |
+| `ENROL_NARROW` | 0x06 | operator → node (handing a right back) | signed, `fleet.narrow`: `{caps, withdraw?}` |
+| `STATUS_REQUEST` / `_REPORT` | 0x10 / 0x11 | → / ← | the request only |
+| `ERROR` | 0x12 | ← | — |
+| `UPDATE_REQUEST` / `_OUTPUT` / `_RESULT` | 0x20–0x22 | → / ← / ← | the request only |
+| `SHELL_OPEN` / `_OPENED` | 0x30 / 0x31 | → / ← | the opening only |
+| `SHELL_INPUT` / `_OUTPUT` / `_RESIZE` / `_CLOSE` | 0x32–0x35 | ↔ | bound to the `sid` |
+| `SCAN_REQUEST` / `_RESULT` | 0x40 / 0x41 | → / ← | the request only |
+| `PROVISION_REQUEST` / `_PROGRESS` / `_RESULT` | 0x42–0x44 | → / ← / ← | the request only |
+| `CONSOLE_REQUEST` / `_REPLY` | 0x50 / 0x51 | → / ← | the request only (`fleet.manage`) |
+| `CONSOLE_SESSION` / `_ISSUED` | 0x52 / 0x53 | → / ← | the request only (`fleet.passwordless`) |
+| `INVITE_REQUEST` / `INVITE_ISSUED` | 0x60 / 0x61 | → / ← | the request only (`fleet.invite`) |
+| `FILE_REQUEST` / `_REPLY` / `_DATA` | 0x70–0x72 | → / ← / ← | the request only (`fleet.shell`) |
+| `DOCKER_REQUEST` / `_REPLY` | 0x80 / 0x81 | → / ← | the request only (`fleet.docker`) |
+| `LOGS_REQUEST` / `_REPLY` | 0x90 / 0x91 | → / ← | the request only (`fleet.logs`) |
+| `LINKS_REQUEST` / `_REPLY` | 0xA0 / 0xA1 | → / ← | the request only (`fleet.links`) |
+
+A reply is accepted only for a `rid` we issued, for that kind of action, from the
+node we asked. The same holds for errors, update output and progress.
+
+The docker operations, named inside `DOCKER_REQUEST`: `overview`, `containers`,
+`container`, `logs`, `act`, `images`, `stats`, `volumes`, `networks`,
+`remove_image`, `pull`, `deploy`, `stacks`, `stack` (`start`, `stop`, `restart`,
+`down`, `update`), `stack_file`, `check`, `recreate`, `deploy_stack`, `portainer`,
+`portainer_probe`. An unknown one is refused by name. The slow ones are counted
+against `MAX_DOCKER_SLOW` too, and one stack is changed by one act at a time.
+
+`INVITE_REQUEST` carries `{form, seconds}`, and `INVITE_ISSUED` answers `{form,
+text, expires_at}`: 15 minutes and at most an hour for a short code, an hour and at
+most a day for a long invitation. **The text is the secret**: it is never in the
+activity log, and the console hands it out once.
+
+### What comes back is typed before it is kept
+
+A managed node is an adversary that happens to hold a grant, and its answers are
+drawn on the page that can revoke it. `fleet_report` brings every field to its
+declared type on the way in, and again when the ledger is loaded:
+
+- a **status** becomes exactly the shape of `fleet_host.collect_status`, `None`
+  where nothing usable was said;
+- a **scan** keeps literal addresses, ports, banners and host keys, nothing else;
+- a **docker** answer is typed for the operation *we* asked;
+- `NaN`, `Infinity` and numbers past a float are read as nothing: Python writes
+  them back, and no browser parses the document they are in.
+
+The page escapes and isolates what it draws as well: a machine that says nonsense
+costs its own card, which keeps its name, its id and the way to cut it off.
+
+### What leaves, and what gives way on a slow link
+
+One queue per peer (`fleet_outbox.Outboxes`), drained by one task. Terminal output
+has a path of its own.
+
+| Kind | What | When there are too many |
+|---|---|---|
+| kept | answers, results, the steps of an update, a shell closing | never dropped |
+| stream | a command's output, a pushed log line, the current links | the **oldest** gives way: an update then says how many pieces were skipped before it says it finished, and the next log push counts the lines in `lost` |
+| refusal | "not authorised", "busy" | the newest is dropped — anybody can cause one |
+
+The bound on answers sits where the work begins: `_admit` reads the ledger, then
+refuses in words when `MAX_WAITING` answers wait for that peer or `MAX_JOBS`
+pieces of work are running. A peer has at most `MAX_PEER_JOBS` (24), and the last
+`SPARE_JOBS` (16) go only to one that has fewer than `FEW_JOBS` (4).
+
+### Reply size
+
+A reply fits one DATA frame. `_dump_json` drops whole entries from the lists it is
+told may shrink and says how many in `truncated`, or cuts a named text from the
+front (a log is read from its end). It never cuts JSON at a byte: that would
+arrive as something nobody can parse.
+
+### Every operation ends
+
+`fleet_requests.RequestBook` keeps the `rid`, the machine, the kind, and how long
+that kind may stay silent. Past it, the operation ends as `no_answer`.
+
+| Kind | Silence allowed |
+|---|---|
+| status, links, logs, opening a shell | 45 s |
+| invitation | 90 s: its address is checked from elsewhere first |
+| notice | 60 s |
+| docker | 150 s, or 70 min for a slow operation |
+| scan | 8 min |
+| update | 2 min for the first word, then 62 min |
+| provisioning | 4 min for the first word (an invitation is made first), then 32 min |
+
+An answer in the following 10 minutes (`LATE`) still corrects the row. The book
+holds 1024 questions; the cheap ones give way first. In the bridge, a closure that
+arrives before the `rid` was noted is set aside and applied to it, and finished
+operations give way before running ones (`DONE_JOBS`, 64).
+
+## Bounds
+
+| Constant | Value |
+|---|---|
+| `MAX_BODY` | 56,000 B per JSON frame |
+| `MAX_SHELLS` | 4 shells hosted at once |
+| `SHELL_IDLE_TIMEOUT` | 900 s silent and unattended |
+| `SHELL_UNATTENDED` / `SHELL_YIELD` | 4 h unattended, then ended / 300 s unattended, then gives its place when all are taken |
+| `SHELL_PASTE_MAX` / `SHELL_IN_MAX` | 256 KiB typed in one go / 512 KiB waiting for the program to read |
+| `SHELL_INPUT_MAX` | 8192 B per input frame |
+| `MAX_INFLIGHT` | 64 calls waited on, and 64 machines followed, at once on the operator side |
+| `fleet_requests.MAX_OPEN` | 1024 questions remembered by an operator |
+| `MAX_JOBS` | 64 pieces of work running at once, 24 per peer; past that a request is refused, in words |
+| `MAX_STRANGERS` / `PENDING_HOLD` | 16 strangers' requests per pool / 10 min before one may give way |
+| `MAX_NOTICES` / `NOTICE_TTL` | 256 endings said again / for 30 days |
+| `fleet_outbox.MAX_WAITING` / `MAX_STREAM` / `MAX_REFUSALS` | 64 / 64 / 32 frames waiting per peer: answers (new requests are refused past it), output (the oldest gives way), refusals |
+| `fleet_outbox.MAX_PEERS` | 320 peers a refusal may open a queue for |
+| `MAX_REQUESTS` / `REQUEST_WINDOW` | 64 signed requests per 10 s from a sender this node granted nothing; a breach is reported to the node at weight 2 |
+| `MAX_OPERATOR_REQUESTS` | 1024 per 10 s from a node a human here granted a capability to (`FleetState.is_operator`), reported at weight 1 |
+| `MAX_OPERATORS` / `MAX_MANAGED` | 64 / 4096 |
+| `MAX_PENDING_IN` / `MAX_PENDING` | 32 requests waiting for a human here / 256 of ours waiting for an answer (TTL 7 days) |
+| `UPDATE_TIMEOUT` / `SCAN_TIMEOUT` | 1800 s / 300 s |
+| `MAX_PAYLOAD` | 16 MB pushed at provisioning |
+| `MAX_SSH_KEYS` / `MAX_SSH_KEY_BYTES` | 8 imported keys / 64 KB per key |
+| `MAX_SUBNETS` / `MAX_NET_ADDRESSES` | 16 networks scanned / 4096 addresses per network before narrowing |
+| `MAX_TRANSFER` | 32 MiB per file, either way |
+| `READ_SLICE` / `WRITE_SLICE` | 32 KiB down / 24 KiB up per frame (a write also carries the signature that authorises it) |
+| `MAX_ENTRIES` | 500 rows per listing, with the rest counted |
+| `MAX_FILE_CALLS` | 8 file operations hosted at once, per peer |
+| `MAX_UPLOADS` / `UPLOAD_IDLE` | 2 uploads per operator / reaped after 300 s |
+| `MAX_GRANT_SESSIONS` | 4 passwordless console sessions per operator |
+| `MAX_DOCKER_CALLS` / `MAX_DOCKER_SLOW` | 4 docker operations hosted at once per peer, of which 2 slow ones (pulls, updates, checks, deploys) |
+| `MAX_CHECKS` / `CHECK_CONCURRENCY` | 40 image references asked of registries per check, 6 at a time |
+| `SETTLE` | 5 s a recreated container must stay up, or the old one is put back |
+| `MAX_ARCHIVE` | 2 MiB, 64 members read out of a container (a Portainer stack's directory) |
+| `MAX_UPDATE_STACKS` | 32 stacks one node's *Update* may also bring up |
+| `MAX_GROUPS` / `MAX_GROUP_NODES` | 32 groups / 512 nodes in one |
+| `MAX_RESPONSE` (docker) | 4 MB read from one Engine API answer |
+| `MAX_COMPOSE` | 40,000 B, so one reply frame still fits |
+| `_STACK_OUTPUT_LINES` | 200 lines of a stack's own output forwarded per update |
+
+**Two ceilings on signed requests, chosen from the ledger.** Each costs an ML-DSA
+verification before a handler sees it, and node ids are free to mint. The higher
+one is for a node that was granted something: a transfer is a hundred frames in a
+few seconds. Which applies is read from our ledger, keyed by the session's
+identity, never from the frame; revoking makes that node a stranger at once.
+
+## How the ledger is stored
+
+In the app's encrypted drawer, one entry per row: `operator:<id>`,
+`managed:<id>`, `pending:<id>`, `asked:<id>`, `provisioned:<digest>`,
+`sshkey-info:<id>`, `group:<name>`. Beside them: `fleet-notices`,
+`fleet-passwords`, `fleet-status` (the last reports, a cache written at most once
+a minute).
+
+- **It fails closed.** What cannot be read grants nothing, and an unknown
+  capability is dropped at load. A damaged entry costs itself and is named in
+  `FleetState.problems()`.
+- **Full means refused.** The drawer holds 8 MiB and a relation weighs about
+  7 KiB, so it fills near a thousand. One that does not fit is not made, and
+  `FleetState.refusal` says why.
+- **Strangers come last**: their requests are the first thing erased when room is
+  needed.
+
+**Older versions** kept everything in one document, `fleet-state`, cut at 200 KiB.
+It is split into entries at the first start, and still written, within 120 KiB and
+without the signed proofs, for a node put back on an older version. It carries
+`format: 2`; an older version writes it back without, which is how this one knows
+it was in charge meanwhile: a right revoked there stays revoked here. Rows left
+out are named in `fleet-left-out`, and only those are kept as they were.
+
+## Driving another console
+
+The target replays the call against its own console, over HTTP on loopback, so
+its session check, body caps, login slowing, routes and refusals all apply. The
+console's certificate is pinned by fingerprint: a process squatting the port
+cannot answer for it. The token stays in the memory of the operator's node,
+indexed by the local session; the browser never sees it.
+
+Most calls are **control frames** to `POST /api/control`, and the far node's own
+declaration (`remote=True`) decides, one operation at a time
+([`../Architecture/control-plane.md`](../Architecture/control-plane.md)). An app
+operation travels only if the app declared it so, or with `apps`. Other routes are
+relayed by path (`console_path_refusal`), `GET` and `POST` only:
+
+| Path | Needs |
+|---|---|
+| `/api/chat/*`, `/api/contacts/*` | `apps`: conversations and the people somebody knows are no part of managing their machine |
+| `/api/fleet/*` | `full`: otherwise one grant would chain into every node that one manages |
+| `/api/remote/*` | `full`: the relay driving the relay |
+| anything outside `/api/` | never |
+
+`govern`, `apps` and `full` are read from **this** node's ledger and written as
+headers beside the replay marker, never taken from the caller. With `full`, a call
+may name one node further (`X-NMesh-Then`); without it, such a call is refused,
+never run here.
+
+**`passwordless`** mints the session in the process, never over loopback HTTP,
+where any local process could ask. It needs `manage` as well, checked on both.
+Losing either ends the sessions it opened.
+
+Of fleet's own operations only `relation` travels, since it answers about one node
+the caller named. `map_links`, `map_targets` and `map_overlay` would hand another
+operator the list of machines this node manages.
+
+| Bound | Value | Reason |
+|---|---|---|
+| a relayed request's body | 24 KiB (one frame) | beyond that, a clear message: do it from the node itself |
+| a reassembled response | 512 KiB | on both sides; beyond that, an explicit error, **never** a truncated response |
+| splitting a response | 32 KiB per frame | a busy node's snapshot does not fit in one frame |
+| concurrent hosted calls | 8 per peer | a peer cannot open an unbounded number of local sockets |
+| the duration of a call | 25 s | a stuck call must not hold a mesh handler |
+| remote sessions | 8 per local session, 1 h of inactivity | bounded memory, automatic forgetting |
+
+## Updates
+
+The sudo rule written by `install.sh` names one script and no argument:
+
+```
+nmesh ALL=(root) NOPASSWD: /usr/local/lib/nmesh/nmesh-update
+```
+
+It lives outside the installation prefix, which the node's account can write, and
+**it refuses every argument**. The rule is checked by `visudo` before it is
+installed. A systemd unit with `NoNewPrivileges=yes` makes `sudo` impossible, so
+granting or removing the right rewrites the unit too; `can_update` and
+`update_blocked` say so before `sudo` is tried. Without the rule, `update` falls
+back on `sudo -n <manager>`, and `update_granted` tells the two apart.
+
+## Status and files
+
+Both read disks, so both run in threads. A status has 5 s for the machine and 5 s
+for its disks, which are left out when they do not answer. Network filesystems are
+never listed: asking how full one is may never return.
+
+A file operation runs in a `HostWorker`, 8 at once and 20 s each. A path is
+absolute, bounded and resolved before use. An upload goes to a temporary file
+beside its target, renamed when whole; slices out of order end it. Without
+`overwrite`, an existing name is refused before the first byte and again,
+atomically, at the end (`file_exists`). A frame with no such field comes from an
+older console and replaces, as it did there. The name of a download is cleaned
+before it enters a header: it comes from a machine somebody else runs.
+
+## The terminal
+
+The shell runs on a pty of which it is the **controlling terminal**
+(`TIOCSCTTY`), or `sudo` could not ask for a password. `TERM` is always
+`xterm-256color`, since the terminal at the other end is always the console's
+emulator ([`src/webassets/terminal.py`](../../src/webassets/terminal.py), one for
+the panel and for `/term`).
+
+- **Output is read by a held request** (`wait=1`), answered as soon as there are
+  bytes, and sent by one task per shell so that it stays in order. The buffer is
+  bounded; the oldest bytes go.
+- **Input is sent one request at a time**, in frames of at most `SHELL_INPUT_MAX`.
+  The pty is written without blocking, and what it cannot take waits
+  (`SHELL_IN_MAX`).
+- **A paste is text**: control characters other than tab and end of line are
+  removed, or a marker hidden inside another could end the bracketed paste.
+- **What a program prints cannot hold the page**: counts in sequences are bounded
+  by the screen, and output is drawn in slices. `OSC 52`, a remote program writing
+  the clipboard, is swallowed. Replaying a session does not answer the questions
+  in it.
+- A console **attends** the shells its pages read, with an empty input every 12 s;
+  that is what `SHELL_UNATTENDED` and `SHELL_YIELD` count from.
+- The page follows a shell by the `rid` that opened it, and every session has a
+  turn: an answer or a key from another turn is dropped, so nothing typed for one
+  machine reaches another.
+- Each cell is drawn on a canvas at `col * cw`: a glyph from a fallback font cannot
+  shift the columns after it. A mirror off screen, written as `textContent`, serves
+  screen readers.
+- What is typed is read from the `input` event of a hidden field, which is the one
+  path that works for AltGr, dead keys, input methods and phones. A resize is sent
+  to the pty.
+
+## Logs and links
+
+Both are **followed**, not polled, and both take two grants on the machine read:
+the capability in its ledger, and the permission of its own fleet app
+(`readstate.logs`, `readstate.links`).
+
+A log follow also keeps that machine's log on
+([`../Architecture/logging.md`](../Architecture/logging.md#who-keeps-it-on)). Each
+answer names the **run** its line numbers belong to, since a machine numbers again
+from one when it restarts. Copies are in memory, one bounded ring per machine, and
+are sorted by this node's clock: the time a machine gives (`said_at`) is shown,
+never trusted.
+
+Links are pushed when the list changes, and every `LINKS_EVERY` (10 s) otherwise.
+What is not confirmed within `FRESH_FOR` (45 s) is dropped, and an answer replaces
+the previous one. Nothing is followed while no map is open.
+
+| Bound | Value |
+|---|---|
+| `MAX_LOG_FOLLOWERS` | 16 consoles following one machine |
+| `LOG_FOLLOW_TTL` / `LINK_FOLLOW_TTL` | 300 s, renewed every 60 s / 40 s |
+| `LOG_LINES_PER_PUSH` / `MAX_LOG_LINES` | 64 lines per push / 500 per answer |
+| `fleet_logs.DEFAULT_MEGABYTES` / `MAX_MEGABYTES` | 2 / 64 MB per machine here |
+| `fleet_logs.MAX_NODES` | 128 machines' rings at once; the quietest goes first |
+
+## Docker
+
+A stack is a compose project, rebuilt from the labels compose puts on containers.
+It is **Portainer's** when its directory is `/data/compose/<id>`, and compose's
+otherwise. A Portainer server is found by its container. Whether compose is there
+is asked, never assumed from a `docker` binary.
+
+### How a stack is updated
+
+`method` and `why`, in the answer to `stacks`, say which of three it will be:
+
+1. **Portainer** owns it and is connected: its API, as *Pull and redeploy* does.
+   The stack's environment is read and handed back, because Portainer replaces it
+   with what the redeploy carries; stored git credentials are kept. The update is
+   done when Portainer says so.
+2. **Compose**: `compose pull`, then `up -d`, with the project name, directory and
+   files the labels recorded. No `--remove-orphans`: a service dropped from the
+   file is somebody's decision about their data.
+3. **Engine**, for everything else: each image is pulled once, and each container
+   whose image moved is recreated. A service that fails costs itself, and the
+   update names it.
+
+A Portainer stack is never updated by running compose on a copy of its directory:
+relative paths would resolve elsewhere, and the containers would come back
+configured differently.
+
+### Recreating a container
+
+The replacement is the container's own configuration, less what the **old image**
+supplied, so that the new image's defaults apply and what was *given* is kept.
+Anonymous volumes are carried over by name; aliases, static addresses and networks
+are kept.
+
+The old one is stopped and renamed `<name>-nmesh-old-<id>`; the new one is
+created, joined to its networks, started, and must still run after `SETTLE` (5 s).
+Otherwise it is deleted and the old one put back. Only then is the old one
+deleted, and never its volumes. An interrupted update does the same, and
+`fleet_stacks.recover()` at start puts back what a killed node left half way. A
+container pinned by digest is left alone, and one whose network another container
+shares is refused.
+
+**The node's own container** is recognised (`fleet_docker.is_own`) from its mounts,
+its cgroup or its hostname. Stopping, restarting, killing, pausing, removing or
+recreating it is refused with `own_container`; so is everything but *start* on its
+compose project, and stop or restart through Portainer. The update of a stack a
+connected Portainer owns stays, because Portainer survives it.
+
+### Checks, files and Portainer
+
+- **check** asks the daemon for each reference's manifest and compares digests,
+  and downloads nothing. A container is `current`, `outdated`, `pulled`, `pinned`,
+  `local` or `unknown`. A private registry gets the node account's own
+  `docker login`, sent to the local daemon only.
+- **The compose file** shown is only that. Its path comes from a label, which
+  whoever made the container wrote, so it must be a regular `.yml` or `.yaml` in
+  the directory it is named in once links are followed, with a `services` or
+  `include` section. Values of a `stack.env` never travel.
+- **Deploying** refuses a name in use (`stack_exists`) unless told `replace`, and
+  one Portainer deployed either way (`stack_portainer`). If the stack does not come
+  up, the previous file is put back.
+- **A port** that is not understood refuses the request (`bad_port`): dropped, an
+  address would open the port on every one.
+- **Portainer** is probed without a token; the operator pins the SHA-256 of its
+  certificate. HTTP is accepted only to loopback. The token is proved before it is
+  stored, and only `{connected, url, pinned}` is ever read back.
+
+## Installing over SSH
+
+### The search
+
+`src.ip_utils.local_networks()` lists the attached networks with their real
+prefix. IPv6, loopback, link-local, public prefixes and `/31`–`/32` are set aside;
+a network over `MAX_NET_ADDRESSES` is narrowed around our own address. A host named
+by hand is not a search and is allowed anywhere; a public prefix never is. At most
+1024 hosts, 128 at once, 1.5 s each. `ssh-keyscan` then reads the host keys, under
+one global deadline.
+
+### The credentials
+
+They live in memory for the length of a run: **not on disk, in `argv`, in the
+environment, in a log or in a drawer**. OpenSSH reads a password from its
+controlling terminal, so it is given one, and each prompt is answered once.
+
+- With no confirmed host key there is no run (`host_key_unconfirmed`). `ssh`
+  always runs with `StrictHostKeyChecking=yes` and a throwaway `known_hosts` that
+  holds exactly the keys agreed to.
+- A passphrase goes to a local `ssh-add` and an agent of the run's own, before any
+  connection: on the terminal of `ssh`, any far machine can write "Enter
+  passphrase".
+- `IdentitiesOnly=yes`, and no agent but that one.
+- `SshCredentials` has no `__dict__` and a redacted `repr`. `wipe()` drops the
+  references; CPython cannot promise the bytes are erased.
+- An imported key is kept in the encrypted drawer. `ssh -i` wants a path, so it is
+  a 0600 file in a 0700 folder for one command.
+
+The system's `ssh` is used rather than a rewrite: writing SSH means writing
+protocol cryptography.
+
+### No shell, and no argument a caller chose
+
+Every subprocess is `create_subprocess_exec` with a list. What is left to get
+wrong is which element a value lands in, since OpenSSH reads a leading `-` as an
+option: a user name must be a real account name (`_ACCOUNT_RE`), a key path is
+absolute, and the destination is `-l user host`, never glued. The target must be a
+**literal address**, checked where a scan arrives and where it is used: a hostile
+machine could answer a name of its choosing, and the password would go there.
+
+Every install option ends on a command line on a third machine, so a path is
+checked against a character set, a switch is a boolean, and the node flags are a
+list in the source (`NODE_FLAGS`). What does not validate is dropped, never
+escaped, on the operator's node and again on the one that runs SSH.
+
+### Two sessions
+
+1. **Delivery.** A POSIX bootstrap on the standard input of `sh -s`, with no
+   privilege. It verifies the payload's SHA-256 before it writes a file, unpacks
+   into a folder with an unpredictable name, and writes the pre-authorisation in
+   0600.
+2. **Installation.** A session with a terminal, so that `sudo` and `su` ask *there*
+   and the local pty answers: **the elevation password never enters a script.** The
+   script runs itself again once, as root, and calls `install.sh` from the tree it
+   delivered; there is no second installer.
+
+The administrator's password is typed only between `::elevate::ask` and
+`::elevate::done`: a prompt anywhere else is output. A refused password ends the
+run. An install that needs root with no way to reach it is refused before a session
+is opened.
+
+An empty list of rights for the new machine, or an unknown name, is refused on both
+nodes. Only the absence of a list means `full`.
+
+A machine's result is `{host, ok, steps, status, error, code, keys, pinned, output,
+joins, join_error, why}`: `error` is a sentence, `why` the reason no invitation
+could be made.
+
+| `code` | What happened |
+|---|---|
+| `""` | installed |
+| `host_key_unconfirmed` | no confirmed host key came with the request; **nothing was sent**. `keys` lists what the machine presents (`{type, line, fingerprint}`): show the fingerprints, and ask again with the confirmed `line`s as `known_hosts` |
+| `host_key_changed` | the machine did not present a confirmed key; nothing was sent. `keys` lists what it presents now (empty from an older node: scan again) |
+| `auth_failed` | the SSH login was refused |
+| `passphrase_refused`, `key_unusable` | the private key could not be opened; no connection was made |
+| `elevation_refused` | the administrator password is wrong, or that account may not become root |
+| `elevation_password_missing` | that account asks for a password and none was given |
+| `install_failed` | `install.sh`, or a step before it, failed: see `output` |
+| `timed_out`, `ssh_failed`, `ssh_client_missing` | too long; the connection failed; no `ssh` on the installing node |
+
+### Phase 3 — taking over trust
+
+Two things happen, and they are not the same: **membership of the network**, a
+signed document; and **who this machine obeys**, a grant.
+
+The node doing the SSH makes a **fresh long invitation for each machine**, good for
+that machine and three hours (`fleet_provision.INVITE_SECONDS`), and must be one
+that may invite. It goes into the pre-authorisation, with the operator's node id
+and public key and a single-use token, over the authenticated SSH channel. The id
+must derive from the key, or the file is refused.
+
+On its first start the new machine:
+
+1. joins with the invitation, and goes on only once a host let it in;
+2. enrols the operator with the capabilities chosen;
+3. proves it holds the token, which binds this new identity to the run that
+   installed it, and sends its console password in the same signed, end-to-end
+   encrypted claim;
+4. deletes the file, once that is done or the invitation has run out. Until then
+   it tries again, at most every 15 minutes, across restarts.
+
+A machine that joined nothing claims nothing. The operator keeps only
+`sha256(token)`, and a token claimed twice finds nothing. A claim can only take the
+rights that run granted, whatever it says.
+
+The password is accepted only from a claim whose token matched, and only if the
+console itself would accept it. It waits in the encrypted drawer
+(`fleet-passwords`, 32 at most), and appears in no snapshot and no log.
+
+## Console API
+
+Behind the console session. Every `POST /api/fleet/*` answer carries `ok`, and a
+false one a sentence in `error`. An act that travels answers `ok` and a `rid` once
+it is **sent**; what the machine says arrives in `jobs`.
+
+A refusal may carry a `code` (`stack_exists`, `file_exists`, `host_key_changed`…)
+that the page says in the reader's language. It is a word of at most 48 lowercase letters,
+digits or `_`, or it is dropped (`fleet_report.clean_code`); `no_answer` is this
+node's own and is never taken from a machine. An older machine sends none.
+
+| Method | Route | Role |
+|---|---|---|
+| GET | `/api/fleet/state?since=` | snapshot (nodes, notifications, log, capabilities, facts, **jobs**, scans) |
+| GET | `/api/fleet/shell?sid=&offset=[&wait=1]` | terminal bytes (base64); `wait=1` holds the answer until there are some |
+| POST | `/api/fleet/docker` | `{node, op, …}` → one docker operation. The reads are waited on; the slow ones (pulls, updates, checks, deploys) hand back a `rid`, and `{node, op: "answer", rid}` returns their answer once it is in, `{pending: true}` until then |
+| POST | `/api/fleet/stacks` | `{node, stacks[]}` → which stacks *Update* also brings up there |
+| POST | `/api/fleet/groups` | `{op:"set", group, nodes, create?}`, `{op:"rename", group, to}`, `{op:"remove", group}`, `{op:"node", node, groups}` → groups, local to this console |
+| POST | `/api/fleet/update-group` | `{group}` → *Update* on every node in it: `{ok, started, refused, why, error?}` |
+| GET | `/api/fleet/keys` | local SSH keys — **metadata only** |
+| POST | `/api/fleet/enrol` / `approve` / `deny` / `revoke` | enrolment |
+| POST | `/api/fleet/caps-set` | an operator's rights **on this node** (a local human) |
+| POST | `/api/fleet/caps-request` / `caps-drop` | ask for / hand back a right on a managed node |
+| GET | `/api/remote/targets` | nodes that granted `manage`, and whether **this** login holds a session on each: another browser's is never shown as ours |
+| POST | `/api/remote/connect` / `disconnect` | opens / closes a session on a managed node's console. `{node, password}`, or `{node}` alone when that node granted `passwordless` |
+| *(any console route)* | the `X-NMesh-Node: <id>` header | relays the call to that node instead of running it here — for a control frame, the same frame goes down the relay and that node's plane decides |
+| POST | `/api/fleet/status` / `update` / `scan` | actions |
+| POST | `/api/fleet/invite` | `{node, form}` (`short` or `long`) → `{form, text, expires_at}`, with a QR code when the text fits one. The one fleet route that **waits** for its answer: what comes back lets one machine in, and the page shows it once |
+| POST | `/api/fleet/password` | `{node}` → `{node, host, label, at, password}`, the console password a machine provisioned from here sent with its claim. Readable again for 10 minutes after the first time (`forget_at`), then 404. The snapshot's `passwords` lists who has one waiting, never the password |
+| POST | `/api/fleet/shell` / `input` / `resize` / `close` | the shell |
+| GET | `/api/fleet/shell?node=` | the live session on that node — what a page re-attaching to a shell it did not open asks |
+| GET | `/api/fleet/shell?rid=[&wait=1]` | the shell *this* request opened, or `409 {error, failed: true}` once the far node refused it |
+| GET | `/api/fleet/files?node=&path=` | one directory, as rows |
+| GET | `/api/fleet/file?node=&path=` | one file, as an attachment |
+| POST | `/api/fleet/mkdir` | `{node, path, name}` |
+| POST | `/api/fleet/upload` | `{node, path, name, data, overwrite?}` — base64, capped at 46 MiB on the wire for 32 MiB of file |
+| POST | `/api/fleet/provision` | deployment |
+| POST | `/api/fleet/keys` / `keys-remove` | `{name, data}` imports an SSH key, `{id}` erases one |
+| GET | `/api/fleet/logs` | the lines collected here, filtered; never asks the network |
+| POST | `/api/fleet/logs-fetch` / `logs-policy` / `logs-forget` | ask one machine now; the rule for one machine or for all; erase what was collected |
+| POST | `/api/apps/enable` / `disable` / `install` / `uninstall` | built-in apps |
+
+## Tests
+
+`tests/test_fleet*.py`, `tests/test_console_fleet.py` and
+`tests/integration/test_fleet*.py`; each says at its top what it holds.
+`tests/test_fleet_install.py` runs a whole install against an `ssh`, a `su` and a
+`sudo` that ask like the real ones. `tests/test_fleet_page.py` drives the page in a
+real browser and is skipped without `node`, Playwright and Chromium. The
+`fleet_report` fuzz target ([`tests/fuzz/targets.py`](../../tests/fuzz/targets.py))
+aims at what a machine answers.

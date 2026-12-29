@@ -57,7 +57,6 @@ SAID = (
     ("not_from_here", "{what} cannot be driven from a remote console"),
     ("not_from_here", "{what} cannot be moved from a remote console"),
     ("needs_govern", "{what} needs the govern capability"),
-    ("needs_govern", "this needs the govern capability on that node"),
     ("needs_full", "reaching on through that node needs the full capability"),
     ("no_fleet", "the fleet app is not running"),
     ("jobs_full", "this node is already running as many jobs as it will run at "
@@ -121,11 +120,8 @@ SAID = (
     ("restart_no_script", "the script this node was started from is gone ({path})"),
     ("restart_no_folder", "the directory this node was started in is gone"),
     ("version_required", "a version is required"),
-    ("version_moved", "the latest version is now {latest}, not {version} — check "
-                      "again and re-confirm"),
     ("version_moved", "the branch now carries {latest}, not {version} — check "
                       "again and re-confirm"),
-    ("up_to_date", "already up to date"),
     ("github_slow", "timed out {what}"),
     ("github_status", "GitHub answered {status}"),
     ("github_status", "could not download {what}: GitHub answered {status}"),

@@ -1363,17 +1363,8 @@
   "count.contact": {
     "other": "{count} 位联系人"
   },
-  "count.container": {
-    "other": "{count} 个容器"
-  },
   "count.day": {
     "other": "{count} 天"
-  },
-  "count.environment": {
-    "other": "{count} 个环境"
-  },
-  "count.file": {
-    "other": "{count} 个文件"
   },
   "count.hour": {
     "other": "{count} 小时"
@@ -1390,26 +1381,11 @@
   "count.machine": {
     "other": "{count} 台机器"
   },
-  "count.member": {
-    "other": "{count} 位成员"
-  },
-  "count.message": {
-    "other": "{count} 条消息"
-  },
   "count.minute": {
     "other": "{count} 分钟"
   },
-  "count.node": {
-    "other": "{count} 个节点"
-  },
   "count.older_line": {
     "other": "更早的 {count} 行"
-  },
-  "count.permission": {
-    "other": "{count} 项权限"
-  },
-  "count.stack": {
-    "other": "{count} 个堆栈"
   },
   "count.unread_message": {
     "other": "{count} 条未读消息"
@@ -2607,7 +2583,6 @@
   "setting_help.updates": "自动安装时，只接受由两位不同的人签名的版本，且其密钥均被本机接受。",
   "setting_help.veil": "同时在该地址接受对旁观者而言像随机字节的连接。需要 veil 介质的共享密钥。",
   "state.connected": "已连接",
-  "state.disconnected": "已断开",
   "state.offline": "离线",
   "state.online": "在线",
   "term.back_to_the_bottom": "回到底部",

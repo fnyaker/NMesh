@@ -190,7 +190,7 @@ class TestTheProfiles:
         """Read as the operator reads it: each step to the right probes at
         least as often at rest, and never looks for updates less often."""
         previous = None
-        for step in range(power.LOWEST, power.HIGHEST + 1):
+        for step in sorted(power.PROFILES):
             values = power.values_for(step)
             if previous is not None:
                 assert values["keepalive_slow_min_ms"] <= previous["keepalive_slow_min_ms"]

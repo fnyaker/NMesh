@@ -143,9 +143,11 @@ class TestItOpensByItself:
 
 
 class TestAnEndThatForgot:
-    async def test_a_restart_is_repaired_by_what_the_other_sends(self, air, tmp_path):
+    async def test_a_restart_is_repaired_by_what_the_other_sends(
+            self, air, tmp_path, monkeypatch):
         """Keys are never on disk: the restarted node cannot read what comes, and
-        makes a new session with whoever sent it."""
+        makes a new session with whoever sent it. Nor can it read what a relay
+        kept from before, though the table that would know it is gone too."""
         a, r = air.node(A), air.node(R)
         b = air.node(B, **stores(tmp_path, "b"))
         await air.start()
@@ -156,6 +158,10 @@ class TestAnEndThatForgot:
         for node in (a, b):
             node._known_addresses = lambda _node: []
         await talking(a, b)
+        kept = _seen(r, monkeypatch, DATA)
+        await a.send_data(b.id, b"said before")
+        assert await _get(b) == (a.id, b"said before")
+        assert kept
         await until(lambda: a.id.raw in b._sessions2.known(), what="its name kept")
         await b.stop()
         air.nodes.remove(b)
@@ -170,10 +176,16 @@ class TestAnEndThatForgot:
         assert a._sessions2.has(again.id.raw)       # it does not know yet
         await a.send_data(again.id, b"lost with the old keys")
         await until(lambda: again._sessions2.has(a.id.raw), what="the repair")
+        [towards] = [p for p in r._peers if p.authenticated_id == again.id
+                     and p.session is not None]
+        for old in list(kept):
+            await towards.send(Packet(1, DATA, 32, old.src_id, old.dst_id, None,
+                                      old.nonce, old.tag, old.payload))
         await a.send_data(again.id, b"on the new ones")
-        got = await _get(again)
-        while got[1] != b"on the new ones":
-            got = await _get(again)
+        got = [(await _get(again))[1]]
+        while got[-1] != b"on the new ones":
+            got.append((await _get(again))[1])
+        assert b"said before" not in got
         await again.send_data(a.id, b"heard")
         assert await _get(a) == (again.id, b"heard")
 

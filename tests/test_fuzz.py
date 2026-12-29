@@ -22,6 +22,7 @@ from collections import Counter
 
 import pytest
 
+from src.conduct import LIMIT
 from src.crypto import CryptoIdentity
 from src.pseudo import is_canonical as _is_canonical, fold as _fold
 from src.pseudo_dir import parse_claim as _parse_claim, CLAIM_VERSION
@@ -255,10 +256,14 @@ class TestNodeHandlerFuzz:
         flooder.sealed = object()       # so that only it can have sent this
 
         rng = random.Random(0x999)
-        for _ in range(2000):
+        for _ in range(500):
             pkt = Packet.create(rng.choice(_ALL_TYPES), flooder.authenticated_id.raw,
                                 node.id.raw, _random_bytes(rng, 256))
             await node._handle_packet(flooder, pkt)
+        # Most of that could be a newer version's. This could not.
+        for _ in range(LIMIT + 1):
+            await node._handle_packet(flooder, Packet.create(
+                PONG, flooder.authenticated_id.raw, node.id.raw, b"x"))
 
         from src.node import _encode_addresses
         addresses = _encode_addresses(["tcp://127.0.0.1:1"])

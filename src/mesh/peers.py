@@ -7,7 +7,6 @@ which is why every counter it keeps is named for the link.
 
 import asyncio
 import itertools
-import os
 import time
 from collections import deque
 
@@ -127,7 +126,6 @@ class _Peer:
         # Why the exchange on this link failed, for whoever dialled it.
         self.refusal: str = ""
         self.refusal_code: int | None = None
-        self.refusal_proved: bool = False
         self.proof = None           # a witness's question: who answers here?
         self.pending_kem_secret: bytes | None = None
         self.pending_challenge: bytes | None = None

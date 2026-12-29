@@ -117,14 +117,17 @@ class TestAddingAndReading:
         status, _, _, body = await _post(console, "/api/contacts/save", token, {"book": book})
         assert status == 400 and body["why"] == "empty"
 
-    async def test_an_id_that_is_not_a_node_is_refused(self, running):
+    async def test_an_id_that_is_not_a_node_is_left_out(self, running):
         console, token = running
         book, _ = await _book(console, token)
         status, _, _, _ = await _post(console, "/api/contacts/save", token, {
-            "book": book, "name": "Ada", "nodes": [{"id": "zz" * 20}]})
+            "book": book, "name": "Ada",
+            "nodes": [{"id": "zz" * 20}, {"id": ADA, "label": "phone"}]})
         # The entry is kept without the bad node rather than with a lie in it.
+        assert status == 200
         _, state = await _book(console, token)
-        assert all(n["id"] != "zz" * 20 for c in state["contacts"] for n in c["nodes"])
+        [ada] = state["contacts"]
+        assert ada["nodes"] == [{"id": ADA, "label": "phone"}]
 
     async def test_people_search_finds_a_saved_contact_first(self, running):
         console, token = running

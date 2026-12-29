@@ -1,18 +1,25 @@
 # The data connector — plugging an app into the mesh
 
-The connector exposes a local socket through which an application (on the same
-host, or a Docker container mounting the socket) sends and receives **end-to-end**
-messages over the mesh. It is the **data plane** (distinct from the web console,
-which is the *management* plane).
+The connector is a local socket through which a program on the same machine (or a
+container that mounts the socket) sends and receives **end-to-end encrypted**
+messages over the mesh. The node does the networking; the program is whatever you
+write.
 
-The node thus becomes the app's network bridge: a chat app, a monitoring agent,
-anything that wants to talk to other nodes on the mesh.
+To begin, start a node with a connector and the example app:
+
+```bash
+./start.sh --connector-port 8795 --launch "python scripts/example_app.py"
+```
+
+Then read [`scripts/example_app.py`](../../scripts/example_app.py): it answers
+every message with an echo. Any free port will do; 8790 is the one the MCP app
+takes ([`../Apps/mcp`](../Apps/mcp)).
 
 ## Running it
 
 ```bash
-python scripts/nmesh_node.py --connector-port 8790
-# -> Data connector: 127.0.0.1:8790   shared token in <data>/connector.token
+./start.sh --connector-port 8795
+# -> Data connector: 127.0.0.1:8795   shared token in <data>/connector.token
 ```
 
 The shared token is new at every start. It is written to `connector.token` in the
@@ -24,100 +31,73 @@ Or in your own code:
 
 ```python
 from src.data_connector import DataConnector
-conn = DataConnector(node, host="127.0.0.1", port=8790)   # or unix_path="/run/nmesh.sock"
+conn = DataConnector(node, host="127.0.0.1", port=8795)   # or unix_path="/run/nmesh.sock"
 await conn.start()
 print(conn.token)
 ```
 
-## Application sections (app_id)
+## Writing an app
 
-Several apps can share one node without reading each other's traffic. Every
-application message travels in a **section** named by an **app_id**
-(`APP_ID_LEN` = 8 bytes, see `src/app_channel.py`). Inside the E2E-encrypted
-DATA payload:
+```python
+from src.data_connector import ConnectorClient
+
+async def main():
+    client = ConnectorClient.from_env()      # reads the variables below
+    await client.connect()
+    me = await client.whoami()               # our NodeID on the mesh
+    while True:
+        src, payload = await client.recv()   # an incoming message
+        await client.send(src, b"echo:" + payload)
+```
+
+| Variable | Contents |
+|---|---|
+| `NMESH_CONNECTOR_HOST` | the connector's host (loopback) |
+| `NMESH_CONNECTOR_PORT` | the connector's port |
+| `NMESH_CONNECTOR_TOKEN` | the token to connect with |
+| `NMESH_NODE_ID` | the node's NodeID (hex) |
+| `NMESH_APP_ID` | the section (hex), when the app is launched as one |
+| `NMESH_ATTENDED` | `0` for an app that runs with nobody at it |
+
+`ConnectorClient(host, port, token, app_id)` does the same without the
+environment.
+
+### Launching a child app
+
+`--launch "<command>"` starts a program with the node and gives it these
+variables; repeat it for several. It needs a connector: pass `--connector-port`,
+or have a built-in app running, which opens one. When the node stops, the children
+are stopped.
+
+- **Commands are configuration written by the operator**, never network input, and
+  no shell runs them.
+- A child launched this way gets a token made for this run: it opens the first
+  section the program declares and no other, with the normal permissions, and is
+  void once the node stops its children.
+- To launch an app **as itself**, give it its own token:
+  `--launch "env NMESH_APP_ID=<id> NMESH_CONNECTOR_TOKEN=<its token> python app.py"`.
+  In code, `launch(command, app_id=APP_ID)` does it.
+- A child gets the node's environment **without its `NMESH_*` variables**, which
+  include `NMESH_CONSOLE_PASSWORD`; only `NMESH_APP_ID` and `NMESH_ATTENDED`
+  pass. Give it others with `env NMESH_X=1 …`. **This is not a sandbox**: a
+  program running as the same user can still read what that user can.
+
+## Sections (`app_id`)
+
+Several apps share one node without reading each other's traffic. Every message
+travels in a **section** named by an 8-byte `app_id`, inside the encrypted payload:
 
 ```
 E2E DATA payload  =  app_id(8)  ‖  app_payload
 ```
 
-The connector is the **only** place that puts this frame on and takes it off: on
-connecting, an app **declares its app_id**; the connector prefixes what it sends
-and delivers it **only** the messages of its own section (demultiplexing). A
-message with no section header (too short) is **dropped**. Management traffic
-(PING/PONG, routing, DHT, handshakes) never uses the DATA plane: it is therefore
-structurally outside any section.
+An app declares its `app_id` when it connects. The connector puts it in front of
+what the app sends, and delivers only the messages of that section. A message with
+no section is dropped.
 
-Two families of app_id: **built-in** apps (shipped with the node) use a reserved
-id derived from the name (`builtin_id`, e.g. `CHAT_APP_ID`) and are not signed;
-**deployed** apps are bound to their author's ML-DSA key (`deployed_id`) and
-their package is signed (see `Docs/AppStore/guide`).
-
-## Protocol
-
-Length-prefixed frames (`uint32` big-endian) covering `type(1) | body`. A frame is
-at most 70 000 bytes, `STORE_PUT` alone up to what a drawer value and its key
-take (256 KiB and a little); one longer closes the connection. The client
-library refuses such a call with `ValueError` instead of sending it, and reads
-what the node said at `AUTH_OK` (`client.max_value`): a node to 0.4.124 says
-nothing there and hangs up past 70 000 bytes.
-
-| Direction | Type | Body | Effect |
-|------|------|-------|-------|
-| →    | `AUTH` (0x01)       | `app_id(8) + token (utf-8)` | authenticates + declares the section |
-| ←    | `AUTH_OK` (0x81)    | `max_value(4)`; empty to 0.4.124 | authenticated; the largest `STORE_PUT` value this node takes |
-| ←    | `AUTH_FAIL` (0x82)  | empty, or a reason (utf-8)  | invalid token/section, connection closed. The reason is given only to a client whose token is good: that app id needs its own |
-| →    | `SEND` (0x02)       | `target_id(20) + payload`   | `send_data(target, app_id ‖ payload)` |
-| →    | `WHOAMI` (0x03)     | —                           | asks for our node id |
-| ←    | `WHOAMI` (0x84)     | `node_id(20)`               | the answer |
-| ←    | `RECV` (0x83)       | `source_id(20) + payload`   | an incoming message **from this section** |
-| →    | `STORE_GET` (0x04)  | `key(utf-8)`                | reads this section's local drawer |
-| →    | `STORE_PUT` (0x05)  | `keylen(2) + key + value`   | writes to the drawer |
-| →    | `STORE_DEL` (0x06)  | `key(utf-8)`                | deletes a key |
-| →    | `STORE_LIST` (0x07) | —                           | lists the drawer's keys |
-| ←    | `STORE_VALUE` (0x85)| `present(1) + value`        | the `STORE_GET` answer |
-| ←    | `STORE_OK` (0x86)   | `ok(1)`                     | the `STORE_PUT` / `STORE_DEL` answer |
-| ←    | `STORE_KEYS` (0x87) | a JSON array of keys        | the `STORE_LIST` answer |
-| →    | `APP_DHT_PUT` (0x08)| `flag(1) + keylen(2) + enc_key + content` | publishes on the app's DHT |
-| →    | `APP_DHT_GET` (0x09)| `keylen(2) + dec_key + content_key(20)`   | fetches an entry |
-| ←    | `APP_DHT_KEY` (0x88)| `content_key(20)` or empty  | the `APP_DHT_PUT` answer (empty = refused) |
-| ←    | `APP_DHT_VALUE`(0x89)| `present(1) + content`     | the `APP_DHT_GET` answer |
-| →    | `PSEUDO_MINE` (0x0A) | empty                       | what is this node called? |
-| →    | `PSEUDO_LOOKUP`(0x0B)| `flags(1) + query(utf-8)`   | finds nodes by name, whole or partial (bit 0 = also ask the network) |
-| →    | `PSEUDO_OF` (0x0E)   | `node_id(20) * n`           | resolves ids to names, in one call |
-| ←    | `PSEUDO_MINE_RESP`(0x8A)| `pseudo(utf-8)`, empty if unnamed | the `PSEUDO_MINE` answer |
-| ←    | `PSEUDO_RESULTS`(0x8B)| JSON `[{id, pseudo, ts, match}]` | the `PSEUDO_LOOKUP` answer, best match first |
-| ←    | `PSEUDO_NAMES` (0x8E)| JSON `{id_hex: pseudo}`     | the `PSEUDO_OF` answer (ids with no known name are absent) |
-| →    | `AUTH_ASSERT` (0x0C) | `audience(20) + ctx(32) + ttl(4) + purpose(utf-8)` | issues a signed assertion in our name |
-| →    | `AUTH_VERIFY` (0x0D) | `flags(1) + ctx(32) + plen(2) + purpose + assertion` | verifies a peer's assertion |
-| ←    | `AUTH_ASSERTION`(0x8C)| the assertion, or empty if refused | the `AUTH_ASSERT` answer |
-| ←    | `AUTH_PRINCIPAL`(0x8D)| the principal as JSON, or `null` | the `AUTH_VERIFY` answer |
-| →    | `ABUSE` (0x0F)       | `node_id(20) + weight(1) + kind(1) + reason(utf-8)` | reports a node abusing **this app**. No answer, by design |
-| →    | `ATTENDED` (0x10)    | `flag(1)`                   | is somebody **at** this app right now? No answer, by design |
-| →    | `LOG_WRITE` (0x11)   | `level(1) + topiclen(1) + topic + message(utf-8)` | says one line. No answer, by design |
-| →    | `LOG_QUERY` (0x12)   | a JSON filter               | the node's log ring, newest first — **needs `readstate.logs`** (the `logs` grant) |
-| →    | `LOG_SINCE` (0x13)   | JSON `{seq, run?, …}`       | everything after a sequence number, oldest first — same grant |
-| →    | `LOG_WATCH` (0x14)   | `flag(1) + level(1)`        | subscribe to new lines at or above a floor, or stop — same grant. While any app watches, the node keeps its log |
-| ←    | `LOG_LINES` (0x8F)   | JSON `{lines, matched, returned, seq, more, run}` | the answer to the three above (`lost` and `restarted` on a `LOG_SINCE`, `refused: true` without the grant, `watching` and `run` for a `LOG_WATCH`) |
-| →    | `NOTIFY` (0x15)      | `level(1) + keylen(1) + key + JSON {summary, detail}` | puts one problem on this node's board. No answer, by design |
-| →    | `LINKS` (0x16)       | empty                       | which nodes this one is connected to — **needs `readstate.links`** (the `links` grant) |
-| ←    | `LINKS_VIEW` (0x92)  | JSON `{links: [...], at}`   | the `LINKS` answer (`refused: true` without the grant) |
-| ←    | `LOG_LINE` (0x90)    | one line as JSON            | pushed to a watching client as it is recorded |
-| →    | `MANIFEST` (0x17)    | a JSON manifest             | what this app asks to be allowed, and the operations it answers ([`../AppPermissions/guide`](../AppPermissions/guide)) |
-| →    | `PERMS_QUERY` (0x18) | empty                       | what does this app hold right now? |
-| ←    | `PERMS` (0x93)       | JSON `{app_id, identified, granted, requested, error?}` | the answer to the two above |
-| →    | `CONTROL` (0x19)     | one control-plane request frame | **the internal API**: any operation the console has, as far as this app was granted — needs this app's own token |
-| ←    | `CONTROL_REPLY` (0x94)| the plane's reply frame    | matched by the request's `id`, not by order |
-| →    | `MOD_HOOK` (0x1A)    | JSON `{op, mode}` or `{op, remove: true}` | stand in front of one of the node's operations — needs `modding` |
-| ←    | `MOD_ACK` (0x95)     | JSON `{ok, error?, hooks}`  | the `MOD_HOOK` answer |
-| ←    | `CALL` (0x96)        | JSON `{call, kind, op, mode?, params, result?}` | the node asks this app: a hook to answer (`kind: "mod"`), or one of its declared operations (`kind: "api"`) |
-| →    | `RETURN` (0x1B)      | JSON `{call, ok, result \| params \| error}` | the answer to a `CALL` — only from the client that was asked |
-| →    | `PROFILE` (0x1C)     | `target(20) + profile(1) + ttl_s(2)` | what this app's traffic to one node needs: 0 none (take it back), 1 realtime, 2 bulk — needs `network` |
-| ←    | `PROFILE_OK` (0x97)  | `ok(1)`                     | the `PROFILE` answer: 0 if malformed, unknown or refused (a full table) |
-
-The first frame **must** be `AUTH` (with the app_id). After that the app sends
-`SEND` frames and receives `RECV` frames from its section as they come. On the
-client side, `ConnectorClient(host, port, token, app_id)` fixes the section;
-`from_env` reads `NMESH_APP_ID` (hex) or falls back to the generic section.
+**Built-in** apps have a reserved id derived from their name (`builtin_id`).
+**Published** apps have one bound to their author's key (`deployed_id`,
+[`../AppStore/guide`](../AppStore/guide)).
 
 ## Two tokens: "a local process" and "this app"
 
@@ -150,50 +130,101 @@ packages at `AUTH` only). *Forget* on the Apps page gives an id back.
 A refused app gets `AUTH_FAIL` with a reason, and the node's notice board says
 which id was refused.
 
-The built-in apps connect with their own token. An app outside the node gets its
-own from the Apps page (*Permissions → Connector token*, this machine only), from
-`nmeshctl call apps.token --params '{"app": "<app id>"}'` — which also works for an
-id the page does not list — or is launched with it ([below](#launching-a-child-app)).
-Once obtained it stays good across restarts, unlike the shared one.
+An app gets its own token from the **Apps** page (*Permissions → Connector token*,
+this machine only), or from `nmeshctl call apps.token --params '{"app": "<app
+id>"}'`, which also works for an id the page does not list. It stays good across
+restarts, unlike the shared one.
 
-**Updating an older node.** An app that used the shared token under an id nobody
-owns keeps working unchanged. One that used it under the id of a built-in, of an
-installed package, or of an app that was granted something is now refused: give it
-its own token.
-
-What it does not close: an id nobody has claimed is still anyone's who holds the
+**What this does not close**: an id nobody has claimed is anyone's who holds the
 shared token, and a program running as the node's own user can read
 `connector.secret` itself. An app that cares uses its own token from its first
 connection.
 
-Every frame is checked against what the app may do **now** — a permission taken
-back is taken back on the next frame — and a refused question is answered with the
-empty answer rather than dropped. The table of what each frame needs, the manifest
-and the levels are in [`../AppPermissions/guide`](../AppPermissions/guide). An app
-with no manifest keeps every normal permission: that is every app written before
-manifests existed.
+What each frame needs, the manifest and the levels are in
+[`../AppPermissions/guide`](../AppPermissions/guide). Permissions are checked at
+every frame, and a refused question gets the empty answer, never silence.
 
-## Driving the node: the internal API (`CONTROL`)
+## Protocol
+
+For a client in another language. Frames are length-prefixed (`uint32` big-endian)
+and cover `type(1) | body`. A frame is at most 70 000 bytes, `STORE_PUT` alone up
+to what a drawer value and its key take (256 KiB and a little); a longer one closes
+the connection. The first frame **must** be `AUTH`.
+
+<<| Direction | Type | Body | Effect | ==> 
+The first frame **must** be>>
+
+**One question at a time.** Replies carry no request id and are matched by order
+(`CONTROL` and `CALL` excepted), so a question that was given up on would hand its
+late answer to the next one. After a timeout, the Python client sends a `WHOAMI`
+and waits for its answer before it asks again. **A client in another language has
+to do the same**, or close the connection.
+
+A node up to 0.4.124 says nothing at `AUTH_OK` and hangs up past 70 000 bytes;
+`client.max_value` tells which it is.
+
+## Messages
+
+**Nothing is promised about order.** Messages are routed, and may travel over two
+links at once ([`../Architecture/transports.md`](../Architecture/transports.md)).
+Every app has to tolerate it. Three ways, all used by the built-in apps:
+
+| Shape | Example |
+|---|---|
+| a **sequence number** per stream | a call buffers its audio by number |
+| an **index** per piece | a file transfer places its chunks rather than appending them |
+| **wait for what you name** | a reaction that arrives before its message is held, within bounds, then applied |
+
+What to avoid is an operation that silently does nothing when the thing it names
+is not there yet: it works in every test, and loses one edit in a hundred on a real
+network.
+
+### Saying what your traffic needs (`PROFILE`)
+
+```python
+await client.set_profile(target, "realtime", ttl=60)   # a call starts
+await client.set_profile(target, None)                  # it ends
+```
+
+| Profile | What the node does for traffic to that target |
+|---|---|
+| `realtime` | resends a lost frame sooner over UDP, and keeps to the best link of a bundle |
+| `bulk` | asks TCP for `bbr` congestion control where the kernel allows it, and keeps UDP's short resend timer |
+
+It is a hint, not a promise. It lasts `ttl` seconds (60 by default, 600 at most),
+and goes when the app's last client disconnects. It only affects what this node
+sends: declare a call on both ends. At most 64 targets per app.
+
+## What else a client can do
+
+| For | Calls | See |
+|---|---|---|
+| storing things, encrypted on this machine | `store_put`, `store_get`, `store_delete`, `store_list` | [`../AppStorage/guide`](../AppStorage/guide) |
+| sharing content over the mesh | `dht_put(content, enc_key?)`, `dht_get(key, dec_key?)` | [`../Architecture/routing.md`](../Architecture/routing.md) |
+| proving who asked for what | `assert_to`, `verify_assertion` | [`../AppAuth/guide`](../AppAuth/guide) |
+| names of nodes | `my_pseudo`, `lookup_pseudo`, `pseudos_of`, `refresh_names`, `name_of` | [`../Pseudos/guide`](../Pseudos/guide) |
+| what it may do | `declare`, `permissions` | [`../AppPermissions/guide`](../AppPermissions/guide) |
+
+An app never names its own drawer, DHT namespace or signing scope: the node takes
+them from the `app_id` of the session.
+
+### Driving the node (`CONTROL`)
 
 ```python
 await client.declare({"name": "statusboard",
                       "permissions": [{"name": "readstate", "why": "a wall display"}]})
 reply = await client.control("node.state")            # {"ok": true, "result": {...}}
-reply = await client.control("jobs.start", {"op": "node.retry"})
+reply = await client.control("jobs.start",            # a long one, as a job
+                             {"op": "node.retry", "params": {"node": node_hex}})
 ```
 
-The frame is the control plane's own — the document a console page sends to
-`POST /api/control` — so an app reaches every operation the console has, through the
-same validation, and is refused by the same code with the same words ("node.restart
-needs the control.node permission"). Replies carry the request's `id` and may come
-back in any order: a call is answered on a worker thread, never inside the read
-loop, because a call that waits on a mod's answer would otherwise wait on a frame
-the loop itself has to read. At most `_MAX_CONTROL_INFLIGHT` (4) per client; past
-that, a refusal it can read.
+The frame is the document a console page sends to `POST /api/control`, so an app
+reaches the console's operations with the same checks and the same refusals — as
+far as a person granted it, and only with its own token. Replies carry the
+request's `id` and may come back in any order. At most four may run at once per
+client.
 
-## Answering the node: mods and an app's own operations (`CALL` / `RETURN`)
-
-The node asks an app two kinds of question, and both arrive as a `CALL`:
+### Answering the node (`CALL`, `RETURN`)
 
 ```python
 client.serve("refresh", lambda params: {"redrawn": True})   # an op from the manifest's `api`
@@ -201,183 +232,90 @@ await client.hook("node.state", "after",                     # needs `modding`
                   lambda payload: {"result": dict(payload["result"], tagged=True)})
 ```
 
-The app answers with `RETURN`, carrying the call's id. Only the client that was
-asked can answer: another app naming the same id is ignored. A question that is not
-answered in time (`_MOD_TIMEOUT`, 5 s; `_API_TIMEOUT`, 10 s) is answered *for* the
-app — a mod falls back to the node's own operation, an API call is refused — and at
-most `_MAX_CALLS` (64) questions wait at once. What a mod may and may not do is in
+Only the client that was asked can answer. A question not answered in time (5 s
+for a mod, 10 s for an operation) is answered for the app: a mod falls back to the
+node's own operation, a call is refused. What a mod may do is in
 [`../AppPermissions/guide`](../AppPermissions/guide#modding).
 
-## Is somebody at this app? (`ATTENDED`)
+### Saying whether somebody is there (`ATTENDED`)
 
-The node decides some of what it spends on itself by whether anybody is using
-it — multi-link operation is a probe ten times a second per bundled link, and it
-is not worth paying for in an empty room
-([`Docs/Architecture/transports.md`](../Architecture/transports.md)). An
-attached app is one of the things that says a person is there, so an app that
-runs **whether or not anybody is there** has to be able to say it is not one:
+The node spends more on its links while somebody uses it, and an attached app
+counts as somebody. An app that runs with nobody at it says so:
 
 ```python
 client = ConnectorClient(host, port, token, app_id, attended=False)
-await client.connect()          # declared before anything can read the answer
-await client.set_attended(True) # …and taken back when its window opens
+await client.connect()
+await client.set_attended(True)   # …when its window opens
 ```
 
-`from_env` reads `NMESH_ATTENDED` for the same thing (`0`/`false`/`no`/`off`),
-which is how an app the node launched as a child process declares it without a
-code change.
+Saying nothing means attended. The frame is not answered.
 
-Three properties, and each one is deliberate:
-
-- **Saying nothing means attended.** Every client written before this frame
-  existed, and every app a person started, is somebody there. Silence has to
-  keep meaning what it meant.
-- **It only ever claims less.** There is nothing here a local process can say to
-  be counted as a person it is not, so the frame is not worth lying on.
-- **It is not answered.** Like `ABUSE`: a reply would let an app read the node's
-  state back, and this one is nobody's business but the node's.
-
-The node's own built-in apps (chat, fleet) declare `attended=False`, because
-they are attached at boot by the node itself — the node wiring an enabled app to
-the mesh, not somebody sitting in front of it. What says a person is at chat is
-the chat *page*, and the console is what sees that.
-
-## Saying things, and reading what the node said (`LOG_*`)
-
-The node keeps a bounded, compressed ring of what it and its apps said, off
-until an operator turns it on
-([`Docs/Architecture/logging.md`](../Architecture/logging.md)). An app's access
-to it has two unequal halves, and the inequality is the design.
-
-**Writing needs the `log` permission**, asked for in the app's manifest and
-granted per app like every other frame:
+### The node's log (`LOG_*`)
 
 ```python
-await client.log("upload finished", level="warn", topic="files")
+await client.log("upload finished", level="warn", topic="files")   # needs `log`
 ```
 
-The *node* stamps the source as `app:<app id[:16]>`. An app cannot choose it, so
-it can only ever be quoted as itself — one able to set its own source could
-write lines that read as the core's, and a log an operator cannot attribute is
-worse than no log. Like `ABUSE`, the frame is not answered: a line is cheap, and
-a reply would be a way to read the node's state back. A line written while
-nothing is being kept costs one dropped frame and nothing else.
+The **node** stamps the source as `app:<app id>`: an app can only be quoted as
+itself. Nothing is kept unless somebody turned the log on
+([`../Architecture/logging.md`](../Architecture/logging.md)).
 
-**Reading needs `readstate.logs`** (the `logs` grant): asked for in the app's
-manifest, given per app in the console's Apps page, off until an operator turns
-it on, and answered only to a client holding the app's own token:
+Reading needs `readstate.logs`, granted by a person, and the app's own token:
 
 ```python
 answer = await client.logs_query(level="warn", contains="handshake")
-answer = await client.logs_since(seen, run=run, source="peers")   # after a gap
 seen, run = answer["seq"], answer["run"]                 # where to ask from next
+answer = await client.logs_since(seen, run=run, source="peers")
 if await client.logs_watch(True, level="warn"):          # follow it
     line = client.next_log()                             # or None
     run = client.log_run                                 # what its numbers mean
 ```
 
-Three things are worth knowing before writing against it:
+- Without the grant, the answer is `{"refused": true}`.
+- Ask from the `seq` **and** the `run` you were given: a node numbers its lines
+  again when it restarts, and answers a number of another run from the start
+  (`restarted`). `more` says there is more to ask for.
+- Watching keeps the log on, and the last watcher leaving lets it go. A client that
+  reads too slowly loses lines, and `logs_since` says how many in `lost`.
 
-- **A refusal is answered, not dropped.** Without the grant every read comes
-  back `{"refused": true}`. An app that was left waiting on a reply that is
-  never coming cannot tell "not permitted" from "this node has wedged".
-- **`logs_watch` answers what is true now**, not what was asked: an app without
-  the grant and a node already holding as many watchers as it will hold answer
-  `False`. A node with nothing being kept is no longer one of them — **watching
-  is what keeps it**: the first watcher holds the ring and the last one leaving
-  lets it go (dropping what was kept, unless somebody else holds it too).
-- **Ask from the `seq` you were given, with the `run` you were given.** The
-  number that comes back is the last line the answer looked at, matched or not,
-  so a filter matching nothing still moves you forward; `more` says the page
-  was cut and there is more to ask for. A node numbers its lines again from one
-  when it restarts, so a number from another run is answered from the start of
-  this one (`restarted`) rather than with nothing.
-- **Nothing is buffered for a subscriber.** The ring is the buffer: a client
-  that stops reading loses pushes — its own bounded queue, nobody else's — and
-  catches up with `logs_since(seq)`, which answers `lost` rather than handing
-  back a gap it cannot see.
-
-## Saying that something is wrong (`NOTIFY`)
-
-A log line is for whoever reads the log. A **notice** is for whoever is looking
-after this machine, and the difference matters because the log is off until an
-operator turns it on:
+### A problem on the notice board (`NOTIFY`)
 
 ```python
 await client.notify("uploads", "too many failed uploads",
                     level="error", detail="12 in a minute")
 ```
 
-Only this app knows what "too many" means for it — the same argument as
-`report_abuse`, and the same division: the app judges, the node decides what the
-board looks like. `key` names the **problem**, not the occurrence: the same key
-twice is one entry with a count, which is the sentence an operator can act on.
+For whoever looks after this machine, and shown whether or not the log is on.
+`key` names the **problem**, not the occurrence: the same key twice is one entry
+with a count. Entries are filed under the app, which holds at most eight. See
+[`../Architecture/alerts.md`](../Architecture/alerts.md).
 
-The node namespaces the key with this client's app id, so one app can never
-overwrite another's entry or post as the core, and bounds every field. An app
-holds at most `MAX_PER_APP` (8) entries; past that its own least severe, oldest
-one goes, and never anybody else's. Like
-`ABUSE`, it is **answered by nothing**: a reply would let an app read the node's
-state back, and what else is wrong with this machine is the operator's business.
-Details and bounds: [`Docs/Architecture/alerts.md`](../Architecture/alerts.md).
-
-## Who this node is connected to (`LINKS`)
+### Who this node is connected to (`LINKS`)
 
 ```python
-answer = await client.links()      # {"links": [{id, pseudo, transport, rtt_ms, since}]}
+answer = await client.links()   # {"links": [{id, pseudo, transport, rtt_ms, since}]}
 ```
 
-Four fields per link and nothing else: an identity, a medium, a latency, an age.
-What an app is answered is the smallest thing that makes the question true.
+Needs `readstate.links`: who a machine keeps company with is private to it and to
+its neighbours.
 
-Behind **`readstate.links`** (the `links` grant), given per app in the Apps page like `logs` and for
-the same reason: who a machine keeps company with is routing metadata about its
-neighbours as much as about it. An app that shows a mesh map needs it; an app
-that sends messages does not. Without it the answer is `{"refused": true}` —
-answered, never dropped, so "not permitted" cannot be mistaken for a node that
-has wedged.
+### Reporting a node that abuses the app (`ABUSE`)
 
-The built-in fleet app uses exactly this to answer another operator's
-`LINKS_REQUEST`, which is why a machine can hold the fleet capability and still
-refuse: two grants, and the refusal says which one is missing
-([`Docs/Apps/fleet`](../Apps/fleet)).
+```python
+src, payload = await client.recv()
+await client.report_abuse(src, weight=2, reason="too many requests")
+```
 
-The `STORE_*` frames drive the **per-app local store** (the "drawer"): an
-encrypted key→value store, isolated per section. The `app_id` **does not appear**
-in the frame — the node deduces it from the `AUTH` session, so an app never
-touches the drawer of another that has its own token. Details, bounds and solidity: `Docs/AppStorage/guide`.
-On the client side: `store_put` / `store_get` / `store_delete` / `store_list`.
-
-The `APP_DHT_*` frames drive the **per-app DHT** (public or private): the app
-supplies the content and, for private entries, the encryption key; the node
-namespaces by the session's `app_id` and does the DHT crypto. Here too the
-`app_id` is absent from the frame. On the client side: `dht_put(content,
-enc_key?)` / `dht_get(content_key, dec_key?)`. Details:
-`Docs/Architecture/routing.md`.
-
-The `AUTH_*` frames give the app **the node's identity as authentication** (an
-SSO): `assert_to(audience, purpose, ctx)` issues an ML-DSA-signed statement —
-"this node, in **this** app, to **this** party, for **this** purpose, over
-**this** context" — and `verify_assertion(blob, purpose=…, ctx=…)` verifies a
-peer's. As with the drawer, the `app_id` **is not in the frame** — the node
-deduces it from the `AUTH` session — so an app can never issue for the section of
-another that has its own token.
-
-This is **not** a signing oracle: the node never signs bytes chosen by the app,
-only a bounded structure in a dedicated domain, with free-form context entering
-solely as a 32-byte hash. Without that rule, an app could have a certificate
-body signed by the node's key. Details, bounds and threat model:
-[`Docs/AppAuth/guide`](../AppAuth/guide).
+`node` is a `NodeID`, its 20 bytes, or an id in hex.
 
 The `ABUSE` frame is how an app says **a node is abusing it**:
-`report_abuse(node, weight=…, kind=…, reason=…)`. The threshold is the app's —
+`report_abuse(node, weight=…, reason=…)`. The threshold is the app's —
 only chat knows what too many messages is, only fleet knows what too many
 commands is — and what the reports add up to is the node's, because weighing one
 app's complaint against another's is not something one app can do. Reports
 alone fill at most half of what gets a node refused, so an app that is wrong turns
 nobody away: drop the message yourself, then report (see
 [`Docs/Architecture/security.md`](../Architecture/security.md#an-app-reports-the-node-decides)).
-`node` is a `NodeID` or its 20 bytes; `kind` is accepted and no longer read.
 
 Two deliberate absences. It is **not answered**: a reply would tell the app
 whether its report moved the needle, and a compromised app that could read the
@@ -395,172 +333,16 @@ messages an app receives are not comparable, and one shared bucket has to be
 sized for the loudest of them, which hands that same allowance to the expensive
 ones. Chat and fleet both go through it. The numbers stay the app's.
 
-The `PSEUDO_*` frames read **names** — `my_pseudo()`, `lookup_pseudo(query,
-wide=…)` (ranked, partial, case- and accent-insensitive), `pseudos_of(ids)`, and
-`refresh_names(ids)` / `name_of(id)` over a cache shared by every app on this
-client. `wide=True` also asks the network, partial names included, and costs a
-bounded round of directory queries — leave it off for search-as-you-type.
-
-**Every question is bounded** (`_ASK_TIMEOUT`, and `_LOOKUP_TIMEOUT` for the one
-that deliberately asks the network). One question is in flight at a time —
-replies carry no request id, so they are matched by order — which is why: without
-a ceiling, one answer that never comes back holds every question the app will
-ever ask.
-
-**An answer that comes too late goes to nobody.** A question given up on — timed
-out, or cancelled by the app — still has an answer on its way, and matched by
-order it would be handed to the next question of its kind, shifting every one
-after it. So the next question first sends a `WHOAMI` and waits for its answer:
-the node answers a client's frames in turn, so nothing older can follow it. Until
-that marker is answered the next question times out as well, without being sent.
-This is the client's doing and holds against any node. **A client written in
-another language has to do the same**, or close the connection after a timeout.
-
-They are **read-only, deliberately**: there is no frame that renames the node. A
-pseudo is shown in the node's console and used by every app on it, so choosing
-it belongs to whoever runs the node, not to an app holding a connector token.
-Renaming goes through the console. Details:
-[`Docs/Pseudos/guide`](../Pseudos/guide).
-
-## Saying what your traffic needs (`PROFILE`)
-
-A call and a file transfer want opposite things from a link, and the node
-cannot tell them apart. An app that knows says so, per target and for a while:
-
-```python
-await client.set_profile(target, "realtime", ttl=60)   # a call starts
-...
-await client.set_profile(target, None)                  # it ends
-```
-
-| profile | what the node does for traffic to that target |
-|---|---|
-| `realtime` | resends a lost frame sooner over UDP, and sends down the best link of a bundle alone (no reordering from striping) |
-| `bulk` | asks TCP for the `bbr` congestion control where the kernel allows it, and keeps UDP's short resend timer |
-
-It is a hint: nothing about delivery is promised either way, and an app that
-says nothing gets what it always got. A declaration lasts `ttl` seconds (60 by
-default, at most 600) — declare it again to keep it — and goes when the last
-client of the app disconnects. It only affects this node's sending, so a call
-is declared on both ends. At most 64 targets per app; a full table answers no.
-See [`../Architecture/transports.md`](../Architecture/transports.md),
-"Traffic profiles".
-
-## What an app is promised about delivery
-
-**Nothing about order.** A message reaches the connector when it reaches the
-node, and that is the only guarantee. Two things break order and one of them
-always could:
-
-- **Routing.** A mesh routes, and a routed reply has never been obliged to
-  arrive after the one before it. This was true on the first day.
-- **Multi-link operation.** When the node holds two links to the same peer over
-  media the operator marked MLO-ready, it spreads packets across both on
-  purpose. That makes the overtaking *deliberate* — and, unlike routing, it
-  gives it a number: roughly twice the measured skew between the two links,
-  a handful of milliseconds on a healthy pair
-  (`MeshNode.reorder_budget_ms`, shown per bundle in the console). See
-  [`../Architecture/transports.md`](../Architecture/transports.md).
-
-So **every app has to tolerate receiving out of order**, and each decides how.
-What the built-ins do is worth copying, because the three shapes cover almost
-everything:
-
-| shape | what it does |
-|---|---|
-| a **sequence number** per stream | `apps/call.py` buffers audio frames by `seq` and writes them out in order |
-| an **index** per piece | chat's file transfer numbers its chunks, so a chunk is placed rather than appended |
-| **wait for what you name** | chat's edits, deletions and reactions name a message id; one that arrives before its message is *held* (bounded in number and in time) and applied when the message lands, instead of being dropped in silence |
-
-The failure to avoid is the fourth shape: an operation that silently does
-nothing when the thing it refers to is not there yet. It works on a fast local
-link, it works in every test, and in the field it loses one edit in a hundred
-with nothing anywhere saying why.
-
-## Launching a child app
-
-The node can start declared applications and **plug them into the mesh**: it
-injects the connector's coordinates into their environment, and the app joins
-through `ConnectorClient` without knowing anything about the mesh.
-
-```bash
-python scripts/nmesh_node.py --connector-port 8790 \
-    --launch "python scripts/example_app.py"
-# repeat --launch for several apps
-```
-
-`--launch` needs a connector: pass `--connector-port`, or enable a built-in app
-(chat, contacts, fleet), which creates one itself. Without either, the launcher
-has nothing to inject and `--launch` is ignored with a note. When the node
-stops, every launched app is terminated cleanly. A command that cannot be started
-is reported and skipped, and `NMESH_CONSOLE_PASSWORD` is never in the environment
-an app is given.
-
-Writing the app:
-
-```python
-from src.data_connector import ConnectorClient
-
-async def main():
-    client = ConnectorClient.from_env()      # reads NMESH_CONNECTOR_* below
-    await client.connect()
-    me = await client.whoami()               # our NodeID on the mesh
-    while True:
-        src, payload = await client.recv()   # an incoming message
-        await client.send(src, b"echo:" + payload)
-```
-
-See [`scripts/example_app.py`](../../scripts/example_app.py) for the complete
-echo service.
-
-| Variable | Contents |
-|---|---|
-| `NMESH_CONNECTOR_HOST` | the connector's host (loopback) |
-| `NMESH_CONNECTOR_PORT` | the connector's port |
-| `NMESH_CONNECTOR_TOKEN` | a token of the child's own, never the shared one |
-| `NMESH_NODE_ID` | the node's NodeID (hex) |
-
-`launch(command, app_id=APP_ID)` launches the child **as one particular app**:
-`NMESH_APP_ID` is set, and `NMESH_CONNECTOR_TOKEN` is that app's own token rather
-than one that names nobody. Without `app_id` — which is what `--launch` does — the
-child gets a token made for this run: it opens the first section the program
-declares and no other, under the same rule as the shared token and with the same
-normal permissions, and it is void once the node stops its children. To launch an
-app as itself from the command line, give it its token:
-`--launch "env NMESH_APP_ID=<id> NMESH_CONNECTOR_TOKEN=<its token> python app.py"`.
-
-A child inherits the node's environment **without its `NMESH_*` variables**,
-which are the node's own and include `NMESH_CONSOLE_PASSWORD`; only
-`NMESH_APP_ID` and `NMESH_ATTENDED` pass, since they are how an app declares
-itself. A setting meant for the child is given to it: `launch(..., env={...})`,
-or `--launch "env NMESH_X=1 python app.py"`. This keeps the password out of the
-child's environment; it is not a sandbox — a program running as the same user
-can still read what that user can.
-
-An app that runs whether or not anybody is there is launched with
-`NMESH_ATTENDED=0` in its `env`: an attached app is one of the things that says
-somebody is using this node, and a daemon is not one.
-
-Commands are **configuration declared by the operator**, never network input,
-and are run through `exec` (never a shell). The token travels only through the
-child's environment. The number of children is bounded, and all are terminated
-when the node stops.
-
 ## Security
 
-- **A token is mandatory** (constant-time comparison) before any action;
-  nothing is accepted before `AUTH`. Only an app's **own** token is answered
-  anything a person granted that app, or opens the section of an app that has one.
-- Frames are **bounded** in size, the number of clients is **capped**.
-- **Loopback by default**; or a **Unix socket** (chmod 0600) for container IPC;
-  an `ssl_context` can wrap the TCP listener.
-- The connector owns the `node.receive_data()` loop and **demultiplexes** each
-  incoming message to the clients of the section concerned (isolation between
-  apps; a message with no section is dropped — reject by default).
-
-## Sharing and deploying applications
-
-This connector is the building block: a declared app (manifest + files) launched
-by the node plugs into it to talk to the network, on its own section. Sharing
-apps over the DHT and their **signed deployment** (app_id + the author's
-signature) are described in [`Docs/AppStore/guide`](../AppStore/guide).
+- **A token is mandatory**, compared in constant time, before anything else is
+  read. Only an app's **own** token is answered what a person granted that app, or
+  opens the section of an app that has one.
+- Frames are **bounded** in size, and the number of clients is **capped**.
+- **Loopback by default**, or a **Unix socket** (mode 0600) for containers. An
+  `ssl_context` can wrap the TCP listener. **Do not expose it to a network**: it
+  speaks for this node.
+- Each message goes only to the clients of its section; one with no section is
+  dropped.
+- **No frame renames the node.** An app can do it only through `CONTROL`
+  (`pseudo.save`), once a person gave it `control.node`.

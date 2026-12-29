@@ -8,19 +8,22 @@ two consoles on one host signed each other out while both called their cookie
 the same thing.
 """
 import asyncio
+import json
 
 import pytest
 
-from src.apps.fleet_console import (FULL_HEADER, GOVERN_HEADER, REPLAY_HEADER,
-                                    LocalConsole)
+from src.apps.fleet_console import LocalConsole
 from src.webconsole import WebConsole, _cookie_name, _same_origin
 from tests.test_webconsole import PW, _login, _make_console, _request
 
 
-async def _post(console, headers, *, cookie=None, token=None, path="/api/net/recheck",
-                body=None):
+RECHECK = {"v": 1, "id": "t", "op": "network.recheck", "params": {}}
+
+
+async def _post(console, headers, *, cookie=None, token=None, path="/api/control",
+                body=RECHECK):
     status, _, _, answer = await asyncio.to_thread(
-        _request, console, "POST", path, token, body or {}, None, False, cookie,
+        _request, console, "POST", path, token, body, None, False, cookie,
         headers)
     return status, answer
 
@@ -74,7 +77,8 @@ class TestACookieIsNotAPage:
             local = LocalConsole()
             local.bind(console)
             status, _, _ = await asyncio.to_thread(
-                local.call, "POST", "/api/net/recheck", b"{}", token, govern=True)
+                local.call, "POST", "/api/control", json.dumps(RECHECK).encode(),
+                token, govern=True)
             assert status == 200
         finally:
             console.stop(); await node.stop()
@@ -173,26 +177,6 @@ class TestTwoConsolesOneHost:
             assert cookie.startswith("__Host-")
             assert "; Secure" in cookie and "; Path=/;" in cookie
             assert "domain" not in cookie.lower()
-        finally:
-            console.stop(); await node.stop()
-
-
-class TestTheOlderRoutesAskForTheSameGrant:
-    """Publishing signs with this node's key: `govern`, on the older routes as
-    on the control plane, and not to a console holding only `manage`."""
-
-    @pytest.mark.parametrize("path", ["/api/app/publish", "/api/store/publish"])
-    async def test_govern_and_not_manage(self, path):
-        node, console = await _make_console()
-        try:
-            _, token = await _login(console)
-            manage = {REPLAY_HEADER: "1"}
-            status, answer = await _post(console, manage, token=token, path=path)
-            assert status == 403 and "govern" in answer["error"]
-            for allowed in ({}, {**manage, GOVERN_HEADER: "1"},
-                            {**manage, FULL_HEADER: "1"}):
-                status, _ = await _post(console, allowed, token=token, path=path)
-                assert status != 403, allowed
         finally:
             console.stop(); await node.stop()
 

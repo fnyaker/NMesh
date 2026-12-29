@@ -59,7 +59,7 @@ class TestFillingTheNames:
         for i in range(200):
             book.offer(*name(f"flood {i}"), A)
         assert len(book) == 20
-        assert all(book.claim_of(claim["node_id"]) == raw for claim, raw in honest)
+        assert {raw for _claim, raw in honest} <= set(book.claims())
 
     def test_whom_the_node_knows_outlives_any_number_of_strangers(self):
         """Even from one single link, which is all a leaf has."""
