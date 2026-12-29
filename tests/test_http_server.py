@@ -299,6 +299,15 @@ class TestAClientThatSpeaksSlowly:
             await node.stop()
 
 
+async def _all_waiting(console, count: int) -> None:
+    """Each connection's own thread has taken its place."""
+    for _ in range(500):
+        if len(console._server._waiting) == count:
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError(f"{len(console._server._waiting)} of {count} came in")
+
+
 class TestRoomForTheNextOne:
     async def test_the_longest_silent_gives_its_place(self, monkeypatch):
         monkeypatch.setattr(http_server, "MAX_PER_ADDRESS", 3)
@@ -306,10 +315,13 @@ class TestRoomForTheNextOne:
         node, console = await _plain_console()
         held = [_silent(console) for _ in range(3)]
         try:
-            await asyncio.sleep(0.5)
+            await _all_waiting(console, 3)
+            await asyncio.sleep(0.3)
             status, *_ = await asyncio.to_thread(_request, console, "GET", "/")
             assert status == 200
-            assert await asyncio.to_thread(_closed_within, held[0], 2.0)
+            closed = [await asyncio.to_thread(_closed_within, sock, 0.5)
+                      for sock in held]
+            assert closed.count(True) == 1
         finally:
             for sock in held:
                 sock.close()
@@ -319,9 +331,10 @@ class TestRoomForTheNextOne:
     async def test_one_that_has_just_come_keeps_it(self, monkeypatch):
         monkeypatch.setattr(http_server, "MAX_PER_ADDRESS", 2)
         node, console = await _plain_console()
+        monkeypatch.setattr(http_server, "IDLE_BEFORE_YIELD", 60)
         held = [_silent(console) for _ in range(2)]
         try:
-            await asyncio.sleep(0.2)
+            await _all_waiting(console, 2)
             extra = _silent(console)
             assert await asyncio.to_thread(_closed_within, extra, 2.0)
             extra.close()

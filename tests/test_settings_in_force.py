@@ -224,6 +224,15 @@ class TestAPageFromBeforeRevisions:
         assert reply["ok"], reply
         assert node_config.load(path)[0]["connector_port"] == 7078
 
+    async def test_a_value_somebody_put_back_is_not_a_change(self, node, path):
+        channel = _channel(node, path)
+        value = _whole_form(await _get(channel))["connector_port"]
+        await _save(channel, {"connector_port": 7077})
+        await _save(channel, {"connector_port": value})
+        reply = await _save(channel, _whole_form(await _get(channel),
+                                                 mlo_always=True))
+        assert reply["ok"], reply
+
     async def test_one_setting_named_on_purpose_is_taken(self, node, path):
         """``nmeshctl config set`` putting a value back means it."""
         channel = _channel(node, path)
