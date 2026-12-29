@@ -417,8 +417,18 @@ subscription changes:
 - asks the directory by name for each watched app and notes a new version;
 - installs those allowed to install on their own, when enough keys the operator
   **chose** signed the same `src` (`_package_agreement`: endorsed keys, plus the pinned
-  signer of this record). Not when the record's node signed two packages for one instant.
-  With a quorum above one, `src` is computed again from the bytes that arrived.
+  signer of this record). With a quorum above one, `src` is computed again from the
+  bytes that arrived;
+- never installs on its own what a node signed after contradicting itself, nor a release
+  no newer than the one installed: this book is in memory, and an old record is still
+  validly signed after a restart.
+
+A pinned key is believed for **every** watched name, not only the app it was pinned from.
+What installs is the record that was checked, not the one filed over it meanwhile, and a
+person can name the release they were shown (`packages.install`, `release`). A record
+whose name, version or signer is not its descriptor's is not followed. A node's own
+record always moves by a second at least, so that two versions published at once are not
+a contradiction.
 
 The node's own program is not watched here ([`updates.md`](updates.md)). What an operator
 does with this: [`../AppStore/guide`](../AppStore/guide).

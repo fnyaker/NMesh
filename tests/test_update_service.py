@@ -141,14 +141,14 @@ class TestAPersonInstalls:
 
     async def test_never_without_an_accepted_key(self, bench):
         bench.accept(ADA)
-        service = bench.service(Source(*make(bench.root, "9.0.0", EVE)))
+        service = bench.service(Source(*make(bench.root, "9.0.0", EVE), name="github"))
         await service.check()
         assert service.status()["available"]["why"] == "no_key"
         assert why(service.install, "9.0.0") == "no_key"
         assert why(service.install, "9.0.0", True) == "no_key"      # there are keys here
 
     async def test_unsigned_is_said_and_only_where_no_key_is_accepted(self, bench):
-        service = bench.service(Source(*make(bench.root, "9.0.0")))
+        service = bench.service(Source(*make(bench.root, "9.0.0"), name="github"))
         await service.check()
         offer = service.status()["available"]
         assert offer["unsigned"] and offer["can_install"]
@@ -160,9 +160,21 @@ class TestAPersonInstalls:
         monkey.blocked, monkey._offers = "", service._offers
         assert why(monkey.install, "9.0.0", True) == "unsigned_system"
 
+    async def test_what_a_neighbour_signed_itself_is_never_unsigned(self, bench):
+        """It announces whatever version the project publishes, or a higher one."""
+        mesh = Source(*make(bench.root, "9.0.0", EVE))
+        service = bench.service(mesh, Source(*make(bench.root, "9.0.0"), name="github"))
+        await service.check()
+        assert service.status()["available"]["source"] == "github"
+        for version in ("9.0.0", "99.0.0"):
+            alone = bench.service(Source(*make(bench.root, version, EVE)))
+            await alone.check()
+            assert alone.status()["available"]["can_install"] is False
+            assert why(alone.install, version, True) == "no_key"
+
     async def test_a_stranger_does_not_hide_the_release_that_counts(self, bench):
         bench.accept(ADA)
-        service = bench.service(Source(*make(bench.root, "99.0.0", EVE)),
+        service = bench.service(Source(*make(bench.root, "99.0.0", EVE), name="file"),
                                 Source(*make(bench.root, "9.0.0", ADA), name="github"))
         await service.check()
         assert service.status()["available"]["version"] == "9.0.0"

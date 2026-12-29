@@ -65,7 +65,7 @@ def _prepare(source: str, root: str) -> None:
     for script in ("start.sh", "install.sh"):
         path = os.path.join(source, script)
         if os.path.exists(path):
-            os.chmod(path, 0o755)
+            os.chmod(path, 0o700)
     _precompile(source, root)
     problem = preflight(source)
     if problem:

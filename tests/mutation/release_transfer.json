@@ -318,5 +318,15 @@
     "tests": [
       "tests/test_refusals_network.py::test_a_node_that_lied_about_a_release_is_charged"
     ]
+  },
+  {
+    "id": "xfer-ever-busy",
+    "what": "Sources that are only ever busy keep every place.",
+    "file": "src/release_transfer.py",
+    "old": "(s.fails, s.busy > 2 and s.busy, not",
+    "new": "(s.fails, not",
+    "tests": [
+      "tests/test_release_transfer.py::test_sources_that_are_only_ever_busy_leave_room"
+    ]
   }
 ]

@@ -19,6 +19,7 @@ from src import pkg_dir
 from src.node import MeshNode
 from src.tcp_transport import TCPServer, TCPTransport
 from src.transport_manager import TransportManager
+from tests.integration import free_port
 from tests.network_kit import join
 
 FILES = {"main.py": b"print('draw')\n", "README.md": b"one publisher's words\n"}
@@ -35,8 +36,9 @@ async def pair():
     """Two joined nodes: the one that publishes, the one that reads."""
     publisher, node = MeshNode(_mgr()), MeshNode(_mgr())
     try:
-        await publisher.start(["tcp://127.0.0.1:19400"])
-        await join(node, publisher, "tcp://127.0.0.1:19400")
+        uri = f"tcp://127.0.0.1:{free_port()}"
+        await publisher.start([uri])
+        await join(node, publisher, uri)
         await publisher.bootstrap()
         await node.bootstrap()
         yield publisher, node

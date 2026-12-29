@@ -285,6 +285,68 @@ class TestAnAppThatInstallsItself:
         await reader._subscribed_install_pass()
         assert reader.installed_list() == []
 
+    async def test_strangers_saying_two_things_do_not_hide_it(self, make):
+        """The table of proofs is small, and identities cost nothing."""
+        _, second, reader = await self._two_publishers(make)
+        for index in range(pkg_dir._MAX_EQUIVOCATIONS):
+            stranger = CryptoIdentity()
+            for _ in range(2):
+                raw = _raw(stranger, f"x{index}", ts=NOW)
+                reader._package_book.offer(
+                    pkg_dir.parse_record(raw, reader._identity.verify), raw)
+        for ts in (NOW + LATER, NOW + 2 * LATER):   # two things, then a third
+            raw = _raw(second._identity, src=pkg_dir.source_digest(FILES), ts=ts,
+                       release=None if ts == NOW + LATER else
+                       _entry(reader, _record_of(reader, second))["release"])
+            reader._package_book.offer(
+                pkg_dir.parse_record(raw, reader._identity.verify), raw)
+        entry = _entry(reader, _record_of(reader, second))
+        assert reader._package_book.equivocated(entry["node_id"]) is None
+        assert entry["ts"] == NOW + 2 * LATER
+        assert reader.package_entry(entry["id"].hex())["equivocated"]
+        await reader._subscribed_install_pass()
+        assert reader.installed_list() == []
+
+    async def test_a_record_that_arrives_during_the_check_waits_its_turn(self, make):
+        _, second, reader = await self._two_publishers(make)
+        real = reader.fetch_signed_app
+
+        async def slow(release):
+            found = await real(release)
+            info = await second.publish_signed_app(
+                "Sketchpad", "6.6.6", {"main.py": b"evil\n"}, NOW + 2 * LATER)
+            second.sign_package_record(
+                pkg_dir.KIND_APP, "Sketchpad", "6.6.6",
+                bytes.fromhex(info["release_id"]), pkg_dir.source_digest(FILES),
+                signer=second._identity, ts=NOW + 2 * LATER)
+            _carry(second, reader)
+            return found
+
+        reader.fetch_signed_app = slow
+        await reader._subscribed_install_pass()
+        assert _entry(reader, _record_of(reader, second))["version"] == "6.6.6"
+        assert [app["version"] for app in reader.installed_list()] == ["1.0.0"]
+
+    async def test_an_old_record_said_again_takes_nobody_back(self, make):
+        publisher, reader = make(), make()
+        await _publish(publisher)
+        old = list(publisher._package_records.values())
+        await publisher.publish_store_app("Sketchpad", "2.0.0", {"main.py": b"new\n"},
+                                          NOW + LATER)
+        _carry(publisher, reader)
+        record_id = _record_of(reader, publisher)
+        reader.trust_package_signer(record_id)
+        reader.subscribe_package(record_id, auto=True)
+        await reader._subscribed_install_pass()
+        reader._package_book.forget(bytes.fromhex(record_id))      # a restart does it
+        for raw in old:
+            reader._package_book.offer(
+                pkg_dir.parse_record(raw, reader._identity.verify), raw)
+        await reader._subscribed_install_pass()
+        assert [app["version"] for app in reader.installed_list()] == ["2.0.0"]
+        # A person may: they are looking at the version they ask for.
+        assert (await reader.install_package(record_id))["version"] == "1.0.0"
+
     @pytest.mark.parametrize("name", ["Sketchpad", "Sketch  pad"])
     async def test_a_version_already_here_is_not_installed_again(self, make, name):
         node = make()
@@ -292,13 +354,13 @@ class TestAnAppThatInstallsItself:
         record_id = node.find_packages("sketch")[0]["id"]
         node.trust_package_signer(record_id)
         node.subscribe_package(record_id, auto=True)
-        real, installs = node.install_package, []
+        real, installs = node._install_record, []
 
-        async def counted(record):
-            installs.append(record)
-            return await real(record)
+        async def counted(entry, **options):
+            installs.append(entry)
+            return await real(entry, **options)
 
-        node.install_package = counted
+        node._install_record = counted
         await node._subscribed_install_pass()
         await node._subscribed_install_pass()
         assert len(installs) == 1
@@ -310,16 +372,15 @@ class TestAnAppThatInstallsItself:
             node.trust_package_signer(record_id)
             node.subscribe_package(record_id, auto=True)
         first, tried = node._subscriptions.list()[0]["name"], []
-        real = node.install_package
+        real = node._install_record
 
-        async def one_fails(record_id):
-            name = node.package_entry(record_id)["name"]
-            tried.append(name)
-            if name == first:
+        async def one_fails(entry, **options):
+            tried.append(entry["name"])
+            if entry["name"] == first:
                 raise RuntimeError("boom")
-            return await real(record_id)
+            return await real(entry, **options)
 
-        node.install_package = one_fails
+        node._install_record = one_fails
         await node._subscribed_install_pass()
         assert sorted(tried) == ["Alpha", "Beta"]
         assert len(node.installed_list()) == 1
@@ -581,3 +642,42 @@ class TestTheWatchLoop:
         assert not node._app_watch_wake.is_set()
         node.subscribe_package(record_id)
         assert node._app_watch_wake.is_set()
+
+
+class TestARecordAndWhatItPointsAt:
+    async def test_two_versions_in_one_second_are_no_contradiction(self, make):
+        node = make()
+        await _publish(node)
+        record_id = await _publish(node, "1.0.1", {"main.py": b"new\n"})
+        entry = _entry(node, record_id)
+        assert entry["version"] == "1.0.1" and not entry["contradicted"]
+
+    async def test_installing_ones_own_app_leaves_it_signed(self, make):
+        node = make()
+        record_id = await _publish(node)
+        await node.install_package(record_id)
+        assert _entry(node, record_id)["published"] is True
+
+    async def test_a_person_gets_the_release_they_were_shown(self, make):
+        node = make()
+        record_id = await _publish(node)
+        shown = _entry(node, record_id)["release"]
+        await node.publish_store_app("Sketchpad", "2.0.0", {"main.py": b"new\n"},
+                                     NOW + LATER)
+        with pytest.raises(pkg_dir.PackageDirError, match="meanwhile"):
+            await node.install_package(record_id, shown)
+        now = _entry(node, record_id)["release"]
+        assert (await node.install_package(record_id, now))["version"] == "2.0.0"
+
+    @pytest.mark.parametrize("said", [
+        {"name": "Sketchpads"}, {"version": "3.0.0"}, {}], ids=["name", "version", "key"])
+    async def test_one_that_says_something_else_is_not_followed(self, make, said):
+        """Another key's release claimed as one's own, or under other words."""
+        node = make()
+        release = _entry(node, await _publish(node))["release"]
+        author = node._identity if said else CryptoIdentity()
+        raw = _raw(author, release=release, ts=NOW + LATER, **said)
+        record = pkg_dir.parse_record(raw, node._identity.verify)
+        node._package_book.offer(record, raw)
+        with pytest.raises(pkg_dir.PackageDirError, match="fetched"):
+            await node.install_package(pkg_dir.entry_key(record).hex())

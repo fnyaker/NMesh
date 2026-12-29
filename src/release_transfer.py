@@ -653,6 +653,7 @@ class _Source:
         self.asked = 0
         self.rtt = self.spread = self.best = None
         self.fails = 0                                # waits run out in a row
+        self.busy = 0                                 # "busy" said in a row
         self.not_before = 0.0
         self.shrunk = 0.0
         self.missing = False                          # says it does not hold it
@@ -667,7 +668,7 @@ class _Source:
         return now >= self.not_before and busy < int(self.window)
 
     def answered(self, took: float) -> None:
-        self.fails = 0
+        self.fails = self.busy = 0
         if self.rtt is None:
             self.rtt, self.spread, self.best = took, took / 2, took
         else:
@@ -820,8 +821,9 @@ class _Download:
                 source = self.sources[node] = _Source(node)
             if not source.missing:
                 usable.append(source)
-        # The answering ones first, the quickest of them before the others.
-        usable.sort(key=lambda s: (s.fails, not self.mesh.holds(s.node, self.sha),
+        # The answering ones first, the quickest of them before the others. One
+        # that is only ever busy does not keep its place from the next.
+        usable.sort(key=lambda s: (s.fails, s.busy > 2 and s.busy, not self.mesh.holds(s.node, self.sha),
                                    s.rtt or 0))
         return usable[:MAX_SOURCES]
 
@@ -943,6 +945,7 @@ class _Download:
         self._forget(ask)
         self.moved.set()
         if status == BUSY:
+            source.busy += 1
             source.not_before = now + data / 1000 * random.uniform(1, 1.25)
             source.shrink(now, 0.5)
             return

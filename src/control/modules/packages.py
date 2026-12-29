@@ -54,7 +54,9 @@ class PackagesModule:
                   remote=True, background=True, timeout=_FETCH),
         operation("install", "Fetch, verify and install what a record names",
                   [param("record", "hex", limit=MAX_ID_HEX),
-                   param("confirm", "flag")],
+                   param("confirm", "flag"),
+                   param("release", "hex", limit=MAX_ID_HEX, required=False,
+                         default="")],
                   changes=True, govern=True, background=True,
                   timeout=_INSTALL),
         operation("trust", "Pin the key that signed this record's release",
@@ -140,10 +142,12 @@ class PackagesModule:
 
     # -- acting ------------------------------------------------------------
 
-    def op_install(self, record: str, confirm: bool) -> dict:
+    def op_install(self, record: str, confirm: bool, release: str) -> dict:
+        """``release`` is the one the person was shown."""
         if confirm is not True:
             raise ControlError("bad_request", "confirmation required")
-        return {"ok": True, **self._ask(self._node.install_package(record), _INSTALL)}
+        return {"ok": True, **self._ask(self._node.install_package(
+            record, bytes.fromhex(release) if release else None), _INSTALL)}
 
     def op_trust(self, record: str, confirm: bool, endorsed: bool) -> dict:
         """Pin the key **inside** the record, never a hex string pasted in.

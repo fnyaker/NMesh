@@ -255,7 +255,7 @@
     "id": "app-newest-not-agreed",
     "what": "The newest release its author signed is installed, not the one agreed on.",
     "file": "src/node.py",
-    "old": "installed = await self._install_app_release(doc, release)",
+    "old": "installed = await self._install_app_release(doc, entry[\"release\"])",
     "new": "installed = await self.install_app(doc[\"app_id\"].hex())",
     "tests": [
       "tests/test_app_packages_mesh.py::TestAnAppThatInstallsItself::test_what_is_installed_is_the_release_agreed_on"
@@ -265,8 +265,8 @@
     "id": "app-double-tongue",
     "what": "An app whose publisher signed two different records installs by itself.",
     "file": "src/node.py",
-    "old": "if self._package_book.equivocated(entry[\"node_id\"]) is not None:\n                continue ",
-    "new": "if False:\n                continue ",
+    "old": "            if (entry[\"contradicted\"]\n                    or self._package_book.equivocated(entry[\"node_id\"]) is not None):\n                continue ",
+    "new": "            if False:\n                continue ",
     "tests": [
       "tests/test_app_packages_mesh.py::TestAnAppThatInstallsItself::test_a_publisher_that_says_two_things_installs_nothing"
     ]
@@ -335,8 +335,8 @@
     "id": "watch-loop-survives",
     "what": "One failed pass ends the watch on apps for good.",
     "file": "src/node.py",
-    "old": "        with contextlib.suppress(Exception):\n            await work()",
-    "new": "        await work()",
+    "old": "        except Exception as exc:\n            self.log(f\"watched apps",
+    "new": "        except KeyError as exc:\n            self.log(f\"watched apps",
     "tests": [
       "tests/test_app_packages_mesh.py::TestTheWatchLoop::test_it_looks_then_installs_and_a_failure_does_not_end_it"
     ]
@@ -529,6 +529,96 @@
     "new": "rows = list(rows)",
     "tests": [
       "tests/test_alerts.py::TestAnAppFillsOnlyItsOwnPlaces"
+    ]
+  },
+  {
+    "id": "app-contradiction-kept",
+    "what": "A contradiction is only in the table of proofs, which strangers fill.",
+    "file": "src/pkg_dir.py",
+    "old": "                current[\"contradicted\"] = True\n",
+    "new": "",
+    "tests": [
+      "tests/test_app_packages_mesh.py::TestAnAppThatInstallsItself::test_strangers_saying_two_things_do_not_hide_it"
+    ]
+  },
+  {
+    "id": "app-contradiction-inherited",
+    "what": "One more record makes a contradiction forgotten.",
+    "file": "src/pkg_dir.py",
+    "old": "\"contradicted\": current is not None and current[\"contradicted\"],",
+    "new": "\"contradicted\": False,",
+    "tests": [
+      "tests/test_app_packages_mesh.py::TestAnAppThatInstallsItself::test_strangers_saying_two_things_do_not_hide_it"
+    ]
+  },
+  {
+    "id": "app-swapped-meanwhile",
+    "what": "What installs is read again after the check: another record may be there.",
+    "file": "src/node.py",
+    "old": "await self._install_record(entry, unasked=True)",
+    "new": "await self._install_record(self._package_record(entry[\"id\"].hex()), unasked=True)",
+    "tests": [
+      "tests/test_app_packages_mesh.py::TestAnAppThatInstallsItself::test_a_record_that_arrives_during_the_check_waits_its_turn"
+    ]
+  },
+  {
+    "id": "app-replayed",
+    "what": "An old record said again puts an old version back.",
+    "file": "src/node.py",
+    "old": "if unasked and held is not None and held.get(\"ts\", 0) >= doc[\"ts\"]:",
+    "new": "if False:",
+    "tests": [
+      "tests/test_app_packages_mesh.py::TestAnAppThatInstallsItself::test_an_old_record_said_again_takes_nobody_back"
+    ]
+  },
+  {
+    "id": "app-shown-release",
+    "what": "A person installs another release than the one they were shown.",
+    "file": "src/node.py",
+    "old": "if release is not None and entry[\"release\"] != release:",
+    "new": "if False:",
+    "tests": [
+      "tests/test_app_packages_mesh.py::TestARecordAndWhatItPointsAt::test_a_person_gets_the_release_they_were_shown"
+    ]
+  },
+  {
+    "id": "app-claimed-release",
+    "what": "A record claims a release another key signed.",
+    "file": "src/node.py",
+    "old": "                    or entry[\"published\"] and doc[\"author\"] != entry[\"signer\"]):",
+    "new": "                    ):",
+    "tests": [
+      "tests/test_app_packages_mesh.py::TestARecordAndWhatItPointsAt::test_one_that_says_something_else_is_not_followed"
+    ]
+  },
+  {
+    "id": "app-other-words",
+    "what": "A record shows a version its release is not.",
+    "file": "src/node.py",
+    "old": "                    or doc[\"version\"] != entry[\"version\"]\n",
+    "new": "",
+    "tests": [
+      "tests/test_app_packages_mesh.py::TestARecordAndWhatItPointsAt::test_one_that_says_something_else_is_not_followed"
+    ]
+  },
+  {
+    "id": "app-same-second",
+    "what": "Two versions published in one second read as a contradiction.",
+    "file": "src/node.py",
+    "old": "ts = max(int(time.time()), before[\"ts\"] + 1)",
+    "new": "ts = int(time.time())",
+    "tests": [
+      "tests/test_app_packages_mesh.py::TestARecordAndWhatItPointsAt::test_two_versions_in_one_second_are_no_contradiction"
+    ]
+  },
+  {
+    "id": "app-own-proof",
+    "what": "Installing one's own app replaces its signed record by a bare copy.",
+    "file": "src/node.py",
+    "old": "return before[\"raw\"] ",
+    "new": "pass ",
+    "tests": [
+      "tests/test_app_packages_mesh.py::TestARecordAndWhatItPointsAt::test_installing_ones_own_app_leaves_it_signed"
     ]
   }
 ]

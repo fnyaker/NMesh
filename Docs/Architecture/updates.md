@@ -91,7 +91,7 @@ be shown, never added.
 |---|---|
 | a person installs | one accepted key |
 | the node installs on its own (`updates = auto`) | **two different** accepted keys, a newer version, not one refused here |
-| no key is accepted here at all | nothing can be verified: only a person, with an explicit "unsigned", and never where root owns the program |
+| no key is accepted here at all | nothing can be verified: only a person, with an explicit "unsigned", from the project's page or a file, never from a neighbour, and never where root owns the program |
 
 In a system install `person` is the node's word, because the console is the node's.
 A node somebody took over can therefore claim it: it can have any version signed
@@ -387,8 +387,15 @@ once; past that, or with 32 answers already on their way to it, a node is told
   others lied. Each source has 2 s for that, doubling once all were tried.
 - After a restart, every piece of `<dest>.part` is hashed; those that match are kept.
   Nothing else is written down. The whole is hashed before it takes its name.
+- Eight sources at most are asked at once. One that only ever says "busy" gives its
+  place to the next.
 - It fails after 5 minutes without one good piece, or 1 minute without a linked
   node to ask. Pieces not complete take at most 8 MiB.
+
+Two limits. Eight linked nodes that ask and never read can take every answer this node
+has under way, 60 s each: others then download from somebody else. And an envelope this
+version cannot read is counted against who announced it, so another envelope format
+needs another feature name.
 
 ## Apps are not updated here
 

@@ -520,6 +520,7 @@ class PackageBook:
                     and (record["release"] != current["release"]
                          or record["version"] != current["version"])):
                 self._note_equivocation(record["node_id"], current["raw"], raw)
+                current["contradicted"] = True
             if record["ts"] <= current["ts"]:
                 return False
             self._unindex(ident, current)
@@ -540,6 +541,9 @@ class PackageBook:
             "ts": record["ts"],
             "raw": raw,
             "keys": list(record["keys"]),
+            # It once said two things about this package. Kept here as well as
+            # in the table of proofs, which strangers can fill.
+            "contradicted": current is not None and current["contradicted"],
         }
         self._entries[ident] = entry
         self._entries.move_to_end(ident)

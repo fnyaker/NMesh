@@ -485,7 +485,8 @@ class UpdateService:
         offers = [offer for offer in self._offers.values()
                   if version in ("", offer.version)]
         return max(offers, default=None, key=lambda offer: (
-            self._accepted(offer) > 0, package._order(offer.version),
+            self._accepted(offer) > 0, offer.source.name != "mesh",
+            package._order(offer.version),
             offer.release is not None, offer.source.name == "file"))
 
     def _judge(self, offer: Offer) -> str:
@@ -500,7 +501,9 @@ class UpdateService:
                 return "python"
             if self._accepted(offer):
                 return ""
-        if self.accepted_keys():
+        # A neighbour chose what it announces, and can sign it under any version:
+        # "unsigned" is for the project's own page, or a file somebody brought.
+        if self.accepted_keys() or offer.source.name == "mesh":
             return "no_key"
         return "unsigned_system" if self.versions.system else "unsigned"
 

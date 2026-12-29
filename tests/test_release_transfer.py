@@ -463,6 +463,19 @@ async def test_a_busy_source_is_left_alone_and_then_used(mesh, tmp_path):
     assert min(at for at in asked if at > refused[-1] + 0.002) - refused[-1] >= 0.35
 
 
+async def test_sources_that_are_only_ever_busy_leave_room(mesh, tmp_path):
+    package = Package(tmp_path, size=MIB)
+    net = mesh()
+    for index in range(rt.MAX_SOURCES):
+        node = f"a{index}"
+        await _holders(net, package, node)
+        net.lies[node.encode()] = lambda kind, payload: (
+            payload[:rt.ID_LEN] + bytes([rt.BUSY]) + (1).to_bytes(4, "big")
+            if kind == SLICE else payload)
+    await _holders(net, package, "z")
+    await _get(net.add("me"), package, tmp_path / "got", seconds=20)
+
+
 async def test_answers_under_way_are_bounded(mesh, tmp_path):
     package = Package(tmp_path)
     net = mesh()

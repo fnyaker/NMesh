@@ -7408,7 +7408,8 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
             agreeing, needed = self._package_agreement(entry)
             if agreeing < needed:
                 continue
-            if self._package_book.equivocated(entry["node_id"]) is not None:
+            if (entry["contradicted"]
+                    or self._package_book.equivocated(entry["node_id"]) is not None):
                 continue          # it says two things: a person decides
             if any(app.get("release_id") == entry["release"].hex()
                    for app in self._installed.list()):
@@ -7421,7 +7422,8 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
                     if (fetched is None or
                             _pkg_source_digest(fetched[1]) != entry["src"]):
                         continue
-                await self.install_package(entry["id"].hex())
+                # This record, whatever has been filed over it meanwhile.
+                await self._install_record(entry, unasked=True)
 
     def _note_equivocation(self, what: str, subject: bytes, proof) -> None:
         """Say once that an identity signed two things that cannot both hold.
@@ -8277,6 +8279,15 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
         findable as the mesh moves underneath it. Bounded: a node that could
         sign records without end would be filing without end too."""
         name = _pkg_canonical_name(name)
+        before = self._package_book.entry(_pkg_entry_key(
+            {"node_id": self._id.raw, "kind": kind, "name": name}))
+        if before is not None:
+            if (signer is None and before["published"]
+                    and before["release"] == release):
+                return before["raw"]      # installing one's own app unsigns nothing
+            if ts is None:
+                # Two in one second would be this node contradicting itself.
+                ts = max(int(time.time()), before["ts"] + 1)
         raw = _pkg_build(kind, name, version, release, src,
                          self._identity.dsa_public_key, self._identity.sign,
                          notes=notes, ts=ts,
@@ -8480,7 +8491,7 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
                                                             entry["name"]),
             "agreeing": agreeing,
             "needed": needed,
-            "equivocated": self._package_book.equivocated(
+            "equivocated": entry["contradicted"] or self._package_book.equivocated(
                 entry["node_id"]) is not None,
         }
 
@@ -8501,28 +8512,34 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
     # content. Nothing here decides trust — the pins do that, and an install
     # from an unpinned publisher is refused exactly where it always was.
 
-    async def _package_release(self, record_id_hex: str) -> tuple | None:
-        """``(key, descriptor)`` of the release a record points at, fetched and
-        verified. None for anything that does not resolve."""
-        entry = self._package_book.entry(bytes.fromhex(record_id_hex)) \
+    def _package_record(self, record_id_hex: str) -> dict | None:
+        return self._package_book.entry(bytes.fromhex(record_id_hex)) \
             if _HEX_PKG.fullmatch(record_id_hex or "") else None
-        if entry is None or entry["release"] == b"\x00" * 20:
+
+    async def _package_release(self, entry: dict) -> dict | None:
+        """The descriptor this record points at, fetched and verified. None for
+        anything that does not resolve, or that is not what the record says."""
+        if entry["release"] == b"\x00" * 20:
             return None
         raw = await self._descriptor_for(entry)
         try:
             doc = _app_parse_release(raw, self._identity.verify)
+            if (_pkg_canonical_name(doc["name"]) != entry["name"]
+                    or doc["version"] != entry["version"]
+                    or entry["published"] and doc["author"] != entry["signer"]):
+                return None
         except Exception:
             return None
         if self._catalog.offer(raw, self._identity.verify):
             await self._gossip_catalog(raw)
-        return entry["release"], doc
+        return doc
 
     async def package_descriptor(self, record_id_hex: str) -> dict | None:
         """The release a record points at, as text and numbers for a page."""
-        found = await self._package_release(record_id_hex)
-        if found is None:
+        entry = self._package_record(record_id_hex)
+        doc = await self._package_release(entry) if entry is not None else None
+        if doc is None:
             return None
-        doc = found[1]
         return {"kind": "app", "version": doc["version"],
                 "name": doc["name"], "app_id": doc["app_id"].hex(),
                 "publisher_id": _pkg_identity_id(doc["author"]).hex(),
@@ -8575,21 +8592,31 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
         safe = re.sub(r"[^A-Za-z0-9._-]", "-", meta["name"])[:40] or "app"
         return entry, _pkg_tarball(files), f"{safe}-{meta['version']}.tar.gz"
 
-    async def install_package(self, record_id_hex: str) -> dict:
+    async def install_package(self, record_id_hex: str,
+                              release: bytes | None = None) -> dict:
         """Install the app a record points at. Raises with the reason.
-
-        What is installed is also offered: a record saying we hold it makes this
-        node somewhere the next one can get it."""
-        entry = self.package_entry(record_id_hex)
+        ``release`` is the one a person was shown: a record is replaced by the
+        next its node signs, under the same id."""
+        entry = self._package_record(record_id_hex)
         if entry is None:
             raise PackageDirError("no such package")
-        found = await self._package_release(record_id_hex)
-        if found is None:
+        if release is not None and entry["release"] != release:
+            raise PackageDirError("another version was published meanwhile: "
+                                  "open it again")
+        return await self._install_record(entry)
+
+    async def _install_record(self, entry: dict, unasked: bool = False) -> dict | None:
+        """What is installed is also offered: a record saying we hold it makes
+        this node somewhere the next one can get it."""
+        doc = await self._package_release(entry)
+        if doc is None:
             raise PackageDirError("the package could not be fetched")
+        held = self._installed.get(doc["app_id"].hex())
+        if unasked and held is not None and held.get("ts", 0) >= doc["ts"]:
+            return None           # an old record, said again: only a person goes back
         # That one, not the newest its author signed: it is what was looked at,
         # and what a quorum agreed on.
-        release, doc = found
-        installed = await self._install_app_release(doc, release)
+        installed = await self._install_app_release(doc, entry["release"])
         if installed is None:
             raise PackageDirError("the app could not be installed")
         self._subscriptions.note_package_version(_PKG_APP, entry["name"],
@@ -8597,8 +8624,7 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
         try:
             self.sign_package_record(
                 _PKG_APP, entry["name"], entry["version"],
-                bytes.fromhex(entry["release"]), bytes.fromhex(entry["src"]),
-                notes=entry["notes"])
+                entry["release"], entry["src"], notes=entry["notes"])
         except Exception:
             self._activity.note("warn", "could not offer to serve "
                                 + entry["name"])
