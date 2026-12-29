@@ -32,7 +32,6 @@ that knows who is asking. An app must not have to.
 """
 from __future__ import annotations
 
-import json
 import os
 
 from ... import app_api

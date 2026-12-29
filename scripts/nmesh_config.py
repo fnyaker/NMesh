@@ -70,6 +70,11 @@ def merge(path: str, argv: list) -> tuple[dict, list, list]:
                 and _flag_to_name(token.partition("=")[0]) is not None:
             token, _, attached = token.partition("=")
         name = _flag_to_name(token)
+        gone = token[2:].replace("-", "_")
+        if token.startswith("--") and gone in config.REMOVED:
+            problems.append(config.no_longer_used(gone))
+            index += 1
+            continue
         if name is None:
             unhandled.append(token)
             index += 1

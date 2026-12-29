@@ -102,8 +102,8 @@
     "id": "handshake-chain",
     "what": "A link HANDSHAKE's chain is no longer verified.",
     "file": "src/node.py",
-    "old": "            anchor = self._cert_store.verify_chain_of(claimed_id, chain)\n            if anchor is None:",
-    "new": "            anchor = self._cert_store.verify_chain_of(claimed_id, chain)\n            if False:",
+    "old": "        anchor = self._cert_store.verify_chain_of(claimed_id, chain)\n        if anchor is None:",
+    "new": "        anchor = self._cert_store.verify_chain_of(claimed_id, chain)\n        if False:",
     "tests": [
       "tests/test_refusals_handshake.py::TestTheChain::test_one_that_does_not_hold_is_refused"
     ]
@@ -134,30 +134,10 @@
     "id": "handshake-ack-chain",
     "what": "A HANDSHAKE_ACK's chain is no longer verified.",
     "file": "src/node.py",
-    "old": "            anchor = self._cert_store.verify_chain_of(server_id, server_chain)\n            if anchor is None:",
-    "new": "            anchor = self._cert_store.verify_chain_of(server_id, server_chain)\n            if False:",
+    "old": "        anchor = self._cert_store.verify_chain_of(server_id, server_chain)\n        if anchor is None:",
+    "new": "        anchor = self._cert_store.verify_chain_of(server_id, server_chain)\n        if False:",
     "tests": [
       "tests/test_refusals_handshake.py::TestTheChain::test_one_that_does_not_hold_is_refused"
-    ]
-  },
-  {
-    "id": "invited-cert-issuer",
-    "what": "An invitation's answer may carry a certificate from another issuer.",
-    "file": "src/node.py",
-    "old": "            if issued_cert.issuer_id != server_id:",
-    "new": "            if False:",
-    "tests": [
-      "tests/test_refusals_handshake.py::TestTheAnswerToAnInvitation::test_a_certificate_that_is_not_ours_from_it_is_refused"
-    ]
-  },
-  {
-    "id": "invited-cert-subject",
-    "what": "An invitation's answer may carry a certificate for another node.",
-    "file": "src/node.py",
-    "old": "            if issued_cert.subject_id != self._id:",
-    "new": "            if False:",
-    "tests": [
-      "tests/test_refusals_handshake.py::TestTheAnswerToAnInvitation::test_a_certificate_that_is_not_ours_from_it_is_refused"
     ]
   },
   {
@@ -384,7 +364,7 @@
     "old": "        if not self._punch_enabled:\n            return  # punching disabled",
     "new": "        if False:\n            return  # punching disabled",
     "tests": [
-      "tests/test_join_block.py::TestPunchControl::test_disable_ignores_raw_punch_datagrams"
+      "tests/test_hole_punch.py::TestTheSwitch::test_off_a_datagram_is_not_answered"
     ]
   },
   {
@@ -400,9 +380,9 @@
   {
     "id": "e2e-data-link-key",
     "what": "E2E data is sealed under the relay's link key.",
-    "file": "src/node.py",
-    "old": "        session = self._e2e_sessions[target]\n        packet = Packet.create_encrypted(",
-    "new": "        session = self._peers[0].session\n        packet = Packet.create_encrypted(",
+    "file": "src/mesh/sessions.py",
+    "old": "        session = self._e2e_sessions.get(target)\n        if session is None",
+    "new": "        session = self._peers[0].session\n        if session is None",
     "tests": [
       "tests/test_e2e.py::TestE2EData::test_relay_cannot_decrypt_data"
     ]
@@ -478,16 +458,6 @@
     ]
   },
   {
-    "id": "compact-revoked",
-    "what": "A revoked member gets a fresh certificate by asking for a shorter chain.",
-    "file": "src/node.py",
-    "old": "        if self._cert_store.took_back(self._id, member):",
-    "new": "        if False:",
-    "tests": [
-      "tests/test_node_breaches.py::TestAMembershipTakenBackIsNotGivenAgain::test_by_asking_for_a_shorter_chain"
-    ]
-  },
-  {
     "id": "unauth-per-source",
     "what": "One address may hold every unauthenticated place.",
     "file": "src/node.py",
@@ -548,16 +518,6 @@
     ]
   },
   {
-    "id": "invite-spent",
-    "what": "An invitation outlives the join that used it.",
-    "file": "src/invite.py",
-    "old": "        self._codes.pop(code, None)\n",
-    "new": "        pass\n",
-    "tests": [
-      "tests/test_invitation_lifecycle.py"
-    ]
-  },
-  {
     "id": "revocation-reaches",
     "what": "A revocation is acted on whoever signed it.",
     "file": "src/node.py",
@@ -589,12 +549,13 @@
   },
   {
     "id": "membership-on-disk",
-    "what": "A membership just received waits for the debounce before it is written.",
-    "file": "src/node.py",
-    "old": "            await self._keep_membership()\n",
-    "new": "            self._note_cert_change()\n",
+    "what": "A membership just received is not on disk when the join says it succeeded.",
+    "file": "src/mesh/invites.py",
+    "old": "        if not await self._keep_network():\n            if fresh:",
+    "new": "        if False:\n            if fresh:",
     "tests": [
-      "tests/test_membership_on_disk.py::test_the_membership_is_on_disk_when_the_join_succeeds"
+      "tests/test_membership_on_disk.py::test_the_membership_is_on_disk_when_the_join_succeeds",
+      "tests/test_v2_invitations.py::TestTheDisk"
     ]
   },
   {

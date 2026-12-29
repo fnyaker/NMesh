@@ -21,6 +21,7 @@ import time
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _TREE = os.path.dirname(os.path.dirname(_HERE))
+_LINE_MAX = 1 << 26            # the memberships of every node, on one line
 
 
 # ---------------------------------------------------------------- worker ----
@@ -35,6 +36,7 @@ async def worker(src: str, fast: bool = False) -> None:
     sys.stdout = sys.stderr           # the library prints; the protocol must not mix
     from src import MeshNode
     from src.node_id import NodeID
+    from src.proto2 import documents as docs
     from src.tcp_transport import TCPServer, TCPTransport
     from src.transport_manager import TransportManager
 
@@ -56,7 +58,7 @@ async def worker(src: str, fast: bool = False) -> None:
 
     asyncio.get_running_loop().create_task(monitor())
     loop = asyncio.get_running_loop()
-    reader = asyncio.StreamReader()
+    reader = asyncio.StreamReader(limit=_LINE_MAX)
     await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(reader), sys.stdin)
 
     async def handle(req):
@@ -66,18 +68,39 @@ async def worker(src: str, fast: bool = False) -> None:
             for _ in range(req["count"]):
                 mgr = TransportManager(); mgr.register("tcp", TCPTransport, TCPServer)
                 node = MeshNode(mgr)
+                # Every node here has one address: the bound on exchanges per
+                # source would be one for the whole mesh.
+                node._init_rate.full = lambda _source, _now: False
                 port = free_port()
                 await node.start([f"tcp://127.0.0.1:{port}"])
                 nodes.append(node); got.append(set())
                 loop.create_task(drain(len(nodes) - 1))
-                info.append({"id": node.id.raw.hex(), "port": port})
+                info.append({"id": node.id.raw.hex(), "port": port,
+                             "key": node._registry.own.hex()})
             return info
         node = nodes[req["i"]] if "i" in req else None
-        if op == "invite":
-            return node.generate_invite()
-        if op == "join":
-            await node.join(f"tcp://127.0.0.1:{req['port']}", req["code"])
-            await node.wait_for_session(timeout=req.get("timeout", 60.0))
+        if op == "found":                     # one network, and everybody in it
+            reg, now = node._registry, int(time.time())
+            reg.sign_authority(node._identity, now, network_name="mesh_sim", legacy_allowed=False)
+            return {"authority": reg.authority.raw.hex(), "members": {
+                key: reg.sign_member(node._identity, bytes.fromhex(key), now).raw.hex()
+                for key in req["keys"]}}
+        if op == "enter":
+            for node in nodes:
+                reg = node._registry
+                if reg.authority is None:
+                    reg.adopt_first(docs.Authority.parse(bytes.fromhex(req["authority"])))
+                    reg.absorb(docs.MEMBER, bytes.fromhex(req["members"][reg.own.hex()]),
+                               int(time.time()))
+            return True
+        if op == "connect":                   # a further link inside the network
+            target = NodeID.from_hex(req["to"])
+            peer = await node._open_dial(target, req["to"], f"tcp://127.0.0.1:{req['port']}",
+                                         req.get("timeout", 60.0), False)
+            # A link that was there already, or opened from the other end, keeps
+            # its place and this one goes.
+            if peer is None and not any(p.authenticated_id == target for p in node._peers):
+                raise RuntimeError(f"the link did not open: {node.handshake_refusals()}")
             return True
         if op == "direct":
             target = NodeID.from_hex(req["to"])
@@ -216,7 +239,7 @@ async def parent(args) -> None:
     for _ in range(args.procs):
         proc = await asyncio.create_subprocess_exec(
             sys.executable, os.path.abspath(__file__), "--worker", "--src", args.src, *(["--fast"] if args.fast else []),
-            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, limit=_LINE_MAX,
             stderr=asyncio.subprocess.DEVNULL, env=env)
         workers.append(Worker(proc))
     per = [args.nodes // args.procs + (1 if i < args.nodes % args.procs else 0) for i in range(args.procs)]
@@ -225,6 +248,9 @@ async def parent(args) -> None:
     for wi, info in enumerate(infos):
         for li, item in enumerate(info):
             nodes.append((workers[wi], li, item["id"], item["port"]))
+    network = await workers[0].call(op="found", i=0, keys=[item["key"] for info in infos
+                                                           for item in info])
+    await asyncio.gather(*[w.call(op="enter", **network) for w in workers])
     order = list(range(len(nodes)))
     rnd.shuffle(order)               # spread early (hub) nodes over the workers
     t0 = time.monotonic()
@@ -233,16 +259,16 @@ async def parent(args) -> None:
     for g in order:
         if built:
             for host in rnd.sample(built, min(args.degree, len(built))):
-                hw, hl, _, hport = nodes[host]
+                _, _, hid, hport = nodes[host]
                 jw, jl, _, _ = nodes[g]
                 try:
-                    code = await hw.call(op="invite", i=hl)
-                    await jw.call(op="join", i=jl, port=hport, code=code, timeout=30.0)
-                except Exception:
+                    await jw.call(op="connect", i=jl, to=hid, port=hport, timeout=30.0)
+                except Exception as exc:
                     failed += 1
+                    print(f"  no link: {exc}", flush=True)
         built.append(g)
     print(f"built {len(nodes)} nodes on {args.procs} processes in {time.monotonic() - t0:.0f}s, "
-          f"{failed} joins failed", flush=True)
+          f"{failed} links failed", flush=True)
     async def counters():
         rows = await asyncio.gather(*[w.call(op="counters") for w in workers])
         return sum(r["out"] for r in rows), sum(r["relayed"] for r in rows)

@@ -30,7 +30,9 @@ from src.apps.fleet import (
 from src.apps.fleet_state import CAPABILITIES, FleetState
 from src.apps import fleet_docker, fleet_files, fleet_host, fleet_provision
 from src.crypto import CryptoIdentity
+from src.mesh.invites import CannotInvite
 from src.node_id import NodeID
+from src.proto2 import codes
 
 
 class StubClient:
@@ -980,6 +982,7 @@ class TestFiles:
         await agent.app.set_operator_capabilities(operator.id.raw.hex(),
                                                   ["status"])
         assert agent.app._uploads == {}
+        await settle()                  # the file goes on a worker's time
         assert list(tmp_path.iterdir()) == []
 
     async def test_the_agent_bounds_operations_in_flight(self, operator, agent,
@@ -1329,32 +1332,65 @@ class TestInvite:
     press its button — which is the point: "let me add somebody to your mesh"
     should not cost a grant of the whole machine."""
 
+    LONG = codes.make_long(b"s" * 32, b"n" * 32, 40_000_000, [
+        codes.Host(b"h" * 20, ("tcp://192.0.2.1:9000",))])
+    SHORT = codes.make_short(1, "192.0.2.1", 9000, 12345)
+
     def _agent_that_invites(self, agent, minted):
-        # A coroutine: minting a scannable invitation leaves a rendezvous with a
-        # relay first, which is a round trip over the mesh.
-        async def _mint(ttl=None, ticket=False):
-            minted.append((ttl, ticket))
-            return {"uris": ["tcp://10.0.0.9:9000"], "code": "abcdefghij",
-                    "ticket": "TICKET" if ticket else "",
-                    "expires_at": 1000.0, "ttl": ttl or 300.0}
+        # The node's `create_invitation`: a coroutine, because the addresses are
+        # checked through other nodes before anything is shown.
+        async def _mint(form, *, seconds=None, lan=False, label=""):
+            minted.append((form, seconds))
+            return {"text": self.LONG if form == "long" else self.SHORT,
+                    "form": form, "expires_at": 1000}
         agent.app._mesh_invite = _mint
 
-    async def test_an_authorised_operator_gets_a_live_invitation(self, operator,
-                                                                 agent):
-        minted = []
-        self._agent_that_invites(agent, minted)
-        await enrol(operator, agent, caps=["invite"])
-        await operator.app.request_invite(agent.id, ttl=3600, ticket=True)
+    async def _answered(self, operator, agent, kind=fleet.InviteIssued):
         await deliver(operator, agent)
         await settle()
         await deliver(agent, operator)
-        issued = [e for e in operator.drain_events()
-                  if isinstance(e, fleet.InviteIssued)]
-        assert len(issued) == 1
-        assert issued[0].code == "abcdefghij"
-        assert issued[0].ticket == "TICKET"
-        assert issued[0].uris == ["tcp://10.0.0.9:9000"]
-        assert minted == [(3600.0, True)]
+        return [e for e in operator.drain_events() if isinstance(e, kind)]
+
+    @pytest.mark.parametrize("form", ["long", "short"])
+    async def test_an_authorised_operator_gets_a_live_invitation(
+            self, operator, agent, form):
+        minted = []
+        self._agent_that_invites(agent, minted)
+        await enrol(operator, agent, caps=["invite"])
+        await operator.app.request_invite(agent.id, form=form, seconds=1800)
+        issued, = await self._answered(operator, agent)
+        assert issued.text == (self.LONG if form == "long" else self.SHORT)
+        assert (issued.form, issued.expires_at) == (form, 1000.0)
+        assert minted == [(form, 1800)]
+        assert issued.text not in repr(issued)
+
+    async def test_a_node_that_may_not_invite_says_why(self, operator, agent):
+        async def refuses(form, **_how):
+            raise CannotInvite("not_allowed", "this machine may not invite")
+
+        async def breaks(form, **_how):
+            raise RuntimeError("/home/somebody/secret")
+        await enrol(operator, agent, caps=["invite"])
+        for mint, said in ((refuses, "this machine may not invite"),
+                           (breaks, "could not make an invitation")):
+            agent.app._mesh_invite = mint
+            await operator.app.request_invite(agent.id)
+            failure, = await self._answered(operator, agent, Failure)
+            assert failure.error == said
+
+    @pytest.mark.parametrize("answer", [
+        {}, {"text": 7, "form": "long"}, {"text": "hello", "form": "long"},
+        {"text": SHORT, "form": "long"}, {"text": LONG, "form": "short"},
+        {"text": LONG, "form": ["long"]}, {"text": LONG},
+        {"text": LONG + "<script>" * 5000, "form": "long"}])
+    async def test_what_a_managed_node_hands_back_is_an_invitation_or_nothing(
+            self, operator, agent, answer):
+        rid = operator.app._new_rid(agent.id, "invite")
+        operator.app._on_invite_issued(agent.id, {"rid": rid, **answer})
+        events = operator.drain_events()
+        assert not [e for e in events if isinstance(e, fleet.InviteIssued)]
+        # Said, or whoever asked would wait for an answer that already came.
+        assert [e.rid for e in events if isinstance(e, Failure)] == [rid]
 
     async def test_status_alone_buys_nothing(self, operator, agent):
         minted = []
@@ -1393,10 +1429,13 @@ class TestInvite:
         await enrol(operator, agent, caps=["invite"])
         # Straight into the handler, so the operator's own clamp is not what is
         # being measured here.
-        agent.app._on_invite_request(
-            operator.id, None, {"rid": "aa" * 8, "ttl": 10 ** 9, "ticket": False})
+        for form, seconds in (("short", 10 ** 9), ("long", 10 ** 9), ("long", 1)):
+            agent.app._on_invite_request(
+                operator.id, None, {"rid": "aa" * 8, "form": form,
+                                    "seconds": seconds})
         await settle()
-        assert minted == [(fleet.INVITE_TTL_MAX, False)]
+        assert minted == [("short", fleet.INVITE_SECONDS["short"][1]),
+                          ("long", fleet.INVITE_SECONDS["long"][1]), ("long", 60)]
 
     async def test_a_nonsense_window_falls_back_rather_than_failing(self,
                                                                    operator,
@@ -1404,11 +1443,42 @@ class TestInvite:
         minted = []
         self._agent_that_invites(agent, minted)
         await enrol(operator, agent, caps=["invite"])
-        for rubbish in ("soon", None, -5, float("nan")):
+        rubbish = ("soon", None, -5, float("nan"), float("inf"), True, [1])
+        for value in rubbish:
             agent.app._on_invite_request(
-                operator.id, None, {"rid": "bb" * 8, "ttl": rubbish})
+                operator.id, None, {"rid": "bb" * 8, "form": "long",
+                                    "seconds": value})
         await settle()
-        assert minted == [(fleet.INVITE_TTL_DEFAULT, False)] * 4
+        assert minted == [("long", fleet.INVITE_SECONDS["long"][0])] * len(rubbish)
+
+    @pytest.mark.parametrize("form", ["medium", "", None, 7, ["long"], {"a": 1}])
+    async def test_a_form_that_is_not_one_is_refused(self, operator, agent, form):
+        minted = []
+        self._agent_that_invites(agent, minted)
+        await enrol(operator, agent, caps=["invite"])
+        operator.take_sent()
+        agent.app._on_invite_request(operator.id, None,
+                                     {"rid": "aa" * 8, "form": form})
+        await settle()
+        assert minted == []
+
+    async def test_the_invitation_of_an_installed_machine(self, agent):
+        """A machine on a private address is given this node's addresses there;
+        the other kind is tried when that one cannot be made."""
+        asked = []
+
+        async def mint(form, *, seconds, lan, label):
+            asked.append((form, seconds, lan))
+            if lan:
+                raise CannotInvite("no_lan", "no local address")
+            return {"text": self.LONG}
+        agent.app._mesh_invite = mint
+        window = fleet_provision.INVITE_SECONDS
+        assert await agent.app._fresh_invitation({"ip": "10.0.0.5"}) == (self.LONG, "")
+        assert asked == [("long", window, True), ("long", window, False)]
+        asked.clear()
+        assert (await agent.app._fresh_invitation({"ip": "1.1.1.1"}))[0]
+        assert asked == [("long", window, False)]
 
     async def test_a_node_that_cannot_mint_says_so(self, operator, agent):
         await enrol(operator, agent, caps=["invite"])
@@ -1424,7 +1494,8 @@ class TestInvite:
         """A reply only counts if it answers a request we minted. Otherwise a
         managed node could push codes at its operator all day."""
         operator.app._on_invite_issued(
-            agent.id, {"rid": "cc" * 8, "code": "aaaaaaaaaa", "uris": []})
+            agent.id, {"rid": "cc" * 8, "text": self.LONG, "form": "long",
+                       "expires_at": 1000})
         assert not [e for e in operator.drain_events()
                     if isinstance(e, fleet.InviteIssued)]
 
@@ -2016,7 +2087,7 @@ class TestPreauth:
     def _document(self, operator: Peer, caps=("status", "update")):
         document, token = fleet_provision.make_preauth(
             operator.id.raw, operator.identity.dsa_public_key,
-            capabilities=list(caps), join_uris=[], join_code=None, label="new box")
+            capabilities=list(caps), label="new box")
         parsed = fleet_provision.parse_preauth(document)
         return parsed, token
 
@@ -2099,11 +2170,11 @@ class TestPreauth:
         from scripts.nmesh_node import _adopt_operator
 
         class _Node:
-            def trust_status(self):
-                return {"standing": "none"}
+            def network_status(self):
+                return {"adopted": False}
 
-            async def console_join(self, uri, code, timeout=None):
-                return {"ok": True}
+            async def join_and_wait(self, text):
+                return {"ok": text == "the invitation", "why": ""}
 
         claimed = []
 
@@ -2119,7 +2190,7 @@ class TestPreauth:
         path = tmp_path / "preauth.json"
         path.write_text("{}")
         await _adopt_operator(_Node(), _Host(), {
-            "join_uris": ["tcp://192.0.2.1:9000"], "join_code": "c",
+            "invitation": "the invitation",
             "operator_id": b"\x01" * 20}, str(path), "generated-password-123")
         assert claimed == ["generated-password-123"]
         assert not path.exists()

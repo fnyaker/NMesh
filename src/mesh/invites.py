@@ -383,6 +383,10 @@ class InvitesMixin:
         if (len(self._peers) >= _MAX_PEERS
                 or not self._transport_manager.is_supported(parts[0])):
             return inv.ProbeResult.REFUSED
+        return await self._dial_proof(target, uri)
+
+    async def _dial_proof(self, target: NodeID, uri: str) -> inv.ProbeResult:
+        """The dial itself; the caller has checked that ``uri`` may be dialled."""
         proof = _Proof(asyncio.get_running_loop().create_future())
         peer = None
         try:
@@ -479,7 +483,7 @@ class InvitesMixin:
         return max((now - p.connected_at
                     for p in self._direct_links_to(NodeID(kh[:20]))), default=0.0)
 
-    def _witnesses(self, candidate: NodeID, ip: str) -> list[NodeID]:
+    def _witnesses_for(self, candidate: NodeID, ip: str) -> list[NodeID]:
         """Members that could dial ``ip`` from elsewhere, neighbours first."""
         found = []
         for peer in self._sealed_peers():
@@ -510,7 +514,7 @@ class InvitesMixin:
         if candidate != self._id and not self._own.knows(ip):
             answers.append(await self._prove_address(candidate, numeric))
         else:
-            for witness in self._witnesses(candidate, ip)[:3]:
+            for witness in self._witnesses_for(candidate, ip)[:3]:
                 token = os.urandom(inv.TOKEN_LEN)
                 got = await self._ask_node(
                     witness, inv.Probe(token, candidate.raw, numeric), token,
@@ -573,9 +577,11 @@ class InvitesMixin:
 
     async def create_invitation(self, form: str, *, label: str = "",
                                 seconds: int | None = None,
-                                lan: bool = False) -> dict:
+                                lan: bool = False, addresses=()) -> dict:
         """Make one, place it with its hosts, and only then show it (§8.4).
-        ``form`` is "short" or "long". Raises :class:`CannotInvite`."""
+        ``form`` is "short" or "long". ``addresses`` are where the operator says
+        this very machine answers: it is then the only host, and nothing is
+        checked. Raises :class:`CannotInvite`."""
         reg, short = self._registry, form == "short"
         if form not in ("short", "long"):
             raise CannotInvite("form", "an invitation is short or long")
@@ -588,7 +594,12 @@ class InvitesMixin:
         seconds = int(seconds or (V2_SHORT_SECONDS if short else V2_LONG_SECONDS))
         if not 60 <= seconds <= most:
             raise CannotInvite("duration", f"between 60 and {most} seconds")
-        if lan:
+        if addresses:
+            given = [u for u in addresses if isinstance(u, str) and _validate_uri(u)]
+            if len(given) != len(addresses):
+                raise CannotInvite("form", "not addresses a machine can dial")
+            hosts = [(reg.own, given[:codes.HOST_ADDRESSES], False)]
+        elif lan:
             local = self._local_host()
             hosts = [local] if local else []
             if not hosts:
@@ -1006,7 +1017,9 @@ class InvitesMixin:
                 self._peers.append(peer)
                 await peer.start(self._handle_packet)
                 why = "no_answer"
-                while peer in self._peers:
+                while True:
+                    # Asked before the link's presence: a node we already had a
+                    # link with may close this one the moment it let us in.
                     if peer.authenticated_id is not None and peer.sealed is not None:
                         authority = self._registry.authority
                         status.update(
@@ -1014,6 +1027,8 @@ class InvitesMixin:
                             network=authority.network_name, why="", detail="",
                             mark=codes.network_mark(authority.net))
                         return None, False
+                    if peer not in self._peers:
+                        break
                     await asyncio.sleep(0.05)
         except TimeoutError:
             again = peer is not None and bool(join.turn)

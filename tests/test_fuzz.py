@@ -38,7 +38,7 @@ from src.node import (
     _decode_e2e_handshake_ack,
     _MAX_MALFORMED,
     DATA, PING, PONG, FIND_NODE, FOUND_NODE,
-    HANDSHAKE, HANDSHAKE_ACK, CHALLENGE, INVITE, INVITE_ACK,
+    HANDSHAKE, HANDSHAKE_ACK, CHALLENGE, GOV,
     E2E_HANDSHAKE, E2E_HANDSHAKE_ACK, CATALOG_ANNOUNCE, RELEASE_ANNOUNCE, PSEUDO_ANNOUNCE,
 )
 from src.node_id import NodeID
@@ -54,7 +54,7 @@ _OK_EXC = (ValueError, PacketError, struct.error, UnicodeDecodeError,
            IndexError, KeyError, OverflowError)
 
 _ALL_TYPES = [DATA, PING, PONG, FIND_NODE, FOUND_NODE, HANDSHAKE, HANDSHAKE_ACK,
-              CHALLENGE, INVITE, INVITE_ACK, E2E_HANDSHAKE, E2E_HANDSHAKE_ACK,
+              CHALLENGE, GOV, E2E_HANDSHAKE, E2E_HANDSHAKE_ACK,
               # The three gossip planes: each carries a signed blob a peer
               # chose. One decides what code this node may run; another decides
               # what name a node is shown under.
@@ -185,7 +185,7 @@ def _auth_peer(node: MeshNode):
 
 #: Read on a link that has not authenticated, and dropped unread on one that
 #: has: each needs the half-open state its handler asks for first.
-_HALF_OPEN_TYPES = {HANDSHAKE, HANDSHAKE_ACK, CHALLENGE, INVITE, INVITE_ACK}
+_HALF_OPEN_TYPES = {HANDSHAKE, HANDSHAKE_ACK, CHALLENGE}
 
 
 def _fresh_peer(node: MeshNode, ptype: int, rng: random.Random) -> _Peer:
@@ -200,7 +200,6 @@ def _fresh_peer(node: MeshNode, ptype: int, rng: random.Random) -> _Peer:
         peer.pending_challenge = rng.randbytes(32)
         peer.received_challenge = rng.randbytes(32)
         peer.pending_kem_secret = rng.randbytes(2400)
-        peer.invite_sent = True
     else:
         peer.authenticated_id = NodeID(rng.randbytes(20))
         peer.session = SessionKey(rng.randbytes(32))
@@ -210,9 +209,6 @@ def _fresh_peer(node: MeshNode, ptype: int, rng: random.Random) -> _Peer:
 
 class TestNodeHandlerFuzz:
     async def test_handle_packet_never_raises(self, monkeypatch):
-        # Wrong codes are answered late by design, past a rate this loop
-        # exceeds at once; the waiting is not what is being fuzzed.
-        monkeypatch.setattr("src.invite._INVITE_SLOW_DELAY", 0)
         node, _ = await make_node()
         rng = random.Random(0xABCDEF)
         sent, reached = Counter(), Counter()

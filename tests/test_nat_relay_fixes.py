@@ -38,7 +38,8 @@ from src.node_id import NodeID
 from src.packet import Packet
 from src.crypto import SessionKey
 from tests.conftest import FakeTransport, make_node, make_manager
-from tests.test_e2e import _cross_trust, _make_authed_pair, _until
+from tests.network_kit import trust_v1
+from tests.test_e2e import _make_authed_pair, _until
 
 
 # ---------------------------------------------------------------------------
@@ -164,7 +165,7 @@ class TestE2ERekey:
         ends held different keys forever. Now: candidate parked, live kept."""
         node_a, fake_a = await make_node()
         node_b, fake_b = await make_node()
-        _cross_trust(node_a, node_b)
+        trust_v1(node_a, node_b)
         await _make_authed_pair(node_a, fake_a, node_b, fake_b)
 
         live = SessionKey(os.urandom(32))
@@ -185,7 +186,7 @@ class TestE2ERekey:
         handshake and its DATA proves it: the candidate is promoted."""
         node_a, fake_a = await make_node()
         node_b, fake_b = await make_node()
-        _cross_trust(node_a, node_b)
+        trust_v1(node_a, node_b)
         await _make_authed_pair(node_a, fake_a, node_b, fake_b)
 
         stale = SessionKey(os.urandom(32))
@@ -221,7 +222,7 @@ class TestE2ERekey:
         before (reject by default, nothing leaks)."""
         node_a, fake_a = await make_node()
         node_b, fake_b = await make_node()
-        _cross_trust(node_a, node_b)
+        trust_v1(node_a, node_b)
         await _make_authed_pair(node_a, fake_a, node_b, fake_b)
 
         node_b._e2e_sessions[node_a.id] = SessionKey(os.urandom(32))
@@ -262,7 +263,7 @@ class TestE2ERetriedAttempts:
         import src.node as nodemod
         node_a, fake_a = await make_node()
         node_b, fake_b = await make_node()
-        _cross_trust(node_a, node_b)
+        trust_v1(node_a, node_b)
         await _make_authed_pair(node_a, fake_a, node_b, fake_b)
 
         await node_a.send_data(node_b.id, b"a2b")
@@ -296,7 +297,7 @@ class TestE2ERetriedAttempts:
         import src.node as nodemod
         node_a, fake_a = await make_node()
         node_b, fake_b = await make_node()
-        _cross_trust(node_a, node_b)
+        trust_v1(node_a, node_b)
         await _make_authed_pair(node_a, fake_a, node_b, fake_b)
 
         await node_a._initiate_e2e_handshake(node_b.id)

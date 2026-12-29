@@ -163,9 +163,10 @@ class SealingMixin:
         elif update:
             self._take_update(update)
         peer.sealed, peer.opening = going.opening, None
-        self._sealed_up(peer, going, "our exchange was answered")
         if going.join is not None:
+            # First: this link may be a second one to that node, and closed next.
             await peer.send(self._step_packet(ex.JOINED))
+        self._sealed_up(peer, going, "our exchange was answered")
         for packet in going.held:
             await self._handle_packet(peer, packet)
 
@@ -272,6 +273,10 @@ class SealingMixin:
         except Refused as exc:
             if peer.ordered:
                 self._end_exchange(peer, str(exc))
+        except Exception as exc:                # noqa: BLE001 — a fault of ours
+            self._note_fault("a step of a key exchange", exc)
+            if peer.authenticated_id is None:
+                self._end_exchange(peer, "a fault of ours")
 
     async def _on_client_step(self, peer, going, step: int, msg: bytes) -> None:
         if going is None:
@@ -297,6 +302,7 @@ class SealingMixin:
             hosted = peer.exchange.hosted if peer.exchange else None
             if hosted is not None:
                 await self._joiner_arrived(peer, hosted)
+                self._collapse_redundant_links(peer)    # held back until now
             return
         if step in (ex.S_WELCOME, ex.S_REFUSE):
             return
@@ -378,6 +384,8 @@ class SealingMixin:
             for payload in payloads:
                 # A link too full to take it is asked again in a second.
                 self._spawn_bounded(self._send_step(peer, payload))
+        self._registry.connected = {key_hash(p.dsa_pub) for p in self._peers
+                                    if p.sealed is not None and p.dsa_pub}
         self._init_rate.purge(now)
         for target, asked in list(self._v2_asked.items()):
             if target not in self._e2e_pending_data:

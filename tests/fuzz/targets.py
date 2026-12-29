@@ -16,11 +16,10 @@ import functools
 import json
 import socket
 import struct
-import time
 import zlib
 
 from src import (accusation, app_auth, app_package, app_perms, console_feed,
-                 core_release, features, invite, join_ticket, key_share, lan_discovery,
+                 core_release, features, key_share,
                  own_addresses, pkg_dir, pseudo_dir, revocation, stop_relay, stun)
 from src.apps import (call, chat, fleet, fleet_host, fleet_provision,
                       fleet_report)
@@ -32,7 +31,7 @@ from src.node_id import NodeID
 from src.packet import Packet, PacketError
 from src.transports import bundle, resolve, spool
 
-from . import v2_documents, v2_exchange, v2_invitations
+from . import v2_documents, v2_exchange, v2_invitations, v2_node
 from .engine import Target
 
 
@@ -110,10 +109,6 @@ def _decode_punch(data: bytes):
     codecs._decode_punch_relay(data)
     codecs._parse_punch_probe(data)
     codecs._parse_punch_ack(data)
-
-
-def _seek_seeds():
-    return [lambda: codecs._encode_seek(int(time.time()) + 60, b"h" * 32, _pub(), b"t" * 16)]
 
 
 def _entries_seeds():
@@ -253,15 +248,6 @@ def _frame_decode(data: bytes):
             pass
 
 
-def _ticket_seeds():
-    return [lambda: join_ticket.encode("192.0.2.1", 9000, b"s" * join_ticket.SEED_BYTES,
-                                       time.time() + 300).encode()]
-
-
-def _ticket_decode(data: bytes):
-    join_ticket.decode(data.decode("utf-8", "replace"))
-
-
 def _preauth(data: bytes):
     try:
         document = json.loads(data)
@@ -273,8 +259,8 @@ def _preauth(data: bytes):
 def _preauth_seeds():
     def build():
         document, _token = fleet_provision.make_preauth(
-            _node().raw, _pub(), capabilities=["full"], join_uris=["tcp://192.0.2.1:9000"],
-            join_code="abc", label="box")
+            _node().raw, _pub(), capabilities=["full"], invitation="nmesh2:AAAA;",
+            label="box")
         return json.dumps(document).encode()
     return [build]
 
@@ -330,10 +316,6 @@ def _stun_seeds():
 
 def _stun_parse(data: bytes):
     stun._parse_binding_response(data, b"\x11" * 12)
-
-
-def _lan_seeds():
-    return [lambda: lan_discovery._encode_answer(b"\x09" * 20, ["tcp://192.0.2.1:9000"])]
 
 
 def _call_seeds():
@@ -425,9 +407,6 @@ TARGETS = [
     Target("addresses", codecs._decode_addresses, (ValueError,), _seeds(_addresses_seeds)),
     Target("transport_address", _address, (ValueError,), _seeds(_address_seeds)),
     Target("entries", _decode_entries, (ValueError,), _seeds(_entries_seeds)),
-    Target("invite_refusal", invite.refusal_text, (),
-           _seeds(lambda: [lambda: bytes([1, invite.WHY_TAKEN])])),
-    Target("seek", codecs._decode_seek, (), _seeds(_seek_seeds)),
     Target("punch", _decode_punch, (), _seeds(_punch_seeds)),
     Target("cert_hints", _decode_hints, (), _seeds(_hints_seeds)),
     Target("ping_tail", _decode_ping_tail, (ValueError,), _seeds(_ping_tail_seeds)),
@@ -451,10 +430,9 @@ TARGETS = [
            _seeds(_app_release_seeds), max_len=16384),
     Target("app_manifest", _app_manifest, (app_package.AppPackageError,),
            _seeds(_app_package_seeds)),
-    # The edges: the control plane, an invitation pasted in, a file a
-    # provisioner left, a STUN server's answer, a LAN neighbour, a call.
+    # The edges: the control plane, a file a provisioner left, a STUN
+    # server's answer, a call.
     Target("control_frame", _frame_decode, (), _seeds(_frame_seeds)),
-    Target("join_ticket", _ticket_decode, (join_ticket.TicketError,), _seeds(_ticket_seeds)),
     Target("preauth", _preauth, (), _seeds(_preauth_seeds)),
     Target("fleet_report", _fleet_report, (), _seeds(_fleet_report_seeds),
            max_len=8192),
@@ -462,12 +440,12 @@ TARGETS = [
            _seeds(_permission_seeds)),
     Target("reach_answer", own_addresses.decode_reach_answer, (), _seeds(_reach_seeds)),
     Target("stun", _stun_parse, (), _seeds(_stun_seeds)),
-    Target("lan_answer", lan_discovery._decode_answer, (), _seeds(_lan_seeds)),
     Target("call_header", call.decode_header, (), _seeds(_call_seeds)),
     Target("chat_message", _chat_message, (), _seeds(_chat_seeds)),
     Target("console_have", _console_have, (), _seeds(_have_seeds)),
     # Protocol v2 (`src/proto2`): each part keeps its targets beside its seeds.
     *v2_documents.TARGETS, *v2_exchange.TARGETS, *v2_invitations.TARGETS,
+    *v2_node.TARGETS,
 ]
 
 BY_NAME = {target.name: target for target in TARGETS}

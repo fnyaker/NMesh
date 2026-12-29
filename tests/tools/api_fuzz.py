@@ -126,7 +126,7 @@ def main() -> int:
     rnd = random.Random(args.seed)
     client = Client(args.base)
     table = routes(args.routes) + [("POST", "/api/control"), ("POST", "/api/trust"),
-                                   ("POST", "/api/invite"), ("POST", "/api/logout-not")]
+                                   ("POST", "/api/logout-not")]
     findings: list[str] = []
 
     # 1. every route, no session.

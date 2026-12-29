@@ -6,16 +6,16 @@ its certificate exists in one place, so it has to be on disk before that.
 """
 import asyncio
 import threading
+import time
 
 import pytest
 
-from src.cert_store import CertStore
 from src.node import MeshNode
 from src.session_store import SessionStore
 from src.transports.manager import TransportManager
 from src.transports.tcp import TCPServer, TCPTransport
-from tests.conftest import make_node
 from tests.integration import free_port
+from tests.network_kit import join
 
 
 def _node(tmp_path, name):
@@ -23,6 +23,7 @@ def _node(tmp_path, name):
     manager.register("tcp", TCPTransport, TCPServer)
     return MeshNode(manager, identity_path=str(tmp_path / f"{name}.id"),
                     cert_store_path=str(tmp_path / f"{name}.certs"),
+                    network_store_path=str(tmp_path / f"{name}.network"),
                     session_store_path=str(tmp_path / f"{name}.state"),
                     pseudo_store_path=str(tmp_path / f"{name}.names"))
 
@@ -34,12 +35,10 @@ async def test_the_membership_is_on_disk_when_the_join_succeeds(tmp_path, monkey
     where = f"tcp://127.0.0.1:{free_port()}"
     try:
         await host.start([where])
-        await guest.join(where, host.generate_invite())
-        await guest.wait_for_session(timeout=20)
-        certs = CertStore.load(str(tmp_path / "guest.certs"), guest.id)
-        chain = certs.get_chain_to_root(guest.id)
-        assert chain and chain[0].issuer_id == host.id
-        assert certs.verify_chain_of(guest.id, chain) is not None
+        await join(guest, host, where)
+        again = _node(tmp_path, "guest")            # only what the disk holds
+        assert again._registry.net == host._registry.net
+        assert again._registry.own_credential(int(time.time())) is not None
         rows = SessionStore(str(tmp_path / "guest.state"), guest._identity).load().routing
         assert [(row["id"], row["verified"]) for row in rows] \
             == [(host.id.raw.hex(), [where])]
@@ -130,14 +129,3 @@ async def test_a_change_during_the_write_is_written_after_it(tmp_path, monkeypat
         node._running = False
         node._e2e_sessions.clear()
         await node._stop_state_writer()
-
-
-async def test_a_discovery_port_that_will_not_open_is_said(monkeypatch):
-    async def refuse(self, host=""):
-        raise OSError(98, "Address already in use")
-    monkeypatch.setattr("src.lan_discovery.LanDiscovery.start", refuse)
-    node, _ = await make_node()
-    with pytest.raises(OSError):
-        await node.start_lan_discovery()
-    assert node._lan_discovery is None
-    await node.stop()

@@ -47,8 +47,7 @@ async def net(tmp_path):
 
 class TestItIsWritten:
     @pytest.mark.parametrize("op,setting,on", [
-        ("punch", "no_punch", False), ("punch_keepalive", "punch_keepalive", True),
-        ("discovery", "lan_discovery", True), ("dynamic", "dynamic_address", True)])
+        ("punch", "no_punch", False), ("punch_keepalive", "punch_keepalive", True)])
     async def test_a_switch(self, op, setting, on, net):
         for enabled in (True, False):
             reply = await net(op, enabled=enabled)
@@ -114,7 +113,7 @@ class TestItIsSaidWhenItIsNot:
     async def test_a_node_with_no_file(self, net):
         net.context.config_path = ""
         for op, params in (("punch", {"enabled": False}),
-                           ("dynamic", {"enabled": True}), ("balance", {"value": 3}),
+                           ("balance", {"value": 3}),
                            ("mlo", {"always": True}),
                            ("listen", {"uri": f"tcp://127.0.0.1:{_free_port()}"})):
             reply = await net(op, **params)
@@ -143,13 +142,6 @@ class TestItIsSaidWhenItIsNot:
             assert (await net("udp", action="start", port=port)).ok is False
             # Asked again, the node says nothing went wrong. It still did.
             assert (await net("udp", action="start", port=port)).ok is False
-        assert net.stored() == {}
-
-    async def test_discovery_that_did_not_start(self, net, monkeypatch):
-        async def deaf():
-            pass
-        monkeypatch.setattr(net.node, "start_lan_discovery", deaf)
-        assert (await net("discovery", enabled=True)).ok is False
         assert net.stored() == {}
 
     async def test_an_address_that_does_not_fit_one_line_of_the_file(self, net):

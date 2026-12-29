@@ -22,7 +22,8 @@ from src.node import (
 from src.crypto import CryptoIdentity
 from src.node_id import NodeID
 from src.packet import Packet
-from tests.conftest import make_node, FakeTransport, FakeUDPServer
+from tests.conftest import FakeTransport, FakeUDPServer, make_manager, make_node
+from tests.refusal_kit import Person, punch_datagram
 
 
 def _routable_peer(node) -> NodeID:
@@ -385,3 +386,65 @@ class TestKeepaliveBurstAsksTheLink:
         assert link.is_closed() is False
         assert link.keepalive() is False
 
+
+
+class TestTheSwitch:
+    async def test_punching_is_on_by_default_and_said(self):
+        node = MeshNode(transport_manager=make_manager())
+        assert (await node.console_snapshot())["punch_enabled"] is True
+
+    async def test_off_a_relayed_request_is_ignored(self):
+        node, _ = await make_node()
+        relay = node._peers[0]
+        relay.authenticated_id, relay.session = NodeID(b"\x02" * 20), object()
+        node._udp_server = FakeUDPServer()
+        target = _routable_peer(node)
+        packet = Packet.create(
+            PUNCH_RELAY, b"\x02" * 20, node.id.raw,
+            _encode_punch_relay(target.raw, "198.51.100.9:40001", "203.0.113.7"))
+        node.console_set_punch_enabled(False)
+        await node._handle_punch_relay(relay, packet)
+        assert node._punch_pending == {}
+        node.console_set_punch_enabled(True)        # only the switch was in the way
+        await node._handle_punch_relay(relay, packet)
+        assert target in node._punch_pending
+
+    async def test_off_a_datagram_is_not_answered(self):
+        node = MeshNode(transport_manager=make_manager())
+        node._udp_server = FakeUDPServer()
+        prober = Person()
+        node._routing.add(prober.id, [], prober.pub)
+        probe = punch_datagram("probe", prober, node.id)
+        addr = ("198.51.100.9", 40001)
+        node.console_set_punch_enabled(False)
+        node.handle_udp_datagram(probe, addr)
+        assert node._udp_server.sent == []
+        node.console_set_punch_enabled(True)
+        node.handle_udp_datagram(probe, addr)
+        assert [to for _data, to in node._udp_server.sent] == [addr]
+
+    async def test_off_attempts_under_way_are_dropped(self):
+        node = MeshNode(transport_manager=make_manager())
+        target = NodeID(b"\x03" * 20)
+        node._punch_pending[target] = _PunchState(target, "198.51.100.9:1", "198.51.100.9")
+        node.console_set_punch_enabled(False)
+        assert node._punch_pending == {}
+
+
+class TestReadiness:
+    """Why nothing is punching, in words the operator can act on."""
+
+    async def test_each_thing_missing_is_named_in_turn(self):
+        node, _ = await make_node()
+        node.console_set_punch_enabled(False)
+        assert node._punch_readiness() == (False, "hole punching is off")
+        node.console_set_punch_enabled(True)
+        ready, reason = node._punch_readiness()
+        assert not ready and "no UDP listener" in reason
+        node._udp_server = FakeUDPServer()
+        ready, reason = node._punch_readiness()
+        assert not ready and "reachable node" in reason
+        peer = node._peers[0]
+        peer.authenticated_id, peer.session = NodeID(b"\x01" * 20), object()
+        ready, reason = node._punch_readiness()
+        assert ready and "ready" in reason

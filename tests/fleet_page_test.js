@@ -266,11 +266,11 @@ scenarios.a_right_that_is_not_the_last_does_not_ask = async (browser, server) =>
 
 // ---- the one drawing handed ready-made --------------------------------------------
 const SVG = (inside, more) => '<svg xmlns="http://www.w3.org/2000/svg" width="6" height="6" ' +
-  'viewBox="0 0 6 6" role="img" aria-label="Join ticket QR code"' + (more || "") + ">" +
+  'viewBox="0 0 6 6" role="img" aria-label="QR code"' + (more || "") + ">" +
   '<rect width="6" height="6" fill="#ffffff"/>' + inside + "</svg>";
 scenarios.an_invitation_draws_squares_and_nothing_else = async (browser, server) => {
   let picture = SVG('<rect x="1" y="1" width="1" height="1" fill="#000000"/>');
-  server.on["/api/fleet/invite"] = () => ({code:"the-code", uris:[], qr_svg:picture});
+  server.on["/api/fleet/invite"] = () => ({form:"short", text:"the-code", qr_svg:picture});
   server.state.managed[0].allows.push("invite");
   const page = await open(browser, server, "/fleet");
   const drawn = async () => {

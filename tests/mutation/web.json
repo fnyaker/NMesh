@@ -40,26 +40,6 @@
     ]
   },
   {
-    "id": "T15-issued-certificate",
-    "what": "An invited node no longer keeps the certificate it was issued.",
-    "file": "src/node.py",
-    "old": "            self._cert_add(issued_cert)\n            # On disk",
-    "new": "            # On disk",
-    "tests": [
-      "tests/test_cert.py::TestNodeHandshakeCertIntegration::test_handshake_with_invite_accepted_issues_cert"
-    ]
-  },
-  {
-    "id": "TF13",
-    "what": "A handshake whose chain reaches no trusted root is accepted without an invitation.",
-    "file": "src/node.py",
-    "old": "            anchor = self._cert_store.verify_chain_of(claimed_id, chain)\n            if anchor is None:",
-    "new": "            anchor = self._cert_store.verify_chain_of(claimed_id, chain)\n            if False:",
-    "tests": [
-      "tests/test_cert.py::TestNodeHandshakeCertIntegration::test_a_stranger_gets_a_link_only_by_invitation"
-    ]
-  },
-  {
     "id": "T19-api-fuzz",
     "what": "The console answers its state to a request with no session.",
     "file": "src/webconsole.py",

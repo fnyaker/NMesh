@@ -6,11 +6,9 @@ import itertools
 import json
 import pathlib
 import random
-import time
 
 import pytest
 
-from src import join_ticket
 from src.proto2 import codes, wire
 from src.proto2.codes import BadCode, Host, LongInvite, ShortCode, Why
 
@@ -372,16 +370,14 @@ def test_a_mark_from_the_future(text):
 
 
 def _old():
-    seed, later = bytes(range(8)), time.time() + 600
-    ticket = join_ticket.encode("203.0.113.7", 9000, seed, later)
+    """What version 1 printed, made by it: its code went with it."""
+    ticket = "EHFQA4IHEMUAAAICAMCAKBQHAHQYPYDNGU"
     block = base64.b64encode(b'{"v":1,"code":"aZ3dE5fG7h","uris":[]}').decode()
     relay = base64.b64encode(b'{"v":3,"kind":"relay-inv","code":"x"}').decode()
     return [ticket, ticket.lower(), ticket[:9] + " " + ticket[9:],
-            join_ticket.encode("2001:db8::1", 9000, seed, later),
-            join_ticket.encode("", 0, seed, later, relay=("192.0.2.1", 9000),
-                               node_id=b"\x01" * 20),
-            join_ticket.code_from_seed(seed), "aZ3dE5fG7h", block, relay,
-            "nmesh-join:whatever"]
+            "EMQACDNYAAAAAAAAAAAAAAAAAAASGKAAAEBAGBAFAYDQDYMH4ARME",
+            "ETAAAAQBEMUACAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQAAICAMCAKBQHAHQYPYGRVY",
+            "AAAQEAYEAUDAO", "aZ3dE5fG7h", block, relay, "nmesh-join:whatever"]
 
 
 @pytest.mark.parametrize("text", _old())

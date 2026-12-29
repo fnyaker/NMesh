@@ -147,6 +147,9 @@ class NetworkMixin:
             trusted_v1_roots=self._v1_roots())
         for kind, raw in verdict.learned:
             self._pass_on(kind, raw)
+            if kind == docs.ADMIT:
+                for put in self._admission_heard(raw):
+                    self._pass_on(put.kind, put.document)
         if verdict.adopted is not None:
             self._pass_on(docs.AUTHORITY, verdict.adopted.raw)
         if verdict.learned or verdict.adopted is not None:
@@ -373,8 +376,9 @@ class NetworkMixin:
                    "mark": network_mark(net)}
                   for net, a in self._network_offers.items()]
         if authority is None:
-            return {"adopted": False, "offers": offers,
-                    "legacy": bool(self._other_v1_members()),
+            others = self._other_v1_members()
+            return {"adopted": False, "offers": offers, "legacy": bool(others),
+                    "known": self._named(others),
                     "other_root": self._leading_v1_root(),
                     "is_root": False, "may_invite": False}
         own = reg.own
@@ -399,10 +403,19 @@ class NetworkMixin:
             "members": sorted(members, key=lambda row: row["node"]),
             "bans": [self._member_row(kh, "banned", None) for kh in reg.banned()],
             "committed": reg.is_committed(own),
+            # Machines only a version-1 certificate speaks for: still to be let in.
+            "known": self._named(
+                node for node, pub in self._other_v1_members().items()
+                if key_hash(pub) not in reg.known_keys()
+            ) if authority.legacy_allowed else [],
             "not_ready": sorted(kh.hex() for kh in reg.not_ready(now)),
             "unrecognised": [{"key": kh.hex(), "address": address, "at": at}
                              for kh, (address, at) in self._unrecognised.items()],
         }
+
+    def _named(self, nodes) -> list[dict]:
+        return sorted(({"node": node.raw.hex(), "name": self.pseudo_of(node)}
+                       for node in nodes), key=lambda row: row["node"])
 
     def _member_row(self, kh: bytes, role: str, expires_at: int | None) -> dict:
         node = NodeID(kh[:20])
@@ -557,8 +570,12 @@ class NetworkMixin:
         self._adopt_network(authority)
 
     def forget_network(self) -> None:
-        """Leave: back to v1 while it lasts, or to no network at all."""
+        """Leave, in both versions: the anchors of the version-1 network go with
+        it, or this machine would still hold a place where it said it left."""
         self._registry.forget_network()
+        for root in self._cert_store.roots():
+            if root != self._id.raw.hex():
+                self.console_remove_root(root)
         self._forget_invitations()
         self._network_changed()
         self._judge_again_soon()

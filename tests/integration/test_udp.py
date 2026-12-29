@@ -20,6 +20,7 @@ from src.node_id import NodeID
 from src.transport_manager import TransportManager
 from src.tcp_transport import TCPTransport, TCPServer
 from src.udp_transport import UDPTransport, UDPServer
+from tests.network_kit import join
 
 
 def _mgr() -> TransportManager:
@@ -138,12 +139,10 @@ class TestUDPMeshIntegration:
         """A guest joins a host over UDP and establishes a session."""
         host = make_node()
         guest = make_node()
-        code = host.generate_invite()
 
         await host.start_udp(19310, "127.0.0.1")
-        await guest.join("udp://127.0.0.1:19310", code)
+        await join(guest, host, "udp://127.0.0.1:19310")
 
-        await asyncio.wait_for(guest.wait_for_session(timeout=15.0), timeout=20.0)
         assert guest.session is not None
 
         await guest.stop()
@@ -153,13 +152,9 @@ class TestUDPMeshIntegration:
         """E2E encrypted data flows over a UDP link."""
         host = make_node()
         guest = make_node()
-        code = host.generate_invite()
 
         await host.start_udp(19320, "127.0.0.1")
-        await guest.join("udp://127.0.0.1:19320", code)
-
-        await asyncio.wait_for(guest.wait_for_session(timeout=15.0), timeout=20.0)
-        await asyncio.wait_for(host.wait_for_session(timeout=15.0), timeout=20.0)
+        await join(guest, host, "udp://127.0.0.1:19320")
 
         await guest.send_data(host.id, b"hello via udp mesh")
         src, data = await _recv(host, timeout=15.0)
@@ -173,13 +168,9 @@ class TestUDPMeshIntegration:
         """Both directions work over UDP."""
         host = make_node()
         guest = make_node()
-        code = host.generate_invite()
 
         await host.start_udp(19330, "127.0.0.1")
-        await guest.join("udp://127.0.0.1:19330", code)
-
-        await asyncio.wait_for(guest.wait_for_session(timeout=15.0), timeout=20.0)
-        await asyncio.wait_for(host.wait_for_session(timeout=15.0), timeout=20.0)
+        await join(guest, host, "udp://127.0.0.1:19330")
 
         await guest.send_data(host.id, b"guest to host")
         await host.send_data(guest.id, b"host to guest")
@@ -213,16 +204,9 @@ class TestHolePunching:
         # C is behind NAT, connects to B over TCP
         c = make_node()
 
-        code_a = relay.generate_invite()
-        code_c = relay.generate_invite()
-
         await relay.start(["tcp://127.0.0.1:19340"])
-        await a.join("tcp://127.0.0.1:19340", code_a)
-        await c.join("tcp://127.0.0.1:19340", code_c)
-
-        await asyncio.wait_for(a.wait_for_session(timeout=15.0), timeout=20.0)
-        await asyncio.wait_for(c.wait_for_session(timeout=15.0), timeout=20.0)
-        await asyncio.wait_for(relay.wait_for_session(timeout=15.0), timeout=20.0)
+        await join(a, relay, "tcp://127.0.0.1:19340")
+        await join(c, relay, "tcp://127.0.0.1:19340")
 
         # A requests a hole punch to C through the relay
         relay_peer = next(
@@ -262,13 +246,9 @@ class TestHolePunching:
         a = make_node()
         c = make_node()
 
-        code_a = relay.generate_invite()
-        code_c = relay.generate_invite()
         await relay.start(["tcp://127.0.0.1:19350"])
-        await a.join("tcp://127.0.0.1:19350", code_a)
-        await c.join("tcp://127.0.0.1:19350", code_c)
-        await asyncio.wait_for(a.wait_for_session(timeout=15.0), timeout=20.0)
-        await asyncio.wait_for(c.wait_for_session(timeout=15.0), timeout=20.0)
+        await join(a, relay, "tcp://127.0.0.1:19350")
+        await join(c, relay, "tcp://127.0.0.1:19350")
 
         await a.start_udp(19351, "127.0.0.1")
         await c.start_udp(19352, "127.0.0.1")
@@ -336,13 +316,9 @@ class TestHolePunching:
         a = make_node()
         c = make_node()
 
-        code_a = relay.generate_invite()
-        code_c = relay.generate_invite()
         await relay.start(["tcp://127.0.0.1:19353"])
-        await a.join("tcp://127.0.0.1:19353", code_a)
-        await c.join("tcp://127.0.0.1:19353", code_c)
-        await asyncio.wait_for(a.wait_for_session(timeout=15.0), timeout=20.0)
-        await asyncio.wait_for(c.wait_for_session(timeout=15.0), timeout=20.0)
+        await join(a, relay, "tcp://127.0.0.1:19353")
+        await join(c, relay, "tcp://127.0.0.1:19353")
 
         await a.start_udp(19354, "127.0.0.1")
         await c.start_udp(19355, "127.0.0.1")

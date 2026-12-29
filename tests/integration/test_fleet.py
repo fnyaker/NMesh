@@ -12,7 +12,6 @@ Excluded from the default suite; run it explicitly:
 """
 import asyncio
 import os
-import tempfile
 
 import pytest
 
@@ -30,6 +29,7 @@ from src.node_id import NodeID
 from src.tcp_transport import TCPTransport, TCPServer
 from src.transport_manager import TransportManager
 from src.webconsole import CONTROL_PATH
+from tests import network_kit
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(
     os.path.abspath(__file__))))
@@ -71,14 +71,6 @@ class Party:
                     return event
 
 
-def _minter(node, uri):
-    """A mesh invitation provider, as the node script wires one: a coroutine,
-    because minting a scannable invitation is a round trip over the mesh."""
-    async def mint(ttl=None, ticket=False):
-        return {"uris": [uri], "code": node.generate_invite(3600)}
-    return mint
-
-
 async def _party(node, *, mesh_invite=None) -> Party:
     connector = DataConnector(node, host="127.0.0.1", port=0)
     await connector.start()
@@ -98,11 +90,8 @@ async def _linked_pair(port: int):
     shared between tests would collide across xdist workers)."""
     host = MeshNode(_mgr())
     guest = MeshNode(_mgr())
-    code = host.generate_invite()
     await host.start([f"tcp://127.0.0.1:{port}"])
-    await guest.join(f"tcp://127.0.0.1:{port}", code)
-    await guest.wait_for_session(timeout=20.0)
-    await host.wait_for_session(timeout=20.0)
+    await network_kit.join(guest, host, f"tcp://127.0.0.1:{port}")
     return await _party(host), await _party(guest)
 
 
@@ -428,7 +417,7 @@ class TestControlFrameOverRealMesh:
         operator, agent = await self._managed(19348)
         try:
             channel = self._channel(operator, agent)
-            reply = await asyncio.to_thread(channel.call, "join.invite")
+            reply = await asyncio.to_thread(channel.call, "invite.list")
             assert reply.ok is False and reply.code == "refused"
             assert "govern" in reply.error
         finally:
@@ -546,99 +535,64 @@ class TestSectionIsolation:
 # ---------------------------------------------------------------------------
 
 class TestProvisionedNodeJoinsTheMesh:
-    """A provisioned machine has to end up a **member of the network**, with a
-    certificate issued by the node that ran the scan. It is the ordinary
-    invitation flow — invitation → handshake → `issue_cert` — simply automated.
+    """A provisioned machine has to end up a **member of the network**, let in by
+    the node that ran the scan.
 
     The SSH transfer cannot be replayed here (there is no target machine), but
-    everything after it can: the invitation the provisioner leaves, its
-    redemption by the new node, and the certificate chain that results."""
+    everything after it can: the invitation the provisioner leaves, made by the
+    node's own `create_invitation`, and its use by the new node."""
 
-    async def test_certificate_is_issued_by_the_scanning_node(self):
-        provisioner = MeshNode(_mgr())
-        await provisioner.start(["tcp://127.0.0.1:19323"])
-        party = await _party(
-            provisioner,
-            mesh_invite=_minter(provisioner, "tcp://127.0.0.1:19323"))
+    TARGET = {"ip": "10.0.0.5"}
+
+    async def _provisioner(self, port, monkeypatch):
+        node = MeshNode(_mgr())
+        await node.start([f"tcp://127.0.0.1:{port}"])
+        await node.create_network("home")
+        # A test machine has no local network of its own to be reached on.
+        monkeypatch.setattr(node, "_local_host", lambda: (
+            node._registry.own, [f"tcp://127.0.0.1:{port}"], True))
+        return await _party(node, mesh_invite=node.create_invitation)
+
+    async def test_the_new_machine_becomes_a_member(self, monkeypatch):
+        party = await self._provisioner(19323, monkeypatch)
         newcomer = MeshNode(_mgr())
         try:
-            # What provisioning leaves on the new machine.
-            uris, code = await party.app._fresh_invitation([], "")
-            assert uris and code
-
-            # What the new machine does with it on its first start.
-            await newcomer.join(uris[0], code)
-            await newcomer.wait_for_session(timeout=20.0)
-            await provisioner.wait_for_session(timeout=20.0)
-
-            # The new node's certificate is issued by the provisioner.
-            chain = newcomer._cert_store.get_chain_to_root(newcomer.id)
-            assert chain, "the new node has no certificate chain"
-            assert chain[0].subject_id == newcomer.id
-            assert chain[0].issuer_id == provisioner.id
-            # And that chain really walks up to a root the network recognises.
-            assert newcomer._cert_store.verify_chain(chain) is not None
+            text, refusal = await party.app._fresh_invitation(self.TARGET)
+            assert text and not refusal
+            status = await newcomer.join_and_wait(text, timeout=30)
+            assert status["ok"], status
+            assert status["node"] == party.hex
+            assert newcomer.network_status()["name"] == "home"
         finally:
             await party.close()
             await newcomer.stop()
 
-    async def test_the_invitation_is_single_use(self):
-        """Two machines never share a code: the first to use it consumes it, and
-        a second attempt fails."""
-        provisioner = MeshNode(_mgr())
-        await provisioner.start(["tcp://127.0.0.1:19321"])
-        party = await _party(
-            provisioner,
-            mesh_invite=_minter(provisioner, "tcp://127.0.0.1:19321"))
-        first = MeshNode(_mgr())
-        second = MeshNode(_mgr())
+    async def test_the_invitation_is_single_use_and_one_per_machine(self, monkeypatch):
+        """The first to use one consumes it; another machine has its own."""
+        party = await self._provisioner(19321, monkeypatch)
+        first, second = MeshNode(_mgr()), MeshNode(_mgr())
         try:
-            uris, code = await party.app._fresh_invitation([], "")
-            await first.join(uris[0], code)
-            await first.wait_for_session(timeout=20.0)
-
-            with pytest.raises(Exception):
-                await second.join(uris[0], code)
-                await second.wait_for_session(timeout=5.0)
+            one, _ = await party.app._fresh_invitation(self.TARGET)
+            other, _ = await party.app._fresh_invitation(self.TARGET)
+            assert (await first.join_and_wait(one, timeout=30))["ok"]
+            late = await second.join_and_wait(one, timeout=30)
+            assert (late["ok"], late["why"]) == (False, "used")
+            assert (await second.join_and_wait(other, timeout=30))["ok"]
         finally:
             await party.close()
             await first.stop()
             await second.stop()
 
-    async def test_each_machine_gets_its_own_invitation(self):
-        """One invitation per machine: one failing does not burn the other."""
-        provisioner = MeshNode(_mgr())
-        await provisioner.start(["tcp://127.0.0.1:19322"])
-        party = await _party(
-            provisioner,
-            mesh_invite=_minter(provisioner, "tcp://127.0.0.1:19322"))
-        try:
-            _uris_a, code_a = await party.app._fresh_invitation([], "")
-            _uris_b, code_b = await party.app._fresh_invitation([], "")
-            assert code_a != code_b
-        finally:
-            await party.close()
-
-    async def test_without_a_provider_the_caller_sees_no_invitation(self):
-        """With no way to invite, the machine would be installed without joining
-        anything — the result must say so, not hide it."""
+    async def test_without_an_invitation_the_result_says_why(self):
+        """The machine would be installed and join nothing: said, not hidden."""
         node = MeshNode(_mgr())
         party = await _party(node, mesh_invite=None)
         try:
-            uris, code = await party.app._fresh_invitation([], "")
-            assert uris == [] and code == ""
-        finally:
-            await party.close()
-
-    async def test_a_broken_provider_does_not_break_provisioning(self):
-        async def boom():
-            raise RuntimeError("no invite for you")
-
-        node = MeshNode(_mgr())
-        party = await _party(node, mesh_invite=boom)
-        try:
-            assert await party.app._fresh_invitation(["tcp://fallback:1"], "fb") == (
-                ["tcp://fallback:1"], "fb")
+            text, refusal = await party.app._fresh_invitation(self.TARGET)
+            assert text == "" and "cannot make invitations" in refusal
+            party.app._mesh_invite = node.create_invitation     # in no network
+            text, refusal = await party.app._fresh_invitation(self.TARGET)
+            assert text == "" and "no network" in refusal
         finally:
             await party.close()
 

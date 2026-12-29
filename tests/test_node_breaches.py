@@ -22,8 +22,8 @@ from src.mesh.codecs import (_decode_punch_relay, _encode_chain,
                              _encode_punch_request)
 from src.node import (
     CERT_RENEW, CERT_RENEWED, CERT_REVOKE, E2E_HANDSHAKE, PUNCH_RELAY,
-    PUNCH_REQUEST, _BROADCAST_ID, _COMPACT_MAGIC, _E2E_RATE_PER_SENDER,
-    _MAX_UNAUTH_PEERS, _MAX_UNAUTH_PER_SOURCE, _PUNCH_DGRAM_MAX,
+    PUNCH_REQUEST, _BROADCAST_ID, _E2E_RATE_PER_SENDER,
+    _MAX_UNAUTH_PEERS, _MAX_UNAUTH_PER_SOURCE, _UNAUTH_FOR_MEMBERS, _PUNCH_DGRAM_MAX,
     _PUNCH_DGRAM_TOTAL, _PUNCH_REQ_MAX, MeshNode, _PunchState,
 )
 from src.node_id import NodeID
@@ -227,24 +227,6 @@ class TestAMembershipTakenBackIsNotGivenAgain:
         await node.stop()
         assert bool(answers) is not revoked
 
-    @pytest.mark.parametrize("revoked", [False, True])
-    async def test_by_asking_for_a_shorter_chain(self, revoked):
-        """The other hand that admitted it still vouches for it. We do not, so
-        we do not sign it ourselves."""
-        node, fake = await make_node()
-        middle, member = Person(), Person()
-        ours = node._identity.issue_cert(middle.id, middle.pub)
-        node._cert_store.add(ours)
-        theirs = middle.admits(member)
-        if revoked:
-            node._cert_store.add(node._identity.issue_cert(member.id, member.pub))
-            assert node.console_revoke_member(member.id.raw.hex())
-        chain = [theirs, ours, node._identity.self_signed_cert()]
-        answers = await self._asks(node, fake, member,
-                                   _COMPACT_MAGIC + _encode_chain(chain))
-        await node.stop()
-        assert bool(answers) is not revoked
-
 
 class TestTheDoor:
     async def _fill(self, node, count, ip) -> list:
@@ -293,14 +275,32 @@ class TestTheDoor:
             assert ended, "taken off the list, and closed"
         await node.stop()
 
+    async def test_places_are_left_for_the_members_whoever_else_comes(self):
+        node, _fake = await make_node()
+        node._peers.clear()
+        member = NodeID(b"\x07" * 20)
+        node._may_be_v2_member = lambda raw: raw == member.raw
+        node._routing.add(member, ["tcp://203.0.113.9:9000"])
+        for n in range(_MAX_UNAUTH_PEERS):
+            await self._fill(node, 1, f"198.51.100.{n + 1}")
+        strangers = _MAX_UNAUTH_PEERS - _UNAUTH_FOR_MEMBERS
+        assert len(node._peers) == strangers
+        held = [p.transport for p in node._peers]
+        await self._fill(node, 2, "203.0.113.9")
+        assert len(node._peers) == strangers + 2, "a member's address has room"
+        assert all(t in [p.transport for p in node._peers] for t in held)
+        await node.stop()
+
     async def test_links_that_ran_out_go_before_anybody_young(self):
         node, _fake = await make_node()
         node._peers.clear()
         await self._fill(node, 2, "192.0.2.1")
         for peer in node._peers:
             peer.connected_at -= node_module._HANDSHAKE_DEADLINE + 1
-        young = [link for n in (1, 2) for link in await self._fill(
-            node, _MAX_UNAUTH_PEERS // 2 - 1, f"198.51.100.{n}")]
+        strangers = _MAX_UNAUTH_PEERS - _UNAUTH_FOR_MEMBERS
+        young = [link for n in (1, 2, 3) for link in await self._fill(
+            node, strangers // 3 - 1, f"198.51.100.{n}")]
+        young += await self._fill(node, 1, "198.51.100.4")
         await self._fill(node, 1, "203.0.113.9")
         here = [p.transport for p in node._peers]
         assert len(here) == len(young) + 1
@@ -681,7 +681,7 @@ async def test_a_medium_without_addresses_has_only_the_common_ceiling():
     await node.stop()
 
 
-def test_an_inviter_whose_membership_ran_out_is_not_joined(world, monkeypatch):
+def test_a_v1_welcome_from_a_host_whose_chain_ran_out_is_not_taken(world, monkeypatch):
     assert MeshNode._chain_holds(world.member_chain, world.member.id)
     late = max(c.expires_at for c in world.member_chain) + 1
     monkeypatch.setattr("src.cert.time.time", lambda: late)

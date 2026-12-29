@@ -89,7 +89,7 @@ class TestTheNodeDeclaresItsLoops:
             names = {row["name"] for row in node._activity.jobs()}
             # The ones `start()` brings up unconditionally.
             assert {"keepalive", "neighbours", "reconnect", "e2e-retry",
-                    "address-retry", "steering", "releases",
+                    "address-retry", "releases",
                     "cert-renewal"} <= names
         finally:
             await node.stop()

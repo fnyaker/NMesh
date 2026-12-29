@@ -265,27 +265,6 @@ class TestAdmission:
         assert peer in node._peers
         await node.stop()
 
-    async def test_a_relayed_invitation_waiting_on_its_handshake_is_kept(self):
-        """A relayed virtual peer is challenged on purpose while a join crosses
-        the mesh; it is not the double accept and must not be ended as one."""
-        from src.node import CHALLENGE
-        from src.mesh.peers import RelayedTransport
-        node = MeshNode(transport_manager=make_manager())
-        node._running = True
-        await node._on_new_transport(FakeTransport())
-        via = node._peers[0]
-        via.authenticated_id = NodeID(os.urandom(20))
-        virtual = node._new_peer(RelayedTransport(node, NodeID(os.urandom(20)), via),
-                                 is_client_side=False)
-        virtual.pending_challenge = os.urandom(32)
-        node._peers.append(virtual)
-        await node._handle_challenge(virtual, Packet.create(
-            CHALLENGE, os.urandom(20), b"\xff" * 20, os.urandom(32)))
-        await asyncio.sleep(0.02)
-        assert virtual in node._peers
-        await node.stop()
-
-
 class _LetsGoBeforeTheGreeting(FakeTransport):
     """A far end that closed the link between the accept and our first words."""
 
@@ -422,8 +401,8 @@ class TestAnAcceptedLinkThatNeverSpeaks:
         await node.stop()
 
     async def test_one_that_speaks_is_kept(self):
-        """A relay's joiner link is unauthenticated on purpose for as long as
-        the relayed join lives — and it talks from its first second."""
+        """It is not mute: whether it opens properly is the exchange's own
+        deadline to judge."""
         from src.node import _HANDSHAKE_DEADLINE
         node = MeshNode(transport_manager=make_manager())
         node._running = True
@@ -434,13 +413,11 @@ class TestAnAcceptedLinkThatNeverSpeaks:
         await node.stop()
 
     async def test_a_link_we_dialled_is_not_its_business(self):
-        """Our own `relay_only` links are dialled, and unauthenticated by
-        design; dials have their own timeouts."""
+        """Dials have their own timeouts."""
         from src.node import _HANDSHAKE_DEADLINE, _Peer
         node = MeshNode(transport_manager=make_manager())
         node._running = True
         peer = _Peer(FakeTransport(), is_client_side=True)
-        peer.relay_only = True
         peer.connected_at -= _HANDSHAKE_DEADLINE * 10
         node._peers.append(peer)
         node._reap_mute_accepted()

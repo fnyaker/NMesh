@@ -158,8 +158,8 @@ class TestWhichIdentitiesAreNamed:
         node._note_failing_links()
         assert TARGET not in node._rescue
 
-    def test_relayed_measured_and_tarpitted_links_are_not_ours_to_rescue(self):
-        for attribute, value in (("relay_only", True), ("probation", True),
+    def test_measured_and_tarpitted_links_are_not_ours_to_rescue(self):
+        for attribute, value in (("probation", True),
                                  ("tarpit_until", time.monotonic() + 60)):
             node = _node()
             peer = _link(node, TARGET, loss=0.9)

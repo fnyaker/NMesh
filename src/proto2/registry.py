@@ -242,6 +242,20 @@ class Registry:
                 if _void_member(self.authority, m, now) is None]
         return max(held, key=_rank, default=None)
 
+    def issuer_of(self, node: bytes, now: int) -> bytes | None:
+        """Who let this NodeID in: the issuer of its MEMBER, or itself when it
+        is in office. None when it is no member, or banned."""
+        if node in self.banned_ids() or self.authority is None:
+            return None
+        for kh in self._issuers():
+            if kh[:ID_LEN] == node and self.authority.in_office(kh):
+                return kh
+        for subject in {s for s, _i in self._members if s[:ID_LEN] == node}:
+            member = self.member_of(subject, now)
+            if member is not None:
+                return member.issuer
+        return None
+
     def members(self, now: int) -> list[Member]:
         """One MEMBER for each member that has one, the banned left out."""
         subjects = dict.fromkeys(subject for subject, _issuer in self._members)

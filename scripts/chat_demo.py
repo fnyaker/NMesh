@@ -24,6 +24,22 @@ def _node() -> MeshNode:
     return MeshNode(register_all(TransportManager()))
 
 
+async def linked_pair(port: int):
+    """Two nodes of one new network, the second let in by the first."""
+    host, guest = _node(), _node()
+    uri = f"tcp://127.0.0.1:{port}"
+    await host.start([uri])
+    await host.create_network("demo")
+    # No loopback address is ever chosen, and rightly: both nodes are this one
+    # process here, so the address is given by hand.
+    made = await host.create_invitation("long", seconds=600, addresses=[uri])
+    joined = await guest.join_and_wait(made["text"])
+    if not joined["ok"]:
+        raise SystemExit(f"could not join: {joined['why']}")
+    await host.wait_for_session(timeout=15.0)
+    return host, guest
+
+
 async def _chat_for(node):
     conn = DataConnector(node, host="127.0.0.1", port=0, token="demo")
     await conn.start()
@@ -46,13 +62,7 @@ async def main() -> None:
     print("  NMesh chat demo — two nodes, one mesh")
     print("=" * 60)
 
-    bob = _node()       # host
-    alice = _node()     # guest
-    code = bob.generate_invite()
-    await bob.start(["tcp://127.0.0.1:19180"])
-    await alice.join("tcp://127.0.0.1:19180", code)
-    await alice.wait_for_session(timeout=15.0)
-    await bob.wait_for_session(timeout=15.0)
+    bob, alice = await linked_pair(19180)
 
     bob_conn, bob_app = await _chat_for(bob)
     alice_conn, alice_app = await _chat_for(alice)

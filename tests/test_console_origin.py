@@ -17,7 +17,7 @@ from src.webconsole import WebConsole, _cookie_name, _same_origin
 from tests.test_webconsole import PW, _login, _make_console, _request
 
 
-async def _post(console, headers, *, cookie=None, token=None, path="/api/invite",
+async def _post(console, headers, *, cookie=None, token=None, path="/api/net/recheck",
                 body=None):
     status, _, _, answer = await asyncio.to_thread(
         _request, console, "POST", path, token, body or {}, None, False, cookie,
@@ -59,7 +59,7 @@ class TestACookieIsNotAPage:
             got, answer = await _post(console, headers,
                                       cookie=f"{console.cookie_name}={token}")
             assert got == status, answer
-            assert ("code" in answer) is (status == 200)
+            assert ("error" in answer) is (status != 200)
         finally:
             console.stop(); await node.stop()
 
@@ -74,7 +74,7 @@ class TestACookieIsNotAPage:
             local = LocalConsole()
             local.bind(console)
             status, _, _ = await asyncio.to_thread(
-                local.call, "POST", "/api/invite", b"{}", token, govern=True)
+                local.call, "POST", "/api/net/recheck", b"{}", token, govern=True)
             assert status == 200
         finally:
             console.stop(); await node.stop()
@@ -178,11 +178,10 @@ class TestTwoConsolesOneHost:
 
 
 class TestTheOlderRoutesAskForTheSameGrant:
-    """`join.invite` needs `govern`, and `/api/relay/invite` handed out the
-    same thing to a console holding only `manage`."""
+    """Publishing signs with this node's key: `govern`, on the older routes as
+    on the control plane, and not to a console holding only `manage`."""
 
-    @pytest.mark.parametrize("path", ["/api/relay/invite", "/api/connect/accept",
-                                      "/api/app/publish", "/api/store/publish"])
+    @pytest.mark.parametrize("path", ["/api/app/publish", "/api/store/publish"])
     async def test_govern_and_not_manage(self, path):
         node, console = await _make_console()
         try:

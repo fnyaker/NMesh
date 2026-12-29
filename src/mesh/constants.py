@@ -271,7 +271,7 @@ _MAX_PEERS             = 128    # open links, not distinct nodes: a node may hol
 # Of those, how many may be links that have not authenticated yet. They must
 # never be able to crowd out the ones that have: a full `_peers` also stops
 # `_dial_uri` dialling, so the node cannot re-join the mesh it was pushed out of.
-_MAX_UNAUTH_PEERS      = 32
+_MAX_UNAUTH_PEERS      = 64
 # …and how many of them one address (an IPv6 /64) may hold. Past it, that
 # address's oldest makes room for its newest, and nobody else's does.
 _MAX_UNAUTH_PER_SOURCE = 16
@@ -696,15 +696,10 @@ _PROOF_TTL                = 2 * _AUTONAT_REFRESH
 # the bound is a formality — it is here so that adding a reason can never turn
 # a counter into a leak.
 _REFUSALS_KEPT            = 24
-# Moving a live link to a better address. Off by default: switching costs a
-# dial, a handshake and a moment with two links to the same node, which is only
-# worth it when the gain is real and lasting.
-_ADDR_STEER_INTERVAL      = 60.0   # one candidate examined per pass, at most
-_ADDR_STEER_COOLDOWN      = 300.0  # per address, after it has been measured
-_ADDR_STEER_PROBES        = 3      # pings averaged before believing a number
-# Steering compares *scores*, not milliseconds, so "this medium is preferred"
+_LINK_MEASURE_PINGS       = 3      # pings averaged before believing a number
+# Two links are compared by *scores*, not milliseconds, so "this medium is preferred"
 # and "this address is faster" are weighed on one scale (see `_address_score`).
-_ADDR_STEER_MIN_GAIN      = 0.05   # below this, the difference is noise
+_LINK_MIN_GAIN            = 0.05   # below this, the difference is noise
 # How hard losing probes counts against a link. Loss is not "a slower link" —
 # it is a link that does not work — so it *multiplies* the score rather than
 # shifting it: at this exponent one probe in ten lost costs more than any
@@ -945,10 +940,8 @@ __all__ = [
     "_ACK_HEADER",
     "_ADDR_GOSSIP_INTERVAL",
     "_ADDR_LEN",
-    "_ADDR_STEER_COOLDOWN",
-    "_ADDR_STEER_INTERVAL",
-    "_ADDR_STEER_MIN_GAIN",
-    "_ADDR_STEER_PROBES",
+    "_LINK_MIN_GAIN",
+    "_LINK_MEASURE_PINGS",
     "_ANNOUNCE_FANOUT",
     "_AUTH_POLL_INTERVAL",
     "_AUTONAT_ASKED_MAX",
@@ -1057,6 +1050,7 @@ __all__ = [
     "_MAX_PENDING_PER_TARGET",
     "_MAX_PENDING_TARGETS",
     "_MAX_UNAUTH_PEERS",
+    "_UNAUTH_FOR_MEMBERS",
     "_MAX_UNAUTH_PER_SOURCE",
     "_E2E_RATE_WINDOW",
     "_E2E_RATE_MAX",
@@ -1239,8 +1233,7 @@ __all__ = [
 # Protocol v2 (src/proto2, Docs/Design/protocol-v2.md)
 # ---------------------------------------------------------------------------
 V2_EXCHANGE_SECONDS = 10          # INIT to WELCOME, on a link
-V2_EXCHANGES = 64                 # link exchanges in progress, whole node
-V2_EXCHANGES_FOR_MEMBERS = 16     # of which kept for addresses of known members
+_UNAUTH_FOR_MEMBERS = 16          # of _MAX_UNAUTH_PEERS, kept for addresses of known members
 V2_INIT_PER_SOURCE = 10           # per V2_INIT_WINDOW, per IPv4 or IPv6 /64
 V2_INIT_WINDOW = 10
 

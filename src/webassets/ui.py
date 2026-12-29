@@ -445,7 +445,7 @@ tbody tr[data-clickable]{cursor:pointer}
 /* The first console a node shows is empty by definition, and an empty page
    explains nothing. What goes there is instructions, so they are numbered and
    left-aligned rather than centred like an ordinary empty state. */
-.steps{margin:0;padding-left:var(--s-5);display:flex;flex-direction:column;
+.steps{margin:0;list-style:decimal;padding-left:var(--s-5);display:flex;flex-direction:column;
   gap:var(--s-2);color:var(--text-muted);font-size:var(--fs-sm);max-width:76ch}
 .steps li{padding-left:var(--s-1)}
 .steps li::marker{color:var(--text);font-weight:620}
@@ -648,6 +648,9 @@ code.inline{font-family:var(--mono);font-size:.92em;background:var(--surface-2);
 .bare{border:0;padding:0;margin:0;min-width:0}
 /* A QR always sits on white, in either theme: a scanner reads contrast, not
    taste, and an inverted code is a code nothing can read. */
+/* A short code: big enough to copy by hand, in the groups it is printed in. */
+.invite-code{font-size:clamp(22px,5.5vw,34px);font-weight:640;line-height:1.35;
+  letter-spacing:.06em;overflow-wrap:break-word;user-select:all}
 .qr-holder{display:flex;justify-content:center;padding:var(--s-4);
   border-radius:var(--r-md);background:#fff;border:1px solid var(--border)}
 .qr-holder:empty{display:none}
@@ -759,7 +762,6 @@ SHELL = """
   border-bottom:1px solid var(--border);font-size:var(--fs-sm)}
 .standing-bar.warn{background:var(--warn-soft);color:var(--warn)}
 .standing-bar b{font-weight:600}
-.standing-bar .what{font-weight:400;opacity:.9}
 .standing-bar button{margin-left:auto;flex:none}
 .shell.remote .mark{background:var(--warn);color:var(--warn-soft)}
 .ctx-pick{display:flex;align-items:center;gap:var(--s-2);min-width:0}

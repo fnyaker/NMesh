@@ -11,6 +11,7 @@ from src import MeshNode
 from src.transports.manager import TransportManager
 from src.transports.veil import VeilServer, VeilTransport
 from tests.integration import free_port
+from tests.network_kit import invitation, join
 
 
 @pytest.fixture(autouse=True)
@@ -28,12 +29,9 @@ class TestVeilMesh:
     async def test_session_and_data_over_a_keyed_stream(self):
         port = free_port()
         host, guest = make_node(), make_node()
-        code = host.generate_invite()
         await host.start([f"veil://127.0.0.1:{port}"])
         try:
-            await guest.join(f"veil://127.0.0.1:{port}", code)
-            await guest.wait_for_session(timeout=25.0)
-            await host.wait_for_session(timeout=25.0)
+            await join(guest, host, f"veil://127.0.0.1:{port}")
             await guest.send_data(host.id, b"through the veil")
             src, data = await asyncio.wait_for(host.receive_data(), timeout=25.0)
             assert (src, data) == (guest.id, b"through the veil")
@@ -53,12 +51,11 @@ class TestVeilMesh:
         mgr = TransportManager()
         mgr.register("veil", Other, VeilServer)
         stranger = MeshNode(mgr)
-        code = host.generate_invite()
         await host.start([f"veil://127.0.0.1:{port}"])
         try:
-            with pytest.raises(Exception):
-                await asyncio.wait_for(
-                    stranger.join(f"veil://127.0.0.1:{port}", code), timeout=15.0)
+            text = await invitation(host, f"veil://127.0.0.1:{port}")
+            status = await stranger.join_and_wait(text, timeout=30.0)
+            assert not status["ok"] and stranger._registry.authority is None
             assert not host._authenticated_peers()
         finally:
             await stranger.stop()

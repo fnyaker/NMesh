@@ -24,6 +24,7 @@ from src import mlo
 from src.transport_manager import TransportManager
 from src.tcp_transport import TCPTransport, TCPServer
 from src.udp_transport import UDPTransport, UDPServer
+from tests.network_kit import join
 
 
 def make_node() -> MeshNode:
@@ -51,11 +52,8 @@ async def _two_linked_nodes(tcp_addr: str, udp_addr: str):
     for transport in (TCPTransport, UDPTransport):
         transport.SETTINGS = dict(transport.SETTINGS, mlo=True)
     host, guest = make_node(), make_node()
-    code = host.generate_invite()
     await host.start([f"tcp://{tcp_addr}", f"udp://{udp_addr}"])
-    await guest.join(f"tcp://{tcp_addr}", code)
-    await guest.wait_for_session(timeout=20.0)
-    await host.wait_for_session(timeout=20.0)
+    await join(guest, host, f"tcp://{tcp_addr}")
     # A second link over the other medium, to the same identity.
     await guest._dial_uri(host.id, f"udp://{udp_addr}", 10.0)
     for node in (host, guest):
@@ -71,12 +69,9 @@ async def _one_linked_pair(tcp_addr: str, udp_addr: str):
     for transport in (TCPTransport, UDPTransport):
         transport.SETTINGS = dict(transport.SETTINGS, mlo=True)
     host, guest = make_node(), make_node()
-    code = host.generate_invite()
     await host.start([f"tcp://{tcp_addr}", f"udp://{udp_addr}"])
     await guest.start([])
-    await guest.join(f"tcp://{tcp_addr}", code)
-    await guest.wait_for_session(timeout=20.0)
-    await host.wait_for_session(timeout=20.0)
+    await join(guest, host, f"tcp://{tcp_addr}")
     for node in (host, guest):
         node.set_mlo_always(True)
     return host, guest

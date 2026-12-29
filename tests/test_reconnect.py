@@ -118,13 +118,12 @@ class TestWhatEnrols:
         _lose(node, peer)
         assert not node._reconnect
 
-    def test_a_relayed_or_measured_link_is_not_this_node_s_link(self):
+    def test_a_measured_link_is_not_this_node_s_link(self):
         node = _node()
-        for attribute in ("relay_only", "probation"):
-            peer = _link(node, TARGET)
-            setattr(peer, attribute, True)
-            _lose(node, peer)
-            assert not node._reconnect, attribute
+        peer = _link(node, TARGET)
+        peer.probation = True
+        _lose(node, peer)
+        assert not node._reconnect
 
     def test_losing_one_medium_of_two_is_not_losing_the_node(self):
         """tcp and udp to one node: the node is still reached, so there is

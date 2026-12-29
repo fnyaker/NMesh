@@ -18,7 +18,7 @@ import struct
 
 import pytest
 
-from src import config, join_ticket
+from src import config
 from src.net_monitor import NetMonitor
 from src.node import (CHALLENGE, OBSERVED_ADDR, PUNCH_RELAY, REACH_PROBE,
                       REACH_PROBE_ACK, MeshNode, NodeID, _Peer)
@@ -71,6 +71,11 @@ def _node(listen=("tcp://0.0.0.0:9000",), local=("192.168.1.20",)) -> MeshNode:
         row for u in node._addresses if u.startswith("tcp")
         for row in TCPServer().reachability(u, ctx)]
     return node
+
+
+def _proven(node) -> list[str]:
+    return [row["address"] for row in node.reachability()
+            if row["scope"] == "world" and row["confirmed"]]
 
 
 def _link(node, ip, number=0x11, uri="tcp://a:1") -> _Peer:
@@ -210,8 +215,8 @@ class TestTheNeighbourIsNotTheInternet:
             REACH_PROBE_ACK, peer.authenticated_id.raw, node.id.raw,
             b"\x03\x01tcp"))
         assert OUR_URI not in node.advertised_uris()
-        assert f"tcp://[{V6}]:9000" in node.public_endpoints()
-        assert OUR_URI not in node.public_endpoints()
+        assert f"tcp://[{V6}]:9000" in _proven(node)
+        assert OUR_URI not in _proven(node)
 
 
 class TestAnAnswerToOurQuestion:
@@ -452,64 +457,30 @@ class TestAPeersWordIsOnePeersWord:
         assert len(pokes) == 1
 
 
-class TestWhichRelayAnInvitationNames:
-    """I5, K8."""
-
-    def _relay(self, node, number, uris, dialled="tcp://a:1"):
-        peer = _link(node, "93.184.216.44", number, dialled)
-        node._book[peer.authenticated_id] = list(uris)
-        return peer
-
-    def _with_book(self):
-        node = _node()
-        node._book = {}
-        node._known_addresses = lambda node_id: node._book.get(node_id, [])
-        node.peer_announces = lambda *_a: True
-        return node
-
-    def test_a_docker_address_in_front_does_not_hide_the_public_one(self):
-        node = self._with_book()
-        self._relay(node, 0x21, ["tcp://172.17.0.2:9000", OUR_URI])
-        assert [row[1:] for row in node._rendezvous_candidates()] == [(OURS, "9000")]
-
-    def test_a_private_relay_is_not_offered_beside_a_public_one(self):
-        node = self._with_book()
-        self._relay(node, 0x21, ["tcp://172.17.0.2:9000"])
-        self._relay(node, 0x22, [OUR_URI])
-        assert [row[1:] for row in node._rendezvous_candidates()] == [(OURS, "9000")]
-
-    def test_the_address_we_did_reach_it_at_comes_first(self):
-        node = self._with_book()
-        works = "tcp://93.184.216.50:9000"
-        self._relay(node, 0x21, [OUR_URI, works], dialled=works)
-        assert [row[1] for row in node._rendezvous_candidates()] == ["93.184.216.50"]
-
-    def test_a_lan_only_network_still_has_its_relay(self):
-        node = self._with_book()
-        self._relay(node, 0x21, ["tcp://192.168.1.7:9000"])
-        assert [row[1] for row in node._rendezvous_candidates()] == ["192.168.1.7"]
+def _offered(node):
+    """What this node would put in an invitation it hosts."""
+    return node._addresses_of(node._registry.own)
 
 
 class TestTheFirstNodeOfAServer:
-    """F2: nobody is there to prove anything yet."""
+    """F2: nobody is there to prove anything yet. What is offered is still
+    dialled by a witness before it is shown (`test_v2_invitations.py`)."""
 
-    async def test_an_address_our_own_interface_holds_is_offered_untried(self):
-        node = _node(local=[OURS, "172.17.0.1"])
-        ticket = await node.issue_join_ticket(600)
-        assert join_ticket.decode(ticket["ticket"])["uri"] == OUR_URI
-        assert ticket["scope"] == "world" and ticket["confirmed"] is False
+    def test_an_address_our_own_interface_holds_is_offered_untried(self):
+        assert _offered(_node(local=[OURS, "172.17.0.1"])) == [OUR_URI]
 
-    async def test_before_a_bridge_the_laptop_beside_us_proved(self):
-        node = _node(local=[OURS, "172.17.0.1"])
-        node._inbound_schemes.add("tcp")
-        assert (await node.issue_join_ticket(600))["uri"] == OUR_URI
+    def test_one_that_was_proved_comes_first(self):
+        node = _node(local=["93.184.216.50", OURS])
+        assert len(_offered(node)) == 2 and _offered(node)[0] != OUR_URI
+        node._own.prove("tcp", 9000, 4, ip=OURS)
+        assert _offered(node)[0] == OUR_URI
 
-    async def test_an_address_we_only_heard_of_is_still_not(self):
-        node = _node()
-        _probe_says(node, OURS)
-        ticket = await node.issue_join_ticket(600)
-        assert ticket["uri"] == "tcp://192.168.1.20:9000"
-        assert ticket["scope"] == "lan" and ticket["confirmed"] is False
+    def test_a_private_address_serves_the_local_network_only(self):
+        node = _node(local=["192.168.1.20"])
+        assert _offered(node) == []
+        kh, addresses, _proved = node._local_host()
+        assert kh == node._registry.own
+        assert addresses == ["tcp://192.168.1.20:9000"]
 
 
 class TestTheOperatorsWord:
@@ -521,9 +492,8 @@ class TestTheOperatorsWord:
         node.set_public_addresses(OURS)
         uris = node.advertised_uris()
         assert OUR_URI in uris and f"udp://{OURS}:9001" in uris
-        assert node.public_endpoints() == []            # nobody has dialled it
-        ticket = await node.issue_join_ticket(600)
-        assert ticket["uri"] == OUR_URI and ticket["confirmed"] is False
+        assert _proven(node) == []            # nobody has dialled it
+        assert OUR_URI in _offered(node)
         row = next(r for r in node.reachability() if r["address"] == OUR_URI)
         assert row["source"] == "configured" and row["scope"] == "world"
 
@@ -539,13 +509,13 @@ class TestTheOperatorsWord:
         await node._handle_reach_probe_ack(peer, Packet.create(
             REACH_PROBE_ACK, peer.authenticated_id.raw, node.id.raw,
             b"\x03\x01tcp" + _tail(19000, OURS)))
-        assert node.public_endpoints() == [f"tcp://{OURS}:19000"]
+        assert _proven(node) == [f"tcp://{OURS}:19000"]
 
     async def test_a_lan_address_serves_a_lan(self):
         node = _node(local=["172.17.0.2"])
         node.set_public_addresses("192.168.1.5")
-        ticket = await node.issue_join_ticket(600)
-        assert ticket["uri"] == "tcp://192.168.1.5:9000" and ticket["scope"] == "lan"
+        assert _offered(node) == []
+        assert "tcp://192.168.1.5:9000" in node._local_host()[1]
 
     @pytest.mark.parametrize("raw, kept", [
         ("", ""), ("203.0.113.5", "203.0.113.5"),

@@ -71,7 +71,7 @@ class TestSavingAppliesWhatItCan:
                 path = os.path.join(directory, "nmesh.conf")
                 channel = _channel(node, path)
                 reply = await _call(channel, "config.save", {"settings": {
-                    "mlo_always": True, "dynamic_address": True,
+                    "mlo_always": True, "entry_points": "192.0.2.1:9000, udp://192.0.2.2:9001",
                     "transport_balance": 70, "update_check_minutes": 60,
                     "update_when_active": True, "no_abuse_gossip": True,
                     "no_punch": True, "route_hold_minutes": 3}})
@@ -79,7 +79,8 @@ class TestSavingAppliesWhatItCan:
                 assert reply.result["restart_required"] is False
                 assert reply.result["pending"] == []
                 assert node._mlo_always is True
-                assert node.dynamic_address is True
+                assert node._entry_uris == ("tcp://192.0.2.1:9000",
+                                            "udp://192.0.2.2:9001")
                 assert node.transport_balance == 70
                 assert node._update_check_seconds == 3600
                 assert node._update_when_active is True
@@ -232,7 +233,6 @@ class TestTheProfiles:
 
                 reply = await _call(channel, "config.profile", {"step": 10})
                 assert reply.ok and node._mlo_always is True
-                assert node.dynamic_address is True
                 # And moving a value by hand makes it custom, read off the file.
                 await _call(channel, "config.save",
                             {"settings": {"keepalive_slow_min_ms": 3001}})

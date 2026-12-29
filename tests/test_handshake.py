@@ -1,3 +1,4 @@
+"""The handshake of version 1, for as long as nodes that speak it remain."""
 import asyncio
 import os
 import time
@@ -8,18 +9,17 @@ from src.node import (MeshNode, HANDSHAKE, HANDSHAKE_ACK, _Peer,
 from src.node_id import NodeID
 from src.packet import Packet
 from tests.conftest import FakeTransport, make_node
+from tests.network_kit import trust_v1
 
 
-def _setup_challenge_pair(node_a, node_b) -> bytes:
-    """Set matching challenge on both sides to satisfy C3 binding.
-
-    ``joined_by_invite`` on the client stands in for the INVITE/INVITE_ACK
-    exchange these tests skip: it is what `_handle_handshake_ack` reads before
-    it will accept a root from the host (see security.md)."""
+def _setup_challenge_pair(node_a, node_b, *, trusted: bool = True) -> bytes:
+    """Set matching challenge on both sides to satisfy C3 binding. ``trusted``:
+    each knows the other's root, as members of one v1 network do."""
+    if trusted:
+        trust_v1(node_a, node_b)
     challenge = os.urandom(32)
     node_b._peers[0].pending_challenge = challenge
     node_a._peers[0].received_challenge = challenge
-    node_a._peers[0].joined_by_invite = True
     return challenge
 
 
@@ -76,7 +76,7 @@ class TestSayingWhyAHandshakeWasRefused:
         """The answer an operator with a mesh that will not connect needs."""
         node_a, fake_a = await make_node()
         node_b, fake_b = await make_node()          # no root in common
-        _setup_challenge_pair(node_a, node_b)
+        _setup_challenge_pair(node_a, node_b, trusted=False)
         await node_a.initiate_handshake(node_a._peers[0])
         fake_b.inject(fake_a.sent[0])
         await asyncio.sleep(0.1)
@@ -140,7 +140,6 @@ class TestHandleHandshake:
     async def test_sends_handshake_ack(self):
         node_a, fake_a = await make_node()
         node_b, fake_b = await make_node()
-        node_b._peers[0].invite_accepted = True
         _setup_challenge_pair(node_a, node_b)
         await node_a.initiate_handshake(node_a._peers[0])
         fake_b.inject(fake_a.sent[0])
@@ -162,7 +161,6 @@ class TestHandleHandshake:
         link."""
         node_a, fake_a = await make_node()
         node_b, fake_b = await make_node()
-        node_b._peers[0].invite_accepted = True
         node_b._peers[0].remote_addr = "fake://here:1"
         _setup_challenge_pair(node_a, node_b)
         stale = _stale_link(node_b, node_a.id, canonical=True)
@@ -181,7 +179,6 @@ class TestHandleHandshake:
     async def test_sets_session_on_responder(self):
         node_a, fake_a = await make_node()
         node_b, fake_b = await make_node()
-        node_b._peers[0].invite_accepted = True
         _setup_challenge_pair(node_a, node_b)
         await node_a.initiate_handshake(node_a._peers[0])
         fake_b.inject(fake_a.sent[0])
@@ -192,12 +189,11 @@ class TestHandleHandshake:
 
     async def test_invalid_signature_ignored(self):
         """Everything else about this handshake is good: a pending challenge,
-        an id that is the hash of its key, an accepted invitation. The same
+        an id that is the hash of its key, a root in common. The same
         packet unspoiled is answered on the same link right after, so the
         signature is what refused the first one."""
         node_a, fake_a = await make_node()
         node_b, fake_b = await make_node()
-        node_b._peers[0].invite_accepted = True
         _setup_challenge_pair(node_a, node_b)
         await node_a.initiate_handshake(node_a._peers[0])
         good = fake_a.sent[0]
@@ -220,7 +216,6 @@ class TestFullHandshakeRoundtrip:
     async def test_both_nodes_get_session(self):
         node_a, fake_a = await make_node()
         node_b, fake_b = await make_node()
-        node_b._peers[0].invite_accepted = True
         _setup_challenge_pair(node_a, node_b)
         await node_a.initiate_handshake(node_a._peers[0])
         fake_b.inject(fake_a.sent[0])
@@ -236,7 +231,6 @@ class TestFullHandshakeRoundtrip:
     async def test_sessions_are_symmetric(self):
         node_a, fake_a = await make_node()
         node_b, fake_b = await make_node()
-        node_b._peers[0].invite_accepted = True
         _setup_challenge_pair(node_a, node_b)
         await node_a.initiate_handshake(node_a._peers[0])
         fake_b.inject(fake_a.sent[0])
@@ -253,7 +247,6 @@ class TestFullHandshakeRoundtrip:
     async def test_ack_without_pending_secret_ignored(self):
         node_a, fake_a = await make_node()
         node_b, fake_b = await make_node()
-        node_b._peers[0].invite_accepted = True
         _setup_challenge_pair(node_a, node_b)
         peer_a = node_a._peers[0]
         await node_a.initiate_handshake(peer_a)
@@ -301,7 +294,6 @@ class TestPreAuthWorkIsBounded:
         from src.node import _MAX_HANDSHAKE_ATTEMPTS
         node_a, fake_a = await make_node()
         node_b, fake_b = await make_node()
-        node_b._peers[0].invite_accepted = True
         _setup_challenge_pair(node_a, node_b)
         await node_a.initiate_handshake(node_a._peers[0])
         handshake = fake_a.sent[0]

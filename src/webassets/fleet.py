@@ -2555,59 +2555,32 @@ document.body.addEventListener("click", async (event) => {
     return poll();
   }
 });
-// ---- an invitation minted by somebody else ---------------------------------
-// The node that will honour the invitation is the one that mints it, so this is
-// an ask, not a local action: it goes over the mesh, that node checks the
-// `invite` right, and what comes back is a live single-use code.
-//
-// Shown once. The console holds it until the page collects it and then forgets
-// it — a code re-served to every poll is a code sitting on the screen of
-// whoever opens this page next.
-const INVITE_WINDOWS = [["300", "5 minutes"], ["3600", "1 hour"]];
-
+// ---- an invitation made by a machine we manage -----------------------------
+// That machine makes it, hosts it and will vouch for whoever uses it: this only
+// asks, over the mesh, and it checks the `invite` right. Shown once: this
+// console forgets it as soon as the page has it.
 function inviteDialog(id){
   const who = managedLabel(id);
   $("modal-title").textContent = t("fleet.invite_somebody_to_s_mesh", {who});
   $("modal-body").innerHTML =
-    '<p class="muted small">' + esc(who) + " mints it, not this node: whoever uses it " +
-    "joins through that machine and has their certificate signed by it. It is single " +
-    "use, and it stops working when the window closes.</p>" +
-    '<label class="field"><span data-i18n="fleet.stays_live_for">Stays live for</span><select id="inv-ttl">' +
-    INVITE_WINDOWS.map((pair) => '<option value="' + pair[0] + '">' + pair[1] +
-      "</option>").join("") + "</select></label>" +
+    '<p class="muted small">' + esc(t("fleet.invite_explained", {who})) + "</p>" +
+    inviteForms("inv-form") +
     '<div class="btn-row"><button id="inv-go" class="primary" data-i18n="fleet.create">Create</button>' +
     '<button id="inv-no" data-i18n="common.cancel">Cancel</button></div>' +
-    '<p id="inv-msg" class="msg"></p><div id="inv-out"></div>';
+    '<p id="inv-msg" class="msg" role="status"></p><div id="inv-out"></div>';
   $("modal").showModal();
   $("inv-no").addEventListener("click", () => $("modal").close());
   $("inv-go").addEventListener("click", (event) => withBusy(event.target, async () => {
     setMessage("inv-msg", t("fleet.asking", {who}));
-    // Always scannable when that node can manage it: one invitation carries
-    // both routes in, and a node with neither answers with the code alone
-    // rather than refusing.
     const {ok, data} = await apiJson("/api/fleet/invite", "POST",
-      {node:id, ttl:parseInt($("inv-ttl").value, 10) || 300, ticket:true});
+      {node:id, form:$("inv-form").value});
     if(!ok || data.error){
-      setMessage("inv-msg", data.error || "That node refused.", true);
+      setMessage("inv-msg", data.error || t("fleet.that_change_was_refused"), true);
       return;
     }
     setMessage("inv-msg", "");
     $("inv-out").innerHTML = inviteHTML(data);
   }));
-}
-
-function inviteHTML(invite){
-  const uris = (invite.uris || []).map((uri) =>
-    '<div class="mono tiny truncate">' + esc(uri) + "</div>").join("");
-  return '<div class="notice"><span>Shown once. Close this and it is gone from ' +
-    "here — the invitation itself stays live until it is used or expires.</span></div>" +
-    '<div class="copyable"><code class="mono">' + esc(invite.code) +
-    '</code><button class="sm" data-copy="' + esc(invite.code) + '">Copy code</button></div>' +
-    (invite.ticket ? '<div class="copyable"><code class="mono">' + esc(invite.ticket) +
-      '</code><button class="sm" data-copy="' + esc(invite.ticket) +
-      '">Copy invitation</button></div>' : "") +
-    qrHTML(invite.qr_svg) +
-    (uris ? '<p class="small muted" data-i18n="fleet.reachable_at">Reachable at</p>' + uris : "");
 }
 
 // The console's description of a node, in fleet's own sheet: the same view, so

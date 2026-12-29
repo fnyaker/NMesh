@@ -265,7 +265,6 @@ class _FakePeer:
         self.authenticated_id = NodeID(os.urandom(20))
         self.session = object()
         self.sent = []
-        self.relay_only = False
         self._malformed = 0
         # A stand-in for a link is only useful while it still looks like one:
         # choosing between two links reads what they measured.

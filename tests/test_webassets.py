@@ -668,7 +668,7 @@ def test_a_managed_node_that_stops_answering_hands_the_context_back():
     over there ends the context at once; silence ends it after a few tries, and
     says so in the strip meanwhile."""
     source = webassets.channel.JS
-    assert 'reply.code === "unauthorized" || reply.code === "conflict"' in source
+    assert 'reply.code === "unauthorized"' in source
     assert "CONTEXT.lost(" in source
     assert "MISSES: 2" in source and "CONTEXT.trouble(true" in source
     # And the strip has somewhere to say it.
@@ -819,13 +819,12 @@ def test_a_page_never_replaces_what_it_holds_with_an_error():
 
 
 def test_the_lists_a_page_offers_are_not_emptied_by_a_read_that_failed():
-    """The same bug in a smaller hat. Three reads fill a selector each — the
-    keys a deploy may use, the networks we may invite into, and the machines the
-    top bar switches between — and each took its list out of the body of
+    """The same bug in a smaller hat. Two reads fill a selector each — the
+    keys a deploy may use and the machines the top bar switches between — and
+    each took its list out of the body of
     whatever came back. One timed-out read then removed the way to every other
     machine, which is not a thing the page had any grounds to claim."""
     for source, path in ((webassets.FLEET_JS, "/api/fleet/keys"),
-                         (webassets.APP_JS, "/api/invite/issuers"),
                          (webassets.APP_JS, "/api/remote/targets")):
         assert 'FEED.read("' + path + '")' in source
         assert '(await apiJson("' + path + '")).data' not in source
@@ -1418,7 +1417,7 @@ def test_transport_facts_left_the_node_card():
     assert '"Public IP"' in source and '"Public UDP"' in source
     # The node's card keeps only what is true of the node.
     summary = source.split('const summary = [', 1)[1].split("];", 1)[0]
-    assert '"Internet"' in summary and '"Pending seeks"' in summary
+    assert '"Internet"' in summary
     assert "public_ip" not in summary and "stun_addr" not in summary
 
 
@@ -1608,7 +1607,7 @@ def test_the_topology_legend_waits_for_a_link_to_explain():
     assert 'id="map-legend-text"' in console.INDEX_HTML
     painter = console.CONSOLE_PAGE_JS.split("function paintFirstRun(state){", 1)[1]
     painter = painter.split("\n}\n", 1)[0]
-    assert 'legend.hidden = !card.hidden' in painter
+    assert 'legend.hidden = alone' in painter
 
 
 def test_every_tab_has_a_name_even_when_its_label_is_hidden():

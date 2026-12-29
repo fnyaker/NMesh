@@ -46,7 +46,7 @@ from .ip_utils import (link_source, link_stranded, on_a_network_of,
                        probe_local_ip_addresses, route_addresses,
                        expand_listen_uri, announcement_order,
                        split_host_port, is_global_ip, listen_families,
-                       source_key, _fmt_host)
+                       source_key, _fmt_host, _uri_host)
 from .net_monitor import NetMonitor
 from . import own_addresses
 from .own_addresses import OwnAddresses, family_of, network_of, plain_ip
@@ -127,6 +127,7 @@ from .mesh.network import NetworkMixin
 from .mesh.sealing import SealingMixin
 from .mesh.sessions import SessionsMixin
 from .proto2.exchange import make_challenge, speaks_v2
+from .proto2.invitations import ProbeResult
 from .proto2.sessions import is_session_message
 
 # Re-exported by their own ``__all__`` rather than with ``import *``: a star
@@ -343,9 +344,6 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin):
         # Set when a link drops (its addresses are retryable again) or a
         # medium's retry setting changes.
         self._retry_wakeup = asyncio.Event()
-        # Set when address steering is switched on: it is off by default, so
-        # the loop should wait on the switch rather than on a clock.
-        self._steer_wakeup = asyncio.Event()
         # Set when the keepalive sweep names a link that is losing too much to
         # still be a link, so the rescue pass does not wait out its ceiling.
         self._rescue_wakeup = asyncio.Event()
@@ -619,11 +617,6 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin):
         # a peer cannot grow it.
         self._handshake_refusals: OrderedDict[str, dict] = OrderedDict()
         self._retry_task: asyncio.Task | None = None
-        self._steer_task: asyncio.Task | None = None
-        # Moving a link to a lower-latency address is off unless someone asks
-        # for it: it is a trade (a dial and a handshake against a few
-        # milliseconds), and only the operator knows whether it is worth it.
-        self._dynamic_address: bool = False
         # -- multi-link operation (see mlo.py) ------------------------------
         # Which media may be bundled is the transport's own `mlo` setting; what
         # lives here is everything that is not the medium's business.
@@ -660,9 +653,6 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin):
         # Cadence requests, metered per link like every other plane that costs
         # the receiver something.
         self._ka_request_rate: OrderedDict[bytes, tuple] = OrderedDict()
-        # node hex -> {uri: measured at} — so a candidate that turned out no
-        # better is not measured again on the next pass.
-        self._steer_seen: OrderedDict[str, OrderedDict] = OrderedDict()
         # Identities whose only usable link is losing too much to be one, and
         # how the last rescue of each went. Filled by the keepalive sweep —
         # which is the one place a link's probe history is judged — and spent
@@ -749,7 +739,6 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin):
         self._ensure_neighbor_maintenance()
         self._ensure_reconnect()
         self._ensure_address_retry()
-        self._ensure_address_steering()
         self._ensure_link_rescue()
         self._ensure_path_probe()
         self._ensure_autonat()
@@ -1253,7 +1242,6 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin):
         await self._stop_neighbor_maintenance()
         await self._stop_reconnect()
         await self._stop_address_retry()
-        await self._stop_address_steering()
         await self._stop_link_rescue()
         await self._stop_path_probe()
         await self._stop_autonat()
@@ -3310,10 +3298,22 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin):
                 if self._peer_scheme(p) == scheme]
         if len(same) < 2:
             return []
-        # A link being measured against another (address steering) is a second
+        # A link being measured against another (the loss rescue) is a second
         # link on purpose, and the pass that opened it closes the loser itself.
         if any(p.probation for p in same):
             return []
+        sealed = [p for p in same if p.sealed is not None]
+        if sealed and len(sealed) < len(same):
+            # A sealed link is worth more than any that is not, whoever dialled
+            # and whenever: a machine that joins while its version-1 link still
+            # stands must not lose the new one to it. Both ends see the same.
+            return ([p for p in same if p.sealed is None]
+                    + self._all_but_the_agreed(sealed, target))
+        return self._all_but_the_agreed(same, target)
+
+    def _all_but_the_agreed(self, same: list['_Peer'],
+                            target: NodeID) -> list['_Peer']:
+        """Links alike in everything: which go, so that both ends choose alike."""
         we_dial = self._id.raw > target.raw
         keep = next((p for p in same if p.is_client_side == we_dial), None)
         if keep is None:
@@ -3659,6 +3659,8 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin):
             return                      # we cut this one; getting it back is not a goal
         if self._cert_store.is_disowned(node_id):
             return                      # its issuer took the membership back
+        if node_id.raw in self._registry.banned_ids():
+            return                      # the network took it back
         if not self._running or self._link_to(node_id, exclude=peer) is not None:
             return                      # still reached — the node is not lost
         if self._reputation.direct_standing(node_id) != OK:
@@ -5109,6 +5111,16 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin):
         return (source_key(medium.remote_ip(transport))
                 or b"medium:" + type(transport).__name__.encode())
 
+    def _is_member_address(self, transport: BaseTransport) -> bool:
+        """Is this where a member of the network is known to be? Read only near
+        the ceiling: a stranger costs a walk of the table, and no more."""
+        source = source_key(medium.remote_ip(transport))
+        return source is not None and any(
+            source_key(_uri_host(uri)) == source
+            for entry in self._routing.all_entries()
+            if self._may_be_v2_member(entry.node_id.raw)
+            for uri in entry.addresses)
+
     def _make_room_for_stranger(self, transport: BaseTransport) -> bool:
         """Room for one more link that has proved nothing, at the expense of
         whoever holds the most of them.
@@ -5118,7 +5130,11 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin):
         out for a minute, every minute. The oldest link of the greediest
         address goes instead, silent ones first — a real handshake takes well
         under a second, so the oldest is the least likely to be one."""
-        if self._unauthenticated_peers() >= _MAX_UNAUTH_PEERS:
+        most = _MAX_UNAUTH_PEERS
+        if (self._unauthenticated_peers() >= most - _UNAUTH_FOR_MEMBERS
+                and not self._is_member_address(transport)):
+            most -= _UNAUTH_FOR_MEMBERS
+        if self._unauthenticated_peers() >= most:
             self._reap_stale_unauthenticated()
         held: dict[bytes, list] = {}
         for peer in self._peers:
@@ -5129,7 +5145,7 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin):
         if (len(held.get(source, ())) >= _MAX_UNAUTH_PER_SOURCE
                 and not source.startswith(b"medium:")):
             crowd = held[source]
-        elif self._unauthenticated_peers() >= _MAX_UNAUTH_PEERS:
+        elif self._unauthenticated_peers() >= most:
             crowd = max(held.values(), key=len, default=[])
         else:
             return True
@@ -5193,7 +5209,7 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin):
         record the same outcome against the same address.
 
         ``probe`` marks the link as a deliberate second one to a node we already
-        reach (address steering): the caller closes the loser itself, so the
+        reach (the loss rescue): the caller closes the loser itself, so the
         duplicate reaper must not choose for it.
 
         Returns the authenticated peer, or ``None``. Never raises: a dial that
@@ -6016,7 +6032,6 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin):
             "reachability": section("reachability", lambda: self.reachability(),
                                {}),
             "relay_capable": self.relay_capable(),
-            "dynamic_address": self._dynamic_address,
             "mlo": section("mlo", lambda: self.mlo_status(),
                                {}),
             "transport_balance": self._transport_balance,
@@ -6426,8 +6441,7 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin):
 
         Both halves are mapped onto 0..1 *absolutely* rather than against the
         other candidates, so a score means the same thing on every pass: two
-        addresses compared today and tomorrow give the same answer, and the
-        steering loop can use a fixed margin.
+        addresses compared today and tomorrow give the same answer.
 
         Latency curves rather than scales: 0 ms scores 1, `_LATENCY_HALF_MS`
         scores .5, and 400 ms still scores something. A linear map would make
@@ -6693,112 +6707,10 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin):
                     break               # linked; stop working down the list
         return {"ok": True, "connected": in_use is not None, "results": results}
 
-    # -- steering a link onto a better address ------------------------------
-
-    def _ensure_address_steering(self) -> None:
-        if self._steer_task is None or self._steer_task.done():
-            self._steer_task = asyncio.create_task(self._address_steering_loop())
-
-    async def _stop_address_steering(self) -> None:
-        task = self._steer_task
-        self._steer_task = None
-        if task is not None:
-            task.cancel()
-            try:
-                await task
-            except (asyncio.CancelledError, Exception):
-                pass
-
-    def set_dynamic_address(self, enabled: bool) -> None:
-        """Turn latency-based address steering on or off on a running node."""
-        self._dynamic_address = bool(enabled)
-        self._steer_wakeup.set()
-        if not self._dynamic_address:
-            self._steer_seen.clear()
-
-    @property
-    def dynamic_address(self) -> bool:
-        return self._dynamic_address
-
-    async def _address_steering_loop(self) -> None:
-        """Move a link onto a better address of the same node, if there is one.
-
-        A node reachable at several addresses is usually reachable at several
-        *qualities* — a LAN address and the same machine's public one, IPv4 and
-        IPv6 through different paths. Whichever was dialled first is the one in
-        use, and it is chosen by order, not by how it performs.
-
-        One candidate per pass, at most, and only when the operator asked for
-        it. The measurement is a real link: the candidate is dialled and pinged,
-        because an address that looks fast and cannot complete a handshake is
-        not a better address. The loser is closed either way, so the node never
-        keeps two links to one peer beyond the measurement."""
-        job = self._activity.register(
-            "steering",
-            "moves a link onto a better-scoring address of the same node, when"
-            " asked to",
-            "the dynamic-address switch")
-        while self._running:
-            job.ran()
-            if not self._dynamic_address:
-                # Off is the default and the normal state. Waiting on the switch
-                # costs nothing; waking every minute to read a boolean costs a
-                # timer for the life of the process.
-                self._steer_wakeup.clear()
-                if not self._dynamic_address:   # flipped between test and clear
-                    await self._steer_wakeup.wait()
-                continue
-            await asyncio.sleep(_ADDR_STEER_INTERVAL)
-            if not self._dynamic_address:
-                continue
-            try:
-                await self._steer_pass()
-            except asyncio.CancelledError:
-                raise
-            except Exception:
-                pass
-
-    def _steer_candidate(self) -> tuple:
-        """The one link worth examining this pass, and the address to try.
-
-        Returns ``(peer, uri)`` or ``(None, "")``. Skips anything we cannot
-        judge: a link with no measured latency, an address already in use, and
-        one measured recently enough that the answer would be the same."""
-        now = time.monotonic()
-        for peer in list(self._peers):
-            node_id = peer.authenticated_id
-            if node_id is None or peer.session is None:
-                continue
-            if peer.last_rtt is None:
-                continue        # never measured: nothing to compare against
-            node_hex = node_id.raw.hex()
-            seen = self._steer_seen.get(node_hex) or {}
-            for uri in self._known_addresses(node_id):
-                if uri == peer.remote_addr:
-                    continue
-                at = seen.get(uri)
-                if at is not None and now - at < _ADDR_STEER_COOLDOWN:
-                    continue
-                return peer, uri
-        return None, ""
-
-    def _note_steer(self, node_hex: str, uri: str) -> None:
-        """Remember that an address was measured. Bounded on both axes, like
-        every other table keyed by something a peer can influence."""
-        seen = self._steer_seen.get(node_hex)
-        if seen is None:
-            while len(self._steer_seen) >= _DIAL_LOG_NODES:
-                self._steer_seen.pop(next(iter(self._steer_seen)))
-            seen = self._steer_seen[node_hex] = OrderedDict()
-        seen.pop(uri, None)
-        while len(seen) >= _DIAL_LOG_ADDRESSES:
-            seen.pop(next(iter(seen)))
-        seen[uri] = time.monotonic()
-
     async def _measure_peer(self, peer: '_Peer') -> float | None:
         """Average round-trip of a few pings, in milliseconds, or None."""
         samples = []
-        for _ in range(_ADDR_STEER_PROBES):
+        for _ in range(_LINK_MEASURE_PINGS):
             if peer.session is None:
                 break
             try:
@@ -6814,55 +6726,6 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin):
         if not samples:
             return None
         return round(sum(samples) / len(samples), 1)
-
-    async def _steer_pass(self) -> str:
-        """Examine one candidate address. Returns what happened, for the tests
-        and the trace — never raises, and never leaves two links standing."""
-        peer, uri = self._steer_candidate()
-        if peer is None:
-            return "nothing to examine"
-        node_id = peer.authenticated_id
-        node_hex = node_id.raw.hex()
-        self._note_steer(node_hex, uri)
-        current = await self._measure_peer(peer)
-        if current is None:
-            return "current link did not answer"
-        candidate = await self._dial_uri(node_id, uri, _RETRY_DIAL_TIMEOUT,
-                                         probe=True)
-        if candidate is None:
-            return "candidate did not connect"
-        better = False
-        try:
-            measured = await self._measure_peer(candidate)
-            # The same score the dial order uses, cut by what each link is
-            # losing — so "prefer this medium", "this address is faster" and
-            # "this link works" are settled by one rule rather than three that
-            # can disagree. A link losing probes is what steering exists to
-            # leave, so it must count here or it never gets left.
-            better = (measured is not None
-                      and self._address_score(uri, measured)
-                      * self._loss_factor(candidate)
-                      - self._address_score(peer.remote_addr or uri, current)
-                      * self._loss_factor(peer)
-                      >= _ADDR_STEER_MIN_GAIN)
-        finally:
-            loser = peer if better else candidate
-            candidate.probation = False   # whichever survives is a link like any other
-            self._log_link_end(
-                loser,
-                f"address steering: {self._label(candidate)} scored better"
-                if better else
-                f"address steering: the candidate scored no better than {self._label(peer)}")
-            try:
-                await loser.stop()
-            except Exception:
-                pass
-            if loser in self._peers:
-                self._peers.remove(loser)
-        if better:
-            return "moved to " + uri
-        return "kept the current address"
-
 
     # -- replacing a link that is losing too much to be one -----------------
     #
@@ -7061,7 +6924,7 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin):
         better = measured is not None and (
             current is None
             or self._link_score(candidate) - self._link_score(peer)
-            >= _ADDR_STEER_MIN_GAIN)
+            >= _LINK_MIN_GAIN)
         loser = peer if better else candidate
         candidate.probation = False   # whichever survives is a link like any other
         self._log_link_end(
@@ -7906,6 +7769,11 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin):
         self._reach_dials_active += 1
         try:
             answered = await self._dial_back(scheme, observed, port)
+            if answered == bytes(20) and peer.authenticated_id is not None:
+                # A node of a network closed to version 1 does not say who it is
+                # to a stranger. Ask for the proof instead of the claim.
+                answered = await self._proven_there(
+                    peer.authenticated_id, scheme, observed, port)
         finally:
             self._reach_dials_active -= 1
         # Two nodes behind one router share an address: somebody answering is
@@ -7919,6 +7787,11 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin):
                                           dst, reply))
         except Exception:
             pass
+
+    async def _proven_there(self, node: NodeID, scheme: str, ip: str,
+                            port: int) -> bytes | None:
+        got = await self._dial_proof(node, f"{scheme}://{_fmt_host(ip)}:{port}")
+        return node.raw if got == ProbeResult.PROVED else None
 
     async def _dial_back(self, scheme: str, ip: str, port: int) -> bytes | None:
         """Open a connection to ip:port and return the id of the NMesh node that
@@ -7938,7 +7811,6 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin):
         itself as a relay, and nothing anywhere named the cause. Bounded in
         packets *and* by one deadline for the whole exchange, so a peer that
         answers with an endless dribble cannot hold the dial open."""
-        from .ip_utils import _fmt_host
         addr = f"{scheme}://{_fmt_host(ip)}:{port}"
         transport = None
         try:
@@ -8189,11 +8061,12 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin):
                            self._identity.dsa_public_key))
         candidates.sort(key=lambda c: target.distance(c[0]))
         for node_id, addresses, dsa_pub in candidates:
-            if not dsa_pub:
-                continue
-            chain = self._cert_store.get_chain_to_root(node_id)
-            if not chain:
-                continue   # the receiver drops chain-less entries — don't spend budget
+            # A member of the network needs no chain: the receiver holds the
+            # same list of members, and the link or session proves the key.
+            chain = (self._cert_store.get_chain_to_root(node_id) or []
+                     if dsa_pub else [])
+            if not chain and not self._may_be_v2_member(node_id.raw):
+                continue   # the receiver would drop it — don't spend budget
             if not packer.add(NodeEntry(node_id, addresses, dsa_pub, chain)):
                 break
         response = Packet.create(FOUND_NODE, self._id.raw, packet.src_id,
@@ -8233,6 +8106,11 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin):
                                    if e.node_id == peer.authenticated_id)
         for entry in entries:
             if not entry.cert_chain:
+                # Kept only for a node our own list says is a member. Its key is
+                # not in the entry and is not guessed: the link proves it.
+                if self._may_be_v2_member(entry.node_id.raw):
+                    learned_new |= self._note_found(entry, b"", teller)
+                    valid_entries.append(entry)
                 continue
             anchor = self._cert_store.verify_chain(entry.cert_chain)
             if anchor is None:
@@ -8252,13 +8130,7 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin):
             # store it, so `contains` is false for it forever and every reply
             # that mentions us back would look like a discovery. That alone kept
             # the loop running.
-            if (entry.node_id != self._id
-                    and not self._routing.contains(entry.node_id)):
-                learned_new = True
-            self._routing.add(
-                entry.node_id, entry.addresses, dsa_pub,
-                source=(None if entry.node_id == teller
-                        else teller.raw if teller is not None else b""))
+            learned_new |= self._note_found(entry, dsa_pub, teller)
             valid_entries.append(entry)
         self._pending_finds.pop(query_id, None)
         if not future.done():
@@ -8267,6 +8139,16 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin):
             self._save_addresses_soon()
         if learned_new:
             self._wake_neighbor_maintenance()
+
+    def _note_found(self, entry: NodeEntry, dsa_pub: bytes,
+                    teller: NodeID | None) -> bool:
+        """Put an entry somebody told us of in the table. Was it news?"""
+        news = entry.node_id != self._id and not self._routing.contains(entry.node_id)
+        self._routing.add(
+            entry.node_id, entry.addresses, dsa_pub,
+            source=(None if entry.node_id == teller
+                    else teller.raw if teller is not None else b""))
+        return news
 
     # -- DHT (content-addressed value store) ------------------------------
 
@@ -12291,7 +12173,10 @@ Hints come first (the ``have`` byte on an announce, from an
             node_id, [peer.remote_addr] if dialled else [], peer.dsa_pub,
             verified=bool(dialled and (peer.expected_id is not None
                                        or peer.invitation is not None)))
-        kept = self._collapse_redundant_links(peer)
+        joining = peer.exchange is not None and peer.exchange.hosted is not None
+        # A machine that enters has one word left to say on this very link,
+        # JOINED: closed before it, its invitation would stay open to others.
+        kept = joining or self._collapse_redundant_links(peer)
         if self._traffic:
             self._apply_traffic_profiles()
         self._stop_chasing(node_id)
@@ -13155,6 +13040,18 @@ Hints come first (the ``have`` byte on an announce, from an
             self._abuse_seen.popitem(last=False)
         return False
 
+    def _accuser_family(self, accuser: NodeID) -> bytes | None:
+        """Whose line a member belongs to: who invited it, in version 2; the
+        issuer under the root, in version 1. None for a stranger."""
+        if accuser.raw in self._registry.banned_ids():
+            return None
+        issuer = self._registry.issuer_of(accuser.raw, int(time.time()))
+        if issuer is not None:
+            return issuer[:20]
+        if self._cert_store.get_chain_to_root(accuser) is None:
+            return None
+        return self._cert_store.family(accuser) or accuser.raw
+
     async def _handle_abuse_report(self, peer: '_Peer', packet: Packet) -> None:
         """Somebody says a node is misbehaving.
 
@@ -13198,7 +13095,7 @@ Hints come first (the ``have`` byte on an announce, from an
         if accuser.raw in self._witnesses:
             after = self._reputation.note(subject, parsed["severity"],
                                           f"{label} (witness)".strip())
-        elif self._cert_store.get_chain_to_root(accuser) is not None:
+        elif (family := self._accuser_family(accuser)) is not None:
             # Grouped by whose line it belongs to, not counted one by one. The
             # rumour bucket is capped below the hostile threshold but not below
             # the *suspect* one, so eight certified identities — an afternoon's
@@ -13206,7 +13103,7 @@ Hints come first (the ``have`` byte on an announce, from an
             # node stop serving anybody they agreed to name.
             after = self._reputation.note_accusation(
                 subject, accuser, 1.0, label,
-                family=self._cert_store.family(accuser))
+                family=family)
         else:
             return          # a stranger's opinion of a stranger is not evidence
         if after != before:
@@ -13320,6 +13217,16 @@ Hints come first (the ``have`` byte on an announce, from an
             standing = "expired"
         else:
             standing = "none"
+        reg, now = self._registry, int(time.time())
+        if reg.authority is not None:
+            # Version 2 says it by itself; the chain is what is left of before.
+            held = reg.member_of(reg.own, now)
+            if reg.own == reg.authority.net:
+                standing, expires = "root", None
+            elif reg.own_credential(now) is not None:
+                standing, expires = "member", held.expires_at if held else None
+            else:
+                standing = "expired"
         return {
             "standing": standing,
             "chain_length": len(chain),

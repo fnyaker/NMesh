@@ -29,7 +29,6 @@ class _FakePeer:
         self.authenticated_id = NodeID(os.urandom(20))
         self.session = object()
         self.sent = []
-        self.relay_only = False
         self._malformed = 0
         self.stopped = False
         self.tarpit_until = 0.0    # served, like any peer nothing is held against

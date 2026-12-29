@@ -184,6 +184,9 @@ class ConnectableFakeTransportManager:
     async def listen(self, uri: str) -> None: ...
     async def close_all(self) -> None: ...
 
+    def reachability(self, ctx) -> list:
+        return []
+
 
 # ---------------------------------------------------------------------------
 # No test ever contacts a real machine

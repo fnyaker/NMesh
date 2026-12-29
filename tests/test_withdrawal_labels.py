@@ -13,7 +13,7 @@ from src import i18n
 # Every label that withdraws a right, a trust or a share.
 WITHDRAWALS = (
     "console.revoke", "console.take_back_a_membership",
-    "console.anchors_and_taking_a_membership_back",
+    "net.retire", "net.remove",
     "contacts.share.revoke", "contacts.share.hint", "fleet.relationship_revoked",
 )
 # In that language, a word a person reads as "carry on" or "undo".

@@ -17,6 +17,7 @@ from src.node_id import NodeID
 from src.tcp_transport import TCPServer, TCPTransport
 from src.transport_manager import TransportManager
 from tests.integration import free_port
+from tests.network_kit import join
 
 pytestmark = pytest.mark.xdist_group("network_move")
 
@@ -64,8 +65,7 @@ async def test_back_in_under_ten_seconds(monkeypatch):
     await home.start([f"tcp://127.0.0.1:{port}"])
     await laptop.start([])
     try:
-        await laptop.join(f"tcp://127.0.0.1:{port}", home.generate_invite())
-        await laptop.wait_for_session(timeout=20)
+        await join(laptop, home, f"tcp://127.0.0.1:{port}")
         before = laptop._link_to(home.id)
 
         pub = CryptoIdentity().dsa_public_key

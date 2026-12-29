@@ -90,11 +90,10 @@ class TestWhatIsClosed:
         assert wanted in node._peers
         await node.stop()
 
-    @pytest.mark.parametrize("flag", ["relay_only", "probation"])
-    async def test_a_relay_link_or_a_probe_is_left_alone(self, flag):
+    async def test_a_probe_is_left_alone(self):
         node, made = await _node()
         odd, _ = await _link(node, _at(node, 20, 5))
-        setattr(odd, flag, True)
+        odd.probation = True
         node._prune_idle_links()
         assert odd in node._peers
         await node.stop()

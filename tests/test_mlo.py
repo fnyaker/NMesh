@@ -784,14 +784,6 @@ class TestFormingABundleOnANode:
         assert TARGET not in node._bundles
         await node.stop()
 
-    async def test_a_relayed_link_has_no_medium_to_bundle(self):
-        node = _node()
-        first, second = self._pair(node)
-        second.relay_only = True
-        node._update_bundles()
-        assert TARGET not in node._bundles
-        await node.stop()
-
     async def test_going_to_sleep_puts_every_bundle_down(self):
         node = _node()
         self._pair(node)

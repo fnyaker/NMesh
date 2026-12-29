@@ -163,18 +163,6 @@ class TestWhichLinkSurvives:
         incumbent = node._peers[0]
         assert node._redundant_links(incumbent) == []
 
-    def test_a_relayed_link_is_never_collapsed(self):
-        """A tunnelled peer is not a link on a medium; it has no scheme and no
-        port to be a duplicate on."""
-        node = _node()
-        target = _bigger_than(node)
-        _link(node, target, outbound=False)
-        virtual = _link(node, target, outbound=True, uri="fake://b:2")
-        virtual.relay_only = True
-        assert node._redundant_links(node._peers[0]) == []
-        assert node._redundant_links(virtual) == []
-
-
 class TestCollapsing:
     async def test_the_loser_is_closed_and_dropped(self):
         node = _node()

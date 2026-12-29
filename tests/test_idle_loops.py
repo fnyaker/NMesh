@@ -60,9 +60,8 @@ class TestTheE2ERetryKnowsWhenItIsDue:
 
     async def test_a_target_it_cannot_handshake_does_not_spin(self, monkeypatch):
         """The failure mode a due-time loop invites, and the one that would
-        matter: `_initiate_e2e_handshake` returns without recording an attempt
-        when this node has no chain to present, so the target stays due for
-        ever. Without a floor that is a busy loop at a hundred percent of a
+        matter: `_open_session` ending without recording an attempt leaves the
+        target due for ever. Without a floor that is a busy loop at a hundred percent of a
         core, on exactly the node that is already broken."""
         monkeypatch.setattr("src.node._E2E_RETRY_INTERVAL", 0.02)
         node = _node()
@@ -72,7 +71,7 @@ class TestTheE2ERetryKnowsWhenItIsDue:
         async def _records_nothing(target):
             tries.append(target)
 
-        node._initiate_e2e_handshake = _records_nothing
+        node._open_session = _records_nothing
         node._running = True
         task = asyncio.create_task(node._e2e_retry_loop())
         try:
@@ -160,35 +159,6 @@ class TestTheStateWriterWaitsForAChange:
         node = _node()
         node._running = False
         await asyncio.wait_for(node._state_writer_loop(), timeout=1.0)
-
-
-class TestSteeringWaitsOnItsSwitch:
-    async def test_it_is_quiet_while_off_and_starts_when_switched_on(
-            self, monkeypatch):
-        monkeypatch.setattr("src.node._ADDR_STEER_INTERVAL", 0.01)
-        node = _node()
-        passes = []
-
-        async def _pass():
-            passes.append(1)
-            return "nothing to examine"
-
-        node._steer_pass = _pass
-        node._running = True
-        task = asyncio.create_task(node._address_steering_loop())
-        try:
-            await asyncio.sleep(0.1)
-            assert passes == [], "steering ran while it was switched off"
-            node.set_dynamic_address(True)
-            await asyncio.sleep(0.1)
-            assert passes, "the switch did not wake the loop"
-        finally:
-            node._running = False
-            task.cancel()
-            try:
-                await task
-            except (asyncio.CancelledError, Exception):
-                pass
 
 
 class TestTheWakesAreWiredUp:

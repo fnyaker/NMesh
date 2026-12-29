@@ -37,8 +37,7 @@ from .fleet import (
     LinksReceived, LogsReceived, NodeAdopted, Revoked, ScanReceived,
     ShellClosed, ShellOpened, ShellOutput, StatusReceived,
 )
-from .fleet_state import (CAP_DESCRIPTIONS, CAPABILITIES, clean_caps,
-                          clean_stack_names, effective_caps)
+from .fleet_state import CAP_DESCRIPTIONS, CAPABILITIES, clean_caps, effective_caps
 
 MAX_LOG = 500                 # activity lines kept for the UI
 MAX_SHELL_BACKLOG = 256 * 1024   # bytes buffered per shell session
@@ -56,10 +55,10 @@ _DOCKER_WAIT = 25.0
 _DOCKER_SLOW = ("pull", "deploy", "deploy_stack", "check", "recreate")
 _DOCKER_ACTS = ("act", "pull", "deploy", "stack", "deploy_stack", "recreate",
                 "portainer")
-# How long a caller waits for a managed node to answer with an invitation. A
-# mesh hop and one signature, not a job: long enough for a slow path, short
-# enough that a page is never left hanging on a node that went away.
-_INVITE_WAIT = 20.0
+# How long a caller waits for a managed node to answer with an invitation. That
+# node has its address checked from elsewhere before it shows a code, which can
+# take a minute; past it, it went away.
+_INVITE_WAIT = 80.0
 
 
 def _dump(document) -> bytes:
@@ -399,20 +398,18 @@ class FleetBridge:
         Once, because the snapshot is polled: an SVG re-encoded on every poll is
         the same picture paid for again and again."""
         svg = ""
-        if event.ticket:
-            try:
-                from .. import qr
-                svg = qr.svg_for(event.ticket)
-            except Exception:
-                svg = ""            # a ticket without a picture is still a ticket
+        try:
+            from .. import qr
+            svg = qr.svg_for(event.text)
+        except Exception:           # that node's text, not ours: no picture
+            pass
         with self._lock:
             while len(self._invites) >= MAX_INVITES:
                 self._invites.popitem(last=False)
             self._invites[node_hex] = {
                 "node": node_hex, "at": time.time(), "rid": event.rid,
-                "uris": list(event.uris), "code": event.code,
-                "ticket": event.ticket, "qr_svg": svg,
-                "expires_at": event.expires_at, "ttl": event.ttl,
+                "text": event.text, "form": event.form, "qr_svg": svg,
+                "expires_at": event.expires_at,
             }
             self._bump()
 
@@ -703,9 +700,8 @@ class FleetBridge:
         app_api.operation(
             "invite", "Have a node we manage mint an invitation to its mesh",
             [app_api.param("node", "node"),
-             app_api.param("ttl", "count", required=False, default=0,
-                           help="seconds it stays live; 0 takes the default"),
-             app_api.param("ticket", "flag", required=False, default=False)],
+             app_api.param("form", "text", required=False, default="short",
+                           help="short, a code to type, or long, a text to send")],
             changes=True),
     )
 
@@ -832,7 +828,7 @@ class FleetBridge:
     def api_request(self, node: str, caps) -> dict:
         return {"sent": bool(self.request_caps(node, caps))}
 
-    def api_invite(self, node: str, ttl=0, ticket=False) -> dict:
+    def api_invite(self, node: str, form: str = "short") -> dict:
         """Ask, then wait for the answer to come back over the mesh.
 
         The other operations here return "sent" because a human on the far side
@@ -841,7 +837,7 @@ class FleetBridge:
         nothing to show. So the call waits for the reply it caused — bounded,
         and identified by the request id, so a reply to somebody else's ask can
         never be handed back here."""
-        rid = self.invite(node, ttl or None, bool(ticket))
+        rid = self.invite(node, form)
         deadline = time.monotonic() + _INVITE_WAIT
         while time.monotonic() < deadline:
             invite = self.take_invite(node)
@@ -924,22 +920,6 @@ class FleetBridge:
             for entry in sorted(self._app.state.managed(),
                                 key=lambda item: item.get("label") or item["id"])
             if "manage" in effective_caps(entry.get("caps"))
-        ]
-
-    def invite_issuers(self) -> list:
-        """Nodes that granted us ``invite`` — who else can let somebody in.
-
-        The point of the `invite` capability is that the node which will
-        *honour* a code is the node that mints it. So an operator inviting
-        somebody into a mesh they reach through another machine should be
-        choosing that machine here, rather than handing out a code for a node
-        the joiner may have no route to."""
-        return [
-            {"id": entry["id"], "label": entry.get("label") or "",
-             "pseudo": self._name_of(entry["id"])}
-            for entry in sorted(self._app.state.managed(),
-                                key=lambda item: item.get("label") or item["id"])
-            if "invite" in effective_caps(entry.get("caps"))
         ]
 
     def remote_connect(self, session: str, node_hex: str,
@@ -1349,9 +1329,9 @@ class FleetBridge:
         with self._lock:
             return self._docker.pop(str(rid), None)
 
-    def invite(self, node_hex: str, ttl=None, ticket: bool = False) -> str:
+    def invite(self, node_hex: str, form: str = "short") -> str:
         return self._job(self._call(self._app.request_invite(
-            self._node(node_hex), ttl=ttl, ticket=ticket)), "invite", node_hex)
+            self._node(node_hex), form=form)), "invite", node_hex)
 
     def scan(self, node_hex: str, targets=None) -> str:
         return self._job(self._call(self._app.request_scan(
@@ -1483,8 +1463,7 @@ class FleetBridge:
                   key_passphrase: str | None = None,
                   can_sudo: bool = True, sudo_user: str | None = None,
                   sudo_password: str | None = None, mode: str = "system",
-                  caps=None, auto_update: bool = True, options=None,
-                  join_uris=None, join_code: str | None = None) -> str:
+                  caps=None, auto_update: bool = True, options=None) -> str:
         """Kick off a provisioning run on a managed node.
 
         The credential passed in from the browser is handed straight to the app
@@ -1502,8 +1481,7 @@ class FleetBridge:
             sudo_user=sudo_user, sudo_password=sudo_password, mode=mode,
             caps=caps,
             publishers=self._app.local_publishers() if auto_update else [],
-            options=options,
-            join_uris=join_uris, join_code=join_code)), "provision", node_hex)
+            options=options)), "provision", node_hex)
 
     # -- local (this node's own LAN) --------------------------------------
 
@@ -1530,8 +1508,7 @@ class FleetBridge:
                         can_sudo: bool = True, sudo_user: str | None = None,
                         sudo_password: str | None = None,
                         mode: str = "system", caps=None,
-                        auto_update: bool = True, options=None,
-                        join_uris=None, join_code: str | None = None) -> list:
+                        auto_update: bool = True, options=None) -> list:
         def on_progress(host: str, step: str) -> None:
             self._say("out", f"{host}: {step}", self.me)
 
@@ -1542,9 +1519,7 @@ class FleetBridge:
             can_sudo=can_sudo, sudo_user=sudo_user, sudo_password=sudo_password,
             mode=mode, caps=caps,
             publishers=self._app.local_publishers() if auto_update else [],
-            options=options,
-            join_uris=join_uris, join_code=join_code,
-            on_progress=on_progress), timeout=3600.0)
+            options=options, on_progress=on_progress), timeout=3600.0)
         ok = sum(1 for entry in results if entry.get("ok"))
         for entry in results:
             if entry.get("ok"):
