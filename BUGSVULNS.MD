@@ -504,6 +504,29 @@ the order they were found in; severity is stated per entry as above.
 
 ---
 
+# Found by the test bench (2026-12-29)
+
+Open, each held by a strict expected failure that the fix must unmark.
+
+- **high — A membership can be lost by stopping a node just after it joined.**
+  `node.certs` and `node.sessions` are written by a background task some seconds
+  later, and `SIGTERM` ends the process without writing. The single-use code is
+  spent, the node restarts as a stranger and never comes back.
+  `tests/lab/test_moving.py::test_a_machine_stopped_just_after_joining_is_still_a_member`.
+- **high — The first message to a node reachable only through a relay can be lost
+  for good**, with no error to the sender: 25 of 73 runs of a four-node line.
+  `_measured_first_hops` and `_route_lead` accept a path nobody ever answered on,
+  and it outranks the route the handshake came back by.
+  `tests/test_unproven_path.py`; reproduce with `python tests/tools/mesh_sim.py
+  --fast --procs 1 --nodes 4 --degree 1 --pairs 1 --settle 1 --wait 20`.
+- **critical — A host can plant another network's root in the node it invites.**
+  The invitation branch of `_handle_handshake_ack` never verifies the chain it is
+  shown and trusts its last self-signed certificate.
+  `tests/test_refusals_handshake.py::TestTheAnswerToAnInvitation`.
+- **high — Approving a Fleet request with only an unknown right grants all of
+  it.** The bridge reduces the list to `[]`, which the app reads as "nothing
+  said". `tests/test_refusals_apps.py::TestApprovingFromTheConsole`.
+
 ## Index of every finding
 
 | # | Severity | Finding | Status |

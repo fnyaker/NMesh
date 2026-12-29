@@ -15,6 +15,7 @@ asyncio_mode = "auto"
 # --dist loadgroup honours @pytest.mark.xdist_group: LAN-broadcast tests share a
 # group so they land on one worker and never hear each other's beacons.
 # Integration is excluded by default; run it explicitly with `pytest tests/integration`.
+# So is the network lab (`pytest tests/lab`), which needs Linux namespaces.
 # A per-test timeout (thread method: dumps a traceback even if the event loop is
 # blocked) turns any hang into a fast failure instead of a job that runs for hours.
-addopts = "-n auto --dist loadgroup --timeout=120 --timeout-method=thread --ignore=tests/integration"
+addopts = "-n auto --dist loadgroup --timeout=120 --timeout-method=thread --ignore=tests/integration --ignore=tests/lab"
