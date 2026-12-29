@@ -287,6 +287,9 @@ class TestUnattendedInstall:
             entry = await self._catalogued(node, honest,
                                            _package(tmp_path, "honest"))
             assert node.may_auto_install(entry)[0] is True
+            # Somebody whose word counts here: a stranger's does not, or a key
+            # made for the occasion would stop every update.
+            node.trust_publisher(attacker.dsa_public_key.hex(), code=False)
             await self._catalogued(node, attacker,
                                    _package(tmp_path, "theirs",
                                             marker="# not the code\n"))
@@ -306,7 +309,9 @@ class TestUnattendedInstall:
                                      endorsed=True)
                 entry = await self._catalogued(node, identity, package)
             assert node.may_auto_install(entry)[0] is True
-            await self._catalogued(node, CryptoIdentity(),
+            other = CryptoIdentity()
+            node.trust_publisher(other.dsa_public_key.hex(), code=False)
+            await self._catalogued(node, other,
                                    _package(tmp_path, "b",
                                             marker="# not the code\n"))
             assert node.may_auto_install(entry)[0] is False

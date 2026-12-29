@@ -61,6 +61,38 @@ class TestCryptoIdentity:
         assert i1.dsa_public_key != i2.dsa_public_key
 
 
+class TestExactLengths:
+    """The wrapper pads what is short, so the size is ours to check."""
+
+    @pytest.mark.parametrize("cut", [slice(0, -1), slice(0, 0)])
+    def test_a_short_ciphertext_opens_nothing(self, cut):
+        me = CryptoIdentity()
+        public, secret = me.generate_kem_keypair()
+        ciphertext, shared = me.kem_encapsulate(public)
+        assert me.kem_decapsulate(ciphertext, secret) == shared
+        with pytest.raises(ValueError):
+            me.kem_decapsulate(ciphertext[cut], secret)
+        with pytest.raises(ValueError):
+            me.kem_decapsulate(ciphertext + b"\0", secret)
+
+    def test_a_short_key_is_sealed_to_by_nobody(self):
+        me = CryptoIdentity()
+        public, _ = me.generate_kem_keypair()
+        for wrong in (public[:-1], public + b"\0", b""):
+            with pytest.raises(ValueError):
+                me.kem_encapsulate(wrong)
+
+    def test_a_signature_and_its_key_have_one_size(self):
+        me = CryptoIdentity()
+        key = me.dsa_public_key
+        message = b"hello"
+        signature = me.sign(message)
+        assert me.verify(message, signature, key)
+        assert not me.verify(message, signature[:-1], key)
+        assert not me.verify(message, signature + b"\0", key)
+        assert not me.verify(message, signature, key + b"\0")
+
+
 class TestSessionKey:
     def setup_method(self):
         self.key = SessionKey(os.urandom(32))

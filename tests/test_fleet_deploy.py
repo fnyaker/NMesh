@@ -236,28 +236,41 @@ class TestRefusals:
     """A system install with no way to reach root must be refused *before* an
     SSH session is opened, not after the operator has typed everything."""
 
-    async def test_the_app_refuses_a_system_install_with_no_route_to_root(self):
+    async def test_the_app_refuses_a_system_install_with_no_route_to_root(
+            self, monkeypatch):
         from tests.test_fleet import Peer
+        calls = []
+
+        async def provision_host(host, creds, **kwargs):
+            calls.append(host)
+            return {"host": host, "ok": True}
+
+        monkeypatch.setattr(fp, "provision_host", provision_host)
         app = Peer(repo_root=ROOT).app
         with pytest.raises(fp.ProvisionError) as exc:
             await app.provision_local(
-                [{"ip": "10.0.0.5"}], username="bob", password="pw",
+                [{"ip": "192.0.2.5"}], username="bob", password="pw",
                 can_sudo=False, mode="system")
         assert "root" in str(exc.value)
+        assert calls == []
 
-    async def test_a_user_install_needs_no_route_to_root(self):
-        """It needs no root: it must get through the gate, whatever happens next
-        on the machine."""
+    async def test_a_user_install_needs_no_route_to_root(self, monkeypatch):
+        """It needs no root: it must get through the gate and reach the machine.
+        The machine is a fake: this once logged in to a real address."""
         from tests.test_fleet import Peer
+        calls = []
+
+        async def provision_host(host, creds, **kwargs):
+            calls.append((host, creds.username, creds.has_password, kwargs["mode"]))
+            return {"host": host, "ok": True}
+
+        monkeypatch.setattr(fp, "provision_host", provision_host)
         app = Peer(repo_root=ROOT).app
-        try:
-            await app.provision_local(
-                [{"ip": "10.0.0.5"}], username="bob", password="pw",
-                can_sudo=False, mode="user")
-        except fp.ProvisionError as exc:
-            assert "root" not in str(exc), exc
-        except Exception:
-            pass          # the SSH failure that follows is not what we test here
+        results = await app.provision_local(
+            [{"ip": "192.0.2.5"}], username="bob", password="pw",
+            can_sudo=False, mode="user")
+        assert calls == [("192.0.2.5", "bob", True, "user")]
+        assert [r["ok"] for r in results] == [True]
 
 
 class TestUpdateGrant:

@@ -20,7 +20,7 @@ Because it speaks the same ``BaseTransport`` / ``BaseServer`` interface as TCP,
 the whole mesh — invite, handshake, routing, E2E — runs over it unchanged.
 
 A single ``UDPServer`` binds one UDP socket and multiplexes all peer transports
-through a dispatch table keyed by ``(ip, port)``. Incoming datagrams from an
+through a dispatch table keyed by its numeric ``(ip, port)``. Incoming datagrams from an
 unknown source create a new ``UDPTransport`` and trigger
 ``on_new_connection`` — exactly like a TCP accept loop.
 
@@ -37,9 +37,12 @@ import struct
 import time
 from collections import deque
 
-from .contract import BaseTransport, BaseServer, LinkBusy, option
+from .contract import (BaseTransport, BaseServer, LinkBusy, ListenError,
+                       listen_error, option)
+from .resolve import canonical, host_port, numeric, resolve, source_key
+from .. import faults
+from ..mesh.constants import UDP_OPENING_WAITS, UDP_REOPEN_FIRST, UDP_REOPEN_MAX
 from ..packet import HEADER_SIZE, Packet
-from ..ip_utils import split_host_port
 
 # ---------------------------------------------------------------------------
 # Frame format
@@ -142,15 +145,6 @@ _FIN_REPLY_GAP = 1.0
 _NOTE_GAP = 5.0
 
 
-def _host_port(address: str) -> tuple[str, int]:
-    """Parse host:port (IPv6-safe). Raises ValueError on malformed input."""
-    hp = split_host_port(address)
-    if hp is None:
-        raise ValueError(f"invalid address: {address!r}")
-    host, port = hp
-    return host, int(port)
-
-
 def _fmt_addr(host: str, port: int) -> str:
     """Format an address for display / logging."""
     return f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
@@ -174,6 +168,54 @@ class _Sent:
         self.resent = False
         self.fast = False
         self.resent_at = 0.0
+
+
+def _open_socket(family: int, *, bind: tuple | None = None,
+                 connect: tuple | None = None) -> socket.socket:
+    """A non-blocking datagram socket on a numeric address. OSError, holding
+    nothing, when the system says no."""
+    sock = socket.socket(family, socket.SOCK_DGRAM)
+    try:
+        sock.setblocking(False)
+        if bind is not None:
+            if family == socket.AF_INET6:
+                # A wildcard IPv6 listener serves IPv4 too, whatever the
+                # system's default: a node has one UDP listener.
+                sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+            sock.bind(bind)
+        if connect is not None:
+            sock.connect(connect)
+    except BaseException:
+        sock.close()
+        raise
+    return sock
+
+
+async def _attach(sock: socket.socket, owner) -> asyncio.DatagramTransport:
+    """Hand a bound or connected socket to the loop."""
+    try:
+        transport, _ = await asyncio.get_running_loop().create_datagram_endpoint(
+            lambda: _DatagramProtocol(owner), sock=sock)
+    except BaseException:
+        sock.close()
+        raise
+    _grow_buffers(transport)
+    return transport
+
+
+async def _bind(address: str) -> socket.socket:
+    """A socket bound to ``address``, or :class:`ListenError`."""
+    host, port = host_port(address, listening=True)
+    last: OSError | None = None
+    try:
+        for family, sockaddr in await resolve(host, port):
+            try:
+                return _open_socket(family, bind=sockaddr)
+            except OSError as exc:
+                last = last or exc
+        raise last
+    except OSError as exc:
+        raise listen_error(address, exc) from exc
 
 
 def _grow_buffers(transport) -> None:
@@ -210,6 +252,9 @@ class _ReliableLink:
         # sequence, so the real peer's next frame looked like a duplicate and
         # was dropped. Randomising costs nothing and removes the guess.
         self._send_seq: int = int.from_bytes(os.urandom(4), "big")
+        # Whether the far end has shown it knows where our sequence starts:
+        # it acknowledged a frame, or the point just before the first one.
+        self.opened: bool = False
         self._unacked: dict[int, _Sent] = {}   # seq → frame in flight, in order
         self._inflight: int = 0                # bytes of those frames
         self._send_queue: asyncio.Queue[Packet | None] = asyncio.Queue(_MAX_SEND_QUEUE)
@@ -335,24 +380,42 @@ class _ReliableLink:
         self._inflight += len(frame)
         return frame
 
+    def opening_clear(self) -> bool:
+        """May another data frame go, as far as the opening is concerned?
+
+        The far end adopts its cursor from the first frame it sees. Until it is
+        known to have one, a second frame in flight that overtakes a lost first
+        one would set that cursor past it, and the first — resent — would be
+        refused as old and acknowledged as delivered. So one at a time, for one
+        round trip."""
+        return self.opened or not self._unacked
+
+    def _control_seq(self) -> int:
+        """The sequence a frame carrying no data goes under: the next one — or,
+        while the opening frame may be lost, that frame's own, for the reason
+        above. An ACK is what usually overtakes it."""
+        if not self.opened and self._unacked:
+            return next(iter(self._unacked))
+        return self._send_seq
+
     def build_keepalive(self) -> bytes:
         """Build a keepalive frame (no payload, no retransmit tracking)."""
         ack, sack = self._build_ack()
-        header = _FRAME.pack(self._send_seq, ack, sack,
+        header = _FRAME.pack(self._control_seq(), ack, sack,
                              FLAG_KEEPALIVE | FLAG_SEGMENTS, 0)
         return _MAGIC + header
 
     def build_ack_only(self) -> bytes:
         """Build a standalone ACK frame."""
         ack, sack = self._build_ack()
-        header = _FRAME.pack(self._send_seq, ack, sack,
+        header = _FRAME.pack(self._control_seq(), ack, sack,
                              FLAG_ACK_ONLY | FLAG_SEGMENTS, 0)
         return _MAGIC + header
 
     def build_fin(self) -> bytes:
         """Build a FIN frame to signal graceful close."""
         ack, sack = self._build_ack()
-        header = _FRAME.pack(self._send_seq, ack, sack,
+        header = _FRAME.pack(self._control_seq(), ack, sack,
                              FLAG_FIN | FLAG_SEGMENTS, 0)
         return _MAGIC + header
 
@@ -395,6 +458,10 @@ class _ReliableLink:
         now = time.monotonic()
         acked = 0
         advanced = 0
+        if (not self.opened and self._unacked
+                and (ack + 1) & 0xFFFFFFFF == next(iter(self._unacked))):
+            self.opened = True
+            self._room.set()
         # Sequence numbers are issued in order, so `_unacked` is in order too:
         # the cumulative ack clears a *prefix*. Walking the whole window (and
         # copying its key list) on every incoming frame was O(window) per
@@ -424,6 +491,8 @@ class _ReliableLink:
             self._frto_step(advanced, sack, now)
         if acked:
             self._grow(acked)
+        if acked:
+            self.opened = True
         if acked or not self._unacked:
             self._room.set()
         return self._fast_retransmit(base, sack, now) if sack else []
@@ -862,6 +931,15 @@ class UDPTransport(BaseTransport):
         # When True, this transport owns its socket (connect path) and must
         # close it. When False, the socket is shared (server path).
         self._owns_socket: bool = False
+        # What the socket is told to send to: `_remote` in the socket's own
+        # address family, or None on a socket connected to it.
+        self._sendto: tuple | None = remote_addr
+        # A link can be over long before anybody calls close() on it, and that
+        # is when its tasks and its socket go (`_release`).
+        self._opening_task: asyncio.Task | None = None
+        # Whether the far end dialled us: only such a link may be let go to
+        # make room for another (`UDPServer._make_room`).
+        self._accepted: bool = False
         # The server whose dispatch table holds us, so closing can say so
         # rather than leaving a dead entry to be swept later.
         self._server: "UDPServer | None" = None
@@ -964,20 +1042,37 @@ class UDPTransport(BaseTransport):
         an initial keepalive frame so the remote server learns our source
         address and can create a transport for us.
         """
-        host, port = _host_port(address)
-        loop = asyncio.get_running_loop()
-        transport, _ = await loop.create_datagram_endpoint(
-            lambda: _DatagramProtocol(self),
-            remote_addr=(host, port),
-        )
-        self._sock = transport
-        _grow_buffers(transport)
-        self._remote = (host, port)
+        host, port = host_port(address)
+        last: OSError | None = None
+        for family, sockaddr in await resolve(host, port):
+            try:
+                sock = _open_socket(family, connect=sockaddr)
+                break
+            except OSError as exc:      # no route in this family: try the next
+                last = last or exc
+        else:
+            raise last
         self._owns_socket = True
+        self._remote = canonical(sockaddr)
+        self._sendto = None             # connected: the kernel knows
+        self._sock = await _attach(sock, self)
         self._start_tasks()
         # Send an initial keepalive so the server discovers our source address
         # and creates a transport for us (UDP has no connection handshake).
         self._send_raw(self._link.build_keepalive())
+        self._opening_task = asyncio.create_task(self._opening_loop())
+
+    async def _opening_loop(self) -> None:
+        """Say hello again until the far end is heard.
+
+        The hello is the one datagram nothing acknowledges and nothing resends,
+        and the side that receives it is the side that speaks first: losing it
+        left both ends waiting."""
+        for wait in UDP_OPENING_WAITS:
+            await asyncio.sleep(wait)
+            if self._closed or self._link._recv_started:
+                return
+            self._send_raw(self._link.build_keepalive())
 
     async def listen(self, address: str) -> None:
         """Listen for a single incoming connection (point-to-point mode).
@@ -985,13 +1080,7 @@ class UDPTransport(BaseTransport):
         Binds a UDP socket and waits for the first datagram from any source.
         That source becomes the peer for this transport.
         """
-        host, port = _host_port(address)
-        loop = asyncio.get_running_loop()
-        transport, _ = await loop.create_datagram_endpoint(
-            lambda: _DatagramProtocol(self),
-            local_addr=(host, port),
-        )
-        self._sock = transport
+        self._sock = await _attach(await _bind(address), self)
         self._owns_socket = True
         # Wait for the first datagram to establish the peer
         while self._remote is None and not self._closed:
@@ -1011,7 +1100,8 @@ class UDPTransport(BaseTransport):
     def feed_datagram(self, data: bytes, addr: tuple[str, int]) -> None:
         """Feed a raw datagram into this transport (called by the server or protocol)."""
         if self._remote is None:
-            self._remote = addr
+            self._remote = canonical(addr)
+            self._sendto = addr
             self._start_tasks()
         self._process_frame(data)
 
@@ -1110,13 +1200,46 @@ class UDPTransport(BaseTransport):
             self._server.remove_transport(self._remote)
             self._server.remember_closed(self._remote, self._link)
         self.note("the peer closed the link", "info", **self._link_figures())
+        self._release()
+
+    def _evicted(self) -> None:
+        """Ended by the server to make room. Nothing is said to the far end: it
+        never showed it was there, so its address may be somebody else's."""
+        self._end_reason = "let go unanswered, to make room for another link"
+        self._closed = True
+        self._arrived.set()
+        self._release()
+
+    def _release(self) -> list[asyncio.Task]:
+        """Give back what a finished link holds: its tasks and, if it is ours,
+        its socket. Safe to repeat, and from one of those tasks; returns the
+        ones cancelled."""
+        current = None
+        try:
+            current = asyncio.current_task()
+        except RuntimeError:
+            pass
+        tasks = [task for task in (self._rtx_task, self._keepalive_task,
+                                   self._send_task, self._opening_task)
+                 if task is not None and task is not current]
+        self._rtx_task = self._keepalive_task = None
+        self._send_task = self._opening_task = None
+        for task in tasks:
+            task.cancel()
+        if self._owns_socket and self._sock is not None:
+            try:
+                self._sock.close()
+            except Exception:
+                pass
+        self._sock = None
+        return tasks
 
     def _send_raw(self, frame: bytes) -> None:
         """Send a raw frame via the datagram socket."""
         if self._sock is None or self._remote is None:
             return
         try:
-            self._sock.sendto(frame, self._remote)
+            self._sock.sendto(frame, self._sendto)
         except (OSError, ConnectionError):
             pass
 
@@ -1124,7 +1247,9 @@ class UDPTransport(BaseTransport):
         """Send a packet over the reliable UDP link."""
         if self._closed:
             raise ConnectionError(self._end_reason or "udp transport closed")
-        if self._sock is None or self._remote is None:
+        # Without a socket but with a server, the listener is being opened again
+        # (`_reopen`) and the link goes on over the new one.
+        if self._remote is None or (self._sock is None and self._server is None):
             raise ConnectionError("udp transport not connected")
         if self._link.enqueue(packet):
             return
@@ -1163,10 +1288,11 @@ class UDPTransport(BaseTransport):
     async def _wait_for_room(self, size: int) -> bool:
         """Wait for the window rather than overrun it; False once closed.
         Woken by the ACK that makes room; the timeout only re-reads `_closed`."""
-        while not self._closed and not self._link.can_send(size):
+        def ready() -> bool:
+            return self._link.opening_clear() and self._link.can_send(size)
+
+        while not self._closed and not ready():
             self._link._room.clear()
-            if self._link.can_send(size):
-                break
             try:
                 async with asyncio.timeout(0.5):
                     await self._link._room.wait()
@@ -1205,6 +1331,7 @@ class UDPTransport(BaseTransport):
                 self._arrived.set()    # a parked receive() must not wait it out
                 if self._server is not None and self._remote is not None:
                     self._server.remove_transport(self._remote)
+                self._release()
                 break
 
     async def receive(self) -> Packet:
@@ -1265,6 +1392,7 @@ class UDPTransport(BaseTransport):
     async def close(self) -> None:
         """Close this connection and release resources."""
         if self._closed:
+            self._release()        # already over; nothing left to say
             return
         self._closed = True
         self._end_reason = self._end_reason or "closed by this node"
@@ -1283,24 +1411,11 @@ class UDPTransport(BaseTransport):
                 self._send_raw(fin)
             except Exception:
                 pass
-        # Cancel background tasks
-        for task in (self._rtx_task, self._keepalive_task, self._send_task):
-            if task is not None:
-                task.cancel()
-                try:
-                    await task
-                except (asyncio.CancelledError, Exception):
-                    pass
-        self._rtx_task = None
-        self._keepalive_task = None
-        self._send_task = None
-        # Close the socket if we own it
-        if self._owns_socket and self._sock is not None:
+        for task in self._release():
             try:
-                self._sock.close()
-            except Exception:
+                await task
+            except (asyncio.CancelledError, Exception):
                 pass
-        self._sock = None
 
 
 class _DatagramProtocol(asyncio.DatagramProtocol):
@@ -1320,6 +1435,10 @@ class _DatagramProtocol(asyncio.DatagramProtocol):
         elif isinstance(self._owner, UDPServer):
             self._owner._dispatch_datagram(data, addr)
 
+    def connection_lost(self, exc: Exception | None) -> None:
+        if isinstance(self._owner, UDPServer):
+            self._owner._socket_lost(exc)
+
     def error_received(self, exc: Exception) -> None:
         pass  # never crash on socket errors — the link will time out naturally
 
@@ -1336,7 +1455,13 @@ class UDPServer(BaseServer):
     def __init__(self) -> None:
         super().__init__()
         self._sock: asyncio.DatagramTransport | None = None
+        self._family: int = socket.AF_INET
+        # Keyed by `canonical` address, never by a name or by whatever tuple
+        # the socket's family happens to hand over.
         self._transports: dict[tuple[str, int], UDPTransport] = {}
+        # Where the socket is bound, to bind there again if it is taken away.
+        self._bound: tuple | None = None
+        self._reopen_task: asyncio.Task | None = None
         # Links this server closed lately: address → (forget at, the next
         # sequence we would have sent, the cursor we had reached, when we last
         # answered it). See `_answer_closed`.
@@ -1348,14 +1473,77 @@ class UDPServer(BaseServer):
 
     async def listen(self, address: str) -> None:
         """Bind to the given address and start accepting datagrams."""
-        host, port = _host_port(address)
-        loop = asyncio.get_running_loop()
-        transport, _ = await loop.create_datagram_endpoint(
-            lambda: _DatagramProtocol(self),
-            local_addr=(host, port),
-        )
-        self._sock = transport
-        _grow_buffers(transport)
+        if self._sock is not None or self._reopen_task is not None:
+            raise ListenError(address, "this server is already listening")
+        sock = await _bind(address)
+        self._closed = False
+        self._adopt_socket(await _attach(sock, self))
+
+    def _adopt_socket(self, transport: asyncio.DatagramTransport) -> None:
+        sock = transport.get_extra_info("socket")
+        self._sock, self._family, self._bound = (
+            transport, sock.family, sock.getsockname())
+
+    def _socket_lost(self, exc: Exception | None) -> None:
+        """The loop closed our socket. If we did not ask, open it again: every
+        link it carries, and the port peers know us by, went with it."""
+        if self._closed or self._bound is None:
+            return
+        if exc is not None:
+            faults.note("udp listener socket", exc)
+        self._sock = None
+        for link in self._transports.values():
+            link._sock = None       # what it sends meanwhile is simply lost
+        if self._reopen_task is None:
+            self._reopen_task = asyncio.create_task(self._reopen())
+
+    async def _reopen(self) -> None:
+        wait = UDP_REOPEN_FIRST
+        while not self._closed:
+            # Always a wait first: the loop still holds the old socket here.
+            await asyncio.sleep(wait)
+            wait = min(wait * 2, UDP_REOPEN_MAX)
+            try:
+                transport = await _attach(
+                    _open_socket(self._family, bind=self._bound), self)
+            except OSError as exc:
+                faults.note("udp listener reopen", exc)
+                continue
+            self._reopen_task = None
+            self._adopt_socket(transport)
+            for link in self._transports.values():
+                link._sock = transport
+            return
+
+    def _wire(self, remote) -> tuple | None:
+        """``remote`` as this socket has to be given it, or None if it is not an
+        address it can send to. Everything sent from the listener passes here:
+        some of these addresses are a peer's choice, a name would be resolved by
+        the kernel call on the loop, and asyncio answers a port it cannot encode
+        by closing the socket."""
+        if not isinstance(remote, tuple) or len(remote) < 2:
+            return None
+        known = numeric(remote[0], remote[1])
+        if known is None:
+            return None
+        family, sockaddr = known
+        if family == self._family:
+            return sockaddr
+        # A dual-stack socket names an IPv4 host this way. One bound to a single
+        # address, or to every IPv4 one, reaches none of the other family.
+        if self._bound is None or self._bound[0] != "::":
+            return None
+        return (f"::ffff:{sockaddr[0]}", sockaddr[1], 0, 0)
+
+    async def dial(self, address: str) -> UDPTransport | None:
+        host, port = host_port(address)
+        if self._closed or self._sock is None:
+            return None
+        for _family, sockaddr in await resolve(host, port):
+            remote = canonical(sockaddr)
+            if self._wire(remote) is not None:
+                return self.adopt(remote)
+        return None
 
     def reachability(self, uri: str, ctx: dict) -> list[dict]:
         from ..ip_utils import ip_reachability
@@ -1378,6 +1566,8 @@ class UDPServer(BaseServer):
             return False
         if port is None:
             return False
+        if self._family != socket.AF_INET:
+            return False            # IPv6 has no broadcast
         try:
             self._sock.sendto(data, ("255.255.255.255", port))
             return True
@@ -1385,13 +1575,15 @@ class UDPServer(BaseServer):
             return False
 
     def _dispatch_datagram(self, data: bytes, addr: tuple[str, int]) -> None:
-        """Dispatch an incoming datagram to the appropriate transport.
+        """Dispatch an incoming datagram to the appropriate transport. From
+        here up, ``addr`` is the one `canonical` spelling of its source.
 
         Datagrams starting with the NUDP magic are reliable transport frames.
         Datagrams starting with punch probe/ack magic are hole-punching
         signals — forwarded to on_raw_datagram if set.
         Everything else is garbage — silently dropped.
         """
+        addr = canonical(addr)
         # Hole-punch probe/ack magic, or a STUN binding response (magic cookie
         # 0x2112A442 at bytes 4:8) that keepalive STUN sent from this very
         # socket — both are handled by the node's raw-datagram callback, not
@@ -1416,18 +1608,40 @@ class UDPServer(BaseServer):
             # New peer — create a transport and notify
             if self._closed or self.on_new_connection is None:
                 return
+            wire = self._wire(addr)
+            if wire is None:
+                return          # nothing could be answered there
             # Count the *live* ones. A closed transport left in the table is not
             # a peer, and counting it meant 128 datagrams from 128 source ports
             # disabled UDP for the life of the process — including for a known
             # peer whose link had simply died and wanted to come back.
             self._reap_closed()
-            if len(self._transports) >= _MAX_PEERS_UDP:
+            if len(self._transports) >= _MAX_PEERS_UDP and not self._make_room():
                 return  # bounded — reject new peers when full
             transport = UDPTransport._from_server(self._sock, addr, self)
+            transport._sendto = wire
+            transport._accepted = True
             self._transports[addr] = transport
             transport._start_tasks()
             asyncio.create_task(self._safe_on_new_connection(transport))
         transport.feed_datagram(data, addr)
+
+    def _make_room(self) -> bool:
+        """Let go of one link the far end opened and then never answered on.
+
+        One datagram opens a link, from an address nobody has proved, so a table
+        full of those must not shut out the next dial. The oldest of the source
+        holding the most goes. A link whose far end acknowledged anything is
+        never it, nor one this node opened; whether a link that answers may stay
+        is the node's judgement, not this table's."""
+        held: dict[str, list] = {}
+        for addr, transport in self._transports.items():
+            if transport._accepted and not transport._link.opened:
+                held.setdefault(source_key(addr[0]), []).append(addr)
+        if not held:
+            return False
+        self._transports.pop(max(held.values(), key=len)[0])._evicted()
+        return True
 
     def remember_closed(self, addr: tuple[str, int], link: _ReliableLink) -> None:
         """Keep what is needed to tell a far end, later, that this link is gone.
@@ -1482,8 +1696,9 @@ class UDPServer(BaseServer):
             self._closed_links[addr] = (until, send_seq, ack, recv_next, now)
             fin = _MAGIC + _FRAME.pack(send_seq, ack, 0, FLAG_FIN | FLAG_SEGMENTS, 0)
             try:
-                if self._sock is not None:
-                    self._sock.sendto(fin, addr)
+                wire = self._wire(addr)
+                if self._sock is not None and wire is not None:
+                    self._sock.sendto(fin, wire)
             except (OSError, ConnectionError):
                 pass
         return True
@@ -1535,7 +1750,10 @@ class UDPServer(BaseServer):
         """Whether a live link to ``remote`` already exists on this listener."""
         if self._closed:
             return False
-        transport = self._transports.get(remote)
+        wire = self._wire(remote)
+        if wire is None:
+            return False
+        transport = self._transports.get(canonical(wire))
         return transport is not None and not transport._closed
 
     def adopt(self, remote: tuple[str, int]) -> UDPTransport | None:
@@ -1548,13 +1766,18 @@ class UDPServer(BaseServer):
         duplicate-peer bug this table exists to prevent."""
         if self._closed or self._sock is None:
             return None
+        wire = self._wire(remote)
+        if wire is None:
+            return None
+        remote = canonical(wire)
         existing = self._transports.get(remote)
         if existing is not None and not existing._closed:
             return existing
         self._reap_closed()
-        if len(self._transports) >= _MAX_PEERS_UDP:
+        if len(self._transports) >= _MAX_PEERS_UDP and not self._make_room():
             return None        # bounded: the table is full, as on the accept path
         transport = UDPTransport._from_server(self._sock, remote, self)
+        transport._sendto = wire
         self._transports[remote] = transport
         transport._start_tasks()
         return transport
@@ -1565,10 +1788,11 @@ class UDPServer(BaseServer):
         Uses the listener socket on purpose — that is the mapping the punch
         opened — and never raises: a probe or a keepalive that does not leave is
         a punch that did not land, which the caller already treats as ordinary."""
-        if self._closed or self._sock is None:
+        wire = self._wire(remote)
+        if self._closed or self._sock is None or wire is None:
             return False
         try:
-            self._sock.sendto(data, remote)
+            self._sock.sendto(data, wire)
             return True
         except (OSError, ConnectionError):
             return False
@@ -1576,18 +1800,32 @@ class UDPServer(BaseServer):
     async def close(self) -> None:
         """Stop accepting connections and release resources."""
         self._closed = True
+        reopening, self._reopen_task = self._reopen_task, None
+        if reopening is not None:
+            reopening.cancel()
         for transport in list(self._transports.values()):
             try:
                 await transport.close()
             except Exception:
                 pass
         self._transports.clear()
-        if self._sock is not None:
-            try:
-                self._sock.close()
-            except Exception:
-                pass
-        self._sock = None
+        transport, self._sock, self._bound = self._sock, None, None
+        if transport is None:
+            return
+        try:
+            sock = transport.get_extra_info("socket")
+            transport.close()
+            # The loop closes the socket a turn or two later. Wait for it: a
+            # caller that closes a listener to open it again on the same port
+            # would find the port in use, by itself.
+            for turn in range(20):
+                if sock is None or sock.fileno() == -1:
+                    break
+                if turn == 10:
+                    transport.abort()       # it was waiting to flush
+                await asyncio.sleep(0)
+        except Exception:
+            pass
 
 
 _MAX_PEERS_UDP = 128

@@ -346,17 +346,25 @@ def _encode_e2e_handshake(nonce: bytes, kem_pub: bytes, dsa_pub: bytes,
             + kem_pub + dsa_pub + chain_bytes + signature)
 
 
-def _decode_e2e_handshake(data: bytes) -> tuple[bytes, bytes, bytes, list[Certificate], bytes]:
+def _split_e2e(data: bytes) -> tuple[bytes, bytes, bytes, bytes, bytes]:
+    """Slice an E2E_HANDSHAKE or its ACK — one layout, the second field a KEM
+    key or a ciphertext — **without** parsing the chain, for the reason
+    `_split_handshake` does not."""
     if len(data) < _E2E_HEADER.size:
-        raise ValueError("e2e_handshake payload too short")
+        raise ValueError("e2e handshake payload too short")
     nonce, kem_len, dsa_len, chain_len = _E2E_HEADER.unpack_from(data, 0)
     offset = _E2E_HEADER.size
     if offset + kem_len + dsa_len + chain_len > len(data):
-        raise ValueError("e2e_handshake payload truncated")
-    kem_pub     = data[offset:offset + kem_len];   offset += kem_len
+        raise ValueError("e2e handshake payload truncated")
+    kem         = data[offset:offset + kem_len];   offset += kem_len
     dsa_pub     = data[offset:offset + dsa_len];   offset += dsa_len
     chain_bytes = data[offset:offset + chain_len]; offset += chain_len
-    return nonce, kem_pub, dsa_pub, _decode_chain(chain_bytes), data[offset:]
+    return nonce, kem, dsa_pub, chain_bytes, data[offset:]
+
+
+def _decode_e2e_handshake(data: bytes) -> tuple[bytes, bytes, bytes, list[Certificate], bytes]:
+    nonce, kem_pub, dsa_pub, chain_bytes, signature = _split_e2e(data)
+    return nonce, kem_pub, dsa_pub, _decode_chain(chain_bytes), signature
 
 
 def _encode_e2e_handshake_ack(nonce: bytes, ciphertext: bytes, dsa_pub: bytes,
@@ -367,16 +375,8 @@ def _encode_e2e_handshake_ack(nonce: bytes, ciphertext: bytes, dsa_pub: bytes,
 
 
 def _decode_e2e_handshake_ack(data: bytes) -> tuple[bytes, bytes, bytes, list[Certificate], bytes]:
-    if len(data) < _E2E_HEADER.size:
-        raise ValueError("e2e_handshake_ack payload too short")
-    nonce, ct_len, dsa_len, chain_len = _E2E_HEADER.unpack_from(data, 0)
-    offset = _E2E_HEADER.size
-    if offset + ct_len + dsa_len + chain_len > len(data):
-        raise ValueError("e2e_handshake_ack payload truncated")
-    ciphertext  = data[offset:offset + ct_len];    offset += ct_len
-    dsa_pub     = data[offset:offset + dsa_len];   offset += dsa_len
-    chain_bytes = data[offset:offset + chain_len]; offset += chain_len
-    return nonce, ciphertext, dsa_pub, _decode_chain(chain_bytes), data[offset:]
+    nonce, ciphertext, dsa_pub, chain_bytes, signature = _split_e2e(data)
+    return nonce, ciphertext, dsa_pub, _decode_chain(chain_bytes), signature
 
 
 # ---------------------------------------------------------------------------
@@ -730,6 +730,7 @@ __all__ = [
     "_punch_minutes",
     "_punch_signed_blob",
     "_seek_signed_blob",
+    "_split_e2e",
     "_split_handshake",
     "_uri_preference",
 ]

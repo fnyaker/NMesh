@@ -55,6 +55,13 @@ def _unnamed(page) -> list[str]:
     }""")
 
 
+def launch(pw):
+    """Playwright's own Chromium, or the one `NMESH_CHROMIUM` names. Chromium's
+    sandbox refuses to run as root, which is what a container is."""
+    return pw.chromium.launch(executable_path=os.environ.get("NMESH_CHROMIUM"),
+                              args=["--no-sandbox"] if os.geteuid() == 0 else [])
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("base")
@@ -65,7 +72,7 @@ def main() -> int:
     os.makedirs(args.out, exist_ok=True)
     findings: list[str] = []
     with sync_playwright() as pw:
-        browser = pw.chromium.launch()
+        browser = launch(pw)
         for label, size in (("desktop", {"width": 1280, "height": 800}),
                             ("phone", {"width": 390, "height": 800})):
             context = browser.new_context(ignore_https_errors=True, viewport=size)

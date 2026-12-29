@@ -105,6 +105,66 @@ class TestTheBoardStaysReadable:
         assert book.alerts()[0]["level"] == alerts.WARN
 
 
+class TestAnAppFillsOnlyItsOwnPlaces:
+    """An app chooses how many keys it raises and how severe they are, so
+    "the worst survives" protected nothing from one: sixty-nine errors under
+    different keys emptied the board of the node's own."""
+
+    @staticmethod
+    def _app(book, app, number, level=alerts.ERROR):
+        source = f"app:{app}"
+        return book.raise_alert(f"{source}:{number}", "noise",
+                                level=level, source=source)
+
+    def test_a_flood_never_removes_a_line_of_the_nodes(self):
+        book = AlertBook()
+        book.raise_alert("disk", "the disk is full", level=alerts.ERROR)
+        book.raise_alert("small", "a warning")
+        for number in range(alerts.MAX_ALERTS * 2):
+            self._app(book, "one", number)
+        rows = book.alerts()
+        assert {"disk", "small"} <= {row["key"] for row in rows}
+        mine = [row["key"] for row in rows if row["source"] == "app:one"]
+        # Its newest, and no more than its share.
+        last = alerts.MAX_ALERTS * 2 - 1
+        assert sorted(mine) == sorted(
+            f"app:one:{last - back}" for back in range(alerts.MAX_PER_APP))
+
+    def test_nor_one_of_another_apps(self):
+        book = AlertBook()
+        self._app(book, "quiet", 0, level=alerts.WARN)
+        for number in range(alerts.MAX_ALERTS):
+            self._app(book, "loud", number)
+        assert "app:quiet:0" in {row["key"] for row in book.alerts()}
+
+    def test_many_apps_together_leave_the_node_its_places(self):
+        """A process holding the shared token can claim as many ids as it
+        likes, so the share of all apps together is what is bounded."""
+        book = AlertBook()
+        for app in range(alerts.MAX_ALERTS):
+            for number in range(alerts.MAX_PER_APP):
+                self._app(book, app, number)
+        assert book.status()["count"] == alerts.MAX_ALERTS - alerts.RESERVED_FOR_NODE
+        for number in range(alerts.RESERVED_FOR_NODE):
+            assert book.raise_alert(f"node{number}", "a warning")
+        keys = {row["key"] for row in book.alerts()}
+        assert {f"node{number}" for number in range(alerts.RESERVED_FOR_NODE)} <= keys
+
+    def test_an_app_with_no_line_to_give_up_is_refused_on_a_full_board(self):
+        book = AlertBook()
+        for number in range(alerts.MAX_ALERTS):
+            book.raise_alert(f"node{number}", "a warning")
+        assert self._app(book, "one", 0) is None
+        assert {row["source"] for row in book.alerts()} == {"node"}
+
+    def test_an_app_keeps_the_worst_of_its_own(self):
+        book = AlertBook()
+        self._app(book, "one", "bad")
+        for number in range(alerts.MAX_ALERTS):
+            self._app(book, "one", number, level=alerts.WARN)
+        assert "app:one:bad" in {row["key"] for row in book.alerts()}
+
+
 class TestSeenIsNotGone:
     def test_acknowledging_keeps_the_row(self):
         """"Is it still happening?" is a question about the count, not about
@@ -254,6 +314,31 @@ class TestAnAppMaySayWhatIsWrongWithItself:
         finally:
             await one.close()
             await two.close()
+            await conn.stop()
+            await node.stop()
+
+    async def test_an_app_cannot_flood_the_nodes_own_line_away(self):
+        """The same, from the frame an app really sends."""
+        import asyncio
+        from src.app_channel import GENERIC_APP_ID
+        from src.data_connector import DataConnector, ConnectorClient
+        from tests.conftest import make_node
+
+        node, _fake = await make_node()
+        conn = DataConnector(node, host="127.0.0.1", port=0, token="tok")
+        await conn.start()
+        client = ConnectorClient(conn._host, conn.port, "tok", GENERIC_APP_ID)
+        await client.connect()
+        try:
+            node.alert("disk", "the disk is full", level="error")
+            for number in range(69):
+                await client.notify(f"n{number}", "noise", level="error")
+            await client.whoami()           # answered in order: all were read
+            rows = node.alerts.alerts()
+            assert "disk" in {row["key"] for row in rows}
+            assert len(rows) == 1 + alerts.MAX_PER_APP
+        finally:
+            await client.close()
             await conn.stop()
             await node.stop()
 

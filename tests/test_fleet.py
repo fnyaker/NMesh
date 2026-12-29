@@ -12,7 +12,11 @@ import asyncio
 import base64
 import json
 import os
+import pty
 import random
+import struct
+import threading
+import time
 
 import pytest
 
@@ -24,7 +28,7 @@ from src.apps.fleet import (
     console_path_refusal,
 )
 from src.apps.fleet_state import CAPABILITIES, FleetState
-from src.apps import fleet_docker, fleet_files, fleet_provision
+from src.apps import fleet_docker, fleet_files, fleet_host, fleet_provision
 from src.crypto import CryptoIdentity
 from src.node_id import NodeID
 
@@ -68,7 +72,17 @@ class Peer:
 
 
 async def settle():
-    """Let the app's spawned reply tasks run."""
+    """Let the app's spawned reply tasks run, and the disk calls behind them."""
+    for _ in range(8):
+        await asyncio.sleep(0)
+    deadline = time.monotonic() + 2.0
+    while time.monotonic() < deadline and any(
+            worker.running for worker in (fleet_host.FILES, fleet_host._BASICS,
+                                          fleet_host._DISKS)):
+        await asyncio.sleep(0.001)
+        if not any(worker.running for worker in (
+                fleet_host.FILES, fleet_host._BASICS, fleet_host._DISKS)):
+            await asyncio.sleep(0.002)       # the next step may start another
     for _ in range(8):
         await asyncio.sleep(0)
 
@@ -92,11 +106,15 @@ def agent():
 
 
 async def enrol(operator: Peer, agent: Peer, caps=("status",), grant=None):
-    """Drive a full enrolment and return the capabilities actually granted."""
+    """Drive a full enrolment and return the capabilities actually granted.
+
+    ``grant`` is what the human ticked: ``None`` says nothing about it, an empty
+    list says "nothing", and the two reach the app as the different answers they
+    are."""
     await operator.app.request_enrolment(agent.id, caps=list(caps), label="lab")
     await deliver(operator, agent)
     await agent.app.approve_enrolment(operator.id.raw.hex(),
-                                      list(grant) if grant else None)
+                                      list(grant) if grant is not None else None)
     await deliver(agent, operator)
     return agent.app.state.operator(operator.id.raw.hex())
 
@@ -133,6 +151,30 @@ class TestEnrolment:
         entry = await enrol(operator, agent, caps=["status"],
                             grant=["status", "shell"])
         assert set(entry["caps"]) == {"status"}
+        assert agent.app.state.allows(operator.id.raw.hex(), "shell") is False
+
+    @pytest.mark.parametrize("ticked", [[], ["statsu"], ["status", "statsu"],
+                                        ["provision"], "full", [["full"]]])
+    async def test_a_selection_that_grants_nothing_readable_is_refused(
+            self, operator, agent, ticked):
+        """Unticking every box used to be read as "no choice made", and granted
+        everything that was asked for — `full` included."""
+        await operator.app.request_enrolment(agent.id, caps=["status", "full"])
+        await deliver(operator, agent)
+        assert await agent.app.approve_enrolment(operator.id.raw.hex(),
+                                                 ticked) is False
+        assert agent.app.state.operator(operator.id.raw.hex()) is None
+        assert agent.take_sent() == []
+        # The request was not answered, so it is still there to be.
+        assert len(agent.app.state.pending_in()) == 1
+
+    async def test_saying_nothing_grants_what_was_asked(self, operator, agent):
+        entry = await enrol(operator, agent, caps=["status", "shell"], grant=None)
+        assert set(entry["caps"]) == {"status", "shell"}
+
+    async def test_nothing_ticked_grants_nothing(self, operator, agent):
+        entry = await enrol(operator, agent, caps=["status", "shell"], grant=[])
+        assert entry is None
         assert agent.app.state.allows(operator.id.raw.hex(), "shell") is False
 
     async def test_denial_leaves_nothing_behind(self, operator, agent):
@@ -242,6 +284,103 @@ class TestCapabilityChanges:
         assert agent.app.state.operator(operator.id.raw.hex()) is None
         assert operator.app.state.managed_one(agent.id.raw.hex()) is None
 
+    async def _both_ways(self, operator, agent, caps=("shell",)):
+        """Two machines that manage each other."""
+        await enrol(operator, agent, caps=list(caps))
+        await enrol(agent, operator, caps=["status"])
+
+    def _held(self, manager, managed):
+        """(what the manager believes it holds, what the managed one grants)."""
+        mine = manager.app.state.managed_one(managed.id.raw.hex())
+        theirs = managed.app.state.operator(manager.id.raw.hex())
+        return (mine and mine["caps"], theirs and theirs["caps"])
+
+    async def test_giving_the_last_right_up_leaves_the_other_direction(
+            self, operator, agent):
+        await self._both_ways(operator, agent)
+        operator.app._open_shells[b"a" * 16] = agent.id     # ours, over there
+        agent.app._open_shells[b"b" * 16] = operator.id     # theirs, over here
+        operator.app._log_follows[agent.id.raw.hex()] = "x"
+        agent.app._log_follows[operator.id.raw.hex()] = "y"
+        operator.drain_events(), agent.drain_events()
+        assert await operator.app.drop_capabilities(
+            agent.id.raw.hex(), ["shell"]) is True
+        await deliver(operator, agent)
+        assert self._held(operator, agent) == (None, None)
+        assert self._held(agent, operator) == (["status"], ["status"])
+        assert operator.app._open_shells == {} and operator.app._log_follows == {}
+        assert list(agent.app._open_shells) == [b"b" * 16]
+        assert list(agent.app._log_follows.values()) == ["y"]
+        assert [e.direction for e in agent.drain_events()
+                if isinstance(e, Revoked)] == ["operator"]
+
+    async def test_taking_their_last_right_leaves_ours(self, operator, agent):
+        await self._both_ways(operator, agent)
+        agent.app._open_shells[b"b" * 16] = operator.id
+        operator.app._open_shells[b"a" * 16] = agent.id
+        assert await agent.app.set_operator_capabilities(
+            operator.id.raw.hex(), []) is True
+        operator.drain_events()
+        await deliver(agent, operator)
+        assert self._held(operator, agent) == (None, None)
+        assert self._held(agent, operator) == (["status"], ["status"])
+        assert list(agent.app._open_shells) == [b"b" * 16]
+        assert operator.app._open_shells == {}
+        assert [e.direction for e in operator.drain_events()
+                if isinstance(e, Revoked)] == ["managed"]
+
+    async def test_an_older_peer_is_never_told_to_end_both(self, operator, agent):
+        """What goes on the wire, because 0.4.123 and before read
+        ``ENROL_REVOKE`` as both directions whatever it carries. An empty narrow
+        means the right half to them; an empty grant means nothing at all."""
+        await self._both_ways(operator, agent)
+        await operator.app.drop_capabilities(agent.id.raw.hex(), ["shell"])
+        assert [payload[0] for _t, payload in operator.take_sent()] \
+            == [fleet.ENROL_NARROW]
+        await agent.app.set_operator_capabilities(operator.id.raw.hex(), [])
+        assert [payload[0] for _t, payload in agent.take_sent()] \
+            == [fleet.ENROL_GRANT]
+
+    async def test_a_single_direction_still_ends_with_a_word_everyone_reads(
+            self, operator, agent):
+        await enrol(operator, agent, caps=["status"])
+        await agent.app.set_operator_capabilities(operator.id.raw.hex(), [])
+        assert [payload[0] for _t, payload in agent.take_sent()] \
+            == [fleet.ENROL_REVOKE]
+
+    async def test_revoking_still_ends_both(self, operator, agent):
+        await self._both_ways(operator, agent)
+        assert await operator.app.revoke(agent.id.raw.hex()) is True
+        await deliver(operator, agent)
+        assert self._held(operator, agent) == (None, None)
+        assert self._held(agent, operator) == (None, None)
+
+    async def test_an_empty_grant_from_a_stranger_changes_nothing(
+            self, operator, agent):
+        """And one that crosses a request of ours does not answer it."""
+        await operator.app.request_enrolment(agent.id, caps=["status"])
+        await agent.app._send(operator.id, agent.app._signed_frame(
+            fleet.ENROL_GRANT, operator.id, fleet.PURPOSE_GRANT, {"caps": []}))
+        await deliver(agent, operator)
+        assert len(operator.app.state.pending_out()) == 1
+        assert operator.drain_events() == []
+
+    async def test_a_list_of_names_we_do_not_know_is_not_an_empty_one(
+            self, operator, agent):
+        await enrol(operator, agent, caps=["status"])
+        await agent.app._send(operator.id, agent.app._signed_frame(
+            fleet.ENROL_GRANT, operator.id, fleet.PURPOSE_GRANT,
+            {"caps": ["from-the-future"]}))
+        await deliver(agent, operator)
+        assert self._held(operator, agent)[0] == ["status"]
+
+    async def test_taking_a_request_back_is_a_success(self, operator, agent):
+        """The page's *Cancel request*: it answered "refused" for doing it."""
+        await operator.app.request_enrolment(agent.id, caps=["status"])
+        assert await operator.app.revoke(agent.id.raw.hex()) is True
+        assert operator.app.state.pending_out() == []
+        assert await operator.app.revoke(agent.id.raw.hex()) is False
+
     async def test_a_narrow_frame_can_only_narrow(self, operator, agent):
         """The one frame accepted without a human. Even minted correctly by the
         operator, asking for more through it must widen nothing."""
@@ -295,7 +434,12 @@ class TestCapabilityChanges:
         await enrol(operator, agent, caps=["status"])
         assert await agent.app.set_operator_capabilities(
             operator.id.raw.hex(), ["root"]) is False
+        assert await agent.app.set_operator_capabilities(
+            operator.id.raw.hex(), ["shell", "root"]) is False
+        assert await agent.app.set_operator_capabilities(
+            operator.id.raw.hex(), None) is False
         assert agent.app.state.allows(operator.id.raw.hex(), "status") is True
+        assert agent.app.state.allows(operator.id.raw.hex(), "shell") is False
 
     async def test_setting_rights_on_a_stranger_does_nothing(self, operator, agent):
         assert await agent.app.set_operator_capabilities(
@@ -309,6 +453,28 @@ class TestCapabilityChanges:
         assert agent.app._shells, "the agent should be hosting a shell"
         await agent.app.set_operator_capabilities(operator.id.raw.hex(), ["status"])
         assert agent.app._shells == {}
+
+    async def test_a_shell_that_starts_after_the_right_went_does_not_open(
+            self, operator, agent, monkeypatch):
+        await enrol(operator, agent, caps=["status", "shell"])
+        real, started = asyncio.create_subprocess_exec, []
+
+        async def slowly(*argv, **kwargs):
+            started.append(await real(*argv, **kwargs))
+            await agent.app.set_operator_capabilities(
+                operator.id.raw.hex(), ["status"])
+            return started[-1]
+
+        monkeypatch.setattr(asyncio, "create_subprocess_exec", slowly)
+        await operator.app.open_shell(agent.id, cols=80, rows=24)
+        await deliver(operator, agent)
+        for _ in range(100):
+            if started and fleet.ERROR in [p[0] for _t, p in agent.client.sent]:
+                break
+            await asyncio.sleep(0.02)
+        assert agent.app._shells == {}
+        assert fleet.SHELL_OPENED not in [p[0] for _t, p in agent.take_sent()]
+        await asyncio.wait_for(started[0].wait(), 5)      # and it was put down
 
     async def test_a_still_managed_node_may_restate_its_grant(self, operator, agent):
         """How a human on the far side reaches our list — and only for their own
@@ -842,6 +1008,134 @@ class TestFiles:
         assert listed["entries"] == []
 
 
+async def _lateness(coro) -> float:
+    """How long the event loop was held while ``coro`` ran."""
+    worst, last = 0.0, time.monotonic()
+    task = asyncio.ensure_future(coro)
+    while not task.done():
+        await asyncio.sleep(0.005)
+        now = time.monotonic()
+        worst, last = max(worst, now - last), now
+    task.result()
+    return worst
+
+
+class TestASlowDiskHoldsAThreadNotTheNode:
+    """A dead mount answers nothing for minutes. Read on the event loop, that
+    was every link, the console and every other app stopped with it."""
+
+    @pytest.fixture(autouse=True)
+    def workers(self, monkeypatch):
+        monkeypatch.setattr(fleet_host, "FILES", fleet_host.HostWorker(2, 0.3))
+        monkeypatch.setattr(fleet_host, "_DISKS", fleet_host.HostWorker(2, 0.3))
+
+    async def _granted(self, operator, agent):
+        await enrol(operator, agent, caps=["shell", "status"])
+        operator.take_sent()
+
+    async def test_a_listing(self, operator, agent, monkeypatch, tmp_path):
+        await self._granted(operator, agent)
+        monkeypatch.setattr(fleet_files, "listing",
+                            lambda _path: time.sleep(0.2) or {"entries": []})
+        held = await _lateness(agent.app._run_file_op(
+            operator.id, "r1", {"op": "list", "path": str(tmp_path)}))
+        assert held < 0.1
+
+    async def test_a_status_and_it_still_says_the_rest(self, operator, agent,
+                                                       monkeypatch):
+        release = threading.Event()
+        monkeypatch.setattr(fleet_host, "_disks", lambda: release.wait(5) and [])
+        await self._granted(operator, agent)
+        rid = await operator.app.request_status(agent.id)
+        for _target, payload in operator.take_sent():
+            agent.app._dispatch(operator.id, payload)
+        held = await _lateness(asyncio.sleep(0.5))
+        release.set()
+        assert held < 0.1
+        await deliver(agent, operator)
+        status = operator.app.state.managed_one(agent.id.raw.hex())["status"]
+        assert status["disks"] == [] and status["cpu_count"]
+        assert rid not in operator.app._inflight
+
+    async def test_calls_given_up_on_are_bounded_and_refused_at_once(self):
+        release = threading.Event()
+        worker = fleet_host.HostWorker(2, 0.05)
+        for _ in range(2):
+            with pytest.raises(fleet_host.HostBusy):
+                await worker.run(lambda: release.wait(5))
+        ran = []
+        started = time.monotonic()
+        for _ in range(20):
+            with pytest.raises(fleet_host.HostBusy):
+                await worker.run(lambda: ran.append(1))
+        assert time.monotonic() - started < 0.04 and ran == []
+        assert worker.running == 2
+        release.set()
+        while worker.running:
+            await asyncio.sleep(0.005)
+        assert await worker.run(lambda: 7) == 7     # and it comes back
+
+    async def test_more_calls_than_places_wait_their_turn(self):
+        worker = fleet_host.HostWorker(2, 5.0)
+        peak = []
+
+        def call():
+            peak.append(worker.running)
+            time.sleep(0.02)
+            return 1
+        assert sum(await asyncio.gather(*(worker.run(call) for _ in range(8)))) == 8
+        assert max(peak) <= 2
+
+    async def test_a_call_that_fails_gives_its_place_back(self):
+        worker = fleet_host.HostWorker(1, 1.0)
+        for _ in range(3):
+            with pytest.raises(RuntimeError):
+                await worker.run(lambda: (_ for _ in ()).throw(RuntimeError("no")))
+        assert worker.running == 0
+
+    async def test_an_upload_given_up_on_leaves_nothing_behind(
+            self, operator, agent, monkeypatch, tmp_path):
+        await self._granted(operator, agent)
+        real = fleet_files.Upload.write
+
+        def slow(upload, offset, data):
+            time.sleep(0.5)
+            return real(upload, offset, data)
+        monkeypatch.setattr(fleet_files.Upload, "write", slow)
+        await agent.app._run_file_op(operator.id, "r1", {
+            "op": "write", "path": str(tmp_path), "name": "up.bin", "uid": "u",
+            "offset": 0, "data": "aGk=", "final": True})
+        assert agent.app._uploads == {}
+        while fleet_host.FILES.running:
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(0.05)
+        assert list(tmp_path.iterdir()) == []        # neither whole nor partial
+
+    async def test_a_right_taken_back_mid_slice_drops_the_upload(
+            self, operator, agent, monkeypatch, tmp_path):
+        """The slice is in a thread: nobody may close its file under it, and
+        it may not finish what its sender no longer has the right to."""
+        await self._granted(operator, agent)
+        inside, release = threading.Event(), threading.Event()
+        real = fleet_files.Upload.write
+
+        def paused(upload, offset, data):
+            inside.set()
+            release.wait(5)
+            return real(upload, offset, data)
+        monkeypatch.setattr(fleet_files.Upload, "write", paused)
+        task = asyncio.ensure_future(agent.app._run_file_op(operator.id, "r1", {
+            "op": "write", "path": str(tmp_path), "name": "up.bin", "uid": "u",
+            "offset": 0, "data": "aGk=", "final": True}))
+        while not inside.is_set():
+            await asyncio.sleep(0.001)
+        await agent.app.set_operator_capabilities(operator.id.raw.hex(), ["status"])
+        release.set()
+        await task
+        await asyncio.sleep(0.05)
+        assert list(tmp_path.iterdir()) == [] and agent.app._uploads == {}
+
+
 class TestUpdateRefusalIsUseful:
     async def test_the_machine_explains_itself(self, operator, agent):
         """"sudo said something about a kernel flag" suggests nothing to do.
@@ -1162,27 +1456,39 @@ class TestDockerPlane:
 
     async def test_a_docker_signature_does_not_open_a_shell(self, operator, agent):
         """Gate 3, on this plane as on every other: the purpose names the
-        capability, so a signature obtained for one act is useless for another."""
+        capability, so a signature obtained for one act is useless for another.
+
+        The shell is opened by a task, so an empty table right after the frame
+        proves nothing. The same frame signed for a shell is sent *after* it:
+        once that one has opened, the first has had its turn."""
         await enrol(operator, agent, caps=list(CAPABILITIES))
-        frame = operator.app._signed_frame(
-            fleet.SHELL_OPEN, agent.id, fleet.PURPOSE_BY_CAP["docker"],
-            {"rid": "aa" * 8, "cols": 80, "rows": 24})
-        agent.app._dispatch(operator.id, frame)
-        assert agent.app._shells == {}
+        opened = []
+
+        async def spawn_shell(src, rid, cols, rows):
+            opened.append((src, rid))
+
+        agent.app._spawn_shell = spawn_shell
+        for cap, rid in (("docker", "aa" * 8), ("shell", "bb" * 8)):
+            agent.app._dispatch(operator.id, operator.app._signed_frame(
+                fleet.SHELL_OPEN, agent.id, fleet.PURPOSE_BY_CAP[cap],
+                {"rid": rid, "cols": 80, "rows": 24}))
+        await settle()
+        assert opened == [(operator.id, "bb" * 8)]
 
     async def test_a_reply_answers_a_request_once(self, operator, agent):
         """Which is why nothing streams progress on this plane: `_on_docker_reply`
         claims the request id and forgets it, so a progress frame would consume
         the very id the result has to come back under."""
         rid = "cc" * 8
-        operator.app._inflight[rid] = (agent.id, "docker", 0.0)
-        operator.app._on_docker_reply(agent.id, {"rid": rid, "op": "stacks",
-                                                 "items": [1]})
-        operator.app._on_docker_reply(agent.id, {"rid": rid, "op": "stacks",
-                                                 "items": [2]})
+        operator.app._inflight[rid] = (agent.id, "docker", 0.0, "volumes")
+        operator.app._on_docker_reply(agent.id, {"rid": rid, "op": "volumes",
+                                                 "items": [{"name": "one"}]})
+        operator.app._on_docker_reply(agent.id, {"rid": rid, "op": "volumes",
+                                                 "items": [{"name": "two"}]})
         reports = [e for e in operator.drain_events()
                    if isinstance(e, fleet.DockerReport)]
-        assert len(reports) == 1 and reports[0].data["items"] == [1]
+        assert [row["name"] for report in reports
+                for row in report.data["items"]] == ["one"]
 
     async def test_an_unsolicited_answer_is_dropped(self, operator, agent):
         operator.app._on_docker_reply(agent.id, {"rid": "ff" * 8, "op": "stacks"})
@@ -1447,6 +1753,74 @@ class TestUpdateWithStacks:
 # Shell session binding
 # ---------------------------------------------------------------------------
 
+class TestWhatAnInstalledMachineGrants:
+    """The default is everything, so only *no answer at all* may reach it."""
+
+    @pytest.fixture
+    def installs(self, monkeypatch):
+        """Every pre-authorisation a run would have carried over SSH."""
+        minted = []
+
+        async def provision_host(host, creds, *, preauth, **_rest):
+            minted.append(preauth["capabilities"])
+            return {"host": host, "ok": True}
+
+        monkeypatch.setattr(fleet_provision, "build_payload", lambda root: b"tree")
+        monkeypatch.setattr(fleet_provision, "provision_host", provision_host)
+        monkeypatch.setattr(fleet.fleet_ssh, "ssh_available", lambda: True)
+        return minted
+
+    async def _here(self, peer, caps):
+        return await peer.app.provision_local([{"ip": "192.0.2.5"}],
+                                              username="bob", password="x", caps=caps)
+
+    @pytest.mark.parametrize("ticked", [[], ["statut"], ["status", "statut"], "full"])
+    async def test_an_unreadable_choice_installs_nothing_here(self, installs, ticked):
+        with pytest.raises(fleet_provision.ProvisionError) as refused:
+            await self._here(Peer(repo_root="/tree"), ticked)
+        assert "right" in str(refused.value)
+        assert installs == []
+
+    async def test_what_was_chosen_is_what_is_granted_here(self, installs):
+        await self._here(Peer(repo_root="/tree"), ["status"])
+        await self._here(Peer(repo_root="/tree"), None)
+        assert installs == [["status"], ["full"]]
+
+    @pytest.mark.parametrize("ticked", [[], ["statut"], ["status", "statut"]])
+    async def test_an_unreadable_choice_is_never_sent(self, operator, agent, ticked):
+        await enrol(operator, agent, caps=["provision"])
+        with pytest.raises(fleet_provision.ProvisionError):
+            await operator.app.request_provision(
+                agent.id, targets=[{"ip": "192.0.2.5"}], username="bob",
+                password="x", caps=ticked)
+        assert operator.take_sent() == [] and operator.app._inflight == {}
+
+    async def _delegated(self, operator, **caps):
+        """An operator of another version, writing the frame itself."""
+        agent = Peer(repo_root="/tree")
+        await enrol(operator, agent, caps=["provision"])
+        rid = operator.app._new_rid(agent.id, "provision")
+        await operator.app._send(agent.id, operator.app._signed_frame(
+            fleet.PROVISION_REQUEST, agent.id, fleet.PURPOSE_BY_CAP["provision"],
+            {"rid": rid, "targets": [{"ip": "192.0.2.5"}], "username": "bob",
+             "password": "x", **caps}))
+        operator.drain_events()
+        await deliver(operator, agent)
+        await deliver(agent, operator)
+        return operator.drain_events()
+
+    @pytest.mark.parametrize("ticked", [[], ["statut"], ["status", "statut"], "full"])
+    async def test_the_relay_refuses_it_too(self, operator, installs, ticked):
+        events = await self._delegated(operator, caps=ticked)
+        assert installs == []
+        assert any(isinstance(e, Failure) and "right" in e.error for e in events)
+
+    async def test_the_relay_installs_what_was_chosen(self, operator, installs):
+        await self._delegated(operator, caps=["status", "logs"])
+        await self._delegated(operator)
+        assert installs == [["logs", "status"], ["full"]]
+
+
 class TestShellBinding:
     """A shell is bound to the operator it was opened for. These drive the real
     dispatcher against a real ``_Shell`` whose pty is stood in for by a pipe, so
@@ -1488,13 +1862,21 @@ class TestShellBinding:
         assert agent.take_sent() == []
 
     async def test_resize_from_another_node_is_dropped(self, operator, agent):
-        sid, _read_fd = self._shell(agent, operator.id)
-        mallory = Peer()
-        # Nothing to assert on the fd itself; what matters is that no exception
-        # escapes and the session stays owned by its operator.
-        agent.app._dispatch(mallory.id, bytes([fleet.SHELL_RESIZE]) + sid
-                            + b"\x00\x50\x00\x18")
-        assert agent.app._shells[sid].owner == operator.id
+        """On a real terminal: the size is read back from it, which is the only
+        thing a resize changes."""
+        master_fd, slave_fd = pty.openpty()
+        try:
+            sid = os.urandom(fleet.SID_LEN)
+            agent.app._shells[sid] = fleet._Shell(sid, operator.id, _DummyProc(),
+                                                  master_fd)
+            resize = bytes([fleet.SHELL_RESIZE]) + sid
+            agent.app._dispatch(operator.id, resize + struct.pack("!HH", 100, 40))
+            assert os.get_terminal_size(slave_fd) == (100, 40)
+            agent.app._dispatch(Peer().id, resize + struct.pack("!HH", 80, 24))
+            assert os.get_terminal_size(slave_fd) == (100, 40)
+        finally:
+            os.close(master_fd)
+            os.close(slave_fd)
 
     async def test_output_keeps_the_order_the_pty_produced_it_in(self, operator, agent):
         """A terminal stream delivered out of order is not slow output, it is
@@ -1717,11 +2099,11 @@ class TestPreauth:
         from scripts.nmesh_node import _adopt_operator
 
         class _Node:
-            async def join(self, uri, code):
-                pass
+            def trust_status(self):
+                return {"standing": "none"}
 
-            async def wait_for_session(self, timeout):
-                pass
+            async def console_join(self, uri, code, timeout=None):
+                return {"ok": True}
 
         claimed = []
 

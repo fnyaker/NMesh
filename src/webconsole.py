@@ -11,11 +11,12 @@ already a dependency, for the TLS cert):
     as a salted scrypt hash.
   - Session auth by bearer token (Authorization header) *or* a session cookie.
     The cookie is ``HttpOnly`` (unreadable from JS, so XSS can't exfiltrate it),
-    ``SameSite=Strict`` (never sent on a cross-site request, so it carries no
-    CSRF surface — the property that once justified having no cookie at all),
-    and ``Secure`` under TLS. Both auth paths validate the same session token;
-    the cookie exists so a page refresh no longer forces a re-login.
-  - Login lockout after repeated failures.
+    ``SameSite=Strict`` and ``Secure`` under TLS. A browser's idea of a site
+    ignores the port, so a cookie alone proves a browser and not a page of ours:
+    a request that changes something and is authenticated by it must also come
+    from this console's own origin. Both auth paths validate the same session
+    token; the cookie exists so a page refresh no longer forces a re-login.
+  - Password guessing is slowed per address (``console_throttle``).
   - Binds to loopback by default; exposing it on the LAN is an explicit choice.
   - Strict CSP, same-origin assets only, no external resources, request-size cap.
 
@@ -35,7 +36,6 @@ import ssl
 import threading
 import time
 from collections import OrderedDict
-from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler
 from urllib.parse import parse_qs
 
@@ -47,7 +47,9 @@ from . import control
 from .control import listing
 from . import updater
 from . import console_auth
+from . import console_throttle
 from . import console_sessions
+from . import safe_file
 from .version import __version__
 from .control.modules.settings import write_settings
 from .webassets import (NODE_HTML, NODE_JS, NODE_CSS,
@@ -59,10 +61,11 @@ from .webassets.ui import FAVICON_SVG, THEME_JS
 from .apps.fleet import (console_path_refusal as fleet_console_refusal,
                          FileTransferError as FleetFileError)
 from .apps.fleet_docker import DockerError
+from .apps.fleet_provision import ProvisionError
 from . import console_feed
 from . import faults
 from .http_server import CONNECTION_TIMEOUT, HardenedServer
-from .http_headers import SECURITY_HEADERS
+from .http_headers import SECURITY_HEADERS, headers_for
 from .apps.fleet_console import (APPS_HEADER, FULL_HEADER, GOVERN_HEADER,
                                  REPLAY_HEADER)
 
@@ -133,12 +136,6 @@ _MAX_KEY_UPLOAD = 128 * 1024          # one private key, generously bounded
 _MAX_FILE_UPLOAD = 46 * 1024 * 1024
 _APP_CALL_TIMEOUT = 60.0          # DHT publish/fetch can touch several peers
 _TOKEN_TTL = 3600.0            # session idle lifetime, seconds
-_LOGIN_MAX_FAILURES = 5
-_LOGIN_LOCKOUT = 60.0          # seconds locked after too many failures
-# Password checks allowed to run at once. One scrypt is 16 MiB and a slice of
-# CPU by design, so a burst of parallel logins costs the node far more than it
-# costs whoever sent them.
-_LOGIN_MAX_INFLIGHT = 4
 _CALL_TIMEOUT = 10.0          # max seconds to wait on a loop-marshalled call
 # What a list may be asked for, from the one place that decides it
 # (`src/control/listing.py`) — this door parses a query string, it does not get
@@ -151,25 +148,64 @@ _LIST_MAX_QUERY = listing.MAX_QUERY
 # near-instant (idle cost is one cheap select wakeup per interval).
 _SHUTDOWN_POLL = 0.02
 _SCRYPT = dict(n=16384, r=8, p=1, dklen=32)
-_COOKIE_NAME = "nmesh_session"
+# The older routes that do outside the plane what an operation needing `govern`
+# does on it — letting somebody into this node's network, signing something in
+# its name — and so ask for the same grant (`_post`).
+_GOVERN_ROUTES = frozenset({
+    "/api/relay/invite", "/api/connect/accept",
+    "/api/app/publish", "/api/store/publish"})
 
 
-def _set_cookie_header(token: str, secure: bool) -> tuple[str, str]:
+def _cookie_name(node_id: bytes, secure: bool) -> str:
+    """This node's own cookie name. Browsers keep cookies per *host* and ignore
+    the port, so two consoles sharing one name on one address signed each other
+    out. Hashed, because the cookie is also sent to whatever else answers there.
+
+    ``__Host-`` is a promise the browser enforces: set over TLS, by this host
+    and for it alone. It may not be given without TLS — where the name differs,
+    so a leftover ``Secure`` cookie cannot stand in the way of the plain one."""
+    name = "nmesh_session_" + hashlib.sha256(
+        b"nmesh-console-cookie" + node_id).hexdigest()[:16]
+    return "__Host-" + name if secure else name
+
+
+def _set_cookie_header(name: str, token: str, secure: bool) -> tuple[str, str]:
     """A session cookie (no Max-Age → dropped when the browser closes). It
     survives a page refresh, which is the whole point; the server still enforces
-    the sliding idle TTL on the token itself. SameSite=Strict is what keeps this
-    free of CSRF surface; HttpOnly keeps it out of reach of page scripts."""
-    parts = [f"{_COOKIE_NAME}={token}", "Path=/", "HttpOnly", "SameSite=Strict"]
+    the sliding idle TTL on the token itself. HttpOnly keeps it out of reach of
+    page scripts; SameSite=Strict keeps other sites from sending it, and
+    `_foreign_page` the other ports of this one."""
+    parts = [f"{name}={token}", "Path=/", "HttpOnly", "SameSite=Strict"]
     if secure:
         parts.append("Secure")
     return ("Set-Cookie", "; ".join(parts))
 
 
-def _clear_cookie_header(secure: bool) -> tuple[str, str]:
-    parts = [f"{_COOKIE_NAME}=", "Path=/", "Max-Age=0", "HttpOnly", "SameSite=Strict"]
+def _clear_cookie_header(name: str, secure: bool) -> tuple[str, str]:
+    parts = [f"{name}=", "Path=/", "Max-Age=0", "HttpOnly", "SameSite=Strict"]
     if secure:
         parts.append("Secure")
     return ("Set-Cookie", "; ".join(parts))
+
+
+def _same_origin(origin: str, host: str, secure: bool) -> bool:
+    """Is ``origin`` the address this request was sent to?
+
+    The browser wrote both: the page's origin, and the host it dialled. Compared
+    with each other rather than with a list of names this console answers to —
+    it is reached by address, by whatever a LAN calls the machine, by a proxy's
+    public name, and a list would refuse one of them."""
+    scheme, sep, where = origin.strip().lower().partition("://")
+    port = {"http": ":80", "https": ":443"}.get(scheme)
+    host = host.strip().lower()
+    if not sep or not where or not host or port is None:
+        return False
+    if where == host:
+        # With no port in it the pair says nothing about the scheme, and
+        # http://here is not https://here.
+        has_port = where.rpartition(":")[2].isdigit() and not where.endswith("]")
+        return has_port or not secure or scheme == "https"
+    return where + port == host or where == host + port
 
 
 def _scrypt(password: str, salt: bytes) -> bytes:
@@ -291,6 +327,11 @@ class _WebSurface:
     def __init__(self, console) -> None:
         self._console = console
 
+    def bound(self):
+        """Where this console answers now — its own socket is no obstacle to a
+        setting that names the same port (`src/control/modules/settings.py`)."""
+        return self._console.bound
+
     def routes(self) -> list:
         from . import webassets
         out = []
@@ -376,21 +417,21 @@ class WebConsole:
         self._tokens: dict[str, tuple[bytes, float]] = {}
         self._tokens_lock = threading.Lock()
 
-        # Login throttling. Under its own lock: the HTTP server is threaded, so
-        # without one every concurrent attempt passes `_locked_out()` before any
-        # of them records a failure, and `+= 1` loses increments — turning "5
-        # failures then 60 s" into "as many parallel attempts as the attacker
-        # opens". Each of those attempts is one scrypt (16 MiB and a slice of
-        # CPU), so it is a work lever as much as a throttle bypass.
-        self._fail_count = 0
-        self._lockout_until = 0.0
-        self._login_lock = threading.Lock()
-        # Password checks running right now. scrypt is deliberately expensive,
-        # so the count of them in flight is its own bound: without it a burst of
-        # parallel logins is a memory and CPU lever regardless of the lockout.
-        self._attempts_in_flight = 0
+        self._throttle = console_throttle.LoginThrottle()
+        self.cookie_name = _cookie_name(node.id.raw, use_tls)
+
+        # What went wrong with a file and did not stop the console, as
+        # ``(key, summary, detail)`` for whoever has a notice board to put it on.
+        self.problems: list[tuple[str, str, str]] = []
+        self._bind_lock = threading.Lock()
+        self._attached = self._stopped = False
+        # How everything beside the console stops, when somebody owns more than
+        # the node (`set_shutdown`); and what to do if that never answers.
+        self._stop_everything = None
+        self._abandon = None
 
         self.generated_password: str | None = None
+        self.launch_password_ignored = False
         self._salt, self._pw_hash = self._load_or_create_credentials(password)
         self._ssl_ctx = self._build_ssl_context() if use_tls else None
         # The sessions a command line asked to keep across restarts
@@ -405,11 +446,29 @@ class WebConsole:
         return console_auth.path_for(self._state_dir)
 
     def _load_or_create_credentials(self, password: str | None):
+        """``(salt, hash)`` — ``(b"", None)`` when nobody can sign in.
+
+        ``password`` is a **seed**: it creates the credential of a first start
+        and never replaces one. It used to rewrite the file at every start, so
+        a password changed in the console — because it had leaked, say — was
+        undone by the next restart."""
         path = self._cred_path()
-        if password is None:
+        try:
             stored = console_auth.read(path)
-            if stored is not None:
-                return stored
+        except console_auth.CredentialError as exc:
+            # Locked, not open and not absent: no password matches, and the
+            # rest of the console (an operator's fleet session, the apps' own
+            # calls) goes on.
+            self.problems.append((
+                "console.password", "Nobody can sign in to the web console",
+                f"{exc} Reset it: ./install.sh --reset-password, or python "
+                f"scripts/nmesh_password.py {self._state_dir}, then restart"))
+            return b"", None
+        if stored is not None:
+            self.launch_password_ignored = (
+                password is not None and not console_auth.check(password, *stored))
+            return stored
+        if password is None:
             password = console_auth.generate()
             self.generated_password = password
         if path:
@@ -426,12 +485,19 @@ class WebConsole:
         return salt, console_auth.hash_password(password, salt)
 
     @property
+    def locked(self) -> bool:
+        """The stored credential cannot be read, so no password is right."""
+        return self._pw_hash is None
+
+    @property
     def first_password_path(self) -> str | None:
         """Where a generated password still waits to be read, or ``None``."""
         path = console_auth.first_path_for(self._state_dir)
         return path if path and os.path.exists(path) else None
 
     def _check_password(self, password: str) -> bool:
+        if self.locked:
+            return False
         ok = console_auth.check(password, self._salt, self._pw_hash)
         if ok:
             # Somebody has it: the copy on disk has done its job.
@@ -488,7 +554,21 @@ class WebConsole:
             # and a console that fails to start with an opaque TLS error.
             self._write_private(cert_path, cert_pem)
             self._write_private(key_path, key_pem)
-        ctx.load_cert_chain(cert_path, key_path)
+        try:
+            ctx.load_cert_chain(cert_path, key_path)
+        except ssl.SSLError:
+            if not loaded:
+                raise
+            # A pair that is damaged is no pair: nothing can be served with it.
+            # Kept aside, replaced, and said — the fingerprint changes.
+            kept = safe_file.set_aside(cert_path)
+            if safe_file.set_aside(key_path) is None or kept is None:
+                raise
+            self.problems.append((
+                "console.certificate", "The web console has a new certificate",
+                "the stored one was damaged; browsers will ask to accept the "
+                "new one, whose fingerprint the node prints at start"))
+            return self._build_ssl_context()
         self.cert_fingerprint = hashlib.sha256(
             ssl.PEM_cert_to_DER_cert(cert_pem.decode())
         ).hexdigest()
@@ -583,36 +663,6 @@ class WebConsole:
         for handle in [h for h, (_, deadline) in self._tokens.items()
                        if deadline < now]:
             self._tokens.pop(handle, None)
-
-    # -- login throttle ---------------------------------------------------
-
-    def _begin_login(self) -> bool:
-        """Claim one attempt, or refuse. Deciding and counting happen under the
-        same lock, so parallel attempts cannot all slip through the gap between
-        them."""
-        with self._login_lock:
-            if time.monotonic() < self._lockout_until:
-                return False
-            self._attempts_in_flight += 1
-            if self._attempts_in_flight > _LOGIN_MAX_INFLIGHT:
-                self._attempts_in_flight -= 1
-                return False
-            return True
-
-    def _locked_out(self) -> bool:
-        with self._login_lock:
-            return time.monotonic() < self._lockout_until
-
-    def _record_login_result(self, ok: bool) -> None:
-        with self._login_lock:
-            self._attempts_in_flight = max(0, self._attempts_in_flight - 1)
-            if ok:
-                self._fail_count = 0
-                return
-            self._fail_count += 1
-            if self._fail_count >= _LOGIN_MAX_FAILURES:
-                self._lockout_until = time.monotonic() + _LOGIN_LOCKOUT
-                self._fail_count = 0
 
     # -- loop marshalling -------------------------------------------------
 
@@ -745,6 +795,18 @@ class WebConsole:
         return write_settings(self._config_path, {name: value})[0]
 
     def start(self, loop: asyncio.AbstractEventLoop | None = None) -> None:
+        self.attach(loop)
+        self.bind(self.host, self.port)
+
+    def attach(self, loop: asyncio.AbstractEventLoop | None = None) -> None:
+        """Wire the console to the running node — everything but the socket.
+
+        Apart from :meth:`bind` because the control plane, the restart and the
+        apps' own calls do not go through the port a browser uses, and must not
+        be lost with it."""
+        if self._attached:
+            return
+        self._attached, self._stopped = True, False
         self._loop = loop or asyncio.get_event_loop()
         self._control_context.bind_loop(self._loop)
         # A page holding the change stream open is somebody here for as long as
@@ -758,16 +820,48 @@ class WebConsole:
         elif self._chat_bridge is not None:
             self._chat_bridge.start(self._loop)
         self._node.set_change_listener(self._changes.note)
-        handler = _make_handler(self)
-        self._server = HardenedServer((self.host, self.port), handler)
-        if self._ssl_ctx is not None:
-            self._server.wrap_tls(self._ssl_ctx)
-        # If port was 0, capture the OS-assigned one.
-        self.port = self._server.server_address[1]
-        self._thread = threading.Thread(
-            target=lambda: self._server.serve_forever(poll_interval=_SHUTDOWN_POLL),
-            name="nmesh-console", daemon=True)
-        self._thread.start()
+
+    @property
+    def bound(self) -> tuple[str, int] | None:
+        """The address a browser reaches right now, or ``None``."""
+        return (self.host, self.port) if self._server is not None else None
+
+    def bind(self, host: str, port: int) -> None:
+        """Serve at this address, and stop serving at the previous one.
+
+        Raises ``OSError`` when it cannot, and then nothing has moved. Sessions
+        belong to the console, not to its socket: they survive the move."""
+        if not self._bind_lock.acquire(blocking=False):
+            raise OSError("the console is already opening an address")
+        try:
+            if self._stopped:
+                raise OSError("the console has stopped")
+            server = HardenedServer((host, port), _make_handler(self))
+            try:
+                if self._ssl_ctx is not None:
+                    server.wrap_tls(self._ssl_ctx)
+            except BaseException:
+                server.server_close()
+                raise
+            previous = self._server, self._thread
+            self._server = server
+            # If port was 0, capture the OS-assigned one.
+            self.host, self.port = host, server.server_address[1]
+            self._thread = threading.Thread(
+                target=lambda: server.serve_forever(poll_interval=_SHUTDOWN_POLL),
+                name="nmesh-console", daemon=True)
+            self._thread.start()
+        finally:
+            self._bind_lock.release()
+        self._retire(*previous)
+
+    @staticmethod
+    def _retire(server, thread) -> None:
+        if server is not None:
+            server.shutdown()
+            server.server_close()
+        if thread is not None:
+            thread.join(timeout=5.0)
 
     # -- the control channel ----------------------------------------------
     #
@@ -839,6 +933,16 @@ class WebConsole:
 
     _RESTART_DELAY = 1.0        # let the operator's response reach them first
 
+    def set_shutdown(self, stop, abandon=None) -> None:
+        """Whoever started more than this node says how all of it stops.
+
+        ``stop()`` is awaited on the node's loop before the process comes back,
+        and answers ``False`` when it should not: somebody asked it to end.
+        ``abandon()`` is called when ``stop`` failed or never answered.
+        Stopping the node alone left the programs launched beside it running,
+        and the next image started them a second time."""
+        self._stop_everything, self._abandon = stop, abandon
+
     def _restart_worker(self, mode: str) -> None:
         """Stop the node properly, then come back. Never returns on success."""
         time.sleep(self._RESTART_DELAY)
@@ -846,10 +950,16 @@ class WebConsole:
             if self._loop is not None and not self._loop.is_closed():
                 # Bounded: a peer refusing to close must not keep the old code
                 # running for ever, which is the thing we are here to end.
-                asyncio.run_coroutine_threadsafe(
-                    self._node.stop(), self._loop).result(timeout=20.0)
+                stop = self._stop_everything or self._node.stop
+                if asyncio.run_coroutine_threadsafe(
+                        stop(), self._loop).result(timeout=20.0) is False:
+                    return
+            elif self._stop_everything is not None:
+                return          # the process is already on its way out
         except Exception:
-            pass                # going down regardless; state writes are bounded
+            # Going down regardless; state writes are bounded.
+            if self._abandon is not None:
+                self._abandon()
         if mode == updater.RESTART_REEXEC:
             try:
                 updater.reexec()
@@ -886,13 +996,11 @@ class WebConsole:
         drop = getattr(self._node, "drop_awake", None)
         if drop is not None:
             drop("console stream")   # a console that has stopped holds nothing
-        if self._server is not None:
-            self._server.shutdown()
-            self._server.server_close()
-            self._server = None
-        if self._thread is not None:
-            self._thread.join(timeout=5.0)
-            self._thread = None
+        self._stopped, self._attached = True, False
+        with self._bind_lock:       # one opening right now is closed, not missed
+            server, self._server = self._server, None
+            thread, self._thread = self._thread, None
+        self._retire(server, thread)
         if self._app_host is None and self._chat_bridge is not None:
             self._chat_bridge.stop()
 
@@ -1065,7 +1173,7 @@ def _make_handler(console: WebConsole):
             self.send_response(code)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(body)))
-            for k, v in SECURITY_HEADERS.items():
+            for k, v in headers_for(self.path).items():
                 self.send_header(k, v)
             for k, v in (extra_headers or []):
                 self.send_header(k, v)
@@ -1111,20 +1219,69 @@ def _make_handler(console: WebConsole):
             raw = self.headers.get("Cookie")
             if not raw:
                 return None
-            try:
-                jar = SimpleCookie(raw)
-            except Exception:
-                return None  # malformed Cookie header — treat as absent
-            morsel = jar.get(_COOKIE_NAME)
-            return morsel.value if morsel is not None else None
+            # Read by hand: the header also carries whatever else this host
+            # set on any port, and one cookie `SimpleCookie` cannot parse hides
+            # every cookie after it.
+            for part in raw.split(";"):
+                name, _, value = part.strip().partition("=")
+                if name == console.cookie_name:
+                    return value
+            return None
 
         def _session_token(self) -> str | None:
             # A bearer header wins (programmatic clients set it explicitly);
             # otherwise fall back to the session cookie the browser sends itself.
-            auth = self.headers.get("Authorization", "")
-            if auth.startswith("Bearer "):
-                return auth[7:]
+            if self._bearer():
+                return self.headers["Authorization"][7:]
             return self._cookie_token()
+
+        def _bearer(self) -> bool:
+            return self.headers.get("Authorization", "").startswith("Bearer ")
+
+        def _foreign_page(self) -> bool:
+            """Was this sent by a page that is not ours?
+
+            Asked of what a browser authenticates by itself: the cookie, and the
+            login form. A bearer token is put there by whoever holds it, and no
+            page elsewhere can (nmeshctl, the fleet relay and our own pages).
+
+            ``Sec-Fetch-Site`` is the browser's own answer and no script can
+            write it, so where it is present it decides — a proxy that rewrote
+            `Host` does not matter to it. Browsers send it over TLS and to the
+            loopback only; elsewhere the origin is compared with the host.
+
+            What this does not stop is DNS rebinding: a name re-pointed at this
+            console is same-origin with itself. It arrives with no cookie — that
+            belongs to the real name — and so with nothing but a login form."""
+            site = self.headers.get("Sec-Fetch-Site")
+            if site is not None:
+                return site.strip().lower() != "same-origin"
+            origin = self.headers.get("Origin")
+            if origin is None:
+                # Every browser says where a POST comes from. Whatever does not
+                # may still log in (a script, with the password) but not lean
+                # on a cookie.
+                return self.path.split("?", 1)[0] != "/api/login"
+            return not any(
+                _same_origin(origin, host, console._use_tls)
+                for host in (self.headers.get("Host"),
+                             # A proxy's word for the host it was asked for. A
+                             # page elsewhere cannot add a header of its own.
+                             self.headers.get("X-Forwarded-Host")) if host)
+
+        def _throttled(self, refusal) -> None:
+            """Too many wrong passwords from there (429), or no room to check
+            one just now (503) — two different things to be told."""
+            locked = refusal.error == "locked"
+            self._json(429 if locked else 503,
+                       {"ok": False, "error": refusal.error,
+                        "retry_after": refusal.retry_after},
+                       [("Retry-After", str(refusal.retry_after))])
+
+        def _source(self) -> str:
+            return console_throttle.source_of(
+                self.client_address[0],
+                replayed=bool(self.headers.get(REPLAY_HEADER)))
 
         def _authed(self) -> bool:
             if not console._valid_token(self._session_token()):
@@ -1583,6 +1740,12 @@ def _make_handler(console: WebConsole):
             else:
                 cap = _MAX_BODY
             remote = self._remote_node()
+            if (not self._bearer() and self._foreign_page()
+                    and (path == "/api/login" or self._cookie_token())):
+                self.close_connection = True
+                self._json(403, {"error": "this request did not come from "
+                                          "this console's own page"})
+                return
             # The session is checked before a large body is read into memory.
             # The upload caps are generous — 64 MiB for a chat file — and the
             # server is threaded with no ceiling on connections, so reading
@@ -1617,6 +1780,11 @@ def _make_handler(console: WebConsole):
                     return
                 self._proxy_remote(remote, self.path, body)
                 return
+            if path in _GOVERN_ROUTES and not control.reaches(
+                    self._origin(), {"reach": "govern"}):
+                self._json(403, {"error": "this needs the govern capability "
+                                          "on that node"})
+                return
             if path.startswith("/api/remote/"):
                 self._handle_remote_post(path, _parse_json(body))
                 return
@@ -1629,7 +1797,8 @@ def _make_handler(console: WebConsole):
                     if console._fleet is not None:
                         console._fleet.remote_drop_session(tok)
                 self._json(200, {"ok": True},
-                           extra_headers=[_clear_cookie_header(console._use_tls)])
+                           extra_headers=[_clear_cookie_header(
+                               console.cookie_name, console._use_tls)])
                 return
             if path == "/api/invite":
                 self._from_plane("join.invite")
@@ -1765,7 +1934,9 @@ def _make_handler(console: WebConsole):
             if path == "/api/join/block":
                 data = _parse_json(body) or {}
                 self._from_plane("join.use_block",
-                                 {"block": data.get("block") or ""})
+                                 # A block is long enough to come wrapped.
+                                 {"block": "".join(
+                                     str(data.get("block") or "").split())})
                 return
             if path == "/api/punch":
                 data = _parse_json(body) or {}
@@ -1831,7 +2002,7 @@ def _make_handler(console: WebConsole):
                 return
             if path.startswith("/api/fleet/"):
                 if console._fleet is None:
-                    self._json(404, {"error": "not found"})
+                    self._fleet_json(404, {"error": "the fleet app is not running"})
                     return
                 self._handle_fleet_post(path, _parse_json(body))
                 return
@@ -1920,32 +2091,40 @@ def _make_handler(console: WebConsole):
             owner out of their own node — that turns a session theft into a
             permanent takeover.
 
-            A wrong current password counts toward the same lockout as a failed
-            login, so this endpoint cannot be used to guess it faster."""
+            A wrong current password counts like a failed login from the same
+            address (`console_throttle`), so this endpoint cannot be used to guess it faster."""
             if not self._authed():
                 self._json(401, {"error": "unauthorized"})
-                return
-            if console._locked_out():
-                self._json(429, {"error": "too many attempts — wait a minute"})
                 return
             data = data or {}
             current = data.get("current")
             new = data.get("new")
-            if not isinstance(current, str) or not console._check_password(current):
-                console._record_login_result(False)
-                self._json(403, {"error": "the current password is wrong"})
-                return
-            console._record_login_result(True)
+            source = self._source()
             try:
-                console.set_password(new)
-            except console_auth.CredentialError as exc:
-                self._json(400, {"error": str(exc)})
+                console._throttle.begin(source)
+            except console_throttle.Refused as exc:
+                self._throttled(exc)
                 return
+            ok, refused = False, None
+            try:
+                ok = (isinstance(current, str)
+                      and console._check_password(current))
+                if ok:
+                    console.set_password(new)
+                else:
+                    refused = 403, "the current password is wrong"
+            except console_auth.CredentialError as exc:
+                refused = 400, str(exc)
             except OSError as exc:
                 # The old password still works: set_password swaps the stored
                 # hash only after the file is written.
-                self._json(500, {"error": f"could not save the new password: "
-                                          f"{exc.strerror or 'error'}"})
+                refused = 500, (f"could not save the new password: "
+                                f"{exc.strerror or 'error'}")
+            finally:
+                # Held until here because writing the new one is a scrypt too.
+                console._throttle.end(source, ok)
+            if refused:
+                self._json(refused[0], {"error": refused[1]})
                 return
             revoked = console._revoke_all_tokens_except(self._session_token())
             self._json(200, {"changed": True, "sessions_revoked": revoked})
@@ -2389,88 +2568,122 @@ def _make_handler(console: WebConsole):
                 return
             self._json(404, {"error": "not found"})
 
+        def _fleet_json(self, status: int, doc: dict, refused: str = "") -> None:
+            """Answer one fleet action, always saying whether it happened.
+
+            One shape for every route: ``ok``, and beside a false one a sentence
+            in ``error``. A page that had to know which routes answer with a
+            status, which with a flag and which with neither announced success
+            on the ones it had wrong."""
+            error = doc.get("error")
+            ok = status < 400 and not error and doc.get("ok") is not False
+            answer = dict(doc, ok=ok)
+            if not ok:
+                answer["error"] = (str(error) if error else refused
+                                   or "that request was refused")[:200]
+            self._json(status, answer)
+
         def _handle_fleet_post(self, path: str, data) -> None:
             fleet = console._fleet
             data = data or {}
             node = data.get("node") or data.get("id") or ""
             action = path.rsplit("/", 1)[1]
             if not isinstance(node, str):
-                self._json(400, {"error": "bad node id"})
+                self._fleet_json(400, {"error": "bad node id"})
                 return
             try:
                 if action == "enrol":
                     ok = fleet.enrol(node, data.get("caps"), data.get("label", ""))
-                    self._json(200 if ok else 400, {"ok": bool(ok)})
+                    self._fleet_json(200 if ok else 400, {"ok": bool(ok)},
+                                     "nothing was asked: choose at least "
+                                     "one right, and give a whole node id")
                 elif action == "approve":
                     ok = fleet.approve(node, data.get("caps"))
-                    self._json(200 if ok else 400, {"ok": bool(ok)})
+                    self._fleet_json(200 if ok else 400, {"ok": bool(ok)},
+                                     "nothing was granted: choose at least "
+                                     "one right among those that were asked "
+                                     "for")
                 elif action == "deny":
                     ok = fleet.deny(node, data.get("reason", ""))
-                    self._json(200 if ok else 400, {"ok": bool(ok)})
+                    self._fleet_json(200 if ok else 400, {"ok": bool(ok)},
+                                     "no request from that node is waiting")
                 elif action == "revoke":
                     ok = fleet.revoke(node)
-                    self._json(200 if ok else 404, {"ok": bool(ok)})
+                    self._fleet_json(200 if ok else 404, {"ok": bool(ok)},
+                                     "there is nothing to revoke with that "
+                                     "node")
                 elif action == "caps-request":
                     # Asking a node we manage for more: it parks the request
                     # for a human over there, exactly like a first enrolment.
                     ok = fleet.request_caps(node, data.get("caps"))
-                    self._json(200 if ok else 400, {"ok": bool(ok)})
+                    self._fleet_json(200 if ok else 400, {"ok": bool(ok)},
+                                     "nothing was asked: that node is not "
+                                     "managed here, or already granted "
+                                     "those rights")
                 elif action == "caps-drop":
                     ok = fleet.drop_caps(node, data.get("caps"))
-                    self._json(200 if ok else 400, {"ok": bool(ok)})
+                    self._fleet_json(200 if ok else 400, {"ok": bool(ok)},
+                                     "nothing was given up: those rights "
+                                     "are not held on that node")
                 elif action == "caps-set":
                     # What an operator may do to *this* node, decided here.
                     ok = fleet.set_operator_caps(node, data.get("caps"))
-                    self._json(200 if ok else 400, {"ok": bool(ok)})
+                    self._fleet_json(200 if ok else 400, {"ok": bool(ok)},
+                                     "those rights were not applied: that "
+                                     "node does not control this one, or a "
+                                     "right in the list is not known here")
                 elif action == "status":
-                    self._json(200, {"rid": fleet.status(node)})
+                    self._fleet_json(200, {"rid": fleet.status(node)})
                 elif action == "update":
-                    self._json(200, {"rid": fleet.update(node)})
+                    self._fleet_json(200, {"rid": fleet.update(node)})
                 elif action == "password":
                     # Read once: the bridge forgets it as it hands it over.
                     entry = fleet.take_password(str(node))
                     if entry is None:
-                        self._json(404, {"error": "no password waiting for that node"})
+                        self._fleet_json(404, {"error": "no password waiting for that node"})
                     else:
-                        self._json(200, entry)
+                        self._fleet_json(200, entry)
                 elif action == "invite":
                     # The answer *is* the invitation, so this one waits for it
                     # rather than handing back a request id and leaving the
                     # page to poll for a secret it must show once.
                     result = fleet.api_invite(node, data.get("ttl") or 0,
                                               data.get("ticket") is True)
-                    self._json(200 if not result.get("error") else 502, result)
+                    self._fleet_json(200 if not result.get("error") else 502, result)
                 elif action == "scan":
                     # ``targets`` mixes subnets and precise machines; ``subnets``
                     # is accepted as the older spelling of the same field.
                     targets = data.get("targets") or data.get("subnets")
                     if node and node != fleet.me:
-                        self._json(200, {"rid": fleet.scan(node, targets)})
+                        self._fleet_json(200, {"rid": fleet.scan(node, targets)})
                     else:
-                        self._json(200, fleet.scan_local(targets))
+                        self._fleet_json(200, fleet.scan_local(targets))
                 elif action == "mkdir":
-                    self._json(200, fleet.files_mkdir(
+                    self._fleet_json(200, fleet.files_mkdir(
                         node, str(data.get("path") or "")[:4096],
                         str(data.get("name") or "")[:255]))
                 elif action == "upload":
                     self._handle_file_upload(fleet, node, data)
                 elif action == "shell":
-                    self._json(200, {"rid": fleet.open_shell(
+                    self._fleet_json(200, {"rid": fleet.open_shell(
                         node, _dim_param(data.get("cols"), 80),
                         _dim_param(data.get("rows"), 24))})
                 elif action == "input":
                     raw = _b64_field(data.get("data"))
                     ok = raw is not None and fleet.shell_input(
                         node, data.get("sid", ""), raw)
-                    self._json(200 if ok else 400, {"ok": bool(ok)})
+                    self._fleet_json(200 if ok else 400, {"ok": bool(ok)},
+                                     "that terminal did not take the input")
                 elif action == "resize":
                     ok = fleet.shell_resize(node, data.get("sid", ""),
                                             _dim_param(data.get("cols"), 80),
                                             _dim_param(data.get("rows"), 24))
-                    self._json(200 if ok else 400, {"ok": bool(ok)})
+                    self._fleet_json(200 if ok else 400, {"ok": bool(ok)},
+                                     "that terminal is not open")
                 elif action == "close":
                     ok = fleet.close_shell(node, data.get("sid", ""))
-                    self._json(200 if ok else 400, {"ok": bool(ok)})
+                    self._fleet_json(200 if ok else 400, {"ok": bool(ok)},
+                                     "that terminal is not open")
                 elif action == "keys":
                     # Uploading a private key: it goes straight into the node's
                     # encrypted drawer and is never echoed back.
@@ -2480,20 +2693,23 @@ def _make_handler(console: WebConsole):
                         material = decoded.decode("utf-8", "replace") if decoded else None
                     entry = fleet.add_key(data.get("name", ""), material) \
                         if isinstance(material, str) else None
-                    self._json(200 if entry else 400,
-                               {"ok": bool(entry), "key": entry,
-                                "keys": fleet.local_keys()})
+                    self._fleet_json(200 if entry else 400,
+                                     {"ok": bool(entry), "key": entry,
+                                      "keys": fleet.local_keys()},
+                                     "that is not a private key this node can keep")
                 elif action == "keys-remove":
                     ok = fleet.remove_key(data.get("id", ""))
-                    self._json(200 if ok else 404,
-                               {"ok": bool(ok), "keys": fleet.local_keys()})
+                    self._fleet_json(200 if ok else 404,
+                                     {"ok": bool(ok),
+                                      "keys": fleet.local_keys()},
+                                     "there is no such key here")
                 elif action == "provision":
                     self._handle_provision(fleet, node, data)
                 elif action == "docker":
                     self._handle_docker(fleet, node, data)
                 elif action == "logs-fetch":
                     # The `never` policy's escape hatch: ask that node now.
-                    self._json(200, {"rid": fleet.logs_fetch(node)})
+                    self._fleet_json(200, {"rid": fleet.logs_fetch(node)})
                 elif action == "logs-policy":
                     answer = (fleet.set_log_defaults(data.get("policy"),
                                                      data.get("megabytes"))
@@ -2501,44 +2717,50 @@ def _make_handler(console: WebConsole):
                               fleet.set_log_policy(node, data.get("policy"),
                                                    data.get("megabytes"),
                                                    data.get("inherit") is True))
-                    self._json(200 if answer is not None else 404,
+                    self._fleet_json(200 if answer is not None else 404,
                                answer or {"error": "not managed"})
                 elif action == "logs-forget":
-                    self._json(200, fleet.forget_logs(node))
+                    self._fleet_json(200, fleet.forget_logs(node))
                 elif action == "links-forget":
                     # The machines say it again a moment later if it is still
                     # true, which is what makes dropping it safe to offer.
-                    self._json(200, fleet.forget_links(node))
+                    self._fleet_json(200, fleet.forget_links(node))
                 elif action == "stacks":
                     # Which of a node's stacks *Update* should also bring up.
                     # Ours to remember, so it is written here and nowhere else.
-                    self._json(200, {"stacks": fleet.set_update_stacks(
+                    self._fleet_json(200, {"stacks": fleet.set_update_stacks(
                         node, data.get("stacks"))})
                 elif action == "groups":
                     self._handle_groups(fleet, data)
                 elif action == "update-group":
-                    self._json(200, fleet.update_group(
+                    self._fleet_json(200, fleet.update_group(
                         str(data.get("group") or "")[:48]))
                 else:
-                    self._json(404, {"error": "not found"})
+                    self._fleet_json(404, {"error": "not found"})
             except DockerError as exc:
                 # The far node refused, or has no docker. Not this console
                 # failing, and an operator has to be able to tell them apart.
-                self._json(502, {"error": str(exc)[:200]})
+                self._fleet_json(502, {"error": str(exc)[:200]})
             except FleetFileError as exc:
                 # The far node refused, or never answered. Not this console
                 # failing, and an operator has to be able to tell them apart.
-                self._json(502, {"error": str(exc)[:200]})
+                self._fleet_json(502, {"error": str(exc)[:200]})
+            except ProvisionError as exc:
+                # Refused before anything was sent: no right chosen, no way to
+                # root, nothing to push.
+                self._fleet_json(400, {"error": str(exc)[:200]
+                                       or "that installation was refused"})
             except ValueError:
-                self._json(400, {"error": "bad request"})
+                self._fleet_json(400, {"error": "bad request"})
             except (TypeError, AttributeError, KeyError, IndexError) as exc:
                 # A value of the wrong shape got further than it should. What
                 # went wrong is for the log: the interpreter's own words about
                 # its internals are nothing an operator can act on.
                 faults.note(f"fleet console {action}", exc)
-                self._json(503, {"error": "that request could not be carried out"})
+                self._fleet_json(503, {"error": "that request could not be carried out"})
             except Exception as exc:
-                self._json(503, {"error": str(exc)[:200]})
+                self._fleet_json(503, {"error": str(exc)[:200]
+                                       or "that request could not be carried out"})
 
         def _handle_docker(self, fleet, node: str, data) -> None:
             """One docker operation on a managed node.
@@ -2550,10 +2772,10 @@ def _make_handler(console: WebConsole):
             about, and there is no list of those to reason about."""
             op = str(data.get("op") or "")[:32]
             if not op:
-                self._json(400, {"error": "an operation is required"})
+                self._fleet_json(400, {"error": "an operation is required"})
                 return
             arguments = {key: data[key] for key in _DOCKER_ARGS if key in data}
-            self._json(200, fleet.docker(node, op, **arguments))
+            self._fleet_json(200, fleet.docker(node, op, **arguments))
 
         def _handle_groups(self, fleet, data) -> None:
             """Groups: an operator's own names for sets of machines.
@@ -2563,16 +2785,17 @@ def _make_handler(console: WebConsole):
             operation = str(data.get("op") or "")[:16]
             if operation == "set":
                 entry = fleet.set_group(data.get("group"), data.get("nodes"))
-                self._json(200 if entry else 400,
+                self._fleet_json(200 if entry else 400,
                            entry or {"error": "that group name is not usable"})
             elif operation == "remove":
                 ok = fleet.remove_group(data.get("group"))
-                self._json(200 if ok else 404, {"ok": bool(ok)})
+                self._fleet_json(200 if ok else 404, {"ok": bool(ok)},
+                                 "there is no such group")
             elif operation == "node":
-                self._json(200, {"groups": fleet.set_node_groups(
+                self._fleet_json(200, {"groups": fleet.set_node_groups(
                     data.get("node") or "", data.get("groups"))})
             else:
-                self._json(404, {"error": "not found"})
+                self._fleet_json(404, {"error": "not found"})
 
         def _handle_file_upload(self, fleet, node: str, data) -> None:
             """Push one file onto a node that granted ``shell``.
@@ -2582,13 +2805,13 @@ def _make_handler(console: WebConsole):
             console holds the whole thing while it slices it onto the mesh."""
             raw = _b64_field(data.get("data"), _MAX_FILE_UPLOAD)
             if raw is None:
-                self._json(400, {"error": "no file in that request"})
+                self._fleet_json(400, {"error": "no file in that request"})
                 return
             name = str(data.get("name") or "")[:255]
             if not name:
-                self._json(400, {"error": "a name is required"})
+                self._fleet_json(400, {"error": "a name is required"})
                 return
-            self._json(200, fleet.files_upload(
+            self._fleet_json(200, fleet.files_upload(
                 node, str(data.get("path") or "")[:4096], name, raw))
 
         def _handle_provision(self, fleet, node: str, data) -> None:
@@ -2599,11 +2822,11 @@ def _make_handler(console: WebConsole):
             log, or its session — and the response never echoes it back."""
             targets = data.get("targets")
             if not isinstance(targets, list) or not targets:
-                self._json(400, {"error": "targets required"})
+                self._fleet_json(400, {"error": "targets required"})
                 return
             username = data.get("username")
             if not isinstance(username, str) or not username:
-                self._json(400, {"error": "username required"})
+                self._fleet_json(400, {"error": "username required"})
                 return
             kwargs = dict(
                 username=username,
@@ -2630,9 +2853,9 @@ def _make_handler(console: WebConsole):
                 join_code=data.get("join_code"),
             )
             if node and node != fleet.me:
-                self._json(200, {"rid": fleet.provision(node, targets, **kwargs)})
+                self._fleet_json(200, {"rid": fleet.provision(node, targets, **kwargs)})
             else:
-                self._json(200, {"results": fleet.provision_local(targets, **kwargs)})
+                self._fleet_json(200, {"results": fleet.provision_local(targets, **kwargs)})
 
         # -- built-in apps (install / enable) -----------------------------
 
@@ -2826,17 +3049,19 @@ def _make_handler(console: WebConsole):
                 self._json(400, {"ok": False, "error": str(exc)[:200]})
 
         def _handle_login(self, body: bytes) -> None:
-            if not console._begin_login():
-                self._json(429, {"error": "too many attempts, locked out"})
-                return
+            source = self._source()
             try:
-                data = _parse_json(body)
+                console._throttle.begin(source)
+            except console_throttle.Refused as exc:
+                self._throttled(exc)
+                return
+            ok = False
+            data = _parse_json(body)
+            try:
                 password = (data or {}).get("password")
                 ok = bool(password) and console._check_password(password)
-            except BaseException:
-                console._record_login_result(False)
-                raise
-            console._record_login_result(ok)
+            finally:
+                console._throttle.end(source, ok)
             if not ok:
                 self._json(401, {"error": "invalid password"})
                 return
@@ -2852,7 +3077,8 @@ def _make_handler(console: WebConsole):
                 return
             token = console._issue_token()
             self._json(200, {"token": token},
-                       extra_headers=[_set_cookie_header(token, console._use_tls)])
+                       extra_headers=[_set_cookie_header(
+                           console.cookie_name, token, console._use_tls)])
 
     return Handler
 

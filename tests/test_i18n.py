@@ -9,17 +9,14 @@ import json
 import os
 import random
 import re
-import shutil
-import subprocess
-import tempfile
 
 import pytest
 
 from src import config, i18n
 from src.app_registry import AppHost, AppRegistry
 from src.webassets import ui
+from tests.tools.js import needs_node, run_node
 
-NODE = shutil.which("node")
 LOCALES = os.path.join(os.path.dirname(i18n.__file__), "locales")
 PARAMS = re.compile(r"\{([a-z][a-z0-9_]*)\}")
 
@@ -67,7 +64,7 @@ class TestTheLanguagesWeShip:
         for key, value in english.items():
             wanted = set(PARAMS.findall(" ".join(_forms(value).values())))
             for form, text in _forms(other[key]).items():
-                assert set(PARAMS.findall(text)) <= wanted, (language, key, form)
+                assert set(PARAMS.findall(text)) == wanted, (language, key, form)
             # every form of a plural carries the count it is chosen by
             if isinstance(other[key], dict):
                 for form, text in other[key].items():
@@ -117,16 +114,13 @@ class TestPlurals:
             text = i18n.t("count.node", language, count=count)
             assert str(count) in text and "{" not in text
 
-    @pytest.mark.skipif(NODE is None, reason="node is needed to ask Intl")
+    @needs_node
     @pytest.mark.parametrize("language", i18n.LANGUAGES)
     def test_the_browser_gives_the_same_form_for_a_whole_number(self, language):
         script = ("const r = new Intl.PluralRules(%r); const out = [];"
                   "for (let n = 0; n <= 300; n++) out.push(r.select(n));"
                   "console.log(JSON.stringify(out));" % language)
-        result = subprocess.run([NODE, "-e", script], capture_output=True,
-                                text=True, timeout=60)
-        assert result.returncode == 0, result.stderr
-        browser = json.loads(result.stdout)
+        browser = json.loads(run_node(script=script))
         assert browser == [i18n.plural_form(language, n) for n in range(301)]
 
 
@@ -310,7 +304,7 @@ class TestWhatTheAppsAreHanded:
         assert app.heard == ["fr"]
 
 
-@pytest.mark.skipif(NODE is None, reason="node is needed to run the page script")
+@needs_node
 class TestThePageScript:
     @staticmethod
     def _run(lang, strings, body):
@@ -322,13 +316,7 @@ class TestThePageScript:
             "class MutationObserver { observe() {} }"
             "%s\n%s" % (json.dumps(lang), json.dumps(strings),
                         ui.JS[start:end], body))
-        with tempfile.NamedTemporaryFile("w", suffix=".js", encoding="utf-8") as handle:
-            handle.write(script)
-            handle.flush()
-            result = subprocess.run([NODE, handle.name], capture_output=True,
-                                    text=True, timeout=60)
-        assert result.returncode == 0, result.stderr
-        return result.stdout.strip()
+        return run_node(script=script).strip()
 
     def test_it_speaks_the_catalogue(self):
         bundle = i18n.bundle("ru")

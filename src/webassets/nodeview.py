@@ -1167,8 +1167,7 @@ const NODEVIEW = {
         "Single use, and it stops working when the window closes.</p>" +
         '<label class="field"><span data-i18n="fleet.stays_live_for">Stays live for</span><select id="nv-ttl">' +
         '<option value="300" data-i18n="node.5_minutes">5 minutes</option>' +
-        '<option value="3600" data-i18n="node.1_hour">1 hour</option>' +
-        '<option value="21600" data-i18n="node.6_hours">6 hours</option></select></label>' +
+        '<option value="3600" data-i18n="node.1_hour">1 hour</option></select></label>' +
         '<label class="check"><input id="nv-ticket" type="checkbox" checked>' +
         "<span>Also make it scannable, if that node has a public address</span></label>",
     });
@@ -1190,7 +1189,7 @@ const NODEVIEW = {
             '</code></div>' +
             (result.ticket ? '<div class="copyable"><code class="mono">' +
               esc(result.ticket) + "</code></div>" : "") +
-            (result.qr_svg ? '<div class="qr-holder">' + result.qr_svg + "</div>" : ""),
+            qrHTML(result.qr_svg),
         });
       }catch(error){ this.say(element, String(error.message || error), true); }
     });
@@ -1422,16 +1421,10 @@ async function boot(){
 
   $("login-form").addEventListener("submit", async (event) => {
     event.preventDefault();
-    try{
-      const {ok, data} = await apiJson("/api/login", "POST",
-                                       {password:$("password").value});
-      if(!ok || !data.token){
-        setMessage("login-error", data.error || "Wrong password", true);
-        return;
-      }
-      SESSION.set(data.token);
-      enter();
-    }catch(_){ setMessage("login-error", t("console.console_is_not_reachable"), true); }
+    const {token, error} = await signIn($("password").value);
+    if(!token){ setMessage("login-error", error, true); return; }
+    SESSION.set(token);
+    enter();
   });
 
   // Ask before drawing. A stored token can be stale, and a console reached

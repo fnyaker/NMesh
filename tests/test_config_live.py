@@ -19,6 +19,7 @@ live settings chosen together — so it is held to the same rules.
 """
 import asyncio
 import os
+import socket
 import tempfile
 
 import pytest
@@ -73,7 +74,7 @@ class TestSavingAppliesWhatItCan:
                     "mlo_always": True, "dynamic_address": True,
                     "transport_balance": 70, "update_check_minutes": 60,
                     "update_when_active": True, "no_abuse_gossip": True,
-                    "route_hold_minutes": 3}})
+                    "no_punch": True, "route_hold_minutes": 3}})
                 assert reply.ok, reply.error
                 assert reply.result["restart_required"] is False
                 assert reply.result["pending"] == []
@@ -83,6 +84,7 @@ class TestSavingAppliesWhatItCan:
                 assert node._update_check_seconds == 3600
                 assert node._update_when_active is True
                 assert node._gossip_abuse is False
+                assert node._punch_enabled is False
                 assert node._route_hold == 180
                 stored, problems = node_config.load(path)
                 assert problems == []
@@ -310,3 +312,81 @@ class TestBoundsOutOfOrderFromAConsole:
             assert len(lines) == 1
         finally:
             await node.stop()
+
+
+class TestAnAddressIsTriedBeforeItIsSaved:
+    """A port somebody else holds, or an address this machine does not have,
+    was "Saved" — and the next start could not open it."""
+
+    @pytest.fixture
+    async def saving(self, tmp_path):
+        from src.webconsole import WebConsole
+        node = MeshNode(transport_manager=make_manager())
+        path = str(tmp_path / "nmesh.conf")
+        console = WebConsole(node, port=0, use_tls=False, config_path=path)
+        console.start(asyncio.get_running_loop())
+
+        async def save(**settings):
+            before = node_config.load(path)[0]
+            reply = await _call(console.local_channel(), "config.save",
+                                {"settings": settings})
+            if not reply.ok:
+                assert node_config.load(path)[0] == before     # nothing written
+                return reply.detail["rejected"]
+            return []
+        save.node, save.console = node, console
+        yield save
+        await asyncio.to_thread(console.stop)
+        await node.stop()
+
+    async def test_a_busy_console_port_is_refused(self, saving):
+        with socket.socket() as busy:
+            busy.bind(("127.0.0.1", 0)); busy.listen()
+            port = busy.getsockname()[1]
+            (why,) = await saving(console_port=port, mlo_always=True)
+            assert why.startswith(f"console_port: {port}")
+        assert await saving(console_port=port) == []
+
+    async def test_an_address_of_another_machine_is_refused(self, saving):
+        (why,) = await saving(console_host="192.0.2.77")
+        assert why.startswith("console_host: 192.0.2.77")
+
+    async def test_a_busy_udp_port_is_refused_unless_udp_is_off(self, saving):
+        with socket.socket(type=socket.SOCK_DGRAM) as busy:
+            busy.bind(("0.0.0.0", 0))
+            port = busy.getsockname()[1]
+            (why,) = await saving(udp=port)
+            assert why.startswith(f"udp: {port}")
+            assert await saving(udp=port, no_udp=True) == []
+            (why,) = await saving(no_udp=False)
+            assert why.startswith(f"udp: {port}")
+
+    async def test_what_this_node_holds_is_free_to_it(self, saving):
+        assert await saving(console_port=saving.console.port) == []
+        await saving.node.start_udp(0, "127.0.0.1")
+        assert await saving(udp=saving.node.udp_port()) == []
+
+    async def test_the_nodes_own_listener_is_not_free_to_the_console(self, saving):
+        (why,) = await saving(console_port=9000)
+        assert "the node listens on" in why
+
+    async def test_a_listener_turned_off_leaves_its_port(self, saving):
+        with socket.socket() as own:        # still held until the restart
+            own.bind(("0.0.0.0", 0)); own.listen()
+            port = own.getsockname()[1]
+            assert await saving(listen=f"0.0.0.0:{port}") == []
+            assert await saving(no_listen=True, console_port=port) == []
+            (why,) = await saving(no_listen=False)
+            assert "the node listens on" in why
+
+    async def test_a_setting_nobody_moved_is_not_tried(self, saving):
+        """A node whose configured port is taken today can still save the rest."""
+        with socket.socket() as taken:
+            taken.bind(("127.0.0.1", 0))
+            port = taken.getsockname()[1]
+            taken.close()
+            assert await saving(console_port=port) == []
+        with socket.socket() as busy:
+            busy.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            busy.bind(("127.0.0.1", port)); busy.listen()
+            assert await saving(console_port=port, mlo_always=True) == []

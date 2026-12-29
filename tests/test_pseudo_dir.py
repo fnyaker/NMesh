@@ -16,7 +16,7 @@ from src.pseudo_dir import (
 from src.crypto import CryptoIdentity
 from src.metrics import LinkQuality
 from src.node_id import NodeID
-from src.node import MeshNode, DIR_STORE, DIR_FIND, DIR_FOUND, _QID_LEN
+from src.node import MeshNode, PSEUDO_ANNOUNCE, DIR_STORE, DIR_FIND, DIR_FOUND, _QID_LEN
 from src.packet import Packet
 from tests.conftest import make_manager
 
@@ -365,7 +365,11 @@ class TestNodeDirectory:
             await node._handle_dir_store(peer, Packet.create(
                 DIR_STORE, peer.authenticated_id.raw, b"\xff" * 20, bytes(bad)))
             assert len(node._pseudo_book.get(dir_key("carol"))) == 1
-            assert peer._malformed == 1      # and the sender wears it
+            assert peer._malformed == 0      # routed: the relay is not to blame
+            await node._handle_pseudo_announce(peer, Packet.create(
+                PSEUDO_ANNOUNCE, peer.authenticated_id.raw, b"\xff" * 20,
+                bytes(bad)))
+            assert peer._malformed == 1      # told in its own name: it is
         finally:
             await node.stop()
 

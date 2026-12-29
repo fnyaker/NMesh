@@ -6,6 +6,7 @@ area, keep the fix — and if you add one, document it here.
 ## Start here
 
 - Nothing connects any more → [Handshakes that never complete ("nothing connects any more")](#handshakes-that-never-complete-nothing-connects-any-more)
+- A machine cannot join, or does not come back after changing network → [Joining and moving: what kept a laptop out](#joining-and-moving-what-kept-a-laptop-out)
 - A link keeps coming back or being rebuilt → [A link that keeps being rebuilt](#a-link-that-keeps-being-rebuilt)
 - A timer fires for nothing, or a loop spins → [Timers that exist to find nothing](#timers-that-exist-to-find-nothing), [A probe count is not a timeout](#a-probe-count-is-not-a-timeout)
 - Routing works at three nodes and not at six → [Routing: the "works at 3 nodes, not at 6" bugs](#routing-the-works-at-3-nodes-not-at-6-bugs)
@@ -45,6 +46,8 @@ area, keep the fix — and if you add one, document it here.
 - [Two signers, and the record signed by the wrong one](#two-signers-and-the-record-signed-by-the-wrong-one)
 - [A bounded bucket that evicts the record instead of the pointer](#a-bounded-bucket-that-evicts-the-record-instead-of-the-pointer)
 - [A round trip with no timeout is a lock held for ever](#a-round-trip-with-no-timeout-is-a-lock-held-for-ever)
+- [A lockout everybody shares is a switch anybody can press](#a-lockout-everybody-shares-is-a-switch-anybody-can-press)
+- [A browser's idea of "the same site" has no port in it](#a-browsers-idea-of-the-same-site-has-no-port-in-it)
 - [A value with a newline in it is not one value](#a-value-with-a-newline-in-it-is-not-one-value)
 - [Waiting on the loop you are running on](#waiting-on-the-loop-you-are-running-on)
 - [Two layers with different opinions about "too much"](#two-layers-with-different-opinions-about-too-much)
@@ -90,6 +93,7 @@ area, keep the fix — and if you add one, document it here.
 - [Miscellaneous](#miscellaneous)
 - [Eight addresses, all TCP](#eight-addresses-all-tcp)
 - [Integration tests that shared a port](#integration-tests-that-shared-a-port)
+- [Joining and moving: what kept a laptop out](#joining-and-moving-what-kept-a-laptop-out)
 - [Neighbourhood maintenance](#neighbourhood-maintenance)
 - [Docker: who owns a stack, and what an update must keep](#docker-who-owns-a-stack-and-what-an-update-must-keep)
 
@@ -195,8 +199,8 @@ ever form and looks in a trace like proof that everything works.
 (we have issued memberships, so our root is a root out there), `expired` (we
 still trust an anchor we did not sign, so we were let in once), `none`. Told
 apart by the anchors we trust and the certificates we have issued — both
-persisted — never by the expired certificate, which `add` refuses to read back
-and `prune_expired` deletes.
+persisted — never by the expired certificate, which is kept only in case the
+clock was wrong.
 
 ### The address that answers as somebody else
 Routing entries come from gossip and an entry can name the wrong machine —
@@ -913,6 +917,31 @@ as a search that found nothing.
 > answer that was about to arrive, and the work carries on with nobody waiting
 > for it.
 
+## A lockout everybody shares is a switch anybody can press
+
+Five wrong passwords locked the console for a minute — for everyone, the person
+with the right one included. So the protection was the attack: any machine that
+could reach the port kept the owner out of their own node for as long as it kept
+typing. And "too many attempts" was also the answer when four checks merely
+happened to be running.
+
+> **A counter that refuses is kept per whoever is refused.** What is shared may
+> make a stranger's next try dearer; it may never refuse somebody who has done
+> nothing. And "you are locked out" and "we are busy" are two answers.
+
+`src/console_throttle.py`, `tests/test_console_throttle.py`.
+
+## A browser's idea of "the same site" has no port in it
+
+Cookies are kept per host, and `SameSite` compares sites; neither looks at the
+port. So two consoles on one address, `:8787` and `:8788`, overwrote each other's
+cookie — signing in to one signed the other out — and a page served by *anything*
+on that host could post to a signed-in console with its cookie attached.
+
+> **`SameSite=Strict` is not an origin check.** The cookie carries the node's own
+> name (`webconsole._cookie_name`), and a request that changes something on the
+> strength of a cookie says where it came from (`_foreign_page`).
+
 ## A value with a newline in it is not one value
 
 `nmesh.conf` is written one `name = value` per line, and read back the same
@@ -932,6 +961,15 @@ null byte, `render` writes what it is given, `load` parses what it finds.
 > (`config.validate`), not in the parsers that happen to trim theirs — and the
 > field that declared it refuses one too (`control.params`, the `document`
 > kind), because a check in one layer is a check somebody can route around.
+
+It came back through the same door, because "newline" was checked and
+`str.splitlines` was reading: it also breaks on `\v`, `\f`, `\x1c`–`\x1e`,
+`\x85`, U+2028 and U+2029, and Python's text mode turns a lone `\r` into `\n`
+before anybody looks. Every control character is refused now, `render` refuses
+what no `validate` has seen, and the reader splits on `\n` alone.
+
+> **The writer's idea of a record and the reader's must be the same function**,
+> not two lists of characters that agreed the day they were written.
 
 The same trap with a different terminator is a header (`_safe_filename` was
 written for it), a log line, or a CSV cell. The question to ask of any value
@@ -2320,6 +2358,17 @@ heterogeneous blocks, ask the block, not the snapshot.**
 - **Replayed history must not be answered.** Re-attaching replays the recent
   output into a fresh screen, questions included; answering them types the
   answers into whatever runs *now*. The replay is written with `term.quiet`.
+- **A held read outlives the session that asked.** The read is parked while the
+  shell is quiet, so closing one shell and opening another left the first read in
+  flight: its answer gave the new session the old one's `sid` and drew one
+  machine's output under another's name, and the "already reading" flag kept the
+  new session from reading at all until then. Keys queued behind a slow `POST`
+  followed the same way, to the other machine. Every session now has a turn, and
+  everything asynchronous compares its own before it touches the screen. **A flag
+  that says "busy" without saying for whom has this bug.**
+- **A dialog that closes gives back the focus without a caret.** Chromium
+  refocuses the terminal's field, fires `keydown` in it, and delivers no `input`:
+  every key pressed, none typed. The caret is set on `focus`.
 - **A click is not an empty selection.** A press and release on one spot kept
   `{from, to}` equal and non-null, and the cursor is hidden while a selection
   exists — so focusing the pane with a click hid the cursor for good.
@@ -2343,9 +2392,18 @@ heterogeneous blocks, ask the block, not the snapshot.**
   request ceiling (70 kB) while a control reply may be 512 kB; the first large
   `node.state` would have ended the connection as a protocol violation. A client
   reads with `_MAX_REPLY_FRAME`; the node still reads requests with the smaller one.
+- **A reply matched by order is matched to whoever asks next.** A client that
+  timed out on one question left its answer in flight, and the next question of
+  that kind was handed it; every one after was one behind. The client now lets a
+  `WHOAMI` go past before it asks again (`ConnectorClient._catch_up`). Cancelling
+  a question is giving up on it too — `wait_for` around a client call is enough.
 - **The shared token is not an identity.** Grants keyed by an app id the client
   merely *declared* were grants to anyone holding the shared token. Only an app's
-  own token (`token_for`) is answered anything above the normal set.
+  own token (`token_for`) is answered anything above the normal set. The normal
+  set was not harmless either: it is the drawer, the messages and the signature of
+  whichever id was claimed, chat's included. A known app's id now takes its own
+  token, and a test in which two clients merely *declare* different ids proves
+  nothing about impersonation.
 
 ## A package seen on a node's page that could not be fetched
 
@@ -2564,6 +2622,29 @@ running X.
   tree back (`src/boot_guard.py`). The guard runs from `start.sh` **before**
   dependencies are installed or imports verified — after them, a broken tree
   exits through `fail` and the guard is never reached.
+- **Running is not having worked.** The journal dropped its entry as soon as a
+  start found the new version running. If that version then crashed, the guard
+  put the old one back, the journal had nothing about it, and the same release
+  was installed again: a loop with a restart in the middle. The entry now goes
+  when the trial ends, and a rollback writes one even when there was none.
+- **The backup has to be the last version that *proved* itself.** Every swap
+  emptied `.nmesh-previous` first, so two installations before one restart left a
+  never-started tree as the only way back. A tree on trial is what gets thrown
+  away now.
+- **The thing that repairs must not be inside what is being moved.** The guard
+  lives in `src/`, and a power cut between `src/` leaving and its replacement
+  arriving left a machine with neither node nor guard. The swap is announced on
+  disk before it starts, and a copy of the guard stays outside `src/`.
+- **An exact answer is part of a download's bound.** A slice shorter than asked
+  was accepted, and each one renewed the timeout: a source answering a byte at a
+  time held the update for months. A slice is the size asked for or the source is
+  dropped, and the whole download has an end.
+- **A veto anybody can cast is a switch anybody can press.** Any key that signed
+  other bytes under the same version number blocked the unattended install, and
+  keys are free. Only a key this operator pinned can dispute one now.
+- **A record *says* what a package holds.** An agreement counted over source
+  digests taken from directory records is an agreement over claims. The digest is
+  recomputed from the bytes that arrived, just before they are installed.
 - **A unit that says "something will restart you" has to mean it.** OpenRC's
   service used `command_background=true`: start-stop-daemon starts a process and
   forgets it. The unit exported `NMESH_SERVICE_MANAGED=1`, so the node exited
@@ -2599,6 +2680,59 @@ bounds them now); these were the others.
 - **The limit itself.** The soft limit a service manager hands out is a number
   chosen for a shell. `fd_limit.raise_soft_limit()` raises it to the hard limit
   (capped at 65 536) at start.
+
+## Losing data without an error
+
+All fixed; the mechanics are in [`state-on-disk.md`](state-on-disk.md).
+
+- **"Cannot read" taken for "nothing there".** Out of descriptors for a moment,
+  an app's drawer loaded as empty and the next `put` wrote that over the
+  contacts. The same `except OSError: return {}` was in the app registry, the
+  permission book, the sessions, the subscriptions and `nmesh.conf`. And
+  `os.path.exists` answers `False` for a directory we may not enter, which made
+  a **new identity**.
+- **`os.write` may write less than it was given**, on a disk that is nearly
+  full, without raising. The truncated file then replaced the good one.
+- **A file bounded when read and not when written** is a file that works until
+  the day it is all lost: sessions over 16 MiB, a permission book over 512 KiB,
+  a drawer whose key names escape to more than its ceiling.
+- **Deleting on a date deletes on a clock.** A board that starts years ahead
+  pruned its own membership and saved. Setting the clock right was not enough
+  even with the certificate kept: the chain cached meanwhile was our self-signed
+  one, "good until never".
+- **An exception swallowed around a write is a write that did not happen.** The
+  writer thread walked tables the loop was changing.
+- **A page that saves a whole file saves what it did not know had changed.**
+  Send and write the difference, under a lock that covers the read.
+
+## A document cut to fit is a document lost
+
+Fleet kept its trust ledger as one JSON document and stored
+`blob[:200 * 1024]`. A signed proof weighs 7 KiB, so the 28th managed node — or
+eighteen requests from strangers nobody had accepted — made the cut fall inside a
+row. Memory stayed right, so nothing showed until the next start read invalid
+JSON, trusted nobody, and the following save erased the rest.
+
+Two rules came out of it. **Refuse at the door**: a store with a ceiling says no
+to the new row, where somebody is there to hear it, and never shortens what it
+already accepted. **What a stranger can make you store is bounded apart** from
+what you decided to keep. The chat's history had the same shape: one budget for
+everybody, the oldest half dropped when it was spent, so five long messages from
+a stranger erased everybody else's (`ChatBridge._trim_locked`).
+
+## "Off the receive loop" was still on the event loop
+
+Fleet's file operations were spawned as a task "because a mount that has gone away
+can take a long time to answer". A task is not a thread: `os.listdir` on a dead NFS
+mount held every link, the console and every app with it, and a plain *status* did
+the same through `statvfs`. Anything that touches a disk path an operator chose, or
+a mount, goes through `fleet_host.HostWorker`. Two traps in doing so:
+
+- **A blocked thread cannot be cancelled**, so a timeout alone leaks one per
+  request. What was given up on has to keep counting against the limit.
+- **A file handed to a thread must be handed over.** The upload is taken out of
+  `_uploads` while a slice is written; left there, a right taken back meanwhile
+  closed the descriptor under the thread, whose number the next open file reuses.
 
 ## Miscellaneous
 
@@ -2748,6 +2882,21 @@ the list looked right wherever anybody looked. Bounded lists now go through
 turn. → When a list is cut, check what the cut keeps, not only what the full
 list holds.
 
+## A slot whose release depends on the other side finishing
+
+Chat freed an inbound file's slot when its last chunk arrived, and nowhere else.
+A sender that lost its link eight times left eight slots taken until the node
+restarted, and every later file from it — five bytes included — was dropped with
+neither side told. Its neighbour: the receiver counts 2000 chunks per ten
+seconds and the sender did not know, so a 100 MB file on a fast link lost the
+chunks past the count and never completed.
+
+> **Whatever a peer can open has to end without it:** a deadline that only
+> *progress* moves (not any packet, or repeating one holds it for free), a byte
+> budget, and a word to both ends. And a limit the receiver enforces is one the
+> sender has to pace itself under. Chat's answer is in
+> [`Docs/Apps/chat`](../Apps/chat), *A file that does not arrive*.
+
 ## Integration tests that shared a port
 
 Two integration failures read as load for months and were not: `test_fleet` and
@@ -2762,6 +2911,93 @@ reserves the block a test actually uses. Two unit tests
 `random.randint(20000, 40000)`, inside the kernel's ephemeral range, and failed
 about one run in twelve with "connection refused"; they use `free_port()` now,
 and the same guard file refuses a random port pick anywhere under `tests/`.
+
+## The launcher: what is not the mesh must not stop it
+
+- **An `OSError` from the console's bind ended the process**, mesh included, and
+  a service manager then restarted it into the same error for ever: a
+  `console_port` somebody else held, saved from the console with "Saved", lost a
+  remote node. `ConsoleKeeper` and `_open_or_retry` (`scripts/nmesh_node.py`) open
+  what may fail, raise an alert and retry behind the node. → Anything added to
+  `_run` that can fail for a reason outside the node goes through one of them.
+- **`WebConsole.attach` and `bind` are two things.** The control plane, the
+  restart and the apps' calls are attached to the node; the socket comes and goes.
+  `bind` closes the old address only after the new one is open.
+- **The node retries its own listeners** (`_note_listen_failure`): the launcher
+  only prints what it answers. Two retry loops on one port fight each other.
+- **Python's default SIGTERM runs no `finally`.** The ordered stop existed and
+  `systemctl stop` never reached it. `Shutdown` installs handlers with
+  `signal.signal`, not `loop.add_signal_handler`: the latter does not exist on
+  Windows and is not heard while the loop is stuck, which is when a second signal
+  matters. `asyncio.run` can also hang after `main` returns, joining the default
+  executor, so a watchdog thread bounds the exit itself.
+- **`asyncio.wait_for` waits for the cancellation it asks for.** A step that
+  swallows `CancelledError` outlives its timeout; `Shutdown._step` uses
+  `asyncio.wait` and walks away.
+- **`NaN` passes every range check.** `until <= now` and `until > limit` are both
+  false, so a session file holding `NaN` was a session for ever; JSON parses it.
+
+## Joining and moving: what kept a laptop out
+
+Found together while making joins and network changes work. Each one looked like
+something else from outside.
+
+**Identity and authority**
+
+- **A valid chain is not the presenter's chain.** Certificates are public. Verify
+  the chain, then that its first certificate names whoever is speaking
+  (`verify_chain_of`).
+- **A good signature is not a say.** Anybody can sign "I no longer vouch for X".
+  Ask what the signer had given before taking anything back (`reaches`).
+- **A node-wide refusal counter is a switch anybody can throw.** Count against
+  whoever presents, never against the node.
+- **Spend a single-use code when the join completes**, not when it is presented:
+  every broken link in between burnt an invitation. And write the membership
+  down before the other end can spend it.
+- **An old relay refuses in silence.** No answer means *unconfirmed*, neither yes
+  nor no; say so instead of choosing one.
+
+**Addresses**
+
+- **Somebody answered is not we answered.** A punch names the *other* node's
+  address; both ends used to keep it as their own.
+- **Global is not outside.** Every IPv6 address of a home network is global, and
+  a neighbour on the same prefix dialling one proves nothing about the internet.
+- **Noise is not a move.** A container bridge appearing, or STUN answering from
+  another port, must not drop what was proved. A **slow name server** must not
+  look like a network change either.
+- **Report a local change before probing.** The probes take seconds, on a network
+  that may not have a way out yet; links were left for dead meanwhile.
+
+**asyncio and sockets**
+
+- **Assign after success.** An attribute set before `start()` that raises leaves
+  a listener the node believes it has, and nothing retries.
+- **A task cancelled before its first step never runs its `finally`.** Undo
+  bookkeeping in `add_done_callback`.
+- **asyncio closes a datagram socket on an address it cannot encode**, for every
+  link sharing it. Check before `sendto`.
+- **A connected UDP socket refuses its own name**: resolve before `connect`, and
+  send with no address.
+- **A datagram transport closes one turn later**, and a closed one has not given
+  its port back. Wait a turn before binding again.
+- **Closing is not optional work.** A FIN dropped because a bounded pool was full
+  leaves the far end holding the link until its timeout.
+- **The first frame sets the cursor.** A receiver that assumes the sequence
+  starts at zero loses a link whose first datagram was lost.
+- **A relayed virtual link has no medium to time out.** It needs a deadline of
+  its own, or one failed join blocks the next.
+- **Copy on the loop, write in the thread.** A table that changes while a thread
+  walks it raises, the guard swallows it, and the write never happened. Clear the
+  dirty flag when copying, set it again when the disk refuses.
+- **One thread per write is no order.** `asyncio.to_thread` twice is two writes
+  racing: hold a lock across the write, and never close a descriptor under one.
+
+**At the edges**
+
+- Control-plane `text` stops at 200 characters: a ticket or a block is a `blob`.
+- `Permissions-Policy: camera=()` turns the QR scanner off in silence.
+- liboqs-python pads short inputs with zeros: check exact lengths first.
 
 ## Neighbourhood maintenance
 
@@ -2864,6 +3100,22 @@ and the same guard file refuses a random port pick anywhere under `tests/`.
   them all first and judges afterwards. The same shape is why the other two
   call sites pass `exclude=peer`.
 
+## Fleet: a bounded task table is not a queue
+
+- **A reply that shares its slots with the work is the reply that goes.** Every
+  frame fleet sent was a task among sixty-four and `_spawn` closed the
+  sixty-fifth in silence: a talkative update on a slow link lost its own result
+  and showed "in progress" for ever. What is owed to a peer waits in an ordered
+  queue of its own (`fleet_outbox`), and the bound sits where the work *begins*.
+- **Count after the refusal, and release from outside.** Slots were counted
+  before the spawn that dropped the work, and given back in a `finally` inside
+  it: a coroutine closed or cancelled before its first line never runs one.
+  After eight, a node answered "too many file operations" until it restarted.
+  The release is a done callback of the task (`_spawn(…, release)`).
+- **`if caps` is not `if caps is not None`.** An empty rights list was read as
+  "no choice made" and granted everything asked for — `full` when installing a
+  machine. The test helper made the same conversion, so no test could say it.
+
 ## Docker: who owns a stack, and what an update must keep
 
 The fleet app's Docker panel (`src/apps/fleet_stacks.py`, `fleet_portainer.py`;
@@ -2922,6 +3174,16 @@ the code, and each looked right from reading it.
   Stop, rename aside, create, start, wait `SETTLE`; on any failure the new one
   is deleted and the old one renamed back and restarted. Removing first turns a
   bad image into an outage.
+- **…and cancelling is a failure too.** Only `DockerError` triggered the way
+  back; the app stopping raises `CancelledError`, which left the old container
+  stopped under `…-nmesh-old-…` and nothing under its name. The way back now runs
+  on anything, shielded, and at the next start for a node that was killed. Read
+  what holds the name from the daemon first: a create that was cancelled may
+  still have happened.
+- **A node in a container can be asked to update itself.** `/etc/hostname`,
+  `/etc/hosts` and `/etc/resolv.conf` in `/proc/self/mountinfo` name the container
+  a process is in — only those three: on a Docker *host*, other mounts carry other
+  containers' ids, and with `network_mode: host` the hostname is the machine's.
 - **`docker` on the PATH is not compose.** The CLI is very often installed
   without the compose plugin; `compose_available()` answered from
   `shutil.which("docker")` and offered updates that then failed. Compose is

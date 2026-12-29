@@ -36,6 +36,7 @@ import threading
 
 from . import app_perms
 from .app_channel import CHAT_APP_ID, builtin_id
+from .state_file import StateFile
 
 FLEET_APP_ID = builtin_id("fleet")
 MCP_APP_ID = builtin_id("mcp")
@@ -170,7 +171,8 @@ class AppRegistry:
     """Persisted install/enable state for the built-in apps."""
 
     def __init__(self, state_dir: str | None = None) -> None:
-        self._path = os.path.join(state_dir, _FILENAME) if state_dir else None
+        self._file = (StateFile(os.path.join(state_dir, _FILENAME), 64 * 1024)
+                      if state_dir else None)
         self._lock = threading.RLock()
         self._state: dict[str, dict] = {}
         # What each app asked for and what a human gave it — the built-ins
@@ -188,16 +190,8 @@ class AppRegistry:
     # -- persistence ------------------------------------------------------
 
     def _load(self) -> None:
-        document = {}
-        if self._path:
-            try:
-                if os.path.getsize(self._path) <= 64 * 1024:
-                    with open(self._path, encoding="utf-8") as handle:
-                        document = json.load(handle)
-            except (OSError, ValueError):
-                document = {}       # corrupt/absent → defaults, never a crash
-        if not isinstance(document, dict):
-            document = {}
+        # Damaged, unreadable or absent → defaults, never a crash.
+        document = (self._file.read_json() if self._file is not None else None) or {}
         for app in BUILTIN_APPS:
             stored = document.get(app["name"])
             stored = stored if isinstance(stored, dict) else {}
@@ -229,20 +223,13 @@ class AppRegistry:
                     self.perms.set_grant(app_hex, permission, True)
 
     def _save(self) -> None:
-        if not self._path:
+        if self._file is None:
             return
         try:
-            blob = json.dumps(self._state, separators=(",", ":")).encode("utf-8")
-            tmp = f"{self._path}.tmp.{os.getpid()}"
-            descriptor = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-            try:
-                os.write(descriptor, blob)
-                os.fsync(descriptor)
-            finally:
-                os.close(descriptor)
-            os.replace(tmp, self._path)
-        except OSError:
-            pass          # a read-only state dir must not break a live node
+            self._file.write(json.dumps(self._state, separators=(",", ":")))
+        except OSError as exc:
+            # A read-only state directory must not break a live node.
+            faults.note("app registry save", exc)
 
     # -- queries ----------------------------------------------------------
 

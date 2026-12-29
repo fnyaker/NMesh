@@ -22,8 +22,12 @@ It stays in the environment or is generated (see ``scripts/nmesh_node.py``).
 """
 from __future__ import annotations
 
+import contextlib
+import errno
 import os
 import re
+import threading
+import time
 
 FILENAME = "nmesh.conf"
 
@@ -39,6 +43,12 @@ MAX_LIST = 32
 _HOST_RE = re.compile(r"\A[A-Za-z0-9._:\[\]-]{1,255}\Z")
 _SCHEME_KEY = re.compile(r"\A[a-z0-9_]{1,32}\Z")
 _ADDR_RE = re.compile(r"\A[A-Za-z0-9._:\[\]-]{1,255}:\d{1,5}\Z")
+_LAUNCH_EXAMPLE = "# launch = /path/to/app --flag"
+_UNSET_RE = re.compile(r"\A# ([a-z0-9_]{1,64}) =\Z")
+# Everything a value may not contain: the control characters, and the two
+# Unicode separators. `str.splitlines` breaks a line on eight of them and an
+# editor on others, so what one reader calls a value another calls two settings.
+_CONTROL_RE = re.compile("[\x00-\x1f\x7f-\x9f\u2028\u2029]")
 _BRANCH_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._/-]{0,99}\Z")
 
 
@@ -129,10 +139,82 @@ def _as_listen(raw: str) -> str:
 
 
 def _as_veil_listen(raw: str) -> str:
+    """Empty is "not listening on veil", which is the default — so a form that
+    sends back what it was shown is not refused."""
     value = raw.strip()
+    if not value:
+        return None
     if value.startswith("veil://"):
         value = value[len("veil://"):]
     return _as_listen(value)
+
+
+# A DNS name: labels of letters, digits and dashes. An IP address is checked as
+# one before this is ever asked.
+_NAME_RE = re.compile(r"\A(?=.{1,253}\Z)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+                      r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*\Z")
+MAX_PUBLIC_ADDRESSES = 8
+
+
+def _as_public_address(raw: str) -> str:
+    """Where other nodes reach this one: ``host`` or ``host:port``, several
+    separated by commas. Returned in one canonical spelling.
+
+    Refused here rather than announced and found wrong by every node of the
+    mesh: an address that is nobody's (loopback, unspecified, multicast,
+    link-local) and a dotted number that is not an address."""
+    import ipaddress
+    out: list[str] = []
+    for item in raw.split(","):
+        item = item.strip()
+        if not item:
+            continue
+        host, port = item, ""
+        if item.startswith("["):
+            host, bracket, port = item[1:].partition("]")
+            if not bracket or (port and not port.startswith(":")):
+                raise ConfigError(f"'{item[:60]}': expected [address]:port")
+            has_port, port = bool(port), port[1:]
+        else:
+            has_port = item.count(":") == 1
+            if has_port:
+                host, port = item.split(":")
+        if has_port and not (port.isascii() and port.isdigit()
+                             and 1 <= int(port) <= 65535):
+            raise ConfigError("port must be between 1 and 65535")
+        try:
+            address = ipaddress.ip_address(host)
+        except ValueError:
+            if (item.startswith("[") or not _NAME_RE.match(host)
+                    or host.rsplit(".", 1)[-1].isdigit()
+                    or host.lower() == "localhost"):
+                raise ConfigError(f"'{item[:60]}' is not an address or a host "
+                                  "name") from None
+            text = host.lower()
+        else:
+            if (address.is_loopback or address.is_unspecified
+                    or address.is_multicast or address.is_link_local
+                    or address == ipaddress.ip_address("255.255.255.255")
+                    or getattr(address, "scope_id", None)):
+                raise ConfigError(f"{host}: no other node can reach that")
+            text = f"[{address}]" if has_port and address.version == 6 else str(address)
+        text += f":{int(port)}" if has_port else ""
+        if text not in out:
+            out.append(text)
+    if len(out) > MAX_PUBLIC_ADDRESSES:
+        raise ConfigError(f"at most {MAX_PUBLIC_ADDRESSES} addresses")
+    return ", ".join(out)
+
+
+def _as_uris(raw: str) -> str:
+    """Addresses, separated by spaces. Whether each one can be listened on is
+    the transport's to say, when it is asked to."""
+    uris = raw.split()
+    if len(uris) > MAX_LIST:
+        raise ConfigError(f"at most {MAX_LIST} addresses")
+    if any("://" not in uri for uri in uris):
+        raise ConfigError("expected addresses like tcp://host:port")
+    return " ".join(dict.fromkeys(uris))
 
 
 def _as_host(raw: str) -> str:
@@ -321,6 +403,17 @@ def _as_path(raw: str):
 SETTINGS = {
     "listen":          (_as_listen, "0.0.0.0:9000", True,
                         "TCP address the node listens on (host:port)"),
+    "public_address":  (_as_public_address, "", True,
+                        "Address other nodes reach this one at, when it cannot "
+                        "see it itself (Docker, port forwarding): host or "
+                        "host:port, several separated by commas. A port is the "
+                        "one the outside sees for TCP; without one, each "
+                        "listener keeps its own"),
+    "no_listen":       (_as_bool, False, True,
+                        "Do not open the TCP address above"),
+    "also_listen":     (_as_uris, "", True,
+                        "More addresses to listen on, as URIs separated by "
+                        "spaces (tcp://host:port)"),
     "udp":             (_as_port, 9001, True,
                         "UDP port used for NAT hole punching"),
     "no_udp":          (_as_bool, False, True,
@@ -330,6 +423,8 @@ SETTINGS = {
     # and making it visible beats a file that quietly disagrees with reality.
     "stun":            (_as_bool, True, True,
                         "Discover the public UDP address through STUN"),
+    "no_punch":        (_as_bool, False, True,
+                        "Never open a path through a NAT by hole punching"),
     "punch_keepalive": (_as_bool, False, True,
                         "Keep the NAT mapping open so the node stays reachable"),
     "lan_discovery":   (_as_bool, False, True,
@@ -506,7 +601,7 @@ SETTINGS = {
 # appliers live with the node they act on (`control/modules/settings.py`), and
 # `tests/test_config_live.py` holds the two lists in step.
 LIVE = frozenset({
-    "punch_keepalive", "lan_discovery", "transport_balance", "dynamic_address",
+    "no_punch", "punch_keepalive", "lan_discovery", "transport_balance", "dynamic_address",
     "mlo_always", "mlo_skew_ms", "mlo_drop_percent", "route_hold_minutes",
     "leaf_size", "finger_links", "link_idle_minutes",
     "keepalive_fast_min_ms", "keepalive_fast_max_ms",
@@ -545,7 +640,9 @@ def parse(text: str) -> tuple[dict, list]:
     problems: list = []
     if len(text) > MAX_BYTES:
         return {}, [f"configuration file larger than {MAX_BYTES} bytes — ignored"]
-    for number, line in enumerate(text.splitlines(), start=1):
+    # On "\n" alone (and "\r\n", whose "\r" the strip below takes): the other
+    # characters `splitlines` breaks on are how a value became a second setting.
+    for number, line in enumerate(text.removesuffix("\n").split("\n"), start=1):
         if number > MAX_LINES:
             problems.append(f"more than {MAX_LINES} lines — the rest is ignored")
             break
@@ -558,6 +655,10 @@ def parse(text: str) -> tuple[dict, list]:
         key, _, raw = stripped.partition("=")
         key = key.strip().lower().replace("-", "_")
         raw = raw.strip()
+        if _CONTROL_RE.search(raw):
+            problems.append(f"line {number}: {key[:40]} — control characters "
+                            "in the value, ignored")
+            continue
         if len(raw) > MAX_VALUE:
             problems.append(f"line {number}: value too long — ignored")
             continue
@@ -611,7 +712,9 @@ def parse(text: str) -> tuple[dict, list]:
 def load(path: str) -> tuple[dict, list]:
     """Read the file at ``path``. A missing file is not a problem."""
     try:
-        with open(path, "r", encoding="utf-8", errors="replace") as handle:
+        # newline="": a lone "\r" must reach `parse` as itself, not as a break.
+        with open(path, "r", encoding="utf-8", errors="replace",
+                  newline="") as handle:
             text = handle.read(MAX_BYTES + 1)
     except FileNotFoundError:
         return {}, []
@@ -645,6 +748,15 @@ _HEADER = """\
 """
 
 
+def _one_line(name: str, value) -> str:
+    """The last door before the file, for the values no `validate` has seen (a
+    transport's own fields, a caller writing a setting directly)."""
+    text = str(value)
+    if _CONTROL_RE.search(text):
+        raise ConfigError(f"{name}: a value cannot carry control characters")
+    return text
+
+
 def render(values: dict) -> str:
     """The file as it should be written: every setting, with its explanation.
 
@@ -658,16 +770,16 @@ def render(values: dict) -> str:
         if name == "launch":
             entries = value if isinstance(value, list) else []
             if not entries:
-                out.append("# launch = /path/to/app --flag")
+                out.append(_LAUNCH_EXAMPLE)
             for entry in entries[:MAX_LIST]:
-                out.append(f"launch = {entry}")
+                out.append(f"launch = {_one_line(name, entry)}")
             continue
         if value is None:
             out.append(f"# {name} =")
         elif isinstance(value, bool):
             out.append(f"{name} = {'true' if value else 'false'}")
         else:
-            out.append(f"{name} = {value}")
+            out.append(f"{name} = {_one_line(name, value)}")
     transports = values.get("transports") or {}
     if transports:
         out.append("\n# Transport settings. Each medium declares its own; the "
@@ -675,30 +787,191 @@ def render(values: dict) -> str:
         for scheme in sorted(transports):
             fields = transports[scheme] or {}
             for name in sorted(fields):
-                out.append(f"{scheme}.{name} = {fields[name]}")
+                out.append(f"{scheme}.{name} = "
+                           + _one_line(f"{scheme}.{name}", fields[name]))
     return "\n".join(out) + "\n"
 
 
-def save(path: str, values: dict) -> None:
-    """Write the file atomically, readable only by the node's own account.
+# -- changing the file -------------------------------------------------------
+# One lock for a whole read-change-write, held against the other threads of
+# this process and against other processes (install.sh, a second node by
+# mistake). Without it two tabs saving at once each wrote back what the other
+# had just changed.
+LOCK_SECONDS = 5.0
+_thread_lock = threading.RLock()
+_locks_held: dict = {}
 
-    Same discipline as the identity key: created 0600 from the start rather than
-    tightened afterwards. It holds no secret today, and that is exactly why it
-    must not become the file where one first appears unnoticed."""
-    text = render(values)
-    tmp = path + ".tmp"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+
+def _safe_file():
+    """:mod:`src.safe_file`, also when this file is loaded on its own by
+    ``scripts/nmesh_config.py`` — see :func:`_pseudo_module`."""
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(text)
-    except BaseException:
+        from . import safe_file as module
+    except ImportError:
+        import importlib.util
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                            "safe_file.py")
+        spec = importlib.util.spec_from_file_location("nmesh_safe_file", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    return module
+
+
+def _like_its_owner(path: str, reference) -> None:
+    """Hand a file we wrote as root to whoever owns the configuration: the
+    node, running as its own account, has to read and lock it."""
+    if reference is None or not hasattr(os, "geteuid") or os.geteuid() != 0:
+        return
+    try:
+        os.chown(path, reference.st_uid, reference.st_gid)
+    except OSError:
+        pass
+
+
+def _owner(path: str):
+    """The stat of the file, or of its directory before there is a file."""
+    for candidate in (path, os.path.dirname(path) or "."):
         try:
-            os.unlink(tmp)
+            return os.stat(candidate)
         except OSError:
-            pass
-        raise
-    os.chmod(tmp, 0o600)
-    os.replace(tmp, path)
+            continue
+    return None
+
+
+@contextlib.contextmanager
+def locked(path: str):
+    """Hold the configuration file for a read-change-write. Re-entrant."""
+    path = os.path.realpath(path)
+    with _thread_lock:
+        if path in _locks_held:
+            yield
+            return
+        safe_file = _safe_file()
+        lock = safe_file.FileLock(path + ".lock")
+        deadline = time.monotonic() + LOCK_SECONDS
+        while True:
+            try:
+                lock.acquire()
+                _like_its_owner(lock.path, _owner(path))
+                break
+            except safe_file.AlreadyLocked:
+                if time.monotonic() >= deadline:
+                    raise OSError(errno.EBUSY, "another program is changing "
+                                  "the configuration", path) from None
+                time.sleep(0.02)
+            except OSError:
+                break       # no lock file possible here: the write will say
+        _locks_held[path] = lock
+        try:
+            yield
+        finally:
+            del _locks_held[path]
+            lock.release()
+
+
+def _line(name: str, value) -> str:
+    """One setting as the file spells it; commented out when it has no value."""
+    if value is None:
+        return f"# {name} ="
+    if isinstance(value, bool):
+        value = "true" if value else "false"
+    return f"{name} = {_one_line(name, value)}"
+
+
+def _spelled(line: str) -> str:
+    """The setting a line is about, as :func:`parse` would name it."""
+    key, separator, _value = line.partition("=")
+    return key.strip().lower().replace("-", "_") if separator else ""
+
+
+def _unset(line: str) -> str:
+    """The setting this line shows as having no value, the way :func:`render`
+    writes one. Any other comment is somebody's own, and answers nothing."""
+    if line == _LAUNCH_EXAMPLE:
+        return "launch"
+    found = _UNSET_RE.match(line)
+    return found.group(1) if found else ""
+
+
+def _patch(text: str, updates: dict) -> str:
+    """``text`` with only ``updates`` changed. Comments, settings this version
+    does not know and lines it cannot read stay exactly as they were typed."""
+    wanted: dict = {}                     # name -> the lines that now say it
+    for name, value in updates.items():
+        if name == "launch":
+            wanted[name] = [_line(name, entry) for entry in value[:MAX_LIST]]
+        elif name == "transports":
+            for scheme, fields in value.items():
+                for field, raw in (fields or {}).items():
+                    wanted[f"{scheme}.{field}"] = [_line(f"{scheme}.{field}", raw)]
+        elif name in SETTINGS:
+            wanted[name] = [_line(name, value)]
+    lines = text.splitlines()
+    spelled = [_spelled(line) for line in lines]
+    if "transports" in updates:           # the whole table: the rest is gone
+        for name in spelled:
+            scheme, dot, field = name.partition(".")
+            if dot and _SCHEME_KEY.match(scheme) and _SCHEME_KEY.match(field):
+                wanted.setdefault(name, [])
+    place: dict = {}                      # name -> where its lines go
+    for number, line in enumerate(lines):
+        if _unset(line) in wanted:
+            place[_unset(line)] = number
+    for number, name in enumerate(spelled):
+        if name in wanted:
+            place[name] = number          # the last one is the one that counts
+    taken = {number: name for name, number in place.items()}
+    out: list = []
+    for number, line in enumerate(lines):
+        if number in taken:
+            out.extend(wanted[taken[number]])
+        elif spelled[number] not in wanted:
+            out.append(line)
+    for name, said in wanted.items():
+        if name not in place and said:
+            if name in SETTINGS:
+                out.append(f"\n# {SETTINGS[name][3]}")
+            out.extend(said)
+    return "\n".join(out) + "\n"
+
+
+def update(path: str, updates: dict) -> None:
+    """Change these settings in the file and nothing else in it.
+
+    ``OSError`` when it cannot be done, and the file is then as it was — a
+    file that is there and cannot be read above all: writing the defaults over
+    it would answer a passing disk error by losing every setting."""
+    safe_file = _safe_file()
+    with locked(path):
+        owner = _owner(path)
+        try:
+            data = safe_file.read(path, MAX_BYTES)
+        except ValueError as exc:
+            raise OSError(errno.EFBIG, str(exc), path) from None
+        # `surrogateescape`: bytes that are not text go back as they came.
+        text = (data or b"").decode("utf-8", "surrogateescape")
+        if text.strip():
+            text = _patch(text, updates)
+        else:
+            text = render({**defaults(), **updates})
+        data = text.encode("utf-8", "surrogateescape")
+        if len(data) > MAX_BYTES or len(text.splitlines()) > MAX_LINES:
+            raise OSError(errno.EFBIG, "the configuration file would be too "
+                          "large to be read back", path)
+        safe_file.write_atomic(path, data)
+        _like_its_owner(path, owner)
+
+
+def save(path: str, values: dict) -> None:
+    """Make the file say ``values``, readable only by the node's own account.
+
+    Only what differs from the file is changed in it (:func:`update`); a file
+    that does not exist yet is written whole by :func:`render`."""
+    with locked(path):
+        stored, _problems = load(path)
+        said = {**defaults(), **stored}
+        update(path, {name: value for name, value in values.items()
+                      if value != said.get(name)})
 
 
 def validate(name: str, raw):
@@ -719,16 +992,18 @@ def validate(name: str, raw):
         raw = str(raw)
     if len(raw) > MAX_VALUE:
         raise ConfigError("value too long")
-    if "\n" in raw or "\r" in raw:
-        # The file is one `name = value` per line (`render`), so a newline in a
-        # value does not make a longer value — it makes a **second setting**,
+    if _CONTROL_RE.search(raw):
+        # The file is one `name = value` per line (`render`), so a line break in
+        # a value does not make a longer value — it makes a **second setting**,
         # and `load` will read it. That is how a value for `spool`, which is
         # editable here, wrote a `launch` line, which deliberately is not:
         # "turning an authenticated web form into a way to choose what the node
         # executes is a bigger step than editing settings". Refused here, at the
         # one door every edit passes through, rather than in the parsers that
-        # happen to strip their ends.
-        raise ConfigError("a value cannot span two lines")
+        # happen to strip their ends — and every control character with it,
+        # because Unicode has more line breaks than "\n" and "\r".
+        raise ConfigError("a value cannot span two lines or carry control "
+                          "characters")
     return parser(raw)
 
 

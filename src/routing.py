@@ -2,6 +2,8 @@ import heapq
 import time
 from collections import OrderedDict
 from dataclasses import dataclass, field
+from .ip_utils import is_network_bound
+from .mesh.constants import _ADDRESSES_HEARD_RESERVE, _ADDRESSES_VERIFIED_MAX
 from .node_id import NodeID
 from .uri import _MAX_ADDRESSES, _validate_uri
 
@@ -50,6 +52,29 @@ class NodeEntry:
     answered_at: float | None = None
     unanswered: int = 0
     asked_at: float = 0.0
+    # Where the addresses above came from. `verified`: we dialled it and this
+    # very node proved itself there, latest first. `heard`: somebody else said
+    # so, mapped to who. Neither: the node said it of itself.
+    verified: tuple = ()
+    heard: dict = field(default_factory=dict)
+
+
+def _fair_share(heard: dict, slots: int) -> list[str]:
+    """``slots`` hearsay addresses, one per source in turn, so a source naming
+    eight takes no more room than one naming one while others have something to
+    say. ``heard`` is newest first."""
+    if len(heard) <= slots:
+        return list(heard)
+    by_source: dict[bytes, list[str]] = {}
+    for address, source in heard.items():
+        by_source.setdefault(source, []).append(address)
+    out: list[str] = []
+    queues = list(by_source.values())
+    while len(out) < slots:
+        for queue in queues:
+            if queue and len(out) < slots:
+                out.append(queue.pop(0))
+    return out
 
 
 class KBucket:
@@ -127,6 +152,9 @@ class RoutingTable:
         # Oldest first, so the bound evicts what we have believed longest.
         # (node, address) → (who answered, held until, strikes, forgotten at)
         self._wrong: "OrderedDict[tuple[bytes, str], tuple[bytes, float, int, float]]" = OrderedDict()
+        # Moves whenever what `export_entries` would write about addresses
+        # does, so a caller can tell news from repetition.
+        self.address_version = 0
 
     def _bucket_index(self, node_id: NodeID) -> int:
         """Which bucket an id belongs in, or -1 for our own.
@@ -139,29 +167,71 @@ class RoutingTable:
         distance = self._own_id.distance(node_id)
         return distance.bit_length() - 1 if distance else -1
 
-    def add(self, node_id: NodeID, addresses: list[str], dsa_pub: bytes = b"") -> NodeEntry | None:
+    def add(self, node_id: NodeID, addresses: list[str], dsa_pub: bytes = b"",
+            *, source: bytes | None = None,
+            verified: bool = False) -> NodeEntry | None:
+        """Learn about a node, merging what is said with what is held.
+
+        ``source`` is who said it when that is not the node itself. Fresh
+        observations go first and eight addresses is the bound, so without that
+        distinction one member naming eight false addresses pushed out every
+        true one. Room is therefore given by what an address rests on:
+
+        - ``verified`` — we dialled it and this node proved itself there. At
+          most `_ADDRESSES_VERIFIED_MAX`, replaced only by newer proof;
+        - said by the node itself (or restored from our own file): the rest;
+        - hearsay: what is left, of which `_ADDRESSES_HEARD_RESERVE` slots are
+          kept — a node that moved is often heard of before it is met — and
+          shared between sources (`_fair_share`)."""
         if node_id == self._own_id:
             return None
         existing = self.get(node_id)
-        # Prefer fresh observations and cap address churn from authenticated
-        # peers so a single route can never grow without bound.
-        merged_addrs = list(dict.fromkeys(
-            addresses + (existing.addresses if existing else [])))
+        proven = list(existing.verified) if existing else []
+        heard = dict(existing.heard) if existing else {}
+        own = ([a for a in existing.addresses if a not in heard and a not in proven]
+               if existing else [])
         # Filtered here, at the one door every address comes through. Dropping a
         # bad address without remembering it was a treadmill: the next answer
         # from anybody put it straight back, at the *head* of the list because
         # fresh observations are preferred, and the next pass paid another
         # post-quantum handshake to learn the same thing. That loop is what a
         # real trace showed, once every ten seconds, for as long as the node ran.
-        merged_addrs = [a for a in merged_addrs
-                        if self.wrong_address(node_id, a) is None][:_MAX_ADDRESSES]
+        fresh = [a for a in dict.fromkeys(addresses)
+                 if not self._struck_off(node_id, a)][:_MAX_ADDRESSES]
+        if verified:
+            proven = fresh + [a for a in proven if a not in fresh]
+            own = (proven[_ADDRESSES_VERIFIED_MAX:]
+                   + [a for a in own if a not in proven])
+            proven = proven[:_ADDRESSES_VERIFIED_MAX]
+        elif source is None:
+            own = list(dict.fromkeys([a for a in fresh if a not in proven] + own))
+        else:
+            told = [a for a in fresh if a not in proven and a not in own]
+            # An address keeps its first source: renaming it would let a liar
+            # take an honest one into its own share.
+            heard = {**{a: heard.get(a, source) for a in told},
+                     **{a: s for a, s in heard.items() if a not in told}}
+        for address in proven + own:
+            heard.pop(address, None)
+        own = own[:_MAX_ADDRESSES - len(proven)
+                  - min(len(heard), _ADDRESSES_HEARD_RESERVE)]
+        kept = _fair_share(heard, _MAX_ADDRESSES - len(proven) - len(own))
         merged_pub = dsa_pub if dsa_pub else (existing.dsa_pub if existing else b"")
-        entry = NodeEntry(node_id, merged_addrs, merged_pub)
+        entry = NodeEntry(node_id, proven + own + kept, merged_pub,
+                          verified=tuple(proven),
+                          heard={a: heard[a] for a in kept})
         if existing is not None:
             entry.answered_at = existing.answered_at
             entry.unanswered = existing.unanswered
             entry.asked_at = existing.asked_at
-        return self._buckets[self._bucket_index(node_id)].add(entry)
+        refused = self._buckets[self._bucket_index(node_id)].add(entry)
+        if refused is None and (
+                existing is None
+                or set(existing.addresses) != set(entry.addresses)
+                or set(existing.verified) != set(entry.verified)
+                or existing.dsa_pub != entry.dsa_pub):
+            self.address_version += 1
+        return refused
 
     def touch(self, node_id: NodeID) -> bool:
         """This node is alive; it told us nothing new about where it is.
@@ -235,8 +305,15 @@ class RoutingTable:
         handshake proved against our own challenge, or our own list of the
         addresses we answer on. A *claim* on an unauthenticated link is not
         enough to strike an address off; if it were, saying "I am somebody else"
-        would be a way to have a third party's address forgotten."""
-        self.drop_address(node_id, address)
+        would be a way to have a third party's address forgotten.
+
+        An address that only means something on one network (`is_network_bound`)
+        is **suspended**, not dropped: a private address that answers as another
+        node says which network we are on, not that the node left it. The record
+        keeps it from being dialled here; `forget_local_wrong` lifts it when we
+        move."""
+        if not is_network_bound(address):
+            self.drop_address(node_id, address)
         now = time.monotonic()
         self._prune_wrong(now)
         key = (node_id.raw, address)
@@ -258,6 +335,22 @@ class RoutingTable:
             return None
         answered_as, until = found[0], found[1]
         return answered_as if time.monotonic() < until else None
+
+    def _struck_off(self, node_id: NodeID, address: str) -> bool:
+        """Refused entry to the table, as opposed to held and not dialled."""
+        return (self.wrong_address(node_id, address) is not None
+                and not is_network_bound(address))
+
+    def forget_local_wrong(self) -> int:
+        """We are on another network: what the private addresses of the last one
+        answered as says nothing here. Returns how many records went.
+
+        Only those. A global address is the same machine wherever we stand, and
+        the strikes against it stay."""
+        gone = [key for key in self._wrong if is_network_bound(key[1])]
+        for key in gone:
+            del self._wrong[key]
+        return len(gone)
 
     def wrong_addresses(self) -> list[dict]:
         """What we are currently refusing to dial, for a console to show."""
@@ -301,6 +394,9 @@ class RoutingTable:
         if entry is None or address not in entry.addresses:
             return False
         entry.addresses = [a for a in entry.addresses if a != address]
+        entry.verified = tuple(a for a in entry.verified if a != address)
+        entry.heard.pop(address, None)
+        self.address_version += 1
         return True
 
     def all_entries(self) -> list[NodeEntry]:
@@ -352,16 +448,25 @@ class RoutingTable:
 
     def export_entries(self) -> list[dict]:
         """Reconnectable peers as JSON-safe dicts (node id, addresses, pubkey).
-        Only public information — no secrets."""
+        Only public information — no secrets.
+
+        ``verified`` and ``heard`` mark addresses that are also in
+        ``addresses``: a build that knows neither key reads the file as it
+        always did, and a file without them restores as before."""
         out: list[dict] = []
         for e in self.all_entries():
             if not e.dsa_pub:
                 continue  # can't re-authenticate without the peer's key
-            out.append({
+            row = {
                 "id": e.node_id.raw.hex(),
                 "addresses": list(e.addresses),
                 "dsa_pub": e.dsa_pub.hex(),
-            })
+            }
+            if e.verified:
+                row["verified"] = list(e.verified)
+            if e.heard:
+                row["heard"] = list(e.heard)
+            out.append(row)
         return out
 
     def import_entries(self, entries: list) -> None:
@@ -386,4 +491,16 @@ class RoutingTable:
                 continue
             addresses = [a for a in raw_addresses[:_MAX_ADDRESSES]
                          if isinstance(a, str) and _validate_uri(a) is not None]
-            self.add(node_id, addresses, dsa_pub)
+            marks = {}
+            for mark in ("verified", "heard"):
+                raw_mark = e.get(mark)
+                marks[mark] = [a for a in raw_mark[:_MAX_ADDRESSES]
+                               if isinstance(a, str) and a in addresses] \
+                    if isinstance(raw_mark, list) else []
+            proven, heard = marks["verified"], marks["heard"]
+            self.add(node_id, [a for a in addresses
+                               if a not in proven and a not in heard], dsa_pub)
+            if proven:
+                self.add(node_id, proven, dsa_pub, verified=True)
+            if heard:
+                self.add(node_id, heard, dsa_pub, source=b"")

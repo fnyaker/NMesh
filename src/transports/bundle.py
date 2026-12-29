@@ -17,8 +17,9 @@ claimed for the container itself — that lives at the packet layer.
 from __future__ import annotations
 
 import hashlib
-import os
 import struct
+
+from ..safe_file import write_atomic
 
 _MAGIC = b"NMSHBNDL"
 _VERSION = 1
@@ -93,24 +94,7 @@ class Bundle:
 
 def write_bundle(path: str, packets: list[bytes]) -> None:
     """Atomically write a bundle file (temp + fsync + rename)."""
-    data = Bundle.pack(packets)
-    tmp = f"{path}.tmp.{os.getpid()}"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    try:
-        os.write(fd, data)
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-    os.replace(tmp, path)
-    # fsync the directory so the rename is durable across power loss.
-    try:
-        dfd = os.open(os.path.dirname(path) or ".", os.O_DIRECTORY)
-        try:
-            os.fsync(dfd)
-        finally:
-            os.close(dfd)
-    except (OSError, AttributeError):
-        pass
+    write_atomic(path, Bundle.pack(packets))
 
 
 def read_bundle(path: str) -> list[bytes]:

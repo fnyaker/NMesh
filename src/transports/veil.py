@@ -30,14 +30,16 @@ import hmac
 import os
 import struct
 import time
+from collections import OrderedDict
 
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
-from .contract import option
-from .tcp import TCPServer, TCPTransport, _host_port
-from ..ip_utils import wait_closed_bounded
+from .contract import ListenError, option
+from .resolve import source_key
+from .tcp import TCPServer, TCPTransport, _open_server
+from ..mesh.constants import VEIL_SILENT_MAX, VEIL_SILENT_PER_SOURCE_MAX
 
 SALT = 16
 TAG = 16
@@ -49,11 +51,10 @@ MAX_PADDING = 512
 MIN_KEY = 12
 # The handshake as a whole, each way.
 HELLO_TIMEOUT = 10.0
-# What a connection that failed the hello is read for before it is let go, and
-# how many of those are held at once. Beyond the bound a new one is closed.
+# What a connection that failed the hello is read for before it is let go. How
+# many are held at once is bounded in all and per source (`VeilServer._hold`).
 SILENCE_MIN, SILENCE_MAX = 10.0, 40.0
 SILENCE_READ_MAX = 64 * 1024
-MAX_SILENT = 128
 # Valid hellos remembered, so a captured one cannot be played again inside its
 # window. Only a hello that proved the key is stored, so it cannot be filled by
 # somebody who does not hold it.
@@ -158,32 +159,54 @@ class VeilServer(TCPServer):
     def __init__(self) -> None:
         super().__init__()
         self._seen: dict[bytes, float] = {}
-        self._unproven = 0
+        # Connections that have not proved the key, oldest first: the writer
+        # and the source it counts against.
+        self._unproven: OrderedDict = OrderedDict()
+
+    def _hold(self, writer) -> None:
+        """Count a connection as unproven, letting an older one go if there is
+        no room.
+
+        A newcomer is never the one turned away: a hello takes a round trip and
+        silence takes nothing, so whoever fills the table with silence would
+        otherwise keep out everybody who has the key. What goes is the oldest
+        of the source over its share, or of the source holding the most."""
+        peer = writer.get_extra_info("peername")
+        source = source_key(str(peer[0])) if peer else ""
+        held: dict[str, list] = {}
+        for other, owner in self._unproven.items():
+            held.setdefault(owner, []).append(other)
+        victims = held.get(source, [])
+        if len(victims) < VEIL_SILENT_PER_SOURCE_MAX:
+            victims = (max(held.values(), key=len)
+                       if len(self._unproven) >= VEIL_SILENT_MAX else [])
+        if victims:
+            del self._unproven[victims[0]]
+            victims[0].transport.abort()      # its handler ends on the EOF
+        self._unproven[writer] = source
 
     async def listen(self, address: str) -> None:
-        host, port = _host_port(address)
+        if self._server is not None:
+            raise ListenError(address, "this server is already listening")
         _clean_key(VeilTransport.setting("key"))       # refuse to listen without one
 
         async def _accept(reader, writer):
             # Held from the first byte until the key is proved or the
             # connection is let go: the wait for a hello costs as much as the
             # silence after a bad one.
-            if self._unproven >= MAX_SILENT:
-                writer.close()
-                return
-            self._unproven += 1
+            self._hold(writer)
             try:
                 sealed = await self._hello(reader, writer)
                 if sealed is None:
                     await self._stay_silent(reader, writer)
                     return
             finally:
-                self._unproven -= 1
+                self._unproven.pop(writer, None)
             transport = VeilTransport._from_accepted(*sealed)
             if self.on_new_connection is not None:
                 await self.on_new_connection(transport)
 
-        self._server = await asyncio.start_server(_accept, host, port, reuse_address=True)
+        self._server = await _open_server(_accept, address)
 
     def _fresh(self, salt: bytes) -> bool:
         now = time.monotonic()
@@ -247,8 +270,3 @@ class VeilServer(TCPServer):
             "veil", uri, ctx.get("local_ips", []), ctx.get("public_addrs", []),
             "veil" in ctx.get("inbound_schemes", ()),
             "veil" in ctx.get("public_schemes", ()))
-
-    async def close(self) -> None:
-        if self._server:
-            self._server.close()
-            await wait_closed_bounded(self._server)

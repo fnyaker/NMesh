@@ -26,6 +26,8 @@ success once told an operator "Joined" for a join that was about to be refused.
 """
 from __future__ import annotations
 
+import base64
+
 from ... import join_ticket
 from ... import qr
 from ..context import on_loop
@@ -34,9 +36,11 @@ from ..params import param
 from ..plane import operation
 
 _READ = 10.0
-# Joining waits for the session rather than for the socket, and the node bounds
-# that round itself. Sized to fit what the relay carries, so a node somebody
-# manages can be pointed at a network from the console that manages it.
+# Joining waits for the session rather than for the socket. Sized to fit what the
+# relay carries, so a node somebody manages can be pointed at a network from the
+# console that manages it. A ticket's two routes can take longer than this: the
+# node then answers `pending` before the ceiling (`_JOIN_ANSWER_WITHIN`) and
+# `join.status` says how it ended.
 _JOIN = 15.0
 # An invitation block is base64 JSON with a fresh code and the addresses this
 # node advertises — small, unlike the relay block, which is why this one is
@@ -71,8 +75,12 @@ class JoinModule:
         operation("block", "A shareable invitation block for one node",
                   changes=True, govern=True, timeout=_READ),
         operation("use_block", "Join from an invitation block",
-                  [param("block", "text")],
+                  # Not a `text`: a label's 200 characters are fewer than three
+                  # addresses and a code take. It is base64, which is a `blob`.
+                  [param("block", "blob", limit=_BLOCK)],
                   changes=True, remote=True, timeout=_JOIN),
+        operation("status", "What became of the last join started here",
+                  remote=True, timeout=_READ),
     )
 
     def __init__(self, context) -> None:
@@ -108,6 +116,10 @@ class JoinModule:
             except join_ticket.TicketError as exc:
                 raise ControlError("bad_request", str(exc)[:200]) from None
             result = self._ask(self._node.console_use_ticket(ticket), _JOIN)
+            if result.get("pending"):
+                # Neither: reporting a failure here is how a join that worked a
+                # second later was announced as refused.
+                return {"pending": True, "node": "", "through": ""}
             if not result.get("ok"):
                 raise ControlError(
                     "unavailable",
@@ -126,20 +138,36 @@ class JoinModule:
                                {"detail": str(result.get("detail") or "")[:200]})
         return result
 
-    def op_use_block(self, block: str) -> dict:
-        if not block or len(block) > _BLOCK:
+    def op_use_block(self, block: bytes) -> dict:
+        if not block:
             raise ControlError("bad_request", "that is not an invitation block")
-        return {"ok": True, **self._ask(
-            on_loop(self._node.console_join_block, block), _JOIN)}
+        # Started, not joined: the addresses are tried one after another and
+        # `status` has the outcome.
+        return {"ok": True, "pending": True, **self._ask(
+            on_loop(self._node.console_join_block,
+                    base64.b64encode(block).decode("ascii")), _JOIN)}
+
+    def op_status(self) -> dict:
+        return self._ask(on_loop(self._node.join_status), _READ)
 
     # -- letting somebody in ----------------------------------------------
 
     def op_invite(self) -> dict:
-        return {"code": self._ask(on_loop(self._node.generate_invite), _READ)}
+        return {"code": self._mint(on_loop(self._node.generate_invite), _READ)}
 
     def op_block(self) -> dict:
-        return {"block": self._ask(on_loop(self._node.console_invite_block),
-                                   _READ)}
+        return {"block": self._mint(on_loop(self._node.console_invite_block),
+                                    _READ)}
+
+    def _mint(self, coro, timeout: float):
+        """A node that cannot invite is in a *state*, not handed a bad argument:
+        no route in, or a membership of its own that ran out. Say which."""
+        try:
+            return self._ask(coro, timeout)
+        except ControlError as exc:
+            if exc.code == "bad_request":
+                raise ControlError("conflict", exc.message) from None
+            raise
 
     def op_ticket(self, ttl: int) -> dict:
         """A ticket, and the QR beside it.
@@ -147,16 +175,8 @@ class JoinModule:
         The QR is rendered from the string just made — there is no operation
         that turns arbitrary text into a QR code, because nothing would need
         one."""
-        try:
-            ticket = self._ask(
-                self._node.issue_join_ticket(join_ticket.clamp_ttl(ttl)),
-                _TICKET)
-        except ControlError as exc:
-            # No route in at all is a *state*, not a bad argument: say why,
-            # rather than handing over a ticket that cannot work.
-            if exc.code == "bad_request":
-                raise ControlError("conflict", exc.message) from None
-            raise
+        ticket = self._mint(
+            self._node.issue_join_ticket(join_ticket.clamp_ttl(ttl)), _TICKET)
         # The code travels inside the ticket; repeating it in the answer would
         # only put the same secret in one more place.
         ticket.pop("code", None)

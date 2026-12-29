@@ -41,12 +41,14 @@ and a real-time stream, with a latency/throughput report. For example:
 
 ## Interactive client
 
-Against a node exposing a connector (see `Docs/DataConnector/guide` and the
-launcher in `Docs/ProcessLauncher/guide`):
+Against a node exposing a connector (see `Docs/DataConnector/guide`). The chat
+section takes **chat's own token**; the connector's shared one is refused. Start
+the node with `--no-chat`, or its built-in chat answers too:
 
 ```bash
+python scripts/nmeshctl.py call apps.token --params '{"app": "chat"}'
 NMESH_CONNECTOR_HOST=127.0.0.1 NMESH_CONNECTOR_PORT=8790 \
-NMESH_CONNECTOR_TOKEN=<token> python scripts/chat_app.py --peer <node_id_hex>
+NMESH_CONNECTOR_TOKEN=<chat's token> python scripts/chat_app.py --peer <node_id_hex>
 ```
 
 Commands: `<text>` sends a message; `/peer <hex>` changes recipient;
@@ -75,7 +77,7 @@ await app.start()
 await app.send_text(peer, "hello")
 await app.send_file(peer, "photo.png", data)         # chunked, SHA-256 integrity
 await app.send_frame(peer, stream_id, seq, payload)  # real time
-ev = await app.next_event()          # TextMessage | FileReceived | Frame
+ev = await app.next_event()          # TextMessage | FileReceived | FileFailed | Frame
 ```
 
 ## Application format
@@ -101,6 +103,7 @@ exchange with the sender.
 | `EDIT`         | scope(16), msg_id(16), new text                               |
 | `DELETE`       | scope(16), msg_id(16)                                         |
 | `REACTION`     | scope(16), msg_id(16), emoji (empty removes it)               |
+| `FILE_FAILED`  | reason(1), msg_id(16) of a file that will not arrive (1 stalled, 2 no room, 3 damaged) |
 
 ### How much of it one peer may send
 
@@ -128,6 +131,7 @@ would never be reached.
 | file offers | 8 | 2 |
 | group invitations | 10 | 3 |
 | profile updates | 5 | 3 |
+| file reports (`FILE_FAILED`) | 32 | 1 |
 
 Over the ceiling, chat **drops the message and reports the sender** to the node
 (`AppGuard`, `src/app_guard.py`), once per spent window rather than per refused
@@ -136,6 +140,39 @@ might be a stuck client; flooding profile updates or group invitations is not
 something a correct client does at all, so it says more about the sender. What
 the reports add up to, and what happens next, is the node's —
 [`Docs/Architecture/security.md`](../Architecture/security.md).
+
+### A file that does not arrive
+
+An inbound transfer holds a slot and memory, so it has to end even when the
+sender does not finish it:
+
+- **Idle.** `_TRANSFER_IDLE` (120 s) without a chunk being *accepted* ends it. A
+  chunk sent again does not count, so repeating one does not hold a slot.
+- **Slots.** 8 transfers per peer, 64 in all.
+- **Bytes.** One peer may have 256 MiB of *declared* files in flight
+  (`_MAX_INBOUND_PER_PEER`), refused at the offer. All peers together may hold
+  512 MiB actually *received* (`_MAX_INBOUND`); past it the peer holding the
+  most loses its largest transfer. The newcomer is not the one refused, or two
+  peers that filled the budget first could keep everybody else out.
+
+Each of these, and a digest that does not match, raises `FileFailed` here — the
+conversation shows the file as *Not received*, with the reason — and sends
+`FILE_FAILED` to the sender, whose copy says the same. A sender still sending
+stops there (`FileNotReceived`). Only the peer a file was sent to can say so,
+and never after its delivered receipt. A node older than this message ignores
+it, as it does any unknown type: it shows *sent* and never *delivered*, as
+before. Nothing asks for missing chunks again: an older sender could not answer.
+
+**Pace.** Every version of the receiver counts 2000 chunks per 10 s, drops the
+rest and reports the sender, so `send_file` sends at most 1600 chunks (77 MB) in
+any 12 s to one peer, and files to the same peer one after the other. A file
+under that size is never slowed down.
+
+**From the page**, `POST /api/chat/file` answers once the file is taken, not once
+it is through: its record says `sending`, then `sent`, `delivered` or `failed`
+(with `failed` naming the reason; `unsent` when this node could not send it). At
+most 16 files are on their way at once. A restart does not resume one: it is
+shown as not sent.
 
 Solidity: every application message is validated and bounded; a malformed one is
 ignored, never fatal (the charter applies at app level too). File integrity is
@@ -183,6 +220,15 @@ and not by a user-agent string; the composer swaps its microphone for the send
 button as soon as there is text, and shows only the recorder (cancel, time,
 send) while recording, so a tap cannot send half a sentence typed beside it.
 Every sentence is read from the catalogue — `Docs/I18n/guide`.
+
+**Deleting a conversation** takes its messages, its unread count and its cached
+files off this node, and nothing else: the contact stays, and the peer is not
+told. It is `POST /api/chat/delete` with `mid` set to `"*"`; leaving a group does
+the same for the group's messages. The deletion is read back from the drawer
+before it is claimed — if it was not stored, the messages stay on screen and the
+page says so. A snapshot names what was deleted since the reader's version
+(`dropped`: conversation → version), so a page that had just read those messages
+drops them too.
 
 Everything is prefixed `ch-`. The design system (`src/webassets/ui.py`) owns the
 generic names, and this page used to redefine `.msg` — quietly changing a shared
@@ -240,7 +286,12 @@ puts it in the node's **encrypted drawer** (`node.app_storage`, section
 `CHAT_APP_ID`, through `DrawerStore`): contacts and the names they go by are
 **never in the clear on disk**, and survive a restart. **Message history** (the web UI's feed,
 `ChatBridge`) is persisted in the same place → it no longer vanishes on a
-refresh or a restart. Without `--data`, the drawer stays in RAM (demos/tests). A
+refresh or a restart. It is bounded in two separate shares, so a stranger's
+messages can never push out anybody else's: 188 KiB for contacts and for
+conversations this node has written in, 48 KiB for everyone else — including a group nobody here has written in, since anyone can
+invite us into one. Over its share, the **longest** conversation loses its oldest
+message first, and none may exceed 94 KiB. Unread counts follow what is kept.
+Without `--data`, the drawer stays in RAM (demos/tests). A
 `ChatState(path=…)` in plain JSON remains available for tests and demos with no
 real data.
 

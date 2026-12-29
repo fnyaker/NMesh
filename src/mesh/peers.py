@@ -84,6 +84,9 @@ class _Peer:
         self.pending_challenge: bytes | None = None
         self.received_challenge: bytes | None = None
         self.authenticated_id: NodeID | None = None
+        # The certificates that let this link in, so a revocation can tell the
+        # links it takes back from those standing on another membership.
+        self.admitted_by: tuple = ()
         # Who this link proved to be, whether or not we went on to serve it.
         # `authenticated_id` is only set for a link we keep; one refused because
         # it answered as somebody else — or as us — has still proved an identity
@@ -98,6 +101,10 @@ class _Peer:
         # operator and never strikes an address off. See `_handle_challenge`.
         self.claimed_self: bool = False
         self.invite_accepted: bool = False
+        # The code that was proved on this link, from the proof until the far
+        # end has shown it received its certificate. Set beside
+        # `invite_accepted`, and what the reservation is made on.
+        self.invite_code: str | None = None
         self.invite_sent: bool = False
         # Our code came back rejected. Read only by the join that presented it,
         # to tell an operator the one thing that goes wrong most: a code is used
@@ -105,6 +112,7 @@ class _Peer:
         # discloses nothing new — throwing it away only cost the person holding
         # a dead ticket any way of finding out.
         self.invite_refused: bool = False
+        self.invite_refusal: str = ""     # …and why, when it said
         # We presented an invitation code on THIS link and it was accepted.
         # Only then may the answer's issued certificate make its self-signed
         # root a root of ours: the alternative — believing whoever we happen to
@@ -130,6 +138,9 @@ class _Peer:
         # opened it closes the loser, so the duplicate reaper leaves it alone.
         self.probation: bool = False
         self.remote_addr: str | None = None   # dialled URI, for routing/reconnect
+        # The address of this machine the link runs from, as it came up
+        # (`ip_utils.link_source`). ``None`` where the medium has none.
+        self.local_source: str | None = None
         # When this link stopped being served. Non-zero means everything that
         # arrives is dropped without a word — the link stays open and quiet
         # rather than closing, so the far end cannot tell "I have been found
@@ -443,6 +454,11 @@ class RelayedTransport(BaseTransport):
         carrier = Packet.create(RELAY_CARRY, self._node.id.raw,
                                 self._remote.raw, packet.pack(), ttl=_SEEK_TTL)
         await self._via.send(carrier)
+
+    @property
+    def via(self) -> '_Peer':
+        """The link that carries this one."""
+        return self._via
 
     def feed(self, inner: Packet) -> None:
         if self._closed:

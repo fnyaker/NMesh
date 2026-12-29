@@ -108,6 +108,20 @@ REMOTE_IDLE = 3600.0          # a remote session forgotten after an hour idle
 REMOTE_REISSUE_EVERY = 5.0
 
 
+def _login_refusal(data: dict) -> str:
+    """Why a remote console refused a sign-in, for a person. Its two code words
+    (`webconsole._handle_login`) are for that console's own page."""
+    error = data.get("error")
+    if error == "locked":
+        wait = data.get("retry_after")
+        return ("too many attempts on that console"
+                + (f", try again in {wait} s" if type(wait) is int and wait > 0
+                   else ", try again later"))
+    if error == "busy":
+        return "that console is busy, try again in a moment"
+    return str(error or "that password was refused")[:200]
+
+
 class FleetBridge:
     """Loop-thread-safe fleet state + actions for the console front-end."""
 
@@ -231,7 +245,10 @@ class FleetBridge:
                                             "to be read once" if event.password
                                             else ""), node_hex)
         elif isinstance(event, Revoked):
-            self._say("warn", f"{short}… revoked the relationship", node_hex)
+            self._say("warn", short + {
+                "operator": "… gave up its last right on this node",
+                "managed": "… no longer lets us manage it",
+            }.get(event.direction, "… revoked the relationship"), node_hex)
         elif isinstance(event, CapsChanged):
             what = ("may now" if event.direction == "operator"
                     else "now lets us")
@@ -852,7 +869,7 @@ class FleetBridge:
 
     def approve(self, node_hex: str, caps=None) -> bool:
         return self._call(self._app.approve_enrolment(
-            str(node_hex), clean_caps(caps) if caps else None))
+            str(node_hex), caps))
 
     def deny(self, node_hex: str, reason: str = "") -> bool:
         return self._call(self._app.deny_enrolment(str(node_hex),
@@ -956,7 +973,7 @@ class FleetBridge:
             data = _load(body)
             token = data.get("token")
             if status != 200 or not isinstance(token, str):
-                return False, str(data.get("error") or "that password was refused")
+                return False, _login_refusal(data)
         with self._lock:
             self._prune_remote()
             if len(self._remote) >= MAX_REMOTE_SESSIONS:
@@ -1081,11 +1098,10 @@ class FleetBridge:
 
     def set_operator_caps(self, node_hex: str, caps) -> bool:
         """Set what an operator may do to this node. The local human decides;
-        an empty list ends the relationship."""
-        if caps and not clean_caps(caps):
-            return False          # a name we do not know is not "no rights"
+        an empty list ends it, and anything that is not a list of names we know
+        is refused rather than read as one."""
         return self._call(self._app.set_operator_capabilities(
-            str(node_hex), clean_caps(caps)))
+            str(node_hex), caps))
 
     def status(self, node_hex: str) -> str:
         return self._job(self._call(self._app.request_status(
@@ -1484,7 +1500,7 @@ class FleetBridge:
             password=password, key_path=path, key_data=material,
             key_passphrase=key_passphrase, can_sudo=can_sudo,
             sudo_user=sudo_user, sudo_password=sudo_password, mode=mode,
-            caps=clean_caps(caps) if caps else None,
+            caps=caps,
             publishers=self._app.local_publishers() if auto_update else [],
             options=options,
             join_uris=join_uris, join_code=join_code)), "provision", node_hex)

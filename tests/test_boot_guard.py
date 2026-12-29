@@ -162,12 +162,12 @@ class TestTheLaunchers:
         assert "from ." not in source and "import src" not in source
 
     def test_start_sh_counts_before_it_touches_anything(self):
+        """Run for real in `tests/test_start_script.py`; here, that nothing —
+        not even a definition — comes before it."""
         source = open(os.path.join(ROOT, "start.sh")).read()
-        main = source.split('if [ -n "${NMESH_START_LIB:-}" ]; then return 0; fi')[1]
-        guarded = main.index("boot_guard.py begin")
-        assert guarded < main.index("step 5: Python dependencies")
-        assert guarded < main.index('verify_import "src (NMesh core)"')
-        assert "NMESH_BOOT_COUNTED=1" in main[guarded:]
+        guarded = source.index('"$guard_file" begin')
+        assert guarded < source.index("ok()")
+        assert "NMESH_BOOT_COUNTED=1" in source[guarded:source.index("ok()")]
 
     def test_the_launcher_counts_a_start_start_sh_did_not(self, tmp_path,
                                                           monkeypatch):

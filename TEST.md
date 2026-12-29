@@ -13,10 +13,11 @@ NMESH_SETUP_ONLY=1 ./start.sh   # installs everything, starts no node
 
 pytest -q                       # unit tests: fast, no real network
 pytest tests/integration -q     # real nodes, real crypto, real sockets
+pytest tests/lab -q             # real nodes behind simulated boxes (Linux)
 ```
 
-A bare `pytest` **silently skips** `tests/integration` (`pyproject.toml`; see
-below). CI runs both, in two steps. A local “full suite” that does not also run
+A bare `pytest` **silently skips** `tests/integration` and `tests/lab`
+(`pyproject.toml`; see below). CI runs all three. A local “full suite” that does not also run
 integration has not tested the transport layer at all.
 
 CI runs Python 3.14 in the base image; a local venv is often 3.12. Not every
@@ -47,14 +48,14 @@ changing it.
 ## `pyproject.toml` decides what a bare run means
 
 ```toml
-addopts = "-n auto --dist loadgroup --timeout=120 --timeout-method=thread --ignore=tests/integration"
+addopts = "-n auto --dist loadgroup --timeout=120 --timeout-method=thread --ignore=tests/integration --ignore=tests/lab"
 ```
 
 - `-n auto` spreads the suite over every core; `--dist loadgroup` honours
   `@pytest.mark.xdist_group` so LAN-broadcast tests share a worker.
 - `--timeout=120 --timeout-method=thread` turns a hang into a fast failure with
   a traceback, instead of a job that runs for hours.
-- `--ignore=tests/integration` is why the second command above exists.
+- `--ignore=tests/integration` (and `tests/lab`) is why the other commands above exist.
 
 Run one file with `-n0` when a result is surprising:
 `pytest tests/test_x.py -q -n0`.
@@ -78,8 +79,41 @@ intermittently, on `origin/main` too, on *different* tests each run.
   `free_port(n + 1)` when the test listens on `base + n`.
   `tests/test_integration_ports.py` refuses a shared `127.0.0.1:NNNN`.
 
-`test_spool_transport`'s one CI failure is still unexplained
+`test_spool_transport`'s CI failures have a likely cause and no proof of it
 ([`BUGSVULNS.MD`](BUGSVULNS.MD), finding 81).
+
+## The network lab
+
+On loopback every address looks alike, nobody is behind a box and nothing ever
+changes network, so the integration suite cannot see most of what stops a laptop
+from joining. `tests/lab` runs the real launcher in Linux network namespaces: a
+small internet, public servers, home boxes that translate addresses, laptops,
+and each node's real HTTPS console.
+
+```python
+def test_a_laptop_joins(lab):
+    nodes = lab.network(4)                     # four public nodes, linked
+    home = lab.box("home")                     # symmetric=True: a mobile network
+    laptop = lab.laptop("laptop", home).start()
+    laptop.join(nodes[2].ticket())             # or .code(), or browse("join", …)
+    laptop.move(lab.box("cafe"))               # another Wi-Fi
+    assert laptop.reaches(nodes[0])            # asked through the mesh, answered
+```
+
+Also there: `stop("SIGKILL")`, `restart(tree=live_tree)` for the version the live
+network runs (`tests/lab/LIVE_VERSION`), `unplug`, `block("-p udp")`, `occupy`,
+`home.forward(laptop)`, `lab.slow_names()`, and `ask(method, path, body)` for any
+console route. The whole interface is `tests/lab/world.py`.
+
+- It needs no root: everything is in one user namespace with no way out, so no
+  packet can reach a real machine, labs never share a port, and nothing is left
+  behind. It needs `iproute2`, `iptables` and `util-linux`; without them it is
+  skipped, and in CI it fails.
+- Wait on what a person would see (`linked`, `reaches`, `until`), never on time.
+- A failing test prints the last lines of each node's log; the full logs are in
+  the test's temporary directory.
+- Its addresses are IANA's `example.com` block: a node must believe they are
+  public, which the documentation ranges are not.
 
 ## `[gwN] node down: Not properly terminated`
 
@@ -149,6 +183,44 @@ nothing. Point such a test at a manager with nothing registered, at a fake that
 decides by a field rather than by `type`, or at a topology that removes the
 shortcut.
 
+### The mutation catalogue
+
+`tests/mutation/*.json` lists the checks this suite promises to notice losing:
+one snippet taken out of the source, and the tests that must go red without it.
+
+```bash
+python -m tests.mutation                     # all of it (CI does, on every change)
+python -m tests.mutation --file src/cert.py  # what is promised about one file
+python -m tests.mutation --diff origin/version-1 tests/test_x.py tests/test_y.py
+```
+
+It works in copies of the tree and never writes to yours. The last form makes its
+own mutants from the lines you changed (conditions, comparisons, returns, calls,
+raises) and runs the tests you name: each survivor is a line no test needs, or a
+mutant that changes nothing observable — say which. A security fix adds its own
+entry to the catalogue. When code an entry quotes moves,
+`tests/test_mutation_tool.py` fails until the entry moves with it.
+
+### A defect that is known and still open
+
+Its test states the right behaviour under
+`@pytest.mark.xfail(strict=True, reason="<audit id>: …")`. The commit that fixes
+the defect removes the mark: strict turns a forgotten one red. To see the test
+fail for its reason first, run it with `--runxfail`.
+
+### Refusals
+
+`tests/refusal_kit.py` builds complete, valid messages from real keys and lets a
+test spoil one field. Always assert that the unspoiled message is accepted: a
+message refused for three reasons proves none of them.
+
+### No test reaches a real machine
+
+`tests/conftest.py` refuses any connection, datagram or name lookup that leaves
+this machine, and any `ssh`/`scp`/`sftp`. The attempt is recorded, so the test
+fails even when the code under test swallowed the error. A fake is the answer;
+`@pytest.mark.real_network` is for the one opt-in download test.
+
 ## Fuzzing
 
 `tests/test_fuzz.py` throws random bytes, which stop at the first length check.
@@ -199,6 +271,9 @@ counted as one.
 and PR, `release.yml` runs it before publishing. It runs inside the base image
 (`docker/Dockerfile.base`) with a compiled liboqs and Python 3.14, so the C
 library is not rebuilt per run and the runtime matches what ships.
+`docker/Dockerfile.test` adds what only the tests need (node, a browser, network
+tools) and is never published. In CI a missing `node` or browser fails: nothing
+is skipped for want of a tool.
 
 Alongside it: CodeQL (Python, JavaScript and the workflows, plus
 `.github/codeql/nmesh` with mesh input as its source), secret scanning with push

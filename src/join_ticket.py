@@ -69,7 +69,7 @@ FLAG_DIRECT_V6 = 2
 FLAG_RELAY = 4
 FLAG_RELAY_V6 = 8
 
-SEED_BYTES = 8          # 64 bits, behind a single-use code and a lockout
+SEED_BYTES = 8          # 64 bits, behind a single-use code
 NODE_BYTES = 20         # a NodeID — sha256(DSA public key)[:20]
 CHECK_BYTES = 2
 _LENGTHS = {FAMILY_V4: 4, FAMILY_V6: 16}
@@ -79,9 +79,11 @@ _LENGTHS = {FAMILY_V4: 4, FAMILY_V6: 16}
 MAX_TEXT = 128
 
 # Bounds on what an operator may ask for. Longer than the invite manager's own
-# ceiling would be a lie: it would expire there first.
+# ceiling would be a lie: it would expire there first. An hour, because a relay
+# refuses to hold an invitation for longer (`_SEEK_MAX_FUTURE`) and an old one
+# refuses without a word.
 MIN_TTL = 30.0
-MAX_TTL = 6 * 3600.0
+MAX_TTL = 3600.0
 DEFAULT_TTL = 600.0
 
 

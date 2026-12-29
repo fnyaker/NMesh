@@ -659,16 +659,10 @@ async function boot(){
 
   $("login-form").addEventListener("submit", async (event) => {
     event.preventDefault();
-    try{
-      const {ok, data} = await apiJson("/api/login", "POST",
-                                       {password:$("password").value});
-      if(!ok || !data.token){
-        setMessage("login-error", data.error || "Wrong password", true);
-        return;
-      }
-      SESSION.set(data.token);
-      enter();
-    }catch(_){ setMessage("login-error", t("console.console_is_not_reachable"), true); }
+    const {token, error} = await signIn($("password").value);
+    if(!token){ setMessage("login-error", error, true); return; }
+    SESSION.set(token);
+    enter();
   });
 
   SESSION.load();

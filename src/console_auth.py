@@ -17,6 +17,27 @@ import hmac
 import os
 import secrets
 
+
+def _safe_file():
+    """``src/safe_file.py``, whichever way this module was loaded.
+
+    ``scripts/nmesh_password.py`` loads this file on its own — importing the
+    package would pull in the node and liboqs — and a relative import then has
+    no package to start from."""
+    try:
+        from . import safe_file as module
+    except ImportError:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "nmesh_safe_file", os.path.join(
+                os.path.dirname(os.path.abspath(__file__)), "safe_file.py"))
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    return module
+
+
+safe_file = _safe_file()
+
 FILENAME = "console.cred"
 # A generated password, kept for whoever installed the node to read once. The
 # alternative is the service log, which keeps it for as long as the journal
@@ -49,19 +70,7 @@ def first_path_for(state_dir: str | None) -> str | None:
 def write_first(path: str, password: str) -> None:
     """Keep a generated password where its owner alone can read it, 0600 from
     the first byte."""
-    tmp = path + ".tmp"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    try:
-        with os.fdopen(fd, "w") as handle:
-            handle.write(password + "\n")
-    except BaseException:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
-    os.chmod(tmp, 0o600)
-    os.replace(tmp, path)
+    safe_file.write_atomic(path, password + "\n")
 
 
 def forget_first(path: str | None) -> bool:
@@ -128,7 +137,10 @@ def read(path: str | None):
             tag, salt_hex, hash_hex = handle.read(4096).strip().split("$")
         if tag != "scrypt":
             raise ValueError("unknown credential format")
-        return bytes.fromhex(salt_hex), bytes.fromhex(hash_hex)
+        salt, digest = bytes.fromhex(salt_hex), bytes.fromhex(hash_hex)
+        if len(salt) < 8 or len(digest) != SCRYPT["dklen"]:
+            raise ValueError("truncated credential")
+        return salt, digest
     except CredentialError:
         raise
     except Exception as exc:
@@ -142,17 +154,7 @@ def write(path: str, password: str) -> tuple[bytes, bytes]:
     """Store ``password``'s hash atomically, readable only by its owner."""
     salt = secrets.token_bytes(16)
     digest = hash_password(password, salt)
-    tmp = path + ".tmp"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    try:
-        with os.fdopen(fd, "w") as handle:
-            handle.write(f"scrypt${salt.hex()}${digest.hex()}")
-    except BaseException:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
-    os.chmod(tmp, 0o600)
-    os.replace(tmp, path)
+    # Synced before the rename: a power cut used to leave an empty file here,
+    # which is a credential nobody can present.
+    safe_file.write_atomic(path, f"scrypt${salt.hex()}${digest.hex()}")
     return salt, digest

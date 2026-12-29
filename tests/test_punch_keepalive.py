@@ -14,7 +14,8 @@ import struct
 
 import pytest
 
-from src.node import MeshNode, PUNCH_RELAY, _decode_punch_relay
+from src.node import (MeshNode, PUNCH_RELAY, PUNCH_REQUEST,
+                      _decode_punch_relay, _encode_punch_request)
 from src.node_id import NodeID
 from src.crypto import SessionKey
 from src.packet import Packet
@@ -86,9 +87,9 @@ class TestStunResponse:
         txn = os.urandom(12)
         node._note_stun_request(txn, "1.2.3.4")          # we asked
         node._handle_stun_keepalive_response(
-            _stun_response("198.51.100.9", 41234, txn), ("1.2.3.4", 3478))
-        assert node._observed_udp_addr == ("198.51.100.9", 41234)
-        assert "198.51.100.9" in node._extra_addrs
+            _stun_response("93.184.216.9", 41234, txn), ("1.2.3.4", 3478))
+        assert node._observed_udp_addr == ("93.184.216.9", 41234)
+        assert "93.184.216.9" in node._own.external()
 
     async def test_an_unsolicited_response_sets_nothing(self):
         """The listener socket is unconnected, so anyone can send it a datagram.
@@ -97,10 +98,10 @@ class TestStunResponse:
         believes it has, and then advertises to the mesh."""
         node, _ = await make_node()
         node._handle_stun_keepalive_response(
-            _stun_response("198.51.100.9", 41234, os.urandom(12)),
+            _stun_response("93.184.216.9", 41234, os.urandom(12)),
             ("1.2.3.4", 3478))
         assert node._observed_udp_addr is None
-        assert "198.51.100.9" not in node._extra_addrs
+        assert "93.184.216.9" not in node._own.external()
         await node.stop()
 
     async def test_a_response_from_the_wrong_server_sets_nothing(self):
@@ -108,7 +109,7 @@ class TestStunResponse:
         txn = os.urandom(12)
         node._note_stun_request(txn, "1.2.3.4")
         node._handle_stun_keepalive_response(
-            _stun_response("198.51.100.9", 41234, txn), ("9.9.9.9", 3478))
+            _stun_response("93.184.216.9", 41234, txn), ("9.9.9.9", 3478))
         assert node._observed_udp_addr is None
         await node.stop()
 
@@ -116,7 +117,7 @@ class TestStunResponse:
         node, _ = await make_node()
         txn = os.urandom(12)
         node._note_stun_request(txn, "1.2.3.4")
-        response = _stun_response("198.51.100.9", 41234, txn)
+        response = _stun_response("93.184.216.9", 41234, txn)
         node._handle_stun_keepalive_response(response, ("1.2.3.4", 3478))
         node._observed_udp_addr = None
         node._handle_stun_keepalive_response(response, ("1.2.3.4", 3478))
@@ -131,10 +132,10 @@ class TestStunResponse:
         txn = os.urandom(12)
         node._note_stun_request(txn, "1.2.3.4")
         node._handle_stun_keepalive_response(
-            _stun_response("198.51.100.9", 41234, txn), ("1.2.3.4", 3478))
+            _stun_response("93.184.216.9", 41234, txn), ("1.2.3.4", 3478))
         snap = await node.console_snapshot()
         udp = next(t for t in snap["transport_details"] if t["scheme"] == "udp")
-        assert udp["hole_punch"]["public_udp"] == "198.51.100.9:41234"
+        assert udp["hole_punch"]["public_udp"] == "93.184.216.9:41234"
         assert udp["hole_punch"]["keepalive"] is True
 
     async def test_garbage_stun_ignored(self):
@@ -148,9 +149,9 @@ class TestStunResponse:
         # STUN responses keep working so continuous mode still learns our addr
         txn = os.urandom(12)
         node._note_stun_request(txn, "1.2.3.4")
-        node.handle_udp_datagram(_stun_response("198.51.100.9", 41234, txn),
+        node.handle_udp_datagram(_stun_response("93.184.216.9", 41234, txn),
                                  ("1.2.3.4", 3478))
-        assert node._observed_udp_addr == ("198.51.100.9", 41234)
+        assert node._observed_udp_addr == ("93.184.216.9", 41234)
 
 
 class TestUDPServerStunDispatch:
@@ -176,7 +177,7 @@ class TestNatRelay:
         req_id, tgt_id = NodeID(b"\x11" * 20), NodeID(b"\x22" * 20)
         req_peer = await relay._inject_peer(req_t)
         tgt_peer = await relay._inject_peer(tgt_t)
-        for peer, nid, ip in ((req_peer, req_id, "198.51.100.9"),
+        for peer, nid, ip in ((req_peer, req_id, "93.184.216.9"),
                               (tgt_peer, tgt_id, "203.0.113.7")):
             peer.authenticated_id = nid
             peer.session = SessionKey(b"\x00" * 32)
@@ -192,12 +193,69 @@ class TestNatRelay:
         # Relay sent PUNCH_RELAY to the target (with requester's UDP addr)...
         tgt_relays = [p for p in tgt_t.sent if p.type == PUNCH_RELAY]
         assert len(tgt_relays) == 1
-        peer_id, peer_addr, observed = _decode_punch_relay(tgt_relays[0].payload)
+        peer_id, peer_addr, _ = _decode_punch_relay(tgt_relays[0].payload)
         assert peer_id == req_id.raw
-        assert peer_addr == "198.51.100.9:40001"
+        assert peer_addr == "93.184.216.9:40001"
         # ...and to the requester (with the target's punchable UDP addr)
         req_relays = [p for p in req_t.sent if p.type == PUNCH_RELAY]
         assert len(req_relays) == 1
         pid2, addr2, _ = _decode_punch_relay(req_relays[0].payload)
         assert pid2 == tgt_id.raw
         assert addr2 == "udp://203.0.113.7:40000"  # directly punchable
+        # The third field is judged by what each end does with it, not here:
+        # see `TestWhoseAddressARelayedPunchTeaches`.
+
+
+class TestWhoseAddressARelayedPunchTeaches:
+    """A punch is coordinated by a real relay between two real nodes, and each
+    end is asked which addresses it now believes are its own. A node advertises
+    those, so one that learns the other end's sends whoever it invites next to
+    the wrong machine."""
+
+    REQUESTER_IP, TARGET_IP = "198.51.100.9", "203.0.113.7"
+
+    async def _coordinate(self):
+        relay = MeshNode(transport_manager=make_manager())
+        ends = []
+        for ip in (self.REQUESTER_IP, self.TARGET_IP):
+            node, _fake = await make_node()
+            node._udp_server = FakeUDPServer()
+            node._peers[0].authenticated_id = relay.id
+            node._peers[0].session = SessionKey(b"\x00" * 32)
+            seen_by_relay = FakeTransport()
+            seen_by_relay.remote_ip = lambda ip=ip: ip
+            peer = await relay._inject_peer(seen_by_relay)
+            peer.authenticated_id = node.id
+            peer.session = SessionKey(b"\x00" * 32)
+            peer.remote_addr = f"udp://{ip}:40000"
+            ends.append((node, peer))
+        (requester, at_relay), (target, _peer) = ends
+        # Each knows the other, or it could not check a probe and would give up.
+        for node, other in ((requester, target), (target, requester)):
+            node._routing.add(other.id, [], other._identity.dsa_public_key)
+        await relay._handle_packet(at_relay, Packet.create(
+            PUNCH_REQUEST, requester.id.raw, relay.id.raw,
+            _encode_punch_request(target.id.raw, 40001)))
+        for node, peer in ends:
+            relayed = [p for p in peer.transport.sent if p.type == PUNCH_RELAY]
+            assert len(relayed) == 1
+            await node._handle_packet(node._peers[0], relayed[0])
+        await relay.stop()
+        return requester, target
+
+    async def test_both_ends_start_punching(self):
+        requester, target = await self._coordinate()
+        assert list(requester._punch_pending) == [target.id]
+        assert list(target._punch_pending) == [requester.id]
+        await requester.stop()
+        await target.stop()
+
+    @pytest.mark.parametrize("end", ["requester", "target"])
+    async def test_neither_end_takes_the_other_s_address_for_its_own(self, end):
+        requester, target = await self._coordinate()
+        node, theirs = {"requester": (requester, self.TARGET_IP),
+                        "target": (target, self.REQUESTER_IP)}[end]
+        believed = list(node._own.external())
+        await requester.stop()
+        await target.stop()
+        assert theirs not in believed

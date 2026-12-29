@@ -68,7 +68,8 @@ On a fresh machine the script copes on its own: it detects the distribution
 (apt, dnf/yum, pacman, zypper, apk, xbps, Homebrew, FreeBSD, Termux), installs
 what is missing — **including `pip`/`venv` where the distro ships them
 separately (Ubuntu, Debian, Alpine, Arch)** — and builds liboqs. The full list
-of cases it handles is in [`Docs/Setup/guide`](Docs/Setup/guide).
+of cases it handles is in [`Docs/Setup/guide`](Docs/Setup/guide). It needs
+Python 3.11 or newer, and takes the newest one the machine has.
 
 On the first run the console password is **generated and printed once** — write
 it down. Then open the URL it prints (the web console, over HTTPS). (A machine
@@ -95,8 +96,9 @@ Without the script, by hand (in a venv — since PEP 668 most distributions
 refuse installs into the system Python):
 
 ```bash
-python3 -m venv .venv && . .venv/bin/activate
+python3 -m venv .venv && . .venv/bin/activate      # Python 3.11 or newer
 pip install -r requirements.txt
+bash scripts/build_liboqs.sh "$HOME/_oqs"          # needs cmake and a C compiler
 python scripts/nmesh_node.py --data ./data
 ```
 
@@ -109,13 +111,18 @@ starts the node:
 ```bash
 ./install.sh                       # install, enable at boot, start
 ./install.sh --fleet               # …and enable the fleet management app
-./install.sh --uninstall           # remove the service and the files
+./install.sh --uninstall           # remove the service and the program
+./install.sh --uninstall --purge   # …and the node's identity, for good
 ```
+
+`--uninstall` keeps the identity, the state and `nmesh.conf`; running
+`./install.sh` again finds that node, wherever it was.
 
 It reimplements nothing from `start.sh`: it delegates dependencies to it, and
 the service it writes points at `start.sh`, so a node that restarts re-checks
 and repairs its own installation. Running `install.sh` again updates in place —
-**the node's state is never touched**.
+**the node's state is never touched**, and no flag has to be repeated: it reads
+back where this service was installed.
 
 As root, the node gets **a system account of its own** (`nmesh`, no shell, no
 password) which alone owns the installation and the state, mode 700: the
@@ -285,10 +292,13 @@ above.
 docker compose -f docker/docker-compose.yml up -d --build
 ```
 
-Opens mesh port `9000` (relay); the console stays on the host's loopback by
-default (see the compose comments to expose it). State (identity, certificates,
-sessions, console password) persists in the `/data` volume. The image is
-published to GHCR on every tag (`ghcr.io/<owner>/nmesh`).
+Opens the mesh ports `9000` (TCP) and `9001/udp`; the console is published on
+the host's loopback only (see the compose comments to expose it). State
+(identity, certificates, sessions, console password) **and settings**
+(`/data/nmesh.conf`) persist in the `/data` volume. The `NMESH_*` variables are
+starting values: what is saved in the console holds until the variable itself is
+changed. The image is published to GHCR on every tag (`ghcr.io/<owner>/nmesh`).
+Coming from an older image: [`Docs/Setup/guide`](Docs/Setup/guide), *Docker*.
 
 ### Zipapp (`.pyz`)
 
@@ -318,9 +328,8 @@ and the index of every finding, is [`BUGSVULNS.MD`](BUGSVULNS.MD); the full
 historical write-up is
 [`Docs/History/audit-execution-flow.md`](Docs/History/audit-execution-flow.md).
 
-141 findings were recorded (121 security, 20 performance). Most are closed with
-the test that holds them; nine are open or partly open, each with the reason and
-what it would take.
+Most of the findings recorded there are closed, with the test that holds them. The
+others are open or partly open, each with the reason and what it would take.
 
 ## Tests
 

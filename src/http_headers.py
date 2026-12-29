@@ -20,6 +20,7 @@ SECURITY_HEADERS = {
     "Referrer-Policy": "no-referrer",
     "Cache-Control": "no-store",
     # No page here asks for any of these; a script that got in cannot either.
+    # The one exception is `headers_for`.
     # The terminal's clipboard is the page's own, so it stays allowed to self.
     "Permissions-Policy": (
         "camera=(), microphone=(), geolocation=(), usb=(), serial=(), "
@@ -31,3 +32,16 @@ SECURITY_HEADERS = {
     "Cross-Origin-Resource-Policy": "same-origin",
     "Cross-Origin-Embedder-Policy": "require-corp",
 }
+
+# The console's own page scans invitations with the camera. That page and no
+# other: chat, an app's page and every API answer keep the refusal.
+_CONSOLE_PATH = "/"
+
+
+def headers_for(path: str) -> dict:
+    """The policy for one request, by its path (query string allowed)."""
+    if path.split("?", 1)[0] != _CONSOLE_PATH:
+        return SECURITY_HEADERS
+    return dict(SECURITY_HEADERS, **{
+        "Permissions-Policy": SECURITY_HEADERS["Permissions-Policy"].replace(
+            "camera=()", "camera=(self)")})

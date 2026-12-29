@@ -11,6 +11,7 @@ no-relay join between two nodes.
 import asyncio
 import base64
 import json
+import socket
 
 import pytest
 
@@ -128,14 +129,20 @@ class TestUDPJoinReusesListener:
     async def test_udp_join_binds_to_listener_socket(self):
         node = MeshNode(transport_manager=_udp_manager())
         await node.start_udp(0, "127.0.0.1")
+        # A peer that holds its port and never answers: the link says goodbye to
+        # it on the way out, so it has to be an address of this machine.
+        silent = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        silent.bind(("127.0.0.1", 0))
+        remote = silent.getsockname()
         try:
-            transport = await node._connect_for_join("udp://198.51.100.9:41000")
+            transport = await node._connect_for_join(f"udp://127.0.0.1:{remote[1]}")
             # bound to the shared listener socket, registered for dispatch
             assert isinstance(transport, UDPTransport)
             assert transport._sock is node._udp_server._sock
-            assert ("198.51.100.9", 41000) in node._udp_server._transports
+            assert remote in node._udp_server._transports
         finally:
             await node.stop_udp()
+            silent.close()
 
 
 class TestReadiness:
