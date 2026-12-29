@@ -295,7 +295,7 @@ class TestObservedAddress:
     async def test_guest_learns_observed_ip(self, monkeypatch):
         # Loopback is nobody's public address and is refused as one; it is all a
         # test has, so here it counts as an address the internet routes.
-        monkeypatch.setattr("src.own_addresses.is_global_ip", lambda ip: True)
+        monkeypatch.setattr("src.own_addresses.is_global_ip", lambda ip: ip == "127.0.0.1")
         host = make_node()
         guest = make_node()
         code = host.generate_invite()
