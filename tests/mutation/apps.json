@@ -310,5 +310,156 @@
     "tests": [
       "tests/test_alerts.py::TestAnAppFillsOnlyItsOwnPlaces"
     ]
+  },
+  {
+    "id": "fleet-answer-from-who-was-asked",
+    "what": "An answer to a fleet request is taken from a node other than the one asked.",
+    "file": "src/apps/fleet_requests.py",
+    "old": "        if request is None or request.target != src or request.kind != kind:\n            return None\n        request.at",
+    "new": "        if request is None or request.kind != kind:\n            return None\n        request.at",
+    "tests": [
+      "tests/test_fleet_endings.py::TestOnlyTheNodeThatWasAsked::test_update_output_from_another_node_is_dropped",
+      "tests/test_fleet_endings.py::TestOnlyTheNodeThatWasAsked::test_a_run_is_reported_by_its_relay_only"
+    ]
+  },
+  {
+    "id": "fleet-progress-of-that-kind",
+    "what": "A machine asked for its status reports an installation instead, and its token is recorded.",
+    "file": "src/apps/fleet_requests.py",
+    "old": "        if request is None or request.target != src or request.kind != kind:\n            return None\n        request.at",
+    "new": "        if request is None or request.target != src:\n            return None\n        request.at",
+    "tests": [
+      "tests/test_fleet_endings.py::TestOnlyTheNodeThatWasAsked::test_output_answers_an_update_and_nothing_else"
+    ]
+  },
+  {
+    "id": "fleet-refusal-from-who-was-asked",
+    "what": "Any node that knows a request id can cancel it with an error.",
+    "file": "src/apps/fleet_requests.py",
+    "old": "        if (request is None or request.target != src\n",
+    "new": "        if (request is None\n",
+    "tests": [
+      "tests/test_fleet_endings.py::TestAnUpdateIsNotForgottenForAnotherMachine::test_a_refusal_from_another_node_takes_nothing_away"
+    ]
+  },
+  {
+    "id": "fleet-relay-names-its-machines",
+    "what": "The node doing an installation adds a machine nobody asked it to install.",
+    "file": "src/apps/fleet.py",
+    "old": "        if named is None:\n            return              # not one",
+    "new": "        if named is None:\n            named = (str(host), str(host)); detail[\"labels\"].append(named)\n        if False:\n            return              # not one",
+    "tests": [
+      "tests/test_fleet_endings.py::TestOnlyTheNodeThatWasAsked::test_the_relay_expects_only_the_machines_we_named"
+    ]
+  },
+  {
+    "id": "fleet-adoption-rights",
+    "what": "A machine that was installed dictates the rights the operator records for it.",
+    "file": "src/apps/fleet.py",
+    "old": "    return [cap for cap in claimed if cap in allowed] or asked",
+    "new": "    return claimed or asked",
+    "tests": [
+      "tests/test_fleet_endings.py::TestWhatAnAdoptedMachineIsRecordedWith"
+    ]
+  },
+  {
+    "id": "fleet-ending-kept",
+    "what": "An ending sent to a machine that is off is never said again.",
+    "file": "src/apps/fleet.py",
+    "old": "        self.state.add_notice(node_hex, kind)\n        self._telling[node_hex] = [0, time",
+    "new": "        self._telling[node_hex] = [0, time",
+    "tests": [
+      "tests/test_fleet_endings.py::TestAnEndingAMachineDidNotHear::test_it_is_said_again_until_it_is_heard"
+    ]
+  },
+  {
+    "id": "fleet-ending-not-over-a-new-relation",
+    "what": "An old ending said again undoes a relation made since.",
+    "file": "src/apps/fleet_state.py",
+    "old": "        left = _NOTICE_LEFT[side].get(entry[\"kind\"]) if entry else None",
+    "new": "        left = None",
+    "tests": [
+      "tests/test_fleet_endings.py::TestAnEndingAMachineDidNotHear::test_a_relation_made_again_is_not_undone_later"
+    ]
+  },
+  {
+    "id": "fleet-withdrawn-is-said",
+    "what": "A request taken back stays on the other machine, where it can still be accepted.",
+    "file": "src/apps/fleet.py",
+    "old": "        if document.get(\"withdraw\") is True:",
+    "new": "        if False:",
+    "tests": [
+      "tests/test_fleet_endings.py::TestTakingARequestBack::test_the_other_machine_stops_asking_its_human"
+    ]
+  },
+  {
+    "id": "fleet-queue-shared",
+    "what": "Strangers of one sort fill the whole queue of requests.",
+    "file": "src/apps/fleet_state.py",
+    "old": "MAX_STRANGERS = MAX_PENDING_IN // 2",
+    "new": "MAX_STRANGERS = MAX_PENDING_IN",
+    "tests": [
+      "tests/test_fleet_endings.py::TestRoomInTheQueue::test_a_flood_from_afar_leaves_room_for_a_neighbour"
+    ]
+  },
+  {
+    "id": "fleet-queue-asking-again",
+    "what": "Asking again keeps a stranger's place in the queue for ever.",
+    "file": "src/apps/fleet_state.py",
+    "old": "_number(self._pending_in[key].get(\"since\"))",
+    "new": "_number(self._pending_in[key].get(\"at\"))",
+    "tests": [
+      "tests/test_fleet_endings.py::TestRoomInTheQueue::test_a_full_queue_is_not_full_for_a_week"
+    ]
+  },
+  {
+    "id": "fleet-job-share",
+    "what": "One operator takes every place this node has for work.",
+    "file": "src/apps/fleet.py",
+    "old": "        return (running >= MAX_JOBS or mine >= MAX_PEER_JOBS\n                or (running >= MAX_JOBS - SPARE_JOBS and mine >= FEW_JOBS))",
+    "new": "        return running >= MAX_JOBS",
+    "tests": [
+      "tests/test_fleet_endings.py::TestOneOperatorIsNotEverybody::test_the_busiest_leaves_places_for_the_rest"
+    ]
+  },
+  {
+    "id": "fleet-upload-asks-first",
+    "what": "An upload replaces a file that appeared during the transfer without being told to.",
+    "file": "src/apps/fleet_files.py",
+    "old": "            if self.overwrite:\n                os.replace(",
+    "new": "            if True:\n                os.replace(",
+    "tests": [
+      "tests/test_fleet_files.py::TestUploads::test_a_file_that_appears_during_the_transfer_stays"
+    ]
+  },
+  {
+    "id": "fleet-paste-bounded",
+    "what": "What is typed into a program that reads nothing grows without end.",
+    "file": "src/apps/fleet.py",
+    "old": "        if len(self.typed) + len(data) > SHELL_IN_MAX:\n            return False\n",
+    "new": "",
+    "tests": [
+      "tests/test_fleet_shell.py::TestPastingIntoABusyTerminal::test_what_nobody_reads_is_bounded_and_said"
+    ]
+  },
+  {
+    "id": "fleet-busy-is-not-gone",
+    "what": "Pasting into a terminal whose program is busy closes it.",
+    "file": "src/apps/fleet.py",
+    "old": "            except BlockingIOError:\n                if self.writing",
+    "new": "            except ConnectionError:\n                if self.writing",
+    "tests": [
+      "tests/test_fleet_shell.py::TestPastingIntoABusyTerminal::test_it_waits_for_the_program_and_stays_whole"
+    ]
+  },
+  {
+    "id": "fleet-remote-session-of-one-browser",
+    "what": "A browser is told it is connected to a machine another browser signed in to.",
+    "file": "src/apps/fleet_web.py",
+    "old": "                        if session is None or owner == session}",
+    "new": "                        }",
+    "tests": [
+      "tests/test_fleet_bridge.py::TestWhatThePageIsTold::test_one_browser_connected_is_not_the_other"
+    ]
   }
 ]
