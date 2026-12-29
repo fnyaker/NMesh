@@ -283,6 +283,9 @@ def _remote_shell_in(argv) -> str | None:
     if not words:
         return None
     program = os.path.basename(words[0])
+    # It reads public keys and signs in nowhere; its last word is its target.
+    if program == "ssh-keyscan" and _is_address(words[-1]) and _stays_here(words[-1]):
+        return None
     if program in _REMOTE_SHELLS:
         return program
     if program in _WRAPPERS:
@@ -317,7 +320,10 @@ def _contact_in(event: str, args: tuple) -> str | None:
         return f"name lookup of {host!r}"
     # The command line is not quoted: it may carry an account and an address.
     if event == "subprocess.Popen":
-        shell = _remote_shell_in(args[1]) or _remote_shell_in([args[0] or ""])
+        # The program really run is args[0]; argv may call it something else.
+        argv = args[1] if isinstance(args[1], (list, tuple)) else [args[1]]
+        shell = (_remote_shell_in(args[1])
+                 or _remote_shell_in([args[0] or "", *argv[1:]]))
         return f"subprocess {shell}" if shell else None
     if event in ("os.exec", "os.posix_spawn"):
         shell = _remote_shell_in(args[1])
