@@ -489,6 +489,23 @@ class TestUdpRetry:
 
 
 class TestShutdown:
+    async def test_only_a_stop_somebody_asked_for_is_a_clean_one(self, launcher,
+                                                                 monkeypatch):
+        """A version that dies on an exception passes through here too. Taken
+        for a stop on purpose, it was started again for ever and never undone."""
+        told = []
+        monkeypatch.setattr(launcher, "_clean_stop", lambda: told.append(True))
+        await launcher.Shutdown().run()
+        assert told == []
+        asked = launcher.Shutdown()
+        monkeypatch.setattr(asked, "arm", lambda: None)
+        asked.started = True
+        asked._on_signal(signal.SIGTERM, None)
+        await asked.run()
+        assert told == [True]
+        await launcher.Shutdown().for_restart()
+        assert told == [True, True]
+
     async def test_order_bounds_and_the_boot_guard(self, launcher, monkeypatch):
         """Every step runs even when the one before it hangs — swallowing its
         cancellation included — and the whole stays inside its bound."""
