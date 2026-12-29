@@ -459,7 +459,7 @@ class TestWhereTheTokenGoes:
 def bridge():
     import importlib.util
     path = os.path.join(os.path.dirname(os.path.dirname(__file__)),
-                    "scripts", "nmesh_mcp_stdio.py")
+                        "scripts", "nmesh_mcp_stdio.py")
     spec = importlib.util.spec_from_file_location("nmesh_mcp_stdio", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
