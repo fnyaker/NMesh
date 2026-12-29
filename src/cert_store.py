@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import time
@@ -5,7 +6,8 @@ from collections import deque
 from .node_id import NodeID
 from .cert import Certificate
 from .lineage import Lineage
-from . import revocation
+from . import faults, revocation
+from .state_file import StateFile
 
 
 # Bounds. Certificates arrive from the network — three handlers absorb them
@@ -22,6 +24,12 @@ MAX_PER_SUBJECT = 8          # certificates kept for one subject
 # pinned: an attacker minting revocations of its own members must not be able to
 # push out the one that matters.
 MAX_REVOCATIONS = 4096
+# Above anything the bounds here can produce (~14 kB of hex a certificate), so
+# it only ever refuses a file this module did not write.
+MAX_FILE = 1024 * 1024 * 1024
+BACKUP_SUFFIX = ".bak"
+# A moment no certificate has expired at, for walks that ignore dates.
+_NO_DATE = 0
 
 
 def _life(cert) -> float:
@@ -58,7 +66,7 @@ class CertStore:
         self._roots: set[bytes] = {own_id.raw}
         self._max_subjects = max_subjects
         self._max_per_subject = max_per_subject
-        # `get_chain_to_root` memoised per subject, as (chain, good_until).
+        # `get_chain_to_root` memoised per subject, as (chain, good_until, built_at).
         # Cleared on any change: a stale chain is a chain that no longer
         # verifies, which is worse than recomputing one. `good_until` closes the
         # one way a cached chain can rot with nothing changing — a certificate
@@ -66,7 +74,12 @@ class CertStore:
         # than serving a chain every peer now refuses. 0 means "nothing in it
         # expires"; a `None` result is only ever undone by an `add`, which
         # clears the cache anyway.
-        self._chains: dict[bytes, tuple[list[Certificate] | None, int]] = {}
+        #
+        # And the clock itself may step back, after a start where it was years
+        # ahead: `built_at` retires what was concluded in that future.
+        self._chains: dict[
+            bytes, tuple[list[Certificate] | None, int, int]] = {}
+        self._memberships_memo: list[Certificate] | None = None
         # (issuer_id.raw, subject_id.raw) → {"issued_at", "reason", "record"}.
         # The raw record is kept so the revocation can be re-gossiped verbatim:
         # re-signing somebody else's statement is not something we could do, and
@@ -77,10 +90,18 @@ class CertStore:
         # so their revocation still reaches it (`lineage.py`). Empty everywhere
         # but on a root that has shortened chains.
         self.lineage = Lineage()
+        self._file: StateFile | None = None
+        self._backup: StateFile | None = None
+        self._backed_up = b""          # digest of what the backup holds
+
+    def _forget_chains(self) -> None:
+        """The graph or the anchors changed: nothing walked from them holds."""
+        self._chains.clear()
+        self._memberships_memo = None
 
     def add_root(self, node_id: NodeID) -> None:
         self._roots.add(node_id.raw)
-        self._chains.clear()
+        self._forget_chains()
 
     def is_root(self, node_id: NodeID) -> bool:
         return node_id.raw in self._roots
@@ -98,7 +119,7 @@ class CertStore:
         if node_id == self._own_id or node_id.raw not in self._roots:
             return False
         self._roots.discard(node_id.raw)
-        self._chains.clear()
+        self._forget_chains()
         return True
 
     def roots(self) -> list[str]:
@@ -129,7 +150,7 @@ class CertStore:
         self._revoked[key] = {"issued_at": parsed["issued_at"],
                               "reason": parsed["reason"],
                               "record": bytes(record)}
-        self._chains.clear()
+        self._forget_chains()
         self._enforce_revocation_bound()
         # Drop what it just voided. Filtering them out of every walk would be
         # enough to be *correct*, but they would go on occupying slots in a
@@ -303,7 +324,10 @@ class CertStore:
         # An expired certificate proves nothing and never will again, but it
         # still costs a slot in a bounded list — so a peer replaying old
         # certificates could crowd out the live one for a subject it chose.
-        if cert.is_expired() or self.is_revoked(cert):
+        return not cert.is_expired() and self._insert(cert)
+
+    def _insert(self, cert: Certificate) -> bool:
+        if self.is_revoked(cert):
             return False
         key = cert.subject_id.raw
         existing = self._certs.setdefault(key, [])
@@ -315,20 +339,23 @@ class CertStore:
         # Cleared before the bounds run, not after: both of them ask what our
         # own chain is made of, and a chain computed from the graph as it was a
         # certificate ago can name the wrong certificates to keep.
-        self._chains.clear()
+        self._forget_chains()
         # Oldest first within a subject: a peer presenting chain after chain
-        # cannot make one subject's list grow without end. The one certificate
-        # our own chain runs through is not a candidate — a chain visits a
-        # subject once, so there is always something else to drop.
+        # cannot make one subject's list grow without end. The certificates our
+        # own memberships run through are not candidates; when there is nothing
+        # else, it is the newcomer that goes.
+        kept = True
         if len(existing) > self._max_per_subject:
             load_bearing = self._chain_signatures()
             while len(existing) > self._max_per_subject:
                 victim = next((c for c in existing
-                               if c.signature not in load_bearing), existing[0])
+                               if c.signature not in load_bearing), existing[-1])
                 existing.remove(victim)
+                kept = kept and victim is not cert
+            self._forget_chains()
         self._touch(key)
         self._enforce_bounds()
-        return True
+        return kept
 
     def _touch(self, key: bytes) -> None:
         entry = self._certs.pop(key, None)
@@ -336,8 +363,36 @@ class CertStore:
             self._certs[key] = entry
 
     def _chain_signatures(self) -> set[bytes]:
-        """The certificates our own chain is made of. Memoised with the chain."""
-        return {c.signature for c in (self.get_chain_to_root(self._own_id) or [])}
+        """The certificates our own chains are made of. Memoised with them."""
+        return {c.signature for c in self._own_chain()}
+
+    def _own_chain(self) -> list[Certificate]:
+        """What we present today, and every membership we hold whatever today's
+        date is: a clock that is ahead must not make ours evictable."""
+        return ((self.get_chain_to_root(self._own_id) or [])
+                + self._memberships())
+
+    def _memberships(self) -> list[Certificate]:
+        if self._memberships_memo is None:
+            self._memberships_memo = self._find_memberships()
+        return self._memberships_memo
+
+    def _find_memberships(self) -> list[Certificate]:
+        """Every chain from us to an anchor, dates ignored: per issuer, the
+        longest-lived certificate it gave us and the chain above it. At most
+        `MAX_PER_SUBJECT` chains. Changes nothing, so a writer thread may ask."""
+        newest: dict[bytes, Certificate] = {}
+        for cert in list(self._certs.get(self._own_id.raw, ())):
+            held = newest.get(cert.issuer_id.raw)
+            if (not cert.is_self_signed and not self.is_revoked(cert)
+                    and (held is None or _life(cert) > _life(held))):
+                newest[cert.issuer_id.raw] = cert
+        found: list[Certificate] = []
+        for cert in newest.values():
+            above = self._build_chain_to_root(cert.issuer_id, _NO_DATE)
+            if above:
+                found += [cert, *above]
+        return found
 
     def _own_chain_subjects(self) -> set[bytes]:
         """Every subject our own chain runs through.
@@ -347,7 +402,7 @@ class CertStore:
         which no peer can verify — we would go on authenticating everyone else
         while nobody could authenticate us, and no error would be raised
         anywhere. Memoised with the chain, so this costs a lookup."""
-        chain = self.get_chain_to_root(self._own_id) or []
+        chain = self._own_chain()
         subjects = {c.subject_id.raw for c in chain}
         subjects.update(c.issuer_id.raw for c in chain)
         subjects.add(self._own_id.raw)
@@ -412,10 +467,11 @@ class CertStore:
             return self._build_chain_to_root(target, now)
         now = int(time.time())
         cached = self._chains.get(target.raw)
-        if cached is not None and (cached[1] == 0 or now <= cached[1]):
+        if (cached is not None and now >= cached[2]
+                and (cached[1] == 0 or now <= cached[1])):
             return cached[0]
         chain = self._build_chain_to_root(target, now)
-        self._chains[target.raw] = (chain, _earliest_expiry(chain))
+        self._chains[target.raw] = (chain, _earliest_expiry(chain), now)
         return chain
 
     def chain_expires_at(self, target: NodeID) -> int | None:
@@ -432,7 +488,15 @@ class CertStore:
         return _earliest_expiry(chain)
 
     def prune_expired(self, now: int | None = None) -> int:
-        """Drop every certificate that has expired. Returns how many went.
+        """Drop the certificates that have expired. Returns how many went.
+
+        **Except ours.** The date is this machine's opinion, and a clock that
+        came up years ahead would otherwise delete our membership for good: no
+        chain means no link to ask for another on. What we were given last by
+        each issuer, and the chains above it, are kept until something better
+        than a date replaces them — a renewal, or a revocation. They verify for
+        nobody meanwhile: `_usable` still asks the clock. For the same reason a
+        founder keeps one certificate it issued (`has_issued`).
 
         Nothing verifies against them any more, but `save` wrote them back for
         ever and they still counted against `MAX_PER_SUBJECT` — so a subject
@@ -440,8 +504,14 @@ class CertStore:
         list with corpses and start evicting the live one."""
         stamp = int(time.time()) if now is None else now
         removed = 0
+        keep: set[bytes] | None = None
         for key, certs in list(self._certs.items()):
-            live = [c for c in certs if not c.is_expired(stamp)]
+            if not any(c.is_expired(stamp) for c in certs):
+                continue
+            if keep is None:
+                keep = self._outlives_its_date(stamp)
+            live = [c for c in certs
+                    if not c.is_expired(stamp) or c.signature in keep]
             if len(live) == len(certs):
                 continue
             removed += len(certs) - len(live)
@@ -450,8 +520,22 @@ class CertStore:
             else:
                 del self._certs[key]
         if removed:
-            self._chains.clear()
+            self._forget_chains()
         return removed
+
+    def _outlives_its_date(self, stamp: int) -> set[bytes]:
+        """Signatures `prune_expired` leaves alone. Bounded by our own list."""
+        newest: dict[bytes, Certificate] = {}
+        for cert in self._certs.get(self._own_id.raw, ()):
+            held = newest.get(cert.issuer_id.raw)
+            if held is None or _life(cert) > _life(held):
+                newest[cert.issuer_id.raw] = cert
+        keep = {c.signature for c in (*newest.values(), *self._memberships())}
+        issued = [c for certs in self._certs.values() for c in certs
+                  if c.issuer_id == self._own_id and not c.is_self_signed]
+        if issued and all(c.is_expired(stamp) for c in issued):
+            keep.add(max(issued, key=_life).signature)
+        return keep
 
     def _build_chain_to_root(self, target: NodeID,
                              now: int | None = None) -> list[Certificate] | None:
@@ -559,54 +643,147 @@ class CertStore:
 
         return last.subject_id
 
+    # -- on disk ----------------------------------------------------------
+
+    def _document(self) -> tuple[dict, bytes]:
+        """``(what the file says, a digest of what cannot be re-learned)``.
+
+        Runs on a writer thread while the loop goes on changing the tables, so
+        each is copied in one step first, never walked."""
+        certs = [(raw, list(held)) for raw, held in list(self._certs.items())]
+        roots = sorted(list(self._roots))
+        revocations = [held["record"] for held in list(self._revoked.values())]
+        lineage = self.lineage.to_json()
+        digest = hashlib.sha256(json.dumps([
+            [r.hex() for r in roots], sorted(r.hex() for r in revocations), lineage,
+            sorted(c.signature.hex() for c in self._find_memberships()),
+        ]).encode("utf-8")).digest()
+        return {"roots": [r.hex() for r in roots],
+                "certs": {raw.hex(): [c.to_json() for c in held]
+                          for raw, held in certs},
+                "revocations": [r.hex() for r in revocations],
+                "lineage": lineage}, digest
+
     def save(self, path: str) -> None:
-        roots = [r.hex() for r in self._roots]
-        certs_json: dict[str, list[dict]] = {
-            raw.hex(): [c.to_json() for c in cert_list]
-            for raw, cert_list in self._certs.items()
-        }
-        tmp = path + ".tmp"
-        with open(tmp, 'w') as f:
-            json.dump({"roots": roots, "certs": certs_json,
-                       "revocations": [held["record"].hex()
-                                       for held in self._revoked.values()],
-                       "lineage": self.lineage.to_json()}, f)
-        os.replace(tmp, path)
+        """Write the store, or raise ``OSError`` and leave the file as it was.
+
+        A second copy beside it (``.bak``) follows whenever something in it
+        that no peer could give back has changed: our membership, the anchors,
+        the revocations. Not at every write — other nodes' certificates come
+        and go, and they present them again themselves."""
+        if self._file is None or self._file.path != path:
+            self._file = StateFile(path, MAX_FILE)
+            self._backup = StateFile(path + BACKUP_SUFFIX, MAX_FILE)
+        document, digest = self._document()
+        blob = json.dumps(document)
+        self._file.write(blob)
+        if digest != self._backed_up:
+            try:
+                self._backup.write(blob)
+                self._backed_up = digest
+            except OSError as exc:
+                faults.note("certificate store backup", exc)
+
+    def _absorb(self, data: bytes) -> bool:
+        """Take in one file's content, treating it as hostile. Returns whether
+        all of it was usable; what was is kept either way."""
+        from .crypto import verify_signature
+        try:
+            document = json.loads(data)
+        except (ValueError, RecursionError):
+            return False
+        if not isinstance(document, dict):
+            return False
+        whole = True
+
+        def table(name, kind):
+            nonlocal whole
+            value = document.get(name, kind())
+            if isinstance(value, kind):
+                return value
+            whole = False
+            return kind()
+
+        for root_hex in table("roots", list):
+            try:
+                raw = bytes.fromhex(root_hex)
+                if len(raw) != len(self._own_id.raw):
+                    raise ValueError("not a node id")
+                self._roots.add(raw)
+            except (TypeError, ValueError):
+                whole = False
+        for record_hex in table("revocations", list):
+            try:
+                record = bytes.fromhex(record_hex)
+                if revocation.parse(record, verify_signature) is None:
+                    raise ValueError("not a revocation")
+                self.revoke(record, verify_signature)
+            except (TypeError, ValueError):
+                whole = False
+        for subject, chain in Lineage.from_json(table("lineage", dict)).items():
+            self.lineage.record(subject, chain)
+        for subject_hex, cert_list in table("certs", dict).items():
+            if not isinstance(cert_list, list):
+                whole = False
+                continue
+            for cert_data in cert_list:
+                try:
+                    cert = Certificate.from_json(subject_hex, cert_data)
+                except Exception:       # any shape at all may be in there
+                    whole = False
+                    continue
+                # Not `add`: it refuses what has expired, and whether our own
+                # membership has is a question for a clock that may be wrong.
+                self._insert(cert)
+        return whole
 
     @classmethod
     def load(cls, path: str, own_id: NodeID) -> 'CertStore':
-        """Read a store back, treating the file as hostile: anything that does
-        not parse, or no longer verifies, is skipped rather than raised. Expired
-        certificates never make it in — `add` refuses them — so a file does not
-        accumulate corpses across restarts.
+        """Read a store back, treating the file as hostile. **Never raises**: a
+        node that will not start is a worse answer than one that starts on its
+        backup, and says so.
+
+        A damaged file is moved aside and replaced by what could be read of it
+        plus the backup copy; one that cannot be read at all is left alone, not
+        written over, and the backup serves for this run. A missing file with
+        a backup beside it is a lost file, not a new node.
 
         **Revocations are read before the certificates**, and re-verified like
         everything else here. A revocation that only took effect while the
         process happened to be running would be undone by a restart, which is
         the one moment a compromised member most wants us to have."""
-        from .crypto import verify_signature
         store = cls(own_id)
+        store._file = file = StateFile(path, MAX_FILE)
+        store._backup = backup = StateFile(path + BACKUP_SUFFIX, MAX_FILE)
+        rewrite = False
         try:
-            with open(path) as f:
-                data = json.load(f)
-            for root_hex in data.get("roots", []):
+            data = file.read()
+        except OSError:
+            data = None                     # noted, and never written over
+        whole = data is not None and store._absorb(data)
+        if data is not None and not whole:
+            file.set_aside("not a complete certificate store")
+        if whole:
+            if not os.path.exists(backup.path):
                 try:
-                    store._roots.add(bytes.fromhex(root_hex))
-                except ValueError:
-                    pass
-            for record_hex in data.get("revocations", []):
-                try:
-                    store.revoke(bytes.fromhex(record_hex), verify_signature)
-                except ValueError:
-                    pass
-            store.lineage = Lineage.from_json(data.get("lineage"))
-            for subject_hex, cert_list in data.get("certs", {}).items():
-                for cert_data in cert_list:
-                    try:
-                        cert = Certificate.from_json(subject_hex, cert_data)
-                        store.add(cert)
-                    except (ValueError, KeyError):
-                        pass
-        except FileNotFoundError:
-            pass
+                    backup.write(data)      # the first start that keeps one
+                except OSError as exc:
+                    faults.note("certificate store backup", exc)
+        else:
+            try:
+                saved = backup.read()
+            except OSError:
+                saved = None
+            if saved is not None:
+                if not store._absorb(saved):
+                    backup.set_aside("not a complete certificate store")
+                faults.note("certificate store", OSError(
+                    f"{path}: using the backup copy {backup.path}"))
+            rewrite = data is not None or saved is not None
+        store.prune_expired()
+        if rewrite and not file.blocked:
+            try:
+                store.save(path)            # not left for the next change
+            except OSError as exc:
+                faults.note("certificate store save", exc)
         return store

@@ -15,6 +15,8 @@ import os
 import pty
 import random
 import struct
+import threading
+import time
 
 import pytest
 
@@ -26,7 +28,7 @@ from src.apps.fleet import (
     console_path_refusal,
 )
 from src.apps.fleet_state import CAPABILITIES, FleetState
-from src.apps import fleet_docker, fleet_files, fleet_provision
+from src.apps import fleet_docker, fleet_files, fleet_host, fleet_provision
 from src.crypto import CryptoIdentity
 from src.node_id import NodeID
 
@@ -70,7 +72,17 @@ class Peer:
 
 
 async def settle():
-    """Let the app's spawned reply tasks run."""
+    """Let the app's spawned reply tasks run, and the disk calls behind them."""
+    for _ in range(8):
+        await asyncio.sleep(0)
+    deadline = time.monotonic() + 2.0
+    while time.monotonic() < deadline and any(
+            worker.running for worker in (fleet_host.FILES, fleet_host._BASICS,
+                                          fleet_host._DISKS)):
+        await asyncio.sleep(0.001)
+        if not any(worker.running for worker in (
+                fleet_host.FILES, fleet_host._BASICS, fleet_host._DISKS)):
+            await asyncio.sleep(0.002)       # the next step may start another
     for _ in range(8):
         await asyncio.sleep(0)
 
@@ -857,6 +869,134 @@ class TestFiles:
         await deliver_both(operator, agent)
         listed = await task
         assert listed["entries"] == []
+
+
+async def _lateness(coro) -> float:
+    """How long the event loop was held while ``coro`` ran."""
+    worst, last = 0.0, time.monotonic()
+    task = asyncio.ensure_future(coro)
+    while not task.done():
+        await asyncio.sleep(0.005)
+        now = time.monotonic()
+        worst, last = max(worst, now - last), now
+    task.result()
+    return worst
+
+
+class TestASlowDiskHoldsAThreadNotTheNode:
+    """A dead mount answers nothing for minutes. Read on the event loop, that
+    was every link, the console and every other app stopped with it."""
+
+    @pytest.fixture(autouse=True)
+    def workers(self, monkeypatch):
+        monkeypatch.setattr(fleet_host, "FILES", fleet_host.HostWorker(2, 0.3))
+        monkeypatch.setattr(fleet_host, "_DISKS", fleet_host.HostWorker(2, 0.3))
+
+    async def _granted(self, operator, agent):
+        await enrol(operator, agent, caps=["shell", "status"])
+        operator.take_sent()
+
+    async def test_a_listing(self, operator, agent, monkeypatch, tmp_path):
+        await self._granted(operator, agent)
+        monkeypatch.setattr(fleet_files, "listing",
+                            lambda _path: time.sleep(0.2) or {"entries": []})
+        held = await _lateness(agent.app._run_file_op(
+            operator.id, "r1", {"op": "list", "path": str(tmp_path)}))
+        assert held < 0.1
+
+    async def test_a_status_and_it_still_says_the_rest(self, operator, agent,
+                                                       monkeypatch):
+        release = threading.Event()
+        monkeypatch.setattr(fleet_host, "_disks", lambda: release.wait(5) and [])
+        await self._granted(operator, agent)
+        rid = await operator.app.request_status(agent.id)
+        for _target, payload in operator.take_sent():
+            agent.app._dispatch(operator.id, payload)
+        held = await _lateness(asyncio.sleep(0.5))
+        release.set()
+        assert held < 0.1
+        await deliver(agent, operator)
+        status = operator.app.state.managed_one(agent.id.raw.hex())["status"]
+        assert status["disks"] == [] and status["cpu_count"]
+        assert rid not in operator.app._inflight
+
+    async def test_calls_given_up_on_are_bounded_and_refused_at_once(self):
+        release = threading.Event()
+        worker = fleet_host.HostWorker(2, 0.05)
+        for _ in range(2):
+            with pytest.raises(fleet_host.HostBusy):
+                await worker.run(lambda: release.wait(5))
+        ran = []
+        started = time.monotonic()
+        for _ in range(20):
+            with pytest.raises(fleet_host.HostBusy):
+                await worker.run(lambda: ran.append(1))
+        assert time.monotonic() - started < 0.04 and ran == []
+        assert worker.running == 2
+        release.set()
+        while worker.running:
+            await asyncio.sleep(0.005)
+        assert await worker.run(lambda: 7) == 7     # and it comes back
+
+    async def test_more_calls_than_places_wait_their_turn(self):
+        worker = fleet_host.HostWorker(2, 5.0)
+        peak = []
+
+        def call():
+            peak.append(worker.running)
+            time.sleep(0.02)
+            return 1
+        assert sum(await asyncio.gather(*(worker.run(call) for _ in range(8)))) == 8
+        assert max(peak) <= 2
+
+    async def test_a_call_that_fails_gives_its_place_back(self):
+        worker = fleet_host.HostWorker(1, 1.0)
+        for _ in range(3):
+            with pytest.raises(RuntimeError):
+                await worker.run(lambda: (_ for _ in ()).throw(RuntimeError("no")))
+        assert worker.running == 0
+
+    async def test_an_upload_given_up_on_leaves_nothing_behind(
+            self, operator, agent, monkeypatch, tmp_path):
+        await self._granted(operator, agent)
+        real = fleet_files.Upload.write
+
+        def slow(upload, offset, data):
+            time.sleep(0.5)
+            return real(upload, offset, data)
+        monkeypatch.setattr(fleet_files.Upload, "write", slow)
+        await agent.app._run_file_op(operator.id, "r1", {
+            "op": "write", "path": str(tmp_path), "name": "up.bin", "uid": "u",
+            "offset": 0, "data": "aGk=", "final": True})
+        assert agent.app._uploads == {}
+        while fleet_host.FILES.running:
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(0.05)
+        assert list(tmp_path.iterdir()) == []        # neither whole nor partial
+
+    async def test_a_right_taken_back_mid_slice_drops_the_upload(
+            self, operator, agent, monkeypatch, tmp_path):
+        """The slice is in a thread: nobody may close its file under it, and
+        it may not finish what its sender no longer has the right to."""
+        await self._granted(operator, agent)
+        inside, release = threading.Event(), threading.Event()
+        real = fleet_files.Upload.write
+
+        def paused(upload, offset, data):
+            inside.set()
+            release.wait(5)
+            return real(upload, offset, data)
+        monkeypatch.setattr(fleet_files.Upload, "write", paused)
+        task = asyncio.ensure_future(agent.app._run_file_op(operator.id, "r1", {
+            "op": "write", "path": str(tmp_path), "name": "up.bin", "uid": "u",
+            "offset": 0, "data": "aGk=", "final": True}))
+        while not inside.is_set():
+            await asyncio.sleep(0.001)
+        await agent.app.set_operator_capabilities(operator.id.raw.hex(), ["status"])
+        release.set()
+        await task
+        await asyncio.sleep(0.05)
+        assert list(tmp_path.iterdir()) == [] and agent.app._uploads == {}
 
 
 class TestUpdateRefusalIsUseful:

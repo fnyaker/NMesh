@@ -219,6 +219,19 @@ def _make_release_tarball(entries: dict, top: str = "NMesh-1.0") -> bytes:
     return buffer.getvalue()
 
 
+def _fail_moves_of(monkeypatch, name):
+    """The disk refuses the new ``name`` once, on its way out of the stage."""
+    real, failed = updater.shutil.move, []
+
+    def move(source, target, *args, **kwargs):
+        if (".nmesh-update" in str(source) and os.path.basename(source) == name
+                and not failed):
+            failed.append(name)
+            raise OSError("disk full")
+        return real(source, target, *args, **kwargs)
+    monkeypatch.setattr(updater.shutil, "move", move)
+
+
 class TestApply:
     def _install(self, tmp_path):
         root = tmp_path / "install"
@@ -313,16 +326,7 @@ class TestApply:
         """The one outcome to rule out absolutely: a half-replaced tree."""
         root = self._install(tmp_path)
         archive = _make_release_tarball({"src/node.py": "new\n", "start.sh": "x\n"})
-        real_copy = updater.shutil.copytree
-        calls = {"n": 0}
-
-        def flaky(*args, **kwargs):
-            calls["n"] += 1
-            if calls["n"] == 1:
-                raise OSError("disk full")
-            return real_copy(*args, **kwargs)
-
-        monkeypatch.setattr(updater.shutil, "copytree", flaky)
+        _fail_moves_of(monkeypatch, "start.sh")
         with pytest.raises(updater.UpdateError):
             self._apply(monkeypatch, root, archive)
         assert (root / "src" / "node.py").read_text() == "old node\n"
@@ -423,21 +427,17 @@ class TestApplyingVerifiedFiles:
 
     def test_a_failed_swap_restores_the_previous_tree(self, tmp_path, monkeypatch):
         root = self._install(tmp_path)
-        real_copy = updater.shutil.copytree
-        calls = {"n": 0}
-
-        def flaky(*args, **kwargs):
-            calls["n"] += 1
-            if calls["n"] == 1:
-                return real_copy(*args, **kwargs)
-            raise OSError("disk full")
-
-        monkeypatch.setattr(updater.shutil, "copytree", flaky)
+        _fail_moves_of(monkeypatch, "scripts")
         with pytest.raises(updater.UpdateError):
             self._apply(monkeypatch, root, {"src/node.py": b"new\n",
                                             "start.sh": b"#!/bin/sh\n",
                                             "scripts/x.py": b"y\n"})
         assert (root / "src" / "node.py").read_text() == "old node\n"
+        assert (root / "start.sh").read_text() == "#!/bin/sh\necho old\n"
+        assert not (root / "scripts").exists()
+        # Said to whoever asked, and nothing left for the next start to undo.
+        assert not (root / ".nmesh-trial.json").exists()
+        assert not (root / ".nmesh-rolledback.json").exists()
 
     def test_no_staging_directory_is_left_behind(self, tmp_path, monkeypatch):
         root = self._install(tmp_path)
@@ -690,8 +690,18 @@ class TestTheNewTreeMustStart:
     def test_the_check_is_not_counted_as_a_start(self, tmp_path, monkeypatch):
         """It runs the launcher, and the launcher counts starts against a tree
         on trial — this one is not a start."""
-        root = self._install(tmp_path)
+        root, seen = self._install(tmp_path), tmp_path / "seen"
+        monkeypatch.setenv("NMESH_CONSOLE_PASSWORD", "not for this process")
         self._apply(monkeypatch, root,
-                    "import os\nopen('seen', 'w').write("
-                    "os.environ.get('NMESH_BOOT_COUNTED', ''))\n")
-        assert (root / "seen").read_text() == "1"
+                    f"import os\nopen({str(seen)!r}, 'w').write("
+                    "os.environ.get('NMESH_BOOT_COUNTED', '')"
+                    "+ os.environ.get('NMESH_CONSOLE_PASSWORD', ''))\n")
+        assert seen.read_text() == "1"
+
+    def test_the_new_tree_is_tried_before_anything_moves(self, tmp_path,
+                                                         monkeypatch):
+        root, seen = self._install(tmp_path), tmp_path / "seen"
+        self._apply(monkeypatch, root,
+                    f"open({str(seen)!r}, 'w').write("
+                    f"open({str(root / 'src' / 'node.py')!r}).read())\n")
+        assert seen.read_text() == "old node\n"

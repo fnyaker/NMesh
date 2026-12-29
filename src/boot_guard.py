@@ -30,6 +30,13 @@ Why this file is shaped the way it is:
 * **Every step is resumable.** A rollback interrupted part-way (power cut, full
   disk) leaves the trial file in place, and the next start finishes the job: an
   entry already moved back is simply not in the backup any more.
+* **The swap itself is written down first.** The updater calls
+  :func:`start_swap` before it moves a single file; a start that finds a swap
+  nobody finished puts the previous tree back. What it moves away is this very
+  file, so a copy is kept at :data:`GUARD_COPY`, outside ``src/``, where
+  ``start.sh`` looks when ``src/`` is not there.
+* **Only a start that went wrong counts.** A node that was asked to stop says so
+  (:func:`clean_stop`): an operator restarting three times is not a crash loop.
 * **It never stops a node from starting.** A guard that cannot read its own
   file, or cannot put a tree back, says so and lets the start go on — the
   alternative is a guard that bricks the machines it exists to protect.
@@ -42,6 +49,11 @@ import shutil
 import sys
 import time
 
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
+
 # What a release replaces, and therefore what a rollback puts back. The
 # updater's list, defined here because this file must import nothing of the
 # project and the updater can import this one.
@@ -52,6 +64,14 @@ BACKUP_DIR = ".nmesh-previous"
 FAILED_DIR = ".nmesh-failed"
 TRIAL_FILE = ".nmesh-trial.json"
 ROLLBACK_FILE = ".nmesh-rolledback.json"
+# Held by whoever is installing, for as long as files may move (src/updater.py).
+UPDATE_LOCK = ".nmesh-update.lock"
+GUARD_COPY = ".nmesh-boot-guard.py"
+
+# Where a trial file says things stand. No state is a tree on trial, which is
+# also what versions before this one wrote.
+SWAPPING = "swapping"
+ROLLING_BACK = "rolling_back"
 
 # Starts a new tree gets before it is put back. More than one, because a
 # machine rebooting or an operator restarting by hand during the trial is not
@@ -63,6 +83,10 @@ MAX_TRIAL_BOOTS = 3
 # short enough that a reboot an hour later is not counted against a tree that
 # has been working all along.
 HEALTHY_AFTER = 120.0
+# A node that was on the mesh when it updated on its own has this long to get
+# back on it, asked this often. Long: a line that is down is not the release.
+LINK_WITHIN = 1800.0
+LINK_AGAIN = 15.0
 MAX_FILE_BYTES = 16 * 1024
 
 # What `begin` says, and what `main` turns into an exit status.
@@ -97,6 +121,8 @@ def _write(path: str, doc: dict) -> None:
     try:
         with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
             json.dump(doc, handle)
+            handle.flush()
+            os.fsync(handle.fileno())
     except BaseException:
         try:
             os.unlink(tmp)
@@ -104,6 +130,41 @@ def _write(path: str, doc: dict) -> None:
             pass
         raise
     os.replace(tmp, path)
+    sync_directory(os.path.dirname(path))
+
+
+def sync_directory(path: str) -> None:
+    """Make the renames in a directory survive a power cut, where possible."""
+    try:
+        descriptor = os.open(path, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(descriptor)
+    except OSError:
+        pass
+    finally:
+        os.close(descriptor)
+
+
+def _installing(root: str) -> bool:
+    """Is a live process moving this tree right now? The kernel answers, so a
+    process that died mid-way is never mistaken for one still at work."""
+    if fcntl is None:
+        return False
+    try:
+        descriptor = os.open(_path(root, UPDATE_LOCK), os.O_RDWR)
+    except OSError:
+        return False
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    except OSError:
+        return False
+    finally:
+        os.close(descriptor)
+    return False
 
 
 def _remove(path: str) -> None:
@@ -117,17 +178,38 @@ def _text(value, limit: int = 64) -> str:
     return str(value)[:limit] if isinstance(value, (str, int, float)) else ""
 
 
-def start_trial(root: str, version: str, previous: str,
-                added=()) -> None:
-    """Put the tree just swapped in on trial. Called by the swap, once the new
-    tree is in place and has imported, before anything restarts onto it.
+def _names(entries) -> list[str]:
+    # Only names a release can carry: these lists decide what a rollback moves
+    # out of the install directory, and a doctored file must not be able to
+    # point it at anything else.
+    return [entry for entry in REPLACE_ENTRIES if entry in entries] \
+        if isinstance(entries, (list, tuple)) else []
 
-    ``added`` names what the new tree brought that the old one never had: a
-    rollback has nothing to put back in their place, and has to take them out
-    rather than leave half of the failed release beside the restored one."""
+
+def start_swap(root: str, version: str, previous: str, added=()) -> None:
+    """Write down that the tree is about to be replaced, before it is.
+
+    ``added`` names what the new tree brings that the one to go back to never
+    had: a rollback has nothing to put back in their place, and has to take them
+    out. Raises when it cannot be written: a swap nobody could undo is one that
+    does not begin."""
+    shutil.copyfile(os.path.abspath(__file__), _path(root, GUARD_COPY))
+    _write(_path(root, TRIAL_FILE), {
+        "state": SWAPPING, "version": _text(version),
+        "previous": _text(previous), "added": _names(added),
+        "boots": 0, "at": int(time.time())})
+
+
+def start_trial(root: str, version: str, previous: str,
+                added=(), *, needs_link: bool = False) -> None:
+    """Put the tree just swapped in on trial. Called by the swap, once the new
+    tree is in place, before anything restarts onto it.
+
+    ``needs_link`` is a node that was on the mesh when it installed this with
+    nobody watching: staying up is then not enough, it has to get back on."""
     _write(_path(root, TRIAL_FILE), {
         "version": _text(version), "previous": _text(previous),
-        "added": [entry for entry in added if entry in REPLACE_ENTRIES],
+        "added": _names(added), "needs_link": bool(needs_link),
         "boots": 0, "at": int(time.time())})
 
 
@@ -140,15 +222,14 @@ def trial(root: str) -> dict | None:
     boots = doc.get("boots")
     if not isinstance(boots, int) or isinstance(boots, bool) or boots < 0:
         boots = 0
-    added = doc.get("added")
-    # Only names a release can carry: this list decides what a rollback moves
-    # out of the install directory, and a doctored file must not be able to
-    # point it at anything else.
-    added = [entry for entry in added if entry in REPLACE_ENTRIES] \
-        if isinstance(added, list) else []
+    state = doc.get("state")
     return {"version": _text(doc.get("version")),
             "previous": _text(doc.get("previous")),
-            "added": added,
+            "state": state if state in (SWAPPING, ROLLING_BACK) else "",
+            "added": _names(doc.get("added")),
+            "needs_link": doc.get("needs_link") is True,
+            "reason": _text(doc.get("reason"), 200),
+            "interrupted": doc.get("interrupted") is True,
             "boots": min(boots, MAX_TRIAL_BOOTS + 1),
             "at": doc.get("at") if isinstance(doc.get("at"), int) else 0}
 
@@ -161,12 +242,16 @@ def begin(root: str) -> str:
     which case whoever called this must start again from the restored tree
     rather than go on with the code it has already loaded."""
     current = trial(root)
-    if current is None:
+    if current is None or _installing(root):
         return NOT_ON_TRIAL
+    if current["state"] == SWAPPING:
+        return ROLLED_BACK if rollback(
+            root, current, "the installation was interrupted") else NOT_ON_TRIAL
     boots = current["boots"] + 1
-    if boots > MAX_TRIAL_BOOTS:
-        reason = (f"started {MAX_TRIAL_BOOTS} times without staying up for "
-                  f"{int(HEALTHY_AFTER)} seconds")
+    if boots > MAX_TRIAL_BOOTS or current["state"] == ROLLING_BACK:
+        reason = current["reason"] or (
+            f"started {MAX_TRIAL_BOOTS} times without staying up for "
+            f"{int(HEALTHY_AFTER)} seconds")
         return ROLLED_BACK if rollback(root, current, reason) else NOT_ON_TRIAL
     try:
         _write(_path(root, TRIAL_FILE), {**current, "boots": boots})
@@ -188,6 +273,29 @@ def confirm(root: str) -> bool:
     return True
 
 
+def clean_stop(root: str) -> None:
+    """This start ended because somebody asked: take its count back.
+
+    Never below zero — the process that installed the tree on trial stops
+    cleanly too, and it is not one of that tree's starts."""
+    current = trial(root)
+    if current is None or current["state"] or current["boots"] <= 0 \
+            or current["boots"] > MAX_TRIAL_BOOTS or _installing(root):
+        return
+    _write(_path(root, TRIAL_FILE), {**current, "boots": current["boots"] - 1})
+
+
+def give_up(root: str, reason: str) -> bool:
+    """Spend the chances the tree on trial has left: the next start puts the
+    previous one back. Returns whether there was one to give up on."""
+    current = trial(root)
+    if current is None or current["state"]:
+        return False
+    _write(_path(root, TRIAL_FILE), {**current, "reason": _text(reason, 200),
+                                     "boots": MAX_TRIAL_BOOTS + 1})
+    return True
+
+
 def rollback(root: str, current: dict, reason: str) -> bool:
     """Put the previous tree back in place of the one on trial.
 
@@ -197,18 +305,31 @@ def rollback(root: str, current: dict, reason: str) -> bool:
     backup = _path(root, BACKUP_DIR)
     kept = [entry for entry in REPLACE_ENTRIES
             if os.path.lexists(os.path.join(backup, entry))]
-    if not kept:
-        # Nothing to go back to — an install that never had a previous tree,
-        # or a backup somebody removed. Stop counting: restarting this tree
-        # for ever is the outcome the trial exists to end, and it cannot.
-        _note(root, current, reason, restored=False,
-              detail="no previous tree to go back to")
+    resumed = current.get("state") == ROLLING_BACK
+    if not kept and not resumed:
+        if current.get("state") != SWAPPING:
+            # Nothing to go back to — an install that never had a previous
+            # tree, or a backup somebody removed. Stop counting: restarting this
+            # tree for ever is the outcome the trial exists to end, and it
+            # cannot.
+            _note(root, current, reason, restored=False,
+                  detail="no previous tree to go back to")
+        # A swap with an empty backup never moved anything: the tree in place
+        # is the one that was running.
         _remove(_path(root, TRIAL_FILE))
         return False
     failed = _path(root, FAILED_DIR)
     try:
-        if not os.path.isdir(failed):
-            os.makedirs(failed, exist_ok=True)
+        if not resumed:
+            _discard(failed)           # an older failure, not this one
+            # Out of chances whatever happens next: the guard that finishes a
+            # rollback cut short may be the older one just put back, and it
+            # reads the count, not the state.
+            _write(_path(root, TRIAL_FILE),
+                   {**current, "state": ROLLING_BACK, "reason": reason,
+                    "interrupted": current.get("state") == SWAPPING,
+                    "boots": MAX_TRIAL_BOOTS + 1})
+        os.makedirs(failed, exist_ok=True)
         for entry in kept + [e for e in current.get("added", ()) if e not in kept]:
             target = os.path.join(root, entry)
             if os.path.lexists(target):
@@ -218,12 +339,15 @@ def rollback(root: str, current: dict, reason: str) -> bool:
                 shutil.move(target, aside)
             if entry in kept:
                 shutil.move(os.path.join(backup, entry), target)
+        sync_directory(root)
     except OSError as exc:
         print(f"boot guard: could not put the previous tree back: {exc}",
               file=sys.stderr)
         return False
-    _remove(_path(root, TRIAL_FILE))
+    # Said before the trial is forgotten: cut in between, the next start says it
+    # again; the other way round, nobody would ever know the version is bad.
     _note(root, current, reason, restored=True)
+    _remove(_path(root, TRIAL_FILE))
     return True
 
 
@@ -241,6 +365,8 @@ def _note(root: str, current: dict, reason: str, *, restored: bool,
             "version": current.get("version", ""),
             "previous": current.get("previous", ""),
             "restored": restored, "reason": _text(reason, 200),
+            "interrupted": (current.get("interrupted") is True
+                            or current.get("state") == SWAPPING),
             "detail": _text(detail, 200), "at": int(time.time())})
     except OSError:
         pass
@@ -257,6 +383,7 @@ def take_note(root: str) -> dict | None:
     return {"version": _text(doc.get("version")),
             "previous": _text(doc.get("previous")),
             "restored": doc.get("restored") is True,
+            "interrupted": doc.get("interrupted") is True,
             "reason": _text(doc.get("reason"), 200),
             "detail": _text(doc.get("detail"), 200),
             "at": doc.get("at") if isinstance(doc.get("at"), int) else 0}

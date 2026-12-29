@@ -21,7 +21,8 @@ change once in a blue moon, so they get their own file and their own cadence.
 
 The load path treats the file as hostile: any corruption, truncation, tamper
 (GCM auth failure), or malformed field yields an empty state and a fresh start,
-never a crash.
+never a crash. A damaged file is moved aside, not destroyed, and a file that
+could not be read is not written over (:mod:`src.state_file`).
 """
 from __future__ import annotations
 
@@ -32,10 +33,12 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from .node_id import NodeID
 from .crypto import SessionKey
+from .state_file import StateFile
 
 _INFO = b"nmesh-session-store-v1"
 _NAMES_INFO = b"nmesh-pseudo-store-v1"
 _NONCE_LEN = 12
+_TAG_LEN = 16
 _MAX_FILE = 16 * 1024 * 1024   # 16 MiB ceiling on the on-disk blob
 # Claims are ~5.3 kB each (an ML-DSA-65 public key and signature). This many is
 # a neighbourhood's worth of names and a file of about 1.5 MiB, which is what a
@@ -60,29 +63,40 @@ class SessionState:
 
 class SessionStore:
     def __init__(self, path: str, identity) -> None:
-        self._path = path
+        self._file = StateFile(path, _MAX_FILE)
         self._key = identity.derive_secret(_INFO, 32)
 
     # -- save -------------------------------------------------------------
 
     def save(self, e2e_sessions, pending_kem, pending_nonce, pending_data,
              routing=None) -> None:
+        """Write everything, or the newest part of it that can be read back.
+
+        Runs on a writer thread while the tables it is handed keep changing:
+        each is copied in one step first, never walked."""
+        e2e_sessions = list(e2e_sessions.items())
+        pending_kem = list(pending_kem.items())
+        pending_nonce = list(pending_nonce.items())
+        pending_data = [(n, list(lst)) for n, lst in list(pending_data.items())]
         doc = {
             "e2e_sessions": {n.raw.hex(): s.key_bytes.hex()
-                             for n, s in e2e_sessions.items()},
-            "pending_kem": {n.raw.hex(): v.hex() for n, v in pending_kem.items()},
-            "pending_nonce": {n.raw.hex(): v.hex() for n, v in pending_nonce.items()},
+                             for n, s in e2e_sessions},
+            "pending_kem": {n.raw.hex(): v.hex() for n, v in pending_kem},
+            "pending_nonce": {n.raw.hex(): v.hex() for n, v in pending_nonce},
             "pending_data": {n.raw.hex(): [p.hex() for p in lst]
-                             for n, lst in pending_data.items()},
-            "routing": routing or [],
+                             for n, lst in pending_data},
+            "routing": list(routing or []),
         }
-        _write_sealed(self._path, self._key, doc)
+        blob = _seal(self._key, doc)
+        if len(blob) > _MAX_FILE:
+            blob = _seal(self._key, _fit(doc, _MAX_FILE - _NONCE_LEN - _TAG_LEN))
+        self._file.write(blob)
 
     # -- load -------------------------------------------------------------
 
     def load(self) -> SessionState:
         state = SessionState()
-        doc = _read_sealed(self._path, self._key, _MAX_FILE)
+        doc = _read_sealed(self._file, self._key)
         if doc is None:
             return state
         _load_map(doc.get("e2e_sessions"), state.e2e_sessions, _as_session)
@@ -106,7 +120,7 @@ class PseudoStore:
     """
 
     def __init__(self, path: str, identity) -> None:
-        self._path = path
+        self._file = StateFile(path, _MAX_NAMES_FILE)
         self._key = identity.derive_secret(_NAMES_INFO, 32)
 
     def save(self, claims) -> None:
@@ -114,10 +128,10 @@ class PseudoStore:
         book hands them over least-recently-touched first). The tail is what
         survives the cap, so the names most recently in use are the ones kept."""
         kept = [bytes(c).hex() for c in list(claims)[-MAX_STORED_CLAIMS:]]
-        _write_sealed(self._path, self._key, {"claims": kept})
+        self._file.write(_seal(self._key, {"claims": kept}))
 
     def load(self) -> list[bytes]:
-        doc = _read_sealed(self._path, self._key, _MAX_NAMES_FILE)
+        doc = _read_sealed(self._file, self._key)
         if doc is None:
             return []
         raw = doc.get("claims")
@@ -135,38 +149,71 @@ class PseudoStore:
 # Sealed files — one encrypt/decrypt idiom for both stores above.
 # ---------------------------------------------------------------------------
 
-def _write_sealed(path: str, key: bytes, doc: dict) -> None:
-    plaintext = json.dumps(doc).encode("utf-8")
+def _seal(key: bytes, doc: dict) -> bytes:
     nonce = os.urandom(_NONCE_LEN)
-    blob = nonce + AESGCM(key).encrypt(nonce, plaintext, None)
-    tmp = f"{path}.tmp.{os.getpid()}"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    try:
-        os.write(fd, blob)
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-    os.replace(tmp, path)
+    return nonce + AESGCM(key).encrypt(nonce, json.dumps(doc).encode("utf-8"), None)
 
 
-def _read_sealed(path: str, key: bytes, ceiling: int) -> dict | None:
-    """The document, or ``None`` for anything missing, oversized, corrupt or
-    tampered with. Never raises: a bad file means "start fresh", never a crash."""
+def _read_sealed(file: StateFile, key: bytes) -> dict | None:
+    """The document, or ``None`` when there is none to use. Never raises: a
+    damaged file is moved aside and means "start fresh"; one that cannot be
+    read means the same for this run, and is then not written over."""
     try:
-        if os.path.getsize(path) > ceiling:
-            return None
-        with open(path, "rb") as handle:
-            blob = handle.read()
-    except (FileNotFoundError, OSError):
+        blob = file.read()
+    except OSError:
         return None
-    if len(blob) < _NONCE_LEN + 16:
+    if blob is None:
         return None
     try:
         plaintext = AESGCM(key).decrypt(blob[:_NONCE_LEN], blob[_NONCE_LEN:], None)
         doc = json.loads(plaintext.decode("utf-8"))
+        if not isinstance(doc, dict):
+            raise ValueError("not a sealed document")
     except Exception:
+        file.set_aside("truncated, altered, or written under another identity")
         return None
-    return doc if isinstance(doc, dict) else None
+    return doc
+
+
+def _json_size(value) -> int:
+    """Bytes ``value`` takes inside the document, separator included."""
+    return len(json.dumps(value)) + 2
+
+
+def _newest(entries, room: int, size) -> tuple[list, int]:
+    """The tail of ``entries`` that fits in ``room``, and the room left."""
+    kept: list = []
+    for entry in reversed(entries):
+        cost = size(entry)
+        if cost > room:
+            break
+        room -= cost
+        kept.append(entry)
+    kept.reverse()
+    return kept, room
+
+
+def _fit(doc: dict, room: int) -> dict:
+    """``doc`` cut to ``room`` bytes, oldest first and what matters least
+    first: queued data, then peers, then handshakes, then the sessions."""
+    out = {name: type(value)() for name, value in doc.items()}
+    room -= _json_size(out)
+    for name in ("e2e_sessions", "pending_nonce", "pending_kem"):
+        kept, room = _newest(list(doc[name].items()), room,
+                             lambda item: _json_size(item[0]) + _json_size(item[1]))
+        out[name] = dict(kept)
+    out["routing"], room = _newest(doc["routing"], room, _json_size)
+    queued = []
+    for node, packets in reversed(doc["pending_data"].items()):
+        head = _json_size(node) + _json_size([])
+        kept, left = _newest(packets, room - head, _json_size)
+        if kept:
+            room = left
+            queued.append((node, kept))
+        if len(kept) < len(packets):
+            break
+    out["pending_data"] = dict(reversed(queued))
+    return out
 
 
 # ---------------------------------------------------------------------------

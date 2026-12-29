@@ -36,7 +36,6 @@ from .chat import (
 )
 
 _MAX_BODY = 64 * 1024
-_MESSAGES_MAX = 2000
 _CALL_TIMEOUT = 10.0
 # A search that asks the network is the one call here that deliberately waits on
 # other nodes. The node bounds that round and the connector bounds the question;
@@ -44,7 +43,16 @@ _CALL_TIMEOUT = 10.0
 # is what made "search by name" look broken rather than slow.
 _SEARCH_TIMEOUT = 35.0
 _MESSAGES_KEY = "messages"        # drawer key holding the persisted feed
-_MESSAGES_BUDGET = 220 * 1024     # serialised feed ceiling (under the drawer cap)
+# How much history is kept, in bytes as stored. People this node knows and
+# strangers have separate shares, so nothing a stranger sends can push out a
+# word of anybody else's. The two together, with the unread counts, stay under
+# the 256 KiB one drawer value may hold — and the feed stays one document in
+# the shape every earlier version reads. An empty message weighs over 250, so
+# this bounds their number as well.
+_KNOWN_BUDGET = 188 * 1024
+_STRANGER_BUDGET = 48 * 1024
+_CONV_BUDGET = 94 * 1024          # one conversation: half of the known share
+_RECORD_OVERHEAD = 64             # separators, and its conversation's unread count
 _TYPING_TTL = 6.0                 # seconds a typing indicator stays live
 _FILES_MAX = 64                   # received/sent blobs cached for serving
 _FILES_BYTES = 96 * 1024 * 1024   # total bytes of cached file blobs
@@ -83,6 +91,17 @@ def voice_length(name, size) -> int | None:
     return length if 0 < length <= VOICE_MAX_MS else None
 
 
+
+
+def _stored(record: dict) -> str:
+    """One message as it goes to disk. Text is written as itself: escaping an
+    accent takes six bytes for two, and history is what paid for it."""
+    try:
+        text = json.dumps(record, ensure_ascii=False)
+        text.encode("utf-8")
+        return text
+    except UnicodeEncodeError:          # half a surrogate pair somebody typed
+        return json.dumps(record)
 
 
 class ChatBridge:
@@ -161,32 +180,83 @@ class ChatBridge:
         if not isinstance(doc, dict):
             return
         for m in doc.get("messages", []) if isinstance(doc.get("messages"), list) else []:
-            if isinstance(m, dict) and isinstance(m.get("id"), int):
+            if (isinstance(m, dict) and isinstance(m.get("id"), int)
+                    and isinstance(m.get("conv"), str)
+                    and isinstance(m.get("src"), str)):
                 self._messages.append(m)
                 if m.get("mid"):
                     self._by_mid[m["mid"]] = m
         if isinstance(doc.get("unread"), dict):
             self._unread = {k: int(v) for k, v in doc["unread"].items()
                             if isinstance(v, int)}
+        self._settle_unread_locked()
         self._msg_id = max([m["id"] for m in self._messages], default=0)
         self._version = max([m.get("seq", 0) for m in self._messages], default=0)
 
     def _persist_locked(self) -> None:
+        rows = self._trim_locked()
         if self._store is None:
             return
-        msgs = self._messages
-        while True:
-            blob = json.dumps({"messages": msgs, "unread": self._unread}).encode("utf-8")
-            if len(blob) <= _MESSAGES_BUDGET or len(msgs) <= 1:
-                break
-            drop = msgs[:len(msgs) // 2]                 # shed the oldest half
-            for m in drop:
-                self._by_mid.pop(m.get("mid"), None)
-            msgs = self._messages = msgs[len(msgs) // 2:]
+        blob = ('{"messages": [' + ", ".join(rows) + '], "unread": '
+                + json.dumps(self._unread) + "}")
         try:
-            self._store.put(_MESSAGES_KEY, blob)
+            self._store.put(_MESSAGES_KEY, blob.encode("utf-8"))
         except Exception:
             pass
+
+    def _trim_locked(self) -> list[str]:
+        """Shed history beyond the bounds, and return what is left as stored.
+
+        Each share loses the oldest message of its **longest** conversation
+        until it fits: whoever wrote most pays, a short conversation is not
+        touched, and strangers only ever cost strangers."""
+        rows = [_stored(record) for record in self._messages]
+        sizes = [len(row.encode("utf-8")) + _RECORD_OVERHEAD for row in rows]
+        convs: dict[str, list[int]] = {}        # conv -> its rows, oldest first
+        for index, record in enumerate(self._messages):
+            convs.setdefault(record["conv"], []).append(index)
+        mine = {record["conv"] for record in self._messages if record["src"] == "me"}
+        contacts = getattr(getattr(self._chat, "state", None), "contacts", None) or {}
+        # Somebody we answered is not a stranger. Being in a group is no proof
+        # of anything: anyone can invite us into one.
+        known = {conv for conv in convs if conv in contacts or conv in mine}
+        gone: set[int] = set()
+        for share, budget in ((known, _KNOWN_BUDGET),
+                              (set(convs) - known, _STRANGER_BUDGET)):
+            weight = {conv: sum(sizes[index] for index in convs[conv]) for conv in share}
+            first = dict.fromkeys(share, 0)
+            total = sum(weight.values())
+            while weight:
+                conv = max(weight, key=weight.get)
+                if total <= budget and weight[conv] <= _CONV_BUDGET:
+                    break
+                index = convs[conv][first[conv]]
+                first[conv] += 1
+                gone.add(index)
+                weight[conv] -= sizes[index]
+                total -= sizes[index]
+                if first[conv] == len(convs[conv]):
+                    del weight[conv]
+        if gone:
+            for index in gone:
+                record = self._messages[index]
+                if self._by_mid.get(record.get("mid")) is record:
+                    del self._by_mid[record["mid"]]
+            self._messages = [record for index, record in enumerate(self._messages)
+                              if index not in gone]
+            rows = [row for index, row in enumerate(rows) if index not in gone]
+        self._settle_unread_locked()
+        return rows
+
+    def _settle_unread_locked(self) -> None:
+        """Never count as unread a message that is no longer there to read."""
+        held: dict[str, int] = {}
+        for record in self._messages:
+            held.setdefault(record["conv"], 0)
+            if record["src"] != "me":
+                held[record["conv"]] += 1
+        self._unread = {conv: max(0, min(count, held[conv]))
+                        for conv, count in self._unread.items() if conv in held}
 
     # -- record model -----------------------------------------------------
 
@@ -199,9 +269,6 @@ class ChatBridge:
         self._messages.append(record)
         if record.get("mid"):
             self._by_mid[record["mid"]] = record
-        while len(self._messages) > _MESSAGES_MAX:
-            old = self._messages.pop(0)
-            self._by_mid.pop(old.get("mid"), None)
         if src != "me":
             self._unread[conv] = self._unread.get(conv, 0) + 1
         self._persist_locked()

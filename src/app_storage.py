@@ -26,7 +26,13 @@ keys per drawer, bytes per drawer, and number of drawers are all hard-capped.
 
 The load path treats every file as hostile: corruption, truncation, tamper (GCM
 auth failure), a wrong key, or a malformed field all yield an empty drawer and a
-fresh start — never a crash, never another app's data.
+fresh start — never a crash, never another app's data. The damaged file is moved
+aside, never deleted.
+
+**A drawer that cannot be read is not an empty drawer.** Out of descriptors, or a
+disk error: `get` and `list_keys` raise ``OSError``, `put` and `delete` return
+False, and the next call tries the disk again. An app told "nothing there" once
+would write its fresh start over the real thing.
 """
 from __future__ import annotations
 
@@ -37,7 +43,9 @@ import threading
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
+from . import faults
 from .app_channel import APP_ID_LEN
+from .state_file import StateFile
 
 _INFO = b"nmesh-app-store-v1\x00"      # HKDF domain; app id is appended
 _NONCE_LEN = 12
@@ -68,6 +76,10 @@ class AppStorage:
         # app_id -> {key: value}. Loaded lazily; the source of truth once loaded.
         self._drawers: dict[bytes, dict[str, bytes]] = {}
         self._loaded: set[bytes] = set()
+        # Keys an app asked for while its drawer could not be read. It may have
+        # taken the failure for "absent", so these are not written until it has
+        # asked again and been answered.
+        self._unanswered: dict[bytes, set[str]] = {}
 
     # -- keys / paths -----------------------------------------------------
 
@@ -81,28 +93,24 @@ class AppStorage:
 
     # -- load / save ------------------------------------------------------
 
-    def _load(self, app_id: bytes) -> dict[str, bytes]:
-        """Return the drawer's map, loading (and decrypting) it once. Any problem
-        with the on-disk blob yields an empty drawer — never a raised error."""
-        if app_id in self._loaded:
-            return self._drawers.setdefault(app_id, {})
-        self._loaded.add(app_id)
-        drawer: dict[str, bytes] = {}
+    def _file(self, app_id: bytes) -> StateFile | None:
         path = self._path(app_id)
-        if path is not None:
-            drawer = self._read_file(app_id, path)
-        self._drawers[app_id] = drawer
-        return drawer
+        return StateFile(path, _MAX_FILE) if path is not None else None
 
-    def _read_file(self, app_id: bytes, path: str) -> dict[str, bytes]:
-        try:
-            if os.path.getsize(path) > _MAX_FILE:
-                return {}
-            with open(path, "rb") as f:
-                blob = f.read()
-        except (FileNotFoundError, OSError):
-            return {}
-        if len(blob) < _NONCE_LEN + 16:
+    def _load(self, app_id: bytes) -> dict[str, bytes]:
+        """Return the drawer's map, loading (and decrypting) it once. A damaged
+        blob is set aside and yields an empty drawer; ``OSError`` when it is
+        there and cannot be read, and then nothing is remembered."""
+        if app_id not in self._loaded:
+            file = self._file(app_id)
+            self._drawers[app_id] = (self._read_file(app_id, file)
+                                     if file is not None else {})
+            self._loaded.add(app_id)
+        return self._drawers[app_id]
+
+    def _read_file(self, app_id: bytes, file: StateFile) -> dict[str, bytes]:
+        blob = file.read()
+        if blob is None:
             return {}
         try:
             nonce, ct = blob[:_NONCE_LEN], blob[_NONCE_LEN:]
@@ -110,27 +118,38 @@ class AppStorage:
             plaintext = AESGCM(self._drawer_key(app_id)).decrypt(nonce, ct, app_id)
             doc = json.loads(plaintext.decode("utf-8"))
             if not isinstance(doc, dict):
-                return {}
+                raise ValueError("not a drawer")
         except Exception:
-            return {}  # tampered / corrupt / wrong key — start empty
+            file.set_aside("truncated, altered, or written under another identity")
+            if file.blocked:
+                raise OSError("a damaged drawer could not be moved aside") from None
+            return {}
         return _decode_map(doc)
 
-    def _save(self, app_id: bytes, drawer: dict[str, bytes]) -> None:
-        path = self._path(app_id)
-        if path is None:
-            return  # RAM-only mode
-        doc = {k: base64.b64encode(v).decode("ascii") for k, v in drawer.items()}
-        plaintext = json.dumps(doc).encode("utf-8")
-        nonce = os.urandom(_NONCE_LEN)
-        blob = nonce + AESGCM(self._drawer_key(app_id)).encrypt(nonce, plaintext, app_id)
-        tmp = f"{path}.tmp.{os.getpid()}"
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    def _store(self, app_id: bytes, drawer: dict[str, bytes]) -> bool:
+        """Write ``drawer`` and adopt it. False, and nothing changed, if the
+        disk would not take it: memory never claims more than a restart finds."""
+        file = self._file(app_id)
+        if file is not None:
+            doc = {k: base64.b64encode(v).decode("ascii") for k, v in drawer.items()}
+            plaintext = json.dumps(doc).encode("utf-8")
+            nonce = os.urandom(_NONCE_LEN)
+            try:
+                file.write(nonce + AESGCM(self._drawer_key(app_id)).encrypt(
+                    nonce, plaintext, app_id))
+            except OSError as exc:
+                faults.note("app storage save", exc)
+                return False
+        self._drawers[app_id] = drawer
+        return True
+
+    def _writable(self, app_id: bytes, key: str) -> dict[str, bytes] | None:
+        """The drawer to change, or None when this key must not be written."""
         try:
-            os.write(fd, blob)
-            os.fsync(fd)
-        finally:
-            os.close(fd)
-        os.replace(tmp, path)
+            drawer = self._load(app_id)
+        except OSError:
+            return None
+        return None if key in self._unanswered.get(app_id, ()) else drawer
 
     # -- public API -------------------------------------------------------
 
@@ -138,12 +157,23 @@ class AppStorage:
         if not _valid_id(app_id) or not _valid_key(key):
             return None
         with self._lock:
-            return self._load(app_id).get(key)
+            try:
+                value = self._load(app_id).get(key)
+            except OSError:
+                if (app_id in self._unanswered
+                        or len(self._unanswered) < MAX_DRAWERS):
+                    asked = self._unanswered.setdefault(app_id, set())
+                    if len(asked) < MAX_KEYS:
+                        asked.add(key)
+                raise
+            self._unanswered.get(app_id, set()).discard(key)
+            return value
 
     def put(self, app_id: bytes, key: str, value: bytes) -> bool:
         """Store ``value`` under ``key`` in the app's drawer. Rejects (returns
         False) anything that would breach a bound — oversized key/value, a full
-        drawer, or a brand-new drawer once the drawer cap is reached."""
+        drawer, or a brand-new drawer once the drawer cap is reached — and
+        anything the disk will not take, or a drawer it will not give back."""
         if not _valid_id(app_id) or not _valid_key(key):
             return False
         if not isinstance(value, (bytes, bytearray)) or len(value) > MAX_VALUE:
@@ -153,27 +183,26 @@ class AppStorage:
             if (app_id not in self._loaded and app_id not in self._drawers
                     and len(self._drawers) >= MAX_DRAWERS):
                 return False
-            drawer = self._load(app_id)
+            drawer = self._writable(app_id, key)
+            if drawer is None:
+                return False
             if key not in drawer and len(drawer) >= MAX_KEYS:
                 return False
             new_bytes = (sum(len(v) for k, v in drawer.items() if k != key)
                          + len(value))
             if new_bytes > MAX_DRAWER_BYTES:
                 return False
-            drawer[key] = value
-            self._save(app_id, drawer)
-            return True
+            return self._store(app_id, {**drawer, key: value})
 
     def delete(self, app_id: bytes, key: str) -> bool:
         if not _valid_id(app_id) or not _valid_key(key):
             return False
         with self._lock:
-            drawer = self._load(app_id)
-            if key not in drawer:
+            drawer = self._writable(app_id, key)
+            if drawer is None or key not in drawer:
                 return False
-            del drawer[key]
-            self._save(app_id, drawer)
-            return True
+            return self._store(
+                app_id, {k: v for k, v in drawer.items() if k != key})
 
     def list_keys(self, app_id: bytes) -> list[str]:
         if not _valid_id(app_id):

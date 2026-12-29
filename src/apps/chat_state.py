@@ -50,6 +50,10 @@ class DrawerStore:
     def delete(self, key: str) -> bool:
         return self._s.delete(self._app, key)
 
+    def list_keys(self) -> list[str]:
+        return self._s.list_keys(self._app)
+
+
 _MAX_PSEUDO = 32
 _MAX_BIO = 1024
 _MAX_AVATAR = 48 * 1024    # avatar thumbnail bytes (per profile)

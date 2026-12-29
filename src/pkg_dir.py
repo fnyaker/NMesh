@@ -606,6 +606,12 @@ class PackageBook:
             return []        # "I did not read the package" is not agreement
         return [entry for entry in self._entries.values() if entry["src"] == src]
 
+    def named(self, kind: int, folded: str) -> list[dict]:
+        """Every entry of this kind under exactly this name. All of them: a
+        list cut before it is judged is one a stranger can fill."""
+        return [entry for entry in self._entries.values()
+                if entry["kind"] == kind and entry["folded"] == folded]
+
     def of_node(self, node_id: bytes) -> list[dict]:
         """What one machine says it holds — the only join between a package and
         a node, and one the node makes about itself."""

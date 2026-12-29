@@ -195,8 +195,8 @@ ever form and looks in a trace like proof that everything works.
 (we have issued memberships, so our root is a root out there), `expired` (we
 still trust an anchor we did not sign, so we were let in once), `none`. Told
 apart by the anchors we trust and the certificates we have issued — both
-persisted — never by the expired certificate, which `add` refuses to read back
-and `prune_expired` deletes.
+persisted — never by the expired certificate, which is kept only in case the
+clock was wrong.
 
 ### The address that answers as somebody else
 Routing entries come from gossip and an entry can name the wrong machine —
@@ -2564,6 +2564,29 @@ running X.
   tree back (`src/boot_guard.py`). The guard runs from `start.sh` **before**
   dependencies are installed or imports verified — after them, a broken tree
   exits through `fail` and the guard is never reached.
+- **Running is not having worked.** The journal dropped its entry as soon as a
+  start found the new version running. If that version then crashed, the guard
+  put the old one back, the journal had nothing about it, and the same release
+  was installed again: a loop with a restart in the middle. The entry now goes
+  when the trial ends, and a rollback writes one even when there was none.
+- **The backup has to be the last version that *proved* itself.** Every swap
+  emptied `.nmesh-previous` first, so two installations before one restart left a
+  never-started tree as the only way back. A tree on trial is what gets thrown
+  away now.
+- **The thing that repairs must not be inside what is being moved.** The guard
+  lives in `src/`, and a power cut between `src/` leaving and its replacement
+  arriving left a machine with neither node nor guard. The swap is announced on
+  disk before it starts, and a copy of the guard stays outside `src/`.
+- **An exact answer is part of a download's bound.** A slice shorter than asked
+  was accepted, and each one renewed the timeout: a source answering a byte at a
+  time held the update for months. A slice is the size asked for or the source is
+  dropped, and the whole download has an end.
+- **A veto anybody can cast is a switch anybody can press.** Any key that signed
+  other bytes under the same version number blocked the unattended install, and
+  keys are free. Only a key this operator pinned can dispute one now.
+- **A record *says* what a package holds.** An agreement counted over source
+  digests taken from directory records is an agreement over claims. The digest is
+  recomputed from the bytes that arrived, just before they are installed.
 - **A unit that says "something will restart you" has to mean it.** OpenRC's
   service used `command_background=true`: start-stop-daemon starts a process and
   forgets it. The unit exported `NMESH_SERVICE_MANAGED=1`, so the node exited
@@ -2599,6 +2622,59 @@ bounds them now); these were the others.
 - **The limit itself.** The soft limit a service manager hands out is a number
   chosen for a shell. `fd_limit.raise_soft_limit()` raises it to the hard limit
   (capped at 65 536) at start.
+
+## Losing data without an error
+
+All fixed; the mechanics are in [`state-on-disk.md`](state-on-disk.md).
+
+- **"Cannot read" taken for "nothing there".** Out of descriptors for a moment,
+  an app's drawer loaded as empty and the next `put` wrote that over the
+  contacts. The same `except OSError: return {}` was in the app registry, the
+  permission book, the sessions, the subscriptions and `nmesh.conf`. And
+  `os.path.exists` answers `False` for a directory we may not enter, which made
+  a **new identity**.
+- **`os.write` may write less than it was given**, on a disk that is nearly
+  full, without raising. The truncated file then replaced the good one.
+- **A file bounded when read and not when written** is a file that works until
+  the day it is all lost: sessions over 16 MiB, a permission book over 512 KiB,
+  a drawer whose key names escape to more than its ceiling.
+- **Deleting on a date deletes on a clock.** A board that starts years ahead
+  pruned its own membership and saved. Setting the clock right was not enough
+  even with the certificate kept: the chain cached meanwhile was our self-signed
+  one, "good until never".
+- **An exception swallowed around a write is a write that did not happen.** The
+  writer thread walked tables the loop was changing.
+- **A page that saves a whole file saves what it did not know had changed.**
+  Send and write the difference, under a lock that covers the read.
+
+## A document cut to fit is a document lost
+
+Fleet kept its trust ledger as one JSON document and stored
+`blob[:200 * 1024]`. A signed proof weighs 7 KiB, so the 28th managed node — or
+eighteen requests from strangers nobody had accepted — made the cut fall inside a
+row. Memory stayed right, so nothing showed until the next start read invalid
+JSON, trusted nobody, and the following save erased the rest.
+
+Two rules came out of it. **Refuse at the door**: a store with a ceiling says no
+to the new row, where somebody is there to hear it, and never shortens what it
+already accepted. **What a stranger can make you store is bounded apart** from
+what you decided to keep. The chat's history had the same shape: one budget for
+everybody, the oldest half dropped when it was spent, so five long messages from
+a stranger erased everybody else's (`ChatBridge._trim_locked`).
+
+## "Off the receive loop" was still on the event loop
+
+Fleet's file operations were spawned as a task "because a mount that has gone away
+can take a long time to answer". A task is not a thread: `os.listdir` on a dead NFS
+mount held every link, the console and every app with it, and a plain *status* did
+the same through `statvfs`. Anything that touches a disk path an operator chose, or
+a mount, goes through `fleet_host.HostWorker`. Two traps in doing so:
+
+- **A blocked thread cannot be cancelled**, so a timeout alone leaks one per
+  request. What was given up on has to keep counting against the limit.
+- **A file handed to a thread must be handed over.** The upload is taken out of
+  `_uploads` while a slice is written; left there, a right taken back meanwhile
+  closed the descriptor under the thread, whose number the next open file reuses.
 
 ## Miscellaneous
 
@@ -2763,6 +2839,31 @@ reserves the block a test actually uses. Two unit tests
 about one run in twelve with "connection refused"; they use `free_port()` now,
 and the same guard file refuses a random port pick anywhere under `tests/`.
 
+## The launcher: what is not the mesh must not stop it
+
+- **An `OSError` from the console's bind ended the process**, mesh included, and
+  a service manager then restarted it into the same error for ever: a
+  `console_port` somebody else held, saved from the console with "Saved", lost a
+  remote node. `ConsoleKeeper` and `_open_or_retry` (`scripts/nmesh_node.py`) open
+  what may fail, raise an alert and retry behind the node. → Anything added to
+  `_run` that can fail for a reason outside the node goes through one of them.
+- **`WebConsole.attach` and `bind` are two things.** The control plane, the
+  restart and the apps' calls are attached to the node; the socket comes and goes.
+  `bind` closes the old address only after the new one is open.
+- **`start_udp` keeps the listener it failed to bind**, and answers "already
+  listening" ever after: call `stop_udp` after a failure (`_start_udp`).
+- **Python's default SIGTERM runs no `finally`.** The ordered stop existed and
+  `systemctl stop` never reached it. `Shutdown` installs handlers with
+  `signal.signal`, not `loop.add_signal_handler`: the latter does not exist on
+  Windows and is not heard while the loop is stuck, which is when a second signal
+  matters. `asyncio.run` can also hang after `main` returns, joining the default
+  executor, so a watchdog thread bounds the exit itself.
+- **`asyncio.wait_for` waits for the cancellation it asks for.** A step that
+  swallows `CancelledError` outlives its timeout; `Shutdown._step` uses
+  `asyncio.wait` and walks away.
+- **`NaN` passes every range check.** `until <= now` and `until > limit` are both
+  false, so a session file holding `NaN` was a session for ever; JSON parses it.
+
 ## Neighbourhood maintenance
 
 - **Two dialers, one address.** `_pending_connections` stops two
@@ -2922,6 +3023,16 @@ the code, and each looked right from reading it.
   Stop, rename aside, create, start, wait `SETTLE`; on any failure the new one
   is deleted and the old one renamed back and restarted. Removing first turns a
   bad image into an outage.
+- **…and cancelling is a failure too.** Only `DockerError` triggered the way
+  back; the app stopping raises `CancelledError`, which left the old container
+  stopped under `…-nmesh-old-…` and nothing under its name. The way back now runs
+  on anything, shielded, and at the next start for a node that was killed. Read
+  what holds the name from the daemon first: a create that was cancelled may
+  still have happened.
+- **A node in a container can be asked to update itself.** `/etc/hostname`,
+  `/etc/hosts` and `/etc/resolv.conf` in `/proc/self/mountinfo` name the container
+  a process is in — only those three: on a Docker *host*, other mounts carry other
+  containers' ids, and with `network_mode: host` the hostname is the machine's.
 - **`docker` on the PATH is not compose.** The CLI is very often installed
   without the compose plugin; `compose_available()` answered from
   `shutil.which("docker")` and offered updates that then failed. Compose is

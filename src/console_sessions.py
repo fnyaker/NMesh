@@ -22,10 +22,32 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import secrets
 import threading
 import time
+
+
+def _safe_file():
+    """``src/safe_file.py``, whichever way this module was loaded.
+
+    ``scripts/nmesh_password.py`` loads this file on its own — importing the
+    package would pull in the node and liboqs — and a relative import then has
+    no package to start from."""
+    try:
+        from . import safe_file as module
+    except ImportError:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "nmesh_safe_file", os.path.join(
+                os.path.dirname(os.path.abspath(__file__)), "safe_file.py"))
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    return module
+
+
+safe_file = _safe_file()
 
 FILENAME = "console.sessions"
 MIN_SECONDS = 60
@@ -53,6 +75,19 @@ def clamp_seconds(value) -> int:
     except (TypeError, ValueError):
         return DEFAULT_SECONDS
     return max(MIN_SECONDS, min(seconds, MAX_SECONDS))
+
+
+def _instant(value) -> float | None:
+    """A time read back from the file, or ``None`` when it is not one. JSON
+    carries NaN, which compares as neither past nor future, and integers too
+    large to be a float."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        value = float(value)
+    except OverflowError:
+        return None
+    return value if math.isfinite(value) else None
 
 
 def _clean_label(label) -> str:
@@ -85,7 +120,7 @@ class LastingSessions:
             if len(raw) > _FILE_MAX:
                 return
             document = json.loads(raw.decode("utf-8"))
-        except (OSError, ValueError, UnicodeDecodeError):
+        except (OSError, ValueError, RecursionError):
             # Unreadable means nobody stays signed in, which is the safe way
             # round: the operator signs in again, and nothing is trusted that
             # could not be read.
@@ -96,35 +131,27 @@ class LastingSessions:
         for row in document[:MAX_SESSIONS]:
             if not isinstance(row, dict):
                 continue
-            digest, until = row.get("h"), row.get("until")
+            digest, until = row.get("h"), _instant(row.get("until"))
             if (not isinstance(digest, str) or len(digest) != 64
                     or not all(ch in "0123456789abcdef" for ch in digest)
-                    or not isinstance(until, (int, float)) or until <= now):
+                    or until is None or until <= now):
                 continue
             # A deadline further away than any login could have asked for was
             # not written by this code; it is dropped rather than believed.
             if until > now + MAX_SECONDS + 60:
                 continue
-            self._held[digest] = {"until": float(until),
-                                  "made": float(row.get("made") or now),
+            self._held[digest] = {"until": until,
+                                  "made": _instant(row.get("made")) or now,
                                   "label": _clean_label(row.get("label"))}
 
     def _save(self) -> None:
         if not self._path:
             return
         rows = [{"h": digest, **entry} for digest, entry in self._held.items()]
-        tmp = self._path + ".tmp"
         try:
-            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-            with os.fdopen(fd, "w") as handle:
-                json.dump(rows, handle)
-            os.chmod(tmp, 0o600)
-            os.replace(tmp, self._path)
+            safe_file.write_atomic(self._path, json.dumps(rows))
         except OSError:
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
+            pass            # held in memory; they end with this process
 
     def _expire(self, now: float) -> bool:
         gone = [digest for digest, entry in self._held.items()

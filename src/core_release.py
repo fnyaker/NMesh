@@ -77,6 +77,10 @@ import tarfile
 import time
 from collections import OrderedDict
 
+from . import safe_file
+from .state_file import StateFile
+from .version import parse as parse_version
+
 _DOMAIN = b"nmesh-core-release-v1"
 
 # What a core release is called in the package directory. A name, not an
@@ -94,7 +98,9 @@ MAX_NOTES_LEN = 4000
 MAX_NAME_LEN = 64
 MAX_PUBLISHERS = 32          # pinned keys an operator may hold
 MAX_CATALOG = 64             # releases tracked in the gossiped book
+MAX_PER_PUBLISHER = 8        # of which one key may hold this many, its newest
 MAX_EQUIVOCATIONS = 8        # publishers we keep a self-contradiction proof about
+_MAX_PINS_BYTES = 1024 * 1024  # the pins file: 32 keys are some 130 KB
 MAX_HELD_PACKAGES = 4        # packages this node keeps to serve others
 PUBLISHER_ID_LEN = 20
 # An automatic install ends in a restart, so it must be able to give up: a
@@ -390,6 +396,13 @@ def parse_release(data: bytes, verify) -> dict:
     # input is read from the checked value, never from a key that may be absent.
     if not verify(_signing_input({**doc, "notes": notes}), signature, publisher):
         raise ReleaseError("release signature invalid")
+    # One signature, one descriptor. A release is named by the hash of these
+    # bytes, so any freedom left in them — an extra field, a space, a capital in
+    # the hex — is an endless supply of new names for one genuine release.
+    exact = {**{key: doc[key] for key in _RELEASE_KEYS if key in doc},
+             "sig": signature.hex()}
+    if bytes(data) != json.dumps(exact, sort_keys=True).encode("utf-8"):
+        raise ReleaseError("release is not in its signed form")
     doc["publisher"] = publisher
     doc["publisher_id"] = publisher_id(publisher)
     doc["notes"] = notes
@@ -417,19 +430,13 @@ class TrustedPublishers:
 
     def __init__(self, path: str | None = None,
                  max_publishers: int = MAX_PUBLISHERS) -> None:
-        self._path = path
+        self._file = StateFile(path, _MAX_PINS_BYTES) if path else None
         self._max = max_publishers
         self._entries: dict[str, dict] = self._load()
 
     def _load(self) -> dict[str, dict]:
-        if not self._path:
-            return {}
-        try:
-            with open(self._path) as handle:
-                doc = json.load(handle)
-        except (FileNotFoundError, OSError, ValueError):
-            return {}
-        if not isinstance(doc, dict):
+        doc = self._file.read_json() if self._file is not None else None
+        if doc is None:
             return {}
         out: dict[str, dict] = {}
         for key, value in doc.items():
@@ -476,18 +483,8 @@ class TrustedPublishers:
         }
 
     def _save(self) -> None:
-        if not self._path:
-            return
-        tmp = f"{self._path}.tmp.{os.getpid()}"
-        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
-        handle = os.open(tmp, flags, 0o600)
-        try:
-            with os.fdopen(handle, "w") as stream:
-                json.dump(self._entries, stream)
-        except BaseException:
-            os.unlink(tmp)
-            raise
-        os.replace(tmp, self._path)
+        if self._file is not None:
+            self._file.write(json.dumps(self._entries))
 
     def add(self, public_key: bytes, name: str = "", auto: bool = False,
             endorsed: bool = False, code: bool = True) -> dict:
@@ -678,36 +675,31 @@ class AutoInstallJournal:
                       and not isinstance(value.get("at"), bool) else 0}
 
     def _save(self) -> None:
-        if not self._path:
-            return
-        tmp = f"{self._path}.tmp.{os.getpid()}"
-        handle = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        try:
-            with os.fdopen(handle, "w") as stream:
-                json.dump(self._entries, stream)
-        except BaseException:
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
-            raise
-        os.replace(tmp, self._path)
+        if self._path:
+            safe_file.write_atomic(self._path, json.dumps(self._entries))
 
-    def settle(self, running_version: str) -> list[str]:
+    def settle(self, running_version: str, *, on_trial: bool = False) -> list[str]:
         """Read the journal against what is actually running, at startup.
 
         Every entry naming the running version did what it was written for, and
         is dropped. Returns the versions that did **not** take, so the node can
         say so rather than quietly trying again. An attempt the new tree refused
         before anything restarted (it would not import) never tried to take,
-        and is not reported as having failed to; it still counts."""
-        stale = []
+        and is not reported as having failed to; it still counts.
+
+        ``on_trial``: running is not yet having worked. The entry is kept until
+        a start finds the trial over, because if the tree dies the version that
+        comes back has to know it tried — forgetting here is how one bad release
+        was installed again for ever."""
+        stale, changed = [], False
         for key, entry in list(self._entries.items()):
             if entry["version"] == running_version:
-                del self._entries[key]
+                if not on_trial:
+                    del self._entries[key]
+                    changed = True
             elif not entry["refused"]:
                 stale.append(entry["version"])
-        if stale or not self._entries:
+        if changed:
             self._save()
         return stale
 
@@ -715,8 +707,23 @@ class AutoInstallJournal:
         entry = self._entries.get(release_id_hex)
         return entry["attempts"] if entry else 0
 
-    def exhausted(self, release_id_hex: str) -> bool:
-        return self.attempts(release_id_hex) >= MAX_AUTO_ATTEMPTS
+    def exhausted(self, release_id_hex: str, version: str = "") -> bool:
+        """Is this release done with, by its package or by its version? A
+        rollback only knows the version, and the version is what failed."""
+        return MAX_AUTO_ATTEMPTS in (
+            self.attempts(release_id_hex),
+            self.attempts(self._version_key(version)) if version else 0)
+
+    @staticmethod
+    def _version_key(version: str) -> str:
+        """Where what is known of a version alone is kept, whoever built it."""
+        return hashlib.sha256(b"nmesh-version:" + version.encode("utf-8")
+                              ).digest()[:PUBLISHER_ID_LEN].hex()
+
+    def interrupted(self, version: str) -> int:
+        """Note an installation that was cut short. One attempt, not the end of
+        it: a power cut says nothing about the release."""
+        return self.record(self._version_key(version), version, refused=True)
 
     def record(self, release_id_hex: str, version: str, *,
                refused: bool = False) -> int:
@@ -742,9 +749,11 @@ class AutoInstallJournal:
         self._save()
         return attempts
 
-    def forget(self, release_id_hex: str) -> None:
+    def forget(self, release_id_hex: str, version: str = "") -> None:
         """Drop one entry — an operator installing by hand is a fresh start."""
-        if self._entries.pop(release_id_hex, None) is not None:
+        dropped = [self._entries.pop(key, None) for key in
+                   (release_id_hex, self._version_key(version))]
+        if any(dropped):
             self._save()
 
     def abandon(self, version: str) -> int:
@@ -753,8 +762,13 @@ class AutoInstallJournal:
         What the boot guard's rollback calls for: a tree that was started
         several times and never stayed up has used its chances in one go, and
         installing it again would only buy the same crash loop a second time.
+        An installation by hand leaves no entry, and one is written here: what
+        did not stay up for an operator will not for the installer either.
         Returns how many entries that closed."""
         closed = 0
+        if not any(entry["version"] == version
+                   for entry in self._entries.values()):
+            self.record(self._version_key(version), version, refused=True)
         for entry in self._entries.values():
             if entry["version"] == version and entry["attempts"] < MAX_AUTO_ATTEMPTS:
                 entry["attempts"] = MAX_AUTO_ATTEMPTS
@@ -934,6 +948,14 @@ def catalogue_entry(doc: dict, release_bytes: bytes,
     }
 
 
+def _release_order(entry: dict) -> tuple:
+    """Oldest to newest, by version and then by date. An unreadable version is
+    older than any other: it can never be installed either."""
+    parsed = parse_version(entry["version"]) or (-1, 0, 0, "")
+    # No suffix sorts after any suffix: 1.2.0 supersedes 1.2.0-rc1.
+    return parsed[:3], not parsed[3], parsed[3], entry["ts"]
+
+
 class ReleaseBook:
     """Every signed release we know, keyed by **the descriptor's own content
     key** — one entry per release, several per signing key.
@@ -988,7 +1010,10 @@ class ReleaseBook:
             return None
         is_trusted = bool(trusted(doc["publisher"])) if trusted else False
         self._note_equivocation(doc, release_bytes, is_trusted)
-        if len(self._entries) >= self._max and not self._make_room(is_trusted):
+        if not self._keep_newest(doc):
+            return None
+        if len(self._entries) >= self._max and not self._make_room(
+                is_trusted, doc):
             return None
         self._entries[key] = catalogue_entry(doc, release_bytes, is_trusted)
         return "new"
@@ -1032,14 +1057,37 @@ class ReleaseBook:
                 return True
         return False
 
-    def _make_room(self, for_trusted: bool) -> bool:
+    def _keep_newest(self, doc: dict) -> bool:
+        """Is there room among what this key already has here? Its oldest makes
+        way for something newer; something older than all of it stays out.
+
+        Without this a project's own past filled the book: after enough releases
+        from one pinned key, the next one was the one refused."""
+        held = [(_release_order(entry), key)
+                for key, entry in self._entries.items()
+                if entry["publisher_id"] == doc["publisher_id"]]
+        if len(held) < MAX_PER_PUBLISHER:
+            return True
+        oldest, key = min(held)
+        if _release_order(doc) <= oldest:
+            return False
+        del self._entries[key]
+        return True
+
+    def _make_room(self, for_trusted: bool, doc: dict) -> bool:
         if not for_trusted:
             return False
         untrusted = [(entry["ts"], key) for key, entry in self._entries.items()
                      if not entry["trusted"]]
-        if not untrusted:
+        if untrusted:
+            del self._entries[min(untrusted)[1]]
+            return True
+        # Nothing but accepted keys: the oldest release of all of them goes.
+        oldest, key = min((_release_order(entry), key)
+                          for key, entry in self._entries.items())
+        if _release_order(doc) <= oldest:
             return False
-        del self._entries[min(untrusted)[1]]
+        del self._entries[key]
         return True
 
     def retrust(self, trusted) -> None:
@@ -1080,7 +1128,13 @@ class ReleaseBook:
         return self._equivocations.get(key)
 
     def releases(self) -> list[bytes]:
-        return [entry["release"] for entry in self._entries.values()]
+        """Every descriptor, in the order worth sending them: accepted keys
+        first, then newest first. A peer stops listening after so many in a
+        minute, and what it must not miss is the latest."""
+        return [entry["release"] for entry in sorted(
+            self._entries.values(),
+            key=lambda entry: (entry["trusted"], _release_order(entry)),
+            reverse=True)]
 
     def by_signer(self, signer_id) -> list[dict]:
         """Every release this key has signed that we hold, newest first.
@@ -1119,8 +1173,12 @@ class ReleaseBook:
                 found.append(entry["publisher"])
         return found
 
-    def contradicts(self, version: str, sha256: str) -> bool:
+    def contradicts(self, version: str, sha256: str, among=None) -> bool:
         """Does anybody claim this version with *different* content?
+
+        ``among(public_key) -> bool`` says whose word counts. Whatever stops an
+        install has to pass it: a key costs nothing to make, and one made for
+        the occasion used to stop every automatic update on the mesh.
 
         Either the network has forked or somebody is signing a build of their
         own under a version everyone recognises. Both are things to stop an
@@ -1128,6 +1186,7 @@ class ReleaseBook:
         honest publishers can disagree by accident, and the answer to that is
         also to stop and let a human look."""
         return any(entry["version"] == version and entry["sha256"] != sha256
+                   and (among is None or among(entry["publisher"]))
                    for entry in self._entries.values())
 
     def list(self) -> list[dict]:

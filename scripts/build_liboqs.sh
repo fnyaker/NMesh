@@ -93,7 +93,7 @@ command -v ninja >/dev/null 2>&1 && GENERATOR=(-GNinja)
 # signature API the wrapper loads is compiled without any scheme behind it;
 # the schemes themselves stay off, by name, should a release turn one on.
 # No OpenSSL, so no dev headers are needed.
-cmake -S "$SRC" -B "$WORK/build" "${GENERATOR[@]}" \
+cmake -S "$SRC" -B "$WORK/build" ${GENERATOR[@]+"${GENERATOR[@]}"} \
     -DCMAKE_BUILD_TYPE=Release \
     -DBUILD_SHARED_LIBS=ON \
     -DOQS_BUILD_ONLY_LIB=ON \

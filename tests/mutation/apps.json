@@ -178,16 +178,15 @@
     "new": "            if False:\n",
     "tests": [
       "tests/test_refusals_apps.py::TestAWatchedAppInstallsItself::test_it_does_not_with_one_condition_missing[a key nobody chose]",
-      "tests/test_refusals_apps.py::TestAWatchedAppInstallsItself::test_it_does_not_with_one_condition_missing[one party short]",
-      "tests/test_refusals_apps.py::TestWatchedNodeSoftwareInstallsItself::test_it_does_not_with_one_condition_missing[one party short]"
+      "tests/test_refusals_apps.py::TestAWatchedAppInstallsItself::test_it_does_not_with_one_condition_missing[one party short]"
     ]
   },
   {
     "id": "TD7-pin",
     "what": "Watched node software installs itself under a key pinned for manual installs only.",
     "file": "src/node.py",
-    "old": "            if not allowed or not self._may_try(release[\"release_id\"]):\n                continue\n            if self._auto_journal.exhausted(release[\"release_id\"].hex()):\n                continue      # the release pass says so, once\n            await",
-    "new": "            if not self._may_try(release[\"release_id\"]):\n                continue\n            if self._auto_journal.exhausted(release[\"release_id\"].hex()):\n                continue      # the release pass says so, once\n            await",
+    "old": "            if not allowed or not self._may_try(release[\"release_id\"]):\n                continue\n            if self._auto_journal.exhausted(release[\"release_id\"].hex(),\n                                            release[\"version\"]):\n                continue      # the release pass says so, once\n            await",
+    "new": "            if not self._may_try(release[\"release_id\"]):\n                continue\n            if self._auto_journal.exhausted(release[\"release_id\"].hex(),\n                                            release[\"version\"]):\n                continue      # the release pass says so, once\n            await",
     "tests": [
       "tests/test_refusals_apps.py::TestWatchedNodeSoftwareInstallsItself::test_it_does_not_with_one_condition_missing[pinned for a person to press]"
     ]

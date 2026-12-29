@@ -39,6 +39,30 @@ class TestLauncher:
             assert open(out).read() == "the-token|8790"
         await launcher.stop_all()
 
+    async def test_the_console_password_is_not_handed_down(self, monkeypatch,
+                                                           tmp_path):
+        monkeypatch.setenv("NMESH_CONSOLE_PASSWORD", "drives-the-whole-node")
+        launcher = ProcessLauncher(_Conn())
+        out = tmp_path / "env"
+        lp = await launcher.launch([sys.executable, "-c", (
+            "import os,sys; open(sys.argv[1],'w').write("
+            "os.environ.get('NMESH_CONSOLE_PASSWORD','absent'))"), str(out)])
+        await asyncio.wait_for(lp.process.wait(), timeout=15)
+        assert out.read_text() == "absent"
+
+    async def test_kill_now_leaves_nothing(self, tmp_path):
+        launcher = ProcessLauncher(_Conn())
+        ready = tmp_path / "ready"
+        lp = await launcher.launch([sys.executable, "-c", (
+            "import signal,sys,time; signal.signal(15, signal.SIG_IGN);"
+            "open(sys.argv[1],'w').close(); time.sleep(100)"), str(ready)])
+        while not ready.exists():
+            await asyncio.sleep(0.02)
+        launcher.kill_now()
+        await asyncio.wait_for(lp.process.wait(), timeout=5)
+        await launcher.stop_all()
+        assert launcher.processes == []
+
     async def test_bad_command_rejected(self):
         launcher = ProcessLauncher(_Conn())
         with pytest.raises(ValueError):

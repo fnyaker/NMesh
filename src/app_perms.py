@@ -53,6 +53,7 @@ import threading
 import time
 
 from . import faults
+from .state_file import StateFile
 
 NORMAL = "normal"
 SENSITIVE = "sensitive"
@@ -391,7 +392,8 @@ class PermissionBook:
     granted, never a crash and never a grant nobody made."""
 
     def __init__(self, state_dir: str | None = None) -> None:
-        self._path = os.path.join(state_dir, _FILENAME) if state_dir else None
+        self._file = (StateFile(os.path.join(state_dir, _FILENAME), _FILE_MAX)
+                      if state_dir else None)
         self._lock = threading.RLock()
         self._apps: dict[str, dict] = {}
         # Built-in apps are declared on every start rather than read back: what
@@ -402,17 +404,11 @@ class PermissionBook:
     # -- persistence ------------------------------------------------------
 
     def _load(self) -> None:
-        if not self._path:
-            return
-        try:
-            if os.path.getsize(self._path) > _FILE_MAX:
-                return
-            with open(self._path, encoding="utf-8") as handle:
-                document = json.load(handle)
-        except (OSError, ValueError):
-            return
-        apps = document.get("apps") if isinstance(document, dict) else None
+        document = self._file.read_json() if self._file is not None else None
+        apps = document.get("apps") if document is not None else None
         if not isinstance(apps, dict):
+            if document is not None:
+                self._file.set_aside("no table of apps in it")
             return
         for app_hex, stored in list(apps.items())[:MAX_APPS]:
             if not isinstance(app_hex, str) or not _HEX_RE.match(app_hex):
@@ -436,20 +432,28 @@ class PermissionBook:
                         if isinstance(stored.get("seen"), (int, float)) else 0.0,
             }
 
+    def _render(self) -> bytes:
+        """The book, within what `_load` will read back. What an app says about
+        itself goes first — it says it again when it next connects — and what a
+        human granted never does."""
+        apps = self._apps
+        for less in (lambda manifest: manifest,
+                     lambda manifest: {**manifest, "api": []},
+                     lambda manifest: None):
+            blob = json.dumps(
+                {"apps": {app: {**entry, "manifest": entry["manifest"]
+                                and less(entry["manifest"])}
+                          for app, entry in apps.items()}},
+                separators=(",", ":")).encode("utf-8")
+            if len(blob) <= _FILE_MAX:
+                break
+        return blob
+
     def _save(self) -> None:
-        if not self._path:
+        if self._file is None:
             return
         try:
-            blob = json.dumps({"apps": self._apps},
-                              separators=(",", ":")).encode("utf-8")
-            tmp = f"{self._path}.tmp.{os.getpid()}"
-            descriptor = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-            try:
-                os.write(descriptor, blob)
-                os.fsync(descriptor)
-            finally:
-                os.close(descriptor)
-            os.replace(tmp, self._path)
+            self._file.write(self._render())
         except OSError as exc:
             faults.note("app permissions save", exc)
 
