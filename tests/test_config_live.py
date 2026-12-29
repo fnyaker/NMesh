@@ -73,7 +73,7 @@ class TestSavingAppliesWhatItCan:
                     "mlo_always": True, "dynamic_address": True,
                     "transport_balance": 70, "update_check_minutes": 60,
                     "update_when_active": True, "no_abuse_gossip": True,
-                    "route_hold_minutes": 3}})
+                    "no_punch": True, "route_hold_minutes": 3}})
                 assert reply.ok, reply.error
                 assert reply.result["restart_required"] is False
                 assert reply.result["pending"] == []
@@ -83,6 +83,7 @@ class TestSavingAppliesWhatItCan:
                 assert node._update_check_seconds == 3600
                 assert node._update_when_active is True
                 assert node._gossip_abuse is False
+                assert node._punch_enabled is False
                 assert node._route_hold == 180
                 stored, problems = node_config.load(path)
                 assert problems == []

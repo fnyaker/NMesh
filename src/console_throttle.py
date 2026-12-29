@@ -108,7 +108,7 @@ class LoginThrottle:
                     held.failures = 0
                 if held is not None and now < held.until:
                     raise Refused(held.until - now)
-                if self._has_room(held, now):
+                if self._has_room(held):
                     break
                 left = deadline - time.monotonic()
                 if left <= 0:
@@ -133,17 +133,16 @@ class LoginThrottle:
                 if now - self._window_from >= BRAKE_WINDOW:
                     self._window_from, self._window_failures = now, 0
                 self._window_failures += 1
-                over = held.failures - self._allowance(now)
+                over = held.failures - self._allowance()
                 if over >= 0:
                     held.until = now + min(MAX_DELAY, FIRST_DELAY * 2 ** min(over, 16))
             self._room.notify_all()
 
-    def _allowance(self, now: float) -> int:
-        braked = (self._window_failures >= BRAKE_FAILURES
-                  and now - self._window_from < BRAKE_WINDOW)
-        return BRAKED_FAILURES if braked else FREE_FAILURES
+    def _allowance(self) -> int:
+        return (BRAKED_FAILURES if self._window_failures >= BRAKE_FAILURES
+                else FREE_FAILURES)
 
-    def _has_room(self, held, now: float) -> bool:
+    def _has_room(self, held) -> bool:
         if self._inflight >= MAX_INFLIGHT:
             return False
         if held is None:
@@ -151,7 +150,7 @@ class LoginThrottle:
         if held.failures and self._inflight >= MAX_INFLIGHT - 1:
             return False
         # One failure from waiting, and the attempts already running may be it.
-        near = held.failures + 1 >= self._allowance(now)
+        near = held.failures + 1 >= self._allowance()
         return held.inflight < (1 if near else MAX_PER_SOURCE)
 
     def _admit(self, source: str, now: float) -> _Source:

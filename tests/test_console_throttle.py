@@ -7,6 +7,7 @@ cared to repeat it. The policy is tested on its own clock; the console's two
 doors (`/api/login`, `/api/password`) on a real server.
 """
 import asyncio
+import http.client
 import threading
 import time
 
@@ -207,7 +208,7 @@ class TestWhatAnAddressIs:
 
 
 class TestTheConsole:
-    """Both doors. The other address is the loopback's second one."""
+    """Both doors, on a real server."""
 
     async def test_a_locked_address_is_told_for_how_long(self):
         node, console = await _make_console()
@@ -226,13 +227,22 @@ class TestTheConsole:
             console.stop(); await node.stop()
 
     async def test_the_owner_gets_in_from_elsewhere(self):
+        """Somebody at the loopback's second address keeps guessing; whoever is
+        at its first is not made to wait for it."""
         node, console = await _make_console()
+
+        def guess():
+            conn = http.client.HTTPConnection("127.0.0.1", console.port, timeout=8,
+                                              source_address=("127.0.0.2", 0))
+            conn.request("POST", "/api/login", b'{"password": "wrong"}')
+            status = conn.getresponse().status
+            conn.close()
+            return status
+
         try:
-            for _ in range(ct.FREE_FAILURES):
-                console._throttle.begin("192.0.2.66")
-                console._throttle.end("192.0.2.66", False)
-            with pytest.raises(ct.Refused):
-                console._throttle.begin("192.0.2.66")
+            answers = [await asyncio.to_thread(guess)
+                       for _ in range(ct.FREE_FAILURES + 1)]
+            assert answers == [401] * ct.FREE_FAILURES + [429]
             status, token = await _login(console)
             assert status == 200 and token
         finally:
