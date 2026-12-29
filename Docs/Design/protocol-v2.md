@@ -83,11 +83,11 @@ removing the marker makes the v1 handshake fail instead of succeeding in the
 old mode. A random v1 challenge carries the marker with probability 2⁻⁴⁸.
 
 What remains is getting a valid v1 signature by other means, and there are two:
-one recorded before the server was updated, and one obtained live, because the
-v1 `E2E_HANDSHAKE_ACK` signs `nonce ‖ ct ‖ pub` with a nonce the asker chooses,
-which is the very format of `HANDSHAKE_ACK`. So during the mixed period the
-marker alone does not stop an active attacker; `COMMIT` (§9.3) does. The name `link2` also goes in `CAPABILITIES`, for display only:
-no decision may rest on it.
+one recorded before the server was updated, and one obtained live, because the v1
+`E2E_HANDSHAKE_ACK` signs `nonce ‖ ct ‖ pub` with a nonce the asker chooses, which
+is the very format of `HANDSHAKE_ACK`. So during the mixed period the marker alone
+does not stop an active attacker; `COMMIT` (§9.3) does. The name `link2` also goes
+in `CAPABILITIES`, for display only: no decision may rest on it.
 
 ## 4. Who may invite and ban
 
@@ -157,11 +157,12 @@ console MUST warn below two and MUST refuse the closing of §9.4 below two.
   terms: it has no other privilege left, needs a `MEMBER` like anybody, signed
   when it retires, and can be banned. A retired key that turns bad can backdate,
   so the root drops it from the list as soon as its signatures are renewed.
-- **Absent from the list**: everything it signed is void at once, bans included. For a stolen machine. Then, in this order: the console shows the
-  members and bans that would fall and the operator picks the ones to keep; the
-  root signs those again and spreads them; it waits for its peers to confirm; it
-  publishes the `AUTHORITY`, **with a root `BAN` on the removed key**, which would
-  otherwise remain an ordinary member.
+- **Absent from the list**: everything it signed is void at once, bans included.
+  For a stolen machine. Then, in this order: the console shows the members and
+  bans that would fall and the operator picks the ones to keep; the root signs
+  those again and spreads them; it waits for its peers to confirm; it publishes
+  the `AUTHORITY`, **with a root `BAN` on the removed key**, which would otherwise
+  remain an ordinary member.
 - `AUTHORITY` does not expire: a root switched off for a year must not stop the
   network.
 
@@ -213,14 +214,14 @@ known with this `invite_id` for another subject.
 
 A provisional member has full use of the network. Its durable form is a `MEMBER`,
 which **the issuer of the `GRANT` alone** signs by itself: it holds the key that
-checks `joiner_mac` (§8.5), so it knows the person who had the code asked for
-this very key, and it signs for one subject per `invite_id`, ever. A second one
-raises an alert. It checks the MAC before any cap, so invented `ADMIT`s cannot
-crowd out the honest one; it keeps `K_admit` until `GRANT.expires_at` + 30 days;
-the joiner also presents its `ADMIT` to it directly. For a short code it also
-requires that the host still be the root or an active designated node. That is where single use is enforced for an invitation several
-hosts could accept. If the issuer is gone, another inviting node signs only when
-its operator says so.
+checks `joiner_mac` (§8.5), so it knows the person who had the code asked for this
+very key, and it signs for one subject per `invite_id`, ever. A second one raises
+an alert. It checks the MAC before any cap, so invented `ADMIT`s cannot crowd out
+the honest one; it keeps `K_admit` until `GRANT.expires_at` + 30 days; the joiner
+also presents its `ADMIT` to it directly. For a short code it also requires that
+the host still be the root or an active designated node. That is where single use
+is enforced for an invitation several hosts could accept. If the issuer is gone,
+another inviting node signs only when its operator says so.
 
 Until then the host's word is all the others have. A node accepts at most two
 subjects per `invite_id`, first seen. So a host gone bad can bring in false
@@ -229,11 +230,12 @@ ends; it cannot make them durable. That is why hosts are chosen (§8.4).
 
 Whatever the credential, a bearer under an active ban is not a member.
 
-`MEMBER` lasts `member_days` (365 by default, 1 to 400); one lasting more than 400 days is refused. From half its life the
-member asks any inviting node for a new one (`RENEW`, §4.5); it is given if the
-present one is still valid and the subject is not banned. An expired membership
-is not renewed: the way back is an invitation. Issue dates in the future are
-not refused, because a machine with a late clock must still connect.
+`MEMBER` lasts `member_days` (365 by default, 1 to 400); one lasting more than 400
+days is refused. From half its life the member asks any inviting node for a new
+one (`RENEW`, §4.5); it is given if the present one is still valid and the subject
+is not banned. An expired membership is not renewed: the way back is an
+invitation. Issue dates in the future are not refused, because a machine with a
+late clock must still connect.
 
 ### 4.4 Bans
 
@@ -343,13 +345,13 @@ otherwise one forged packet would abort it. The same goes for a step out of
 order. The client answers with `FIN` only
 after the server passed, so an unknown server never learns who called.
 
-`params` is a list of `u8 type ‖ u16 length ‖ value`, unknown types ignored:
-1 features (mandatory; the record of `src/features.py`:
-`u8 1 ‖ u16 count ‖ count × (u8 length ‖ name)`), 3 address the other end is seen at (text),
-4 `joiner_mac` (32, §8.5). A repeated type, or a known one of the
-wrong length, is refused. They are signed, and replace `CAPABILITIES` and
-`OBSERVED_ADDR` on a v2 link: a receiver treats 1 as the peer's announcement,
-without which bundles, the keepalive accord and BLAKE2b ids stay off.
+`params` is a list of `u8 type ‖ u16 length ‖ value`, unknown types ignored: 1
+features (mandatory; the record of `src/features.py`: `u8 1 ‖ u16 count ‖ count ×
+(u8 length ‖ name)`), 3 address the other end is seen at (text), 4 `joiner_mac`
+(32, §8.5). A repeated type, or a known one of the wrong length, is refused. They
+are signed, and replace `CAPABILITIES` and `OBSERVED_ADDR` on a v2 link: a
+receiver treats 1 as the peer's announcement, without which bundles, the keepalive
+accord and BLAKE2b ids stay off.
 
 `WELCOME` = `u8 4 ‖ lp(credential update or "") ‖ if join: lp(join bundle)`,
 sent as the first sealed record. The link is up for the server when `FIN`
@@ -439,13 +441,13 @@ payload = "NMESH2E2" ‖ 0²⁴ ‖ FF⁶ ‖ session message
 A v1 destination reads the three `FFFF` as lengths past the end and drops it
 without charge. The session message is `INIT`, `RESP` or `FIN` of §5 with
 `expected` = destination, prefixed by `sid of the receiver(4) ‖ sid of the
-sender(4)`; in `INIT` the first is zero, in `RETRY` the second. A sid
-is random, never zero, unique among the sender's sessions. The transcript takes
-`C = client NodeID ‖ server NodeID ‖ client sid` (44 bytes) and
-`th2 = H(L‖"th2" ‖ th1 ‖ lp(RESP_clear ‖ server sid))`; client is the one that
-sent `INIT`, here and in `c2s`. Each side checks `ID(pub)` against the packet's source. There
-is no `WELCOME`: the client may send data right after `FIN`; the server after
-receiving it.
+sender(4)`; in `INIT` the first is zero, in `RETRY` the second. A sid is random,
+never zero, unique among the sender's sessions. The transcript takes `C = client
+NodeID ‖ server NodeID ‖ client sid` (44 bytes) and `th2 = H(L‖"th2" ‖ th1 ‖
+lp(RESP_clear ‖ server sid))`; client is the one that sent `INIT`, here and in
+`c2s`. Each side checks `ID(pub)` against the packet's source. There is no
+`WELCOME`: the client may send data right after `FIN`; the server after receiving
+it.
 
 A copied `INIT` installs nothing (v1 installed a dead session from it): the
 server creates a session on a valid `FIN`, which signs its fresh ciphertext.
@@ -458,9 +460,10 @@ nothing until its `INIT` carries a cookie; it answers
 RETRY = u8 10 ‖ cookie(32)      cookie = HMAC-SHA256(key, client NodeID ‖ client sid ‖ client_random ‖ u64 (time / 30 s))
 ```
 
-with a key of its own, renewed at every start. The client repeats the same `INIT`, sid and
-`client_random` included, with the cookie as `echo` (otherwise zero); the server
-accepts the current and the previous period. Transcripts use the `INIT` finally accepted.
+with a key of its own, renewed at every start. The client repeats the same `INIT`,
+sid and `client_random` included, with the cookie as `echo` (otherwise zero); the
+server accepts the current and the previous period. Transcripts use the `INIT`
+finally accepted.
 
 Waiting exchanges: 1024 in all, 4 per source, 60 s. A minute: 8 `INIT` per source
 and 64 per ingress link, **both counted after the cookie**; a `RETRY` is smaller
@@ -568,9 +571,10 @@ spare bit is refused.
 `_` and `/` are avoided because messaging applications eat or link them. A
 `.nmesh` file is this text after a few lines saying what it is.
 
-Each host has its own `K_inv`, so a host cannot redeem the invitation at
-another one. In both forms `K_admit` stays with the inviting node and MUST NOT be
-sent to a host: it is what a host cannot forge. `expires_at` in the text is a hint; the host's clock decides.
+Each host has its own `K_inv`, so a host cannot redeem the invitation at another
+one. In both forms `K_admit` stays with the inviting node and MUST NOT be sent to
+a host: it is what a host cannot forge. `expires_at` in the text is a hint; the
+host's clock decides.
 
 ### 8.4 Choosing and preparing the hosts
 
@@ -612,9 +616,10 @@ PROBED   = u8 6 ‖ token(8) ‖ u8 result
 
 `PLACE` is honoured only when the session peer is the `GRANT`'s issuer and is
 authorised, the receiver is in it, for a short code the receiver is the root or an
-active designated node (it could otherwise search the 50 bits for `K_admit`), its lifetime is within §8.1's limit for the
-form, and the host's clock is within 10 minutes of `issued_at` (status "clock"
-otherwise, shown to the operator). `WITHDRAW` only from the issuer. A host keeps at most 64 invitations.
+active designated node (it could otherwise search the 50 bits for `K_admit`), its
+lifetime is within §8.1's limit for the form, and the host's clock is within 10
+minutes of `issued_at` (status "clock" otherwise, shown to the operator).
+`WITHDRAW` only from the issuer. A host keeps at most 64 invitations.
 
 A short invitation's `invite_id` is random and never appears in the code.
 
@@ -634,11 +639,11 @@ isk = SHA-512(lv("CPace255_ISK") ‖ lv(sid) ‖ lv(K) ‖ lv(Ya) ‖ lv("") ‖
 ```
 
 `g` is the draft's `calculate_generator` for X25519: Elligator 2 of the first 32
-bytes, little-endian, top bit cleared, of
-`SHA-512(lv("CPace255") ‖ lv(PRS) ‖ lv(0^z) ‖ lv(CI) ‖ lv(sid))`, with
-`z = max(0, 127 - len(lv(PRS)) - len(lv("CPace255")))`. `lv(x)` is the length of
-`x` in LEB128, then `x`. `isk` is all 64 bytes. `ya`, `yb` are fresh for every attempt; an
-all-zero `K` ends the link. The joiner's credential is kind 255.
+bytes, little-endian, top bit cleared, of `SHA-512(lv("CPace255") ‖ lv(PRS) ‖
+lv(0^z) ‖ lv(CI) ‖ lv(sid))`, with `z = max(0, 127 - len(lv(PRS)) -
+len(lv("CPace255")))`. `lv(x)` is the length of `x` in LEB128, then `x`. `isk` is
+all 64 bytes. `ya`, `yb` are fresh for every attempt; an all-zero `K` ends the
+link. The joiner's credential is kind 255.
 
 `box_s` opens only if the host knew the code: that is the host's proof, and the
 joiner says nothing about itself before it. `box_c` opens only if the joiner
