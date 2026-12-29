@@ -33,7 +33,10 @@ def test_a_node_announces_only_its_own_address(lab):
     assert _own_addresses_only(lab.network()) == {}
 
 
-@pytest.mark.xfail(strict=True, reason="K1, K2: tickets name another node, or no public address")
+# Not strict, for now: since a node writes its links down when it stops, the
+# tickets are right about nine times in ten. The tenth is K2, a node asked before
+# anybody told it its public address; the fix takes the mark off.
+@pytest.mark.xfail(strict=False, reason="K2: a ticket made too early has no public address")
 def test_after_a_restart_every_ticket_leads_to_the_node_that_made_it(lab):
     nodes = lab.network()
     for node in nodes:

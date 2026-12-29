@@ -178,8 +178,7 @@
     "new": "            if False:\n",
     "tests": [
       "tests/test_refusals_apps.py::TestAWatchedAppInstallsItself::test_it_does_not_with_one_condition_missing[a key nobody chose]",
-      "tests/test_refusals_apps.py::TestAWatchedAppInstallsItself::test_it_does_not_with_one_condition_missing[one party short]",
-      "tests/test_refusals_apps.py::TestWatchedNodeSoftwareInstallsItself::test_it_does_not_with_one_condition_missing[one party short]"
+      "tests/test_refusals_apps.py::TestAWatchedAppInstallsItself::test_it_does_not_with_one_condition_missing[one party short]"
     ]
   },
   {

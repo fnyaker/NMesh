@@ -68,8 +68,8 @@ def test_a_slow_name_server_does_not_freeze_the_node(lab):
     assert slowest < 2, f"the console took {slowest:.1f} s to answer"
 
 
-@pytest.mark.xfail(strict=True, reason="I25/E11: a membership is not on disk when the join succeeds")
-@pytest.mark.parametrize("how", ["SIGTERM", "SIGKILL"])
+@pytest.mark.parametrize("how", ["SIGTERM", pytest.param("SIGKILL", marks=pytest.mark.xfail(
+    strict=True, reason="I25/E11: a membership is not on disk when the join succeeds"))])
 def test_a_machine_stopped_just_after_joining_is_still_a_member(lab, how):
     server, laptop = lab.public("server").start(), lab.laptop("laptop", lab.box("home")).start()
     laptop.join(server.code())

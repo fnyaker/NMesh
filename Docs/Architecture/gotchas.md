@@ -2564,6 +2564,29 @@ running X.
   tree back (`src/boot_guard.py`). The guard runs from `start.sh` **before**
   dependencies are installed or imports verified — after them, a broken tree
   exits through `fail` and the guard is never reached.
+- **Running is not having worked.** The journal dropped its entry as soon as a
+  start found the new version running. If that version then crashed, the guard
+  put the old one back, the journal had nothing about it, and the same release
+  was installed again: a loop with a restart in the middle. The entry now goes
+  when the trial ends, and a rollback writes one even when there was none.
+- **The backup has to be the last version that *proved* itself.** Every swap
+  emptied `.nmesh-previous` first, so two installations before one restart left a
+  never-started tree as the only way back. A tree on trial is what gets thrown
+  away now.
+- **The thing that repairs must not be inside what is being moved.** The guard
+  lives in `src/`, and a power cut between `src/` leaving and its replacement
+  arriving left a machine with neither node nor guard. The swap is announced on
+  disk before it starts, and a copy of the guard stays outside `src/`.
+- **An exact answer is part of a download's bound.** A slice shorter than asked
+  was accepted, and each one renewed the timeout: a source answering a byte at a
+  time held the update for months. A slice is the size asked for or the source is
+  dropped, and the whole download has an end.
+- **A veto anybody can cast is a switch anybody can press.** Any key that signed
+  other bytes under the same version number blocked the unattended install, and
+  keys are free. Only a key this operator pinned can dispute one now.
+- **A record *says* what a package holds.** An agreement counted over source
+  digests taken from directory records is an agreement over claims. The digest is
+  recomputed from the bytes that arrived, just before they are installed.
 - **A unit that says "something will restart you" has to mean it.** OpenRC's
   service used `command_background=true`: start-stop-daemon starts a process and
   forgets it. The unit exported `NMESH_SERVICE_MANAGED=1`, so the node exited

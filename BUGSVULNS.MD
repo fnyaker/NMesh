@@ -510,8 +510,9 @@ Open, each held by a strict expected failure that the fix must unmark.
 
 - **high — A membership can be lost by stopping a node just after it joined.**
   `node.certs` and `node.sessions` are written by a background task some seconds
-  later, and `SIGTERM` ends the process without writing. The single-use code is
-  spent, the node restarts as a stranger and never comes back.
+  later. A stop that was asked for (`SIGTERM`) now writes them first; a crash or
+  a power cut (`SIGKILL`) in those seconds still spends the single-use code and
+  leaves a node that restarts as a stranger and never comes back.
   `tests/lab/test_moving.py::test_a_machine_stopped_just_after_joining_is_still_a_member`.
 - **high — The first message to a node reachable only through a relay can be lost
   for good**, with no error to the sender: 25 of 73 runs of a four-node line.
@@ -526,6 +527,28 @@ Open, each held by a strict expected failure that the fix must unmark.
 - **high — Approving a Fleet request with only an unknown right grants all of
   it.** The bridge reduces the list to `[]`, which the app reads as "nothing
   said". `tests/test_refusals_apps.py::TestApprovingFromTheConsole`.
+
+# Found while repairing installation and updates (2026-12-29)
+
+Open. None of them costs a node its identity or its membership.
+
+- **medium — A stale console tab puts old settings back.** The settings page
+  sends every field, not the ones that changed. Open it in two tabs, save a
+  change in one, then save the other: the first change is undone.
+- **medium — Fleet can stop the node's own container.** Updating or removing its
+  own stack is refused, but the single-container action (`fleet_docker.act`)
+  does not make that check: press Stop on the container the node runs in and
+  the machine leaves the mesh.
+- **low — A write of `node.certs` or of the pseudonym book that fails is not
+  tried again** until something else changes, and nothing says so. Fill the
+  disk, join, free the disk, stop the node with `SIGKILL`.
+- **low — The console listens on IPv4 only.** `console_host = ::1` is reported
+  and retried, never opened.
+- **low — Enrolling a machine already in the ledger resets its log policy**, and
+  a full ledger drops the approved request without showing why
+  (`fleet_state.add_managed`, `approve_enrolment`).
+- **low — A mount point with a space in its name is missing from Fleet's disk
+  status.**
 
 ## Index of every finding
 
