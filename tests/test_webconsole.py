@@ -25,8 +25,8 @@ import pytest
 from src import updater
 from src.node import MeshNode
 from src.node_id import NodeID
-from src.webconsole import (WebConsole, _Changes, _LOGIN_MAX_FAILURES,
-                            _MAX_STREAMS)
+from src.webconsole import (WebConsole, _Changes, _MAX_STREAMS)
+from src.console_throttle import FREE_FAILURES
 from src.apps.fleet_console import REPLAY_HEADER
 from tests.conftest import make_manager
 
@@ -128,7 +128,7 @@ class TestAuth:
     async def test_login_lockout(self):
         node, console = await _make_console()
         try:
-            for _ in range(_LOGIN_MAX_FAILURES):
+            for _ in range(FREE_FAILURES):
                 await _login(console, "wrong")
             # Locked now — even the correct password is refused with 429.
             status, _, _, _ = await asyncio.to_thread(
@@ -215,7 +215,7 @@ class TestAuth:
                 _request, console, "POST", "/api/login", None, {"password": PW})
             assert status == 200
             sc = hdrs.get("set-cookie", "")
-            assert sc.startswith("nmesh_session=")
+            assert sc.startswith(console.cookie_name + "=")
             assert "HttpOnly" in sc and "SameSite=Strict" in sc
             # No TLS here, so the Secure attribute must be absent (else the
             # browser would drop the cookie on the plain-HTTP console).
@@ -229,7 +229,7 @@ class TestAuth:
         node, console = await _make_console()
         try:
             _, token = await _login(console)
-            cookie = "nmesh_session=" + token
+            cookie = console.cookie_name + "=" + token
             status, _, _, _ = await asyncio.to_thread(
                 _request, console, "GET", "/api/state", None, None, None, False, cookie)
             assert status == 200
@@ -240,9 +240,10 @@ class TestAuth:
         node, console = await _make_console()
         try:
             _, token = await _login(console)
-            cookie = "nmesh_session=" + token
+            cookie = console.cookie_name + "=" + token
             _, hdrs, _, _ = await asyncio.to_thread(
-                _request, console, "POST", "/api/logout", None, None, None, False, cookie)
+                _request, console, "POST", "/api/logout", None, None, None, False, cookie,
+                {"Origin": f"http://{console.host}:{console.port}"})
             assert "max-age=0" in hdrs.get("set-cookie", "").lower()
             # The token behind the cookie is revoked, not just the cookie dropped.
             status, _, _, _ = await asyncio.to_thread(
@@ -1425,7 +1426,7 @@ class TestPasswordChange:
             node, console = await _make_console(state_dir=d)
             try:
                 _, token = await _login(console)
-                for _ in range(_LOGIN_MAX_FAILURES):
+                for _ in range(FREE_FAILURES):
                     await asyncio.to_thread(
                         _request, console, "POST", "/api/password", token,
                         {"current": "wrong", "new": "a-brand-new-password"})

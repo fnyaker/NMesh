@@ -45,6 +45,8 @@ area, keep the fix — and if you add one, document it here.
 - [Two signers, and the record signed by the wrong one](#two-signers-and-the-record-signed-by-the-wrong-one)
 - [A bounded bucket that evicts the record instead of the pointer](#a-bounded-bucket-that-evicts-the-record-instead-of-the-pointer)
 - [A round trip with no timeout is a lock held for ever](#a-round-trip-with-no-timeout-is-a-lock-held-for-ever)
+- [A lockout everybody shares is a switch anybody can press](#a-lockout-everybody-shares-is-a-switch-anybody-can-press)
+- [A browser's idea of "the same site" has no port in it](#a-browsers-idea-of-the-same-site-has-no-port-in-it)
 - [A value with a newline in it is not one value](#a-value-with-a-newline-in-it-is-not-one-value)
 - [Waiting on the loop you are running on](#waiting-on-the-loop-you-are-running-on)
 - [Two layers with different opinions about "too much"](#two-layers-with-different-opinions-about-too-much)
@@ -913,6 +915,31 @@ as a search that found nothing.
 > answer that was about to arrive, and the work carries on with nobody waiting
 > for it.
 
+## A lockout everybody shares is a switch anybody can press
+
+Five wrong passwords locked the console for a minute — for everyone, the person
+with the right one included. So the protection was the attack: any machine that
+could reach the port kept the owner out of their own node for as long as it kept
+typing. And "too many attempts" was also the answer when four checks merely
+happened to be running.
+
+> **A counter that refuses is kept per whoever is refused.** What is shared may
+> make a stranger's next try dearer; it may never refuse somebody who has done
+> nothing. And "you are locked out" and "we are busy" are two answers.
+
+`src/console_throttle.py`, `tests/test_console_throttle.py`.
+
+## A browser's idea of "the same site" has no port in it
+
+Cookies are kept per host, and `SameSite` compares sites; neither looks at the
+port. So two consoles on one address, `:8787` and `:8788`, overwrote each other's
+cookie — signing in to one signed the other out — and a page served by *anything*
+on that host could post to a signed-in console with its cookie attached.
+
+> **`SameSite=Strict` is not an origin check.** The cookie carries the node's own
+> name (`webconsole._cookie_name`), and a request that changes something on the
+> strength of a cookie says where it came from (`_foreign_page`).
+
 ## A value with a newline in it is not one value
 
 `nmesh.conf` is written one `name = value` per line, and read back the same
@@ -932,6 +959,15 @@ null byte, `render` writes what it is given, `load` parses what it finds.
 > (`config.validate`), not in the parsers that happen to trim theirs — and the
 > field that declared it refuses one too (`control.params`, the `document`
 > kind), because a check in one layer is a check somebody can route around.
+
+It came back through the same door, because "newline" was checked and
+`str.splitlines` was reading: it also breaks on `\v`, `\f`, `\x1c`–`\x1e`,
+`\x85`, U+2028 and U+2029, and Python's text mode turns a lone `\r` into `\n`
+before anybody looks. Every control character is refused now, `render` refuses
+what no `validate` has seen, and the reader splits on `\n` alone.
+
+> **The writer's idea of a record and the reader's must be the same function**,
+> not two lists of characters that agreed the day they were written.
 
 The same trap with a different terminator is a header (`_safe_filename` was
 written for it), a log line, or a CSV cell. The question to ask of any value
