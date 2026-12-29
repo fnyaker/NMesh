@@ -534,6 +534,11 @@ two views, chosen with a Status / Settings pair at the top of the block:
 - **Status** — what it carries (links, average latency, volume, ports), what it
   says about the outside world (public IP and the address a STUN server saw, for
   `tcp` and `udp`), its listeners (adding and removing), and its own commands.
+  Removing the last listener of a medium asks first, since nobody can open a new
+  link over it afterwards; a removal the node refuses is reported as one, with
+  its reason. *Start UDP* / *Stop UDP* follows the port the node says is bound
+  (`hole_punch.udp_port`), which is also the port shown while it is up — a node
+  always declares that `udp` can punch, whether or not its listener is running.
 - **Settings** — its settings, rendered from what the medium declares
   (checkboxes, multi-choice lists, bounded numbers, free fields). Applied to the
   live node and then written to the configuration file; a refused value stays on
@@ -1187,7 +1192,9 @@ Every launch option is editable from the console and stored in
 
 Each setting says whether the running node takes it (`live` in `config.get`,
 from `config.LIVE`), and the form is split on that: **Applies now** and **After
-a restart**. Saving applies the live settings that *changed* to the running
+a restart**. The page sends only the fields that were changed, so a save never
+answers for a value nobody touched, nor puts back one edited elsewhere since the
+form was read. Saving applies the live settings that *changed* to the running
 node first and writes the file second (`config.save` answers `applied`,
 `pending` and `problems`), so the page can say exactly what is in force and
 what waits. Applying is grouped where the values only make sense together — the

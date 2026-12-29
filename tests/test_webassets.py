@@ -1466,7 +1466,8 @@ def test_transport_facts_left_the_node_card():
 def test_a_transport_opens_on_its_status_then_its_settings():
     source = webassets.APP_JS
     assert 'data-view="status"' in source and 'data-view="settings"' in source
-    assert 'data-panel="status"' in source and 'data-panel="settings"' in source
+    assert ('data-view-panel="status"' in source
+            and 'data-view-panel="settings"' in source)
     # The chosen view survives a redraw, like the fold.
     assert "views[scheme] || \"status\"" in source
 
