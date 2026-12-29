@@ -460,6 +460,22 @@ scenarios.what_an_install_did_stays_on_screen = async (browser, server) => {
   await pause(200);
   check((await text(page, "#pkg-status")).includes("tool 1.0"), "the outcome was painted away");
 };
+// The version shown is the one installed; 0.5.0 refuses that argument by name.
+scenarios.the_version_shown_is_the_one_asked_for = async (browser, server) => {
+  const asked = [];
+  server.pkg.release = B;
+  server.op["packages.install"] = (params) => {
+    asked.push(params);
+    return "release" in params && server.old ? refuse("unknown argument 'release'") : {};
+  };
+  for(server.old of [false, true]){
+    const page = await pkg(browser, server);
+    await page.click('[data-pkg-act="install"]');
+    await page.click("#confirm-ok");
+    await until("the outcome", () => text(page, "#pkg-status"), (seen) => seen.includes("Installed"));
+  }
+  check(asked.map((params) => params.release || "").join() === [B, B, ""].join(), JSON.stringify(asked));
+};
 // What replaces the program is a signed version, in Settings: not a package here.
 scenarios.nmesh_itself_is_not_installed_from_a_package = async (browser, server) => {
   // Only a machine from before 0.5.0 files one.

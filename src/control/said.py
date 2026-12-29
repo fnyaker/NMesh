@@ -171,7 +171,7 @@ SAID = (
     ("up_platform", "this release has nothing for this kind of machine"),
     ("up_platform", "this release has nothing for {platform}"),
     ("up_python", "this release needs a newer Python than this machine has"),
-    ("up_failed_before", "this version already failed here"),
+    ("up_failed_before", "this version was tried here and did not prove itself"),
     ("up_failed_before", "{version} already failed here"),
     ("up_to_date", "there is no newer version to install"),
     ("release_older", "{version} is not newer than {current}"),
