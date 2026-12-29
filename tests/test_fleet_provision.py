@@ -642,7 +642,7 @@ class TestProvisionRun:
         assert result["error"] == "authentication failed"
 
     async def test_steps_are_reported(self, monkeypatch):
-        # Deux invocations : la livraison, puis l'installation sous terminal.
+        # Two invocations: the delivery, then the installation under a terminal.
         async def fake_run(host, creds, command, **kwargs):
             on_output = kwargs.get("on_output")
             if kwargs.get("request_tty"):

@@ -150,13 +150,13 @@ class TestLocalNetworks:
     a /22 or /16 entirely, so these check that the real mask comes through and
     that nothing dangerous does."""
 
-    def test_returns_private_ipv4_networks(self):
-        for entry in local_networks():
-            net = ipaddress.ip_network(entry["cidr"])
-            assert net.version == 4
-            assert net.is_private
-            assert not net.is_loopback and not net.is_link_local
-            assert net.prefixlen <= 30
+    def test_only_a_private_ipv4_network_worth_a_sweep_is_returned(self, monkeypatch):
+        attached = ["192.168.0.0/22", "10.10.0.0/16",
+                    "8.8.8.0/24", "127.0.0.0/8", "169.254.0.0/16",
+                    "10.0.0.4/31", "10.0.0.9/32", "fd00::/64", "not a network"]
+        monkeypatch.setattr(ip_utils, "_networks_from_proc_route",
+                            lambda: [{"cidr": cidr} for cidr in attached])
+        assert [entry["cidr"] for entry in local_networks()] == attached[:2]
 
     def test_never_raises(self):
         assert isinstance(local_networks(), list)

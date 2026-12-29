@@ -1,5 +1,5 @@
 """
-Tests des classes Certificate et CertStore (plan section 8).
+The Certificate and CertStore classes.
 """
 import asyncio
 import os

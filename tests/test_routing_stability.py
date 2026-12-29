@@ -589,24 +589,39 @@ class TestNoSelfInflictedLookupLoop:
     looked like a discovery, and restarted a FIND_NODE — endlessly, at ~15 KB of
     certificates per round."""
 
-    def test_our_own_id_is_never_a_discovery(self):
-        from src.node import MeshNode
-        from tests.conftest import make_manager
-        node = MeshNode(transport_manager=make_manager())
-        # The table refuses our own id, so `contains` stays false forever:
-        # that is exactly the trap the handler has to know about.
-        node._routing.add(node.id, [], b"")
-        assert not node._routing.contains(node.id)
+    async def _answer(self, node, peer, *entries) -> int:
+        """One solicited FOUND_NODE; how many times it woke maintenance."""
+        woken = []
+        node._wake_neighbor_maintenance = lambda: woken.append(1)
+        query_id = os.urandom(_QID_LEN)
+        found = asyncio.get_running_loop().create_future()
+        node._pending_finds[query_id] = found
+        await node._handle_found_node(peer, Packet.create(
+            FOUND_NODE, peer.authenticated_id.raw, node.id.raw,
+            query_id + _encode_entries(list(entries))))
+        # Every one of them was accepted: a refused entry would wake nothing.
+        assert [e.node_id for e in found.result()] == [e.node_id for e in entries]
+        return len(woken)
 
-    def test_a_known_id_is_not_a_discovery_either(self):
-        from src.node import MeshNode
-        from src.node_id import NodeID
-        from tests.conftest import make_manager
+    async def test_only_a_node_we_did_not_know_is_a_discovery(self):
         node = MeshNode(transport_manager=make_manager())
-        other = NodeID(bytes(range(20)))
-        assert not node._routing.contains(other)
-        node._routing.add(other, [], b"\x01" * 8)
-        assert node._routing.contains(other)
+        peer, _fake = await _attach(node, NodeID(os.urandom(20)))
+        root, other = node._identity.self_signed_cert(), CryptoIdentity()
+        other_id = NodeID.from_public_key(other.dsa_public_key)
+        ourselves = NodeEntry(node.id, ["tcp://198.51.100.1:9000"],
+                              node._identity.dsa_public_key, [root])
+        stranger = NodeEntry(
+            other_id, ["tcp://198.51.100.2:9000"], other.dsa_public_key,
+            [node._identity.issue_cert(other_id, other.dsa_public_key), root])
+        try:
+            # The table refuses our own id, so it never becomes a known one.
+            assert await self._answer(node, peer, ourselves) == 0
+            assert await self._answer(node, peer, ourselves) == 0
+            assert not node._routing.contains(node.id)
+            assert await self._answer(node, peer, stranger) == 1
+            assert await self._answer(node, peer, stranger, ourselves) == 0
+        finally:
+            await node.stop()
 
     def test_the_maintenance_loop_has_a_floor_between_cycles(self):
         """A wake-up may shorten the wait, never remove it."""

@@ -34,6 +34,7 @@ from src.node import (MeshNode, _Peer, KA_PROPOSE, KA_REQUEST, PING, PONG,
                       _LINK_KEEPALIVE_INTERVAL,
                       _decode_addresses_at, _decode_ping_tail)
 from src.node import _MLO_DIAL_MAX, _MLO_DIAL_TRACKED
+from src.mesh.constants import _KA_REQUEST_MAX
 from src.node_id import NodeID
 from src.packet import Packet
 from tests.conftest import FakeServer, FakeTransport, dial_due, make_manager, owe
@@ -516,10 +517,14 @@ class TestNegotiatingTheCadence:
     async def test_the_plane_is_metered_like_every_other(self):
         node = _node()
         peer = _link(node)
-        for index in range(40):
+        for index in range(_KA_REQUEST_MAX * 3):
             await _propose(node, peer, 500 + index, 2000, 5000, 10000)
-        # Whatever it sent, it did not get to move the accord forty times.
-        assert node._ka_request_rate
+        # Heard as many times as it may be, and then no more.
+        assert peer.ka_window.fast_min == 500 + _KA_REQUEST_MAX - 1
+        # Its requests come out of the same allowance.
+        await node._handle_ka_request(peer, Packet.create(
+            KA_REQUEST, TARGET.raw, b"\xff" * 20, _KA_WANTED.pack(10000)))
+        assert peer.ka_told_ms is None
         await node.stop()
 
     async def test_a_silent_peer_is_never_proposed_to(self):
@@ -951,16 +956,39 @@ class TestGivingUpOnAProbe:
         node = _node()
         node.set_keepalive_bounds(slow_min_ms=100000, slow_max_ms=600000)
         peer = _link(node, window=mlo.Bounds(100, 1000, 100000, 600000))
-        peer.ka_told_ms = 120000                    # two minutes between probes
-        deadline = max(_KA_PROBE_DEADLINE, 3.0 * node._keepalive_interval(peer))
-        assert deadline >= 3 * 120.0
+        each = node._keepalive_interval(peer)
+        assert each >= 100.0                        # minutes between probes
+        assert await self._given_up(
+            node, peer, 0.5 * each, 2.9 * each, 3.1 * each) == {3.1 * each}
 
     async def test_a_fast_link_still_gives_up_promptly(self):
         node = _node()
         peer = _link(node)
         peer.ka_wanted_ms = node._accord_with(peer).fast_ms
-        deadline = max(_KA_PROBE_DEADLINE, 3.0 * node._keepalive_interval(peer))
-        assert deadline == _KA_PROBE_DEADLINE       # the floor, not 0.3 s
+        assert 3.0 * node._keepalive_interval(peer) < 1.0 < _KA_PROBE_DEADLINE
+        # The floor, not three times a tenth of a second.
+        old = _KA_PROBE_DEADLINE + 1.0
+        assert await self._given_up(node, peer, 1.0, old) == {old}
+
+    async def _given_up(self, node, peer, *ages) -> set:
+        """Which of the probes sent that many seconds ago one pass of the
+        keepalive loop counts as lost."""
+        now = time.monotonic()
+        for age in sorted(ages, reverse=True):      # as they went out
+            peer.quality.sent(age, now - age)
+        peer.ka_due = now + 3600.0                  # no new one is due
+        passed = asyncio.Event()
+        node._check_slept = passed.set
+        node._ensure_link_keepalive()
+        try:
+            await asyncio.sleep(0)                  # it is waiting
+            node._wake_keepalive()
+            await asyncio.wait_for(passed.wait(), 5.0)
+        finally:
+            await node.stop()
+        lost = set(ages) - set(peer.quality._pending)
+        assert peer.quality.recent_probes() == len(lost)
+        return lost
 
 
 class TestStripingNeverUndoesAnExclusion:

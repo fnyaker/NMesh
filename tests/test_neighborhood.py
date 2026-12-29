@@ -86,7 +86,7 @@ async def test_searches_while_below_the_floor(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_quiet_once_the_floor_is_reached(monkeypatch):
-    """Trois liens tenus : plus de lookup, plus de dial — le mesh est rejoint."""
+    """Three links held: no more lookup, no more dial. The mesh is joined."""
     node = await _node()
     for _ in range(_NEIGHBOR_FLOOR):
         await _attach_peer(node, _id_at_distance(node, 8))
@@ -157,9 +157,9 @@ async def test_losing_a_slot_resumes_the_search(monkeypatch):
     await node._maintain_neighbors()
     assert attempted == []
 
-    peers[0].session = None          # un lien tombe
+    peers[0].session = None          # one link drops
     await node._maintain_neighbors()
-    assert attempted, "sous le plancher, la recherche doit repartir"
+    assert attempted, "under the floor, the search has to start again"
     await node.stop()
 
 
@@ -245,7 +245,7 @@ async def test_promoted_node_takes_the_worst_slot():
 
     promoted = _id_at_distance(node, 40)
     node._note_neighbor_candidate(promoted)
-    await _attach_peer(node, promoted)     # le dial aboutit
+    await _attach_peer(node, promoted)     # the dial succeeds
 
     slots = node._neighbor_slots()
     assert promoted in slots
@@ -263,7 +263,7 @@ async def test_watch_list_is_cleaned_and_bounded():
 
     for _ in range(_NEIGHBOR_WATCH_TRACKED * 3):
         node._note_neighbor_candidate(_id_at_distance(node, 40))
-    assert len(node._neighbor_watch) <= _NEIGHBOR_WATCH_TRACKED
+    assert len(node._neighbor_watch) == _NEIGHBOR_WATCH_TRACKED
 
     # A candidate that became a live peer leaves the waiting list.
     watched = next(iter(node._neighbor_watch))
@@ -280,7 +280,7 @@ async def test_promotions_are_capped():
         await _attach_peer(node, _id_at_distance(node, 4))
     for _ in range(_NEIGHBOR_WATCH_TRACKED):
         node._note_neighbor_candidate(_id_at_distance(node, 40))
-    assert len(node._neighbor_promotions()) <= _NEIGHBOR_TARGET
+    assert len(node._neighbor_promotions()) == _NEIGHBOR_TARGET
     await node.stop()
 
 
@@ -361,7 +361,7 @@ async def test_keepalive_pings_the_maintained_slots_first(monkeypatch):
     pinged = await _run_keepalive_once(node, monkeypatch, len(far) + len(near))
 
     assert set(pinged[:len(slots)]) == slots
-    assert all(p.authenticated_id in pinged for p in far), "les autres suivent"
+    assert all(p.authenticated_id in pinged for p in far), "the others follow"
     await node.stop()
 
 
@@ -487,5 +487,6 @@ class TestTheLeafSet:
         for index in range(60):
             node._routing.add(_id_at_distance(node, 3 + index % 20), [f"fake://n{index}"], b"k")
         await node._maintain_neighbors()
-        assert len(self.attempted) <= src.node._LEAF_SIZE + src.node._NEIGHBOR_TARGET
+        assert src.node._LEAF_SIZE <= len(self.attempted) <= (
+            src.node._LEAF_SIZE + src.node._NEIGHBOR_TARGET)
         await node.stop()
