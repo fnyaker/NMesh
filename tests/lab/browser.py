@@ -28,15 +28,16 @@ def main(action: str, *given: str) -> int:
         page.press("#password", "Enter")
         page.click("#go-join")
         if action == "invite":
-            page.click("#tk-make")
-            page.wait_for_selector("#tk-out", state="visible")
-            print(page.inner_text("#tk-text"))
+            page.click("#invite-long")
+            page.wait_for_selector("#invite-made", state="visible")
+            print(page.input_value("#invite-text"))
         else:
-            page.fill("#tk-in", given[0])
-            page.click("#tk-join")
+            page.fill("#join-text", given[0])
+            page.click("#join-go")
             # The button is busy for as long as the page is still working on it.
-            page.wait_for_selector("#tk-join:not([disabled])")
-            print(page.inner_text("#tk-scan-status"))
+            page.wait_for_selector("#join-go:not([disabled])")
+            page.wait_for_function("document.getElementById('join-result').innerText.trim()")
+            print(page.inner_text("#join-result"))
         browser.close()
     if broken:
         print("script error: " + "; ".join(broken), file=sys.stderr)

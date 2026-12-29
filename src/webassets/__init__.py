@@ -21,8 +21,8 @@ Layout, and the rule that keeps it from drifting:
   to that page.
 * The console page is several files: :mod:`.console` is the shell and what every
   screen shares, ``console_<screen>.py`` holds one screen each (its markup, its
-  script), and :mod:`.console_join` is the invitation block, kept whole so it can
-  be replaced whole.
+  script), and :mod:`.network` is what several of them show of the network itself:
+  its members, inviting, joining.
 * :mod:`.terminal` is the other shared piece: the emulator, the session driver
   and the styles a terminal needs, mounted by ``/fleet`` for its panel and by
   ``/term`` for the full-screen page it also carries. Two terminals would be two

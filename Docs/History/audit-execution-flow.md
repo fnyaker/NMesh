@@ -122,10 +122,11 @@ Watch out for two related paths while fixing:
 
 ## 2 — high — `_e2e_sessions` is unbounded, and each new entry re-writes the store
 
-> **Status — partly fixed.** `_keep_e2e_session` bounds the table
+> **Status — fixed.** `_keep_e2e_session` bounds the table
 > (`_MAX_E2E_SESSIONS`, LRU, never evicting a target with data queued) and
 > `_forget_e2e` drops all four tables together. The persistence half — the
-> synchronous fsync per handshake — is **P8**, in the receive-loop pass.
+> synchronous fsync per handshake — is **P8**, fixed. Version-2 sessions have a bound of
+> their own and are never written (`src/proto2/sessions.py`).
 
 **Where** — `src/node.py`, `MeshNode._handle_e2e_handshake` /
 `_handle_e2e_handshake_ack` / `_handle_data`, and `MeshNode._persist_state`.
@@ -3308,7 +3309,8 @@ way; POST with a body worked, which is why the existing tests passed.
 
 ## 81 — low — `test_spool_transport::test_bidirectional_over_directory` lost one message, once
 
-> **Status — open.** Seen twice in CI: run 37657786505 (PR #111), on a commit
+> **Status — fixed.** The spool writes records one at a time and in order, and a
+> message with no session makes one. Seen twice in CI: run 37657786505 (PR #111), on a commit
 > that touched only the MCP bridge, and run 38392590031 (PR #127), on one that
 > touched only the fuzzer, a release parser and the punch codec. Both times
 > the same direction was lost, the second message of the pair, after 25 s.

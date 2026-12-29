@@ -2,7 +2,7 @@
 
 Source: `transports/` (`contract.py`, `manager.py`, `medium.py`, `registry.py`,
 `tcp.py`, `udp.py`, `veil.py`, `resolve.py`, `spool.py`, `bundle.py`), `stun.py`, `net_monitor.py`, and
-inside `node.py`: hole punching, reachability, keepalive.
+inside `node.py`: reachability, keepalive; and `mesh/traversal.py`, `proto2/meeting.py`: NAT traversal.
 
 ## The abstraction
 
@@ -63,6 +63,54 @@ files there. Asked through `TransportManager.dialable_from_gossip(uri)`, which
 also says no to an unregistered scheme, to what is not a URI, and to a medium
 that answers with something other than `True`. A URI an operator typed or
 configured does not go through it.
+
+**Where it may point** is `ip_utils.gossip_address_ok(uri, our_networks)`:
+whoever names an address chooses where this node knocks, from inside its own
+network. Refused: anything that is no single host (unspecified, `0/8`,
+multicast, broadcast, reserved), link-local, a translation prefix hiding an
+IPv4 address, and loopback, private, ULA or shared (CGNAT) addresses outside
+`our_networks` (CIDR strings; `gossip_networks` gives this machine's). The
+documentation ranges pass: they lead nowhere and the tests stand on them. Ports
+below 1024 are refused but for 80 and 443, the two every firewall lets out: the
+rest are mail, shells and name servers, where a node made to knock is reported
+for scanning. A public-looking name passes, because `public_address` may be one,
+but proves nothing: `resolve.pinned(uri, our_networks)` looks it up once and
+returns the address to dial, or `None`. Dial that, not the name: a second lookup
+may answer otherwise. Addresses from the configuration or an invitation go
+through neither.
+
+The node asks it in one place, `_where_to_dial`, **when it dials and not when it
+learns**: an address that is of no use here may be the one the next node needs, so it
+is kept and passed on. Three things pass besides: an address this node was already
+reached at, another port or medium of a private machine it was reached on, and one a
+person chose on the console (*try this address*). `our_networks` is
+`_home_networks`: the networks this machine stands on, and loopback for a node that
+listens on it. **A private network behind a router, on which no machine of ours
+stands, is not among them**: the two sides meet through a relay until one address is
+tried by hand, or was given by an invitation; it is remembered from then on.
+
+### The way out of a link (`mesh/sending.py`)
+
+`Outgoing` stands between a link and its medium, which takes one packet at a time.
+
+- `peer.send(packet)` waits: for a turn (`_TURN_WAIT`, then `LinkBusy`), then for the
+  medium. For whoever has nothing else to do meanwhile.
+- `peer.post(packet)` **never waits**: the packet goes now if there is room, or stays
+  in the link's box (`_OUTBOX_PACKETS`, `_OUTBOX_BYTES`), which one task empties.
+  False when the box is full. Every handler that answers uses it.
+- `peer.pass_on(packet, came_by)` is `post` with a wait for room, for traffic carried
+  for others: a sender is slowed to the pace of the link its packets leave by. The
+  wait is charged to the link the packet **came by** (`Patience`): `_ROOM_WAIT` (1 s),
+  given back at `_ROOM_WAIT_REFILL` a second. What a working link takes for a packet
+  (`_ROOM_FREE`, `_ROOM_PACE`) is not counted. A link that takes one packet now and
+  then would otherwise hold everybody who sends to it, for ever.
+- **What a link lives on goes first** (`peers._URGENT`): probes, handshakes, new keys,
+  membership. It has its own places in the box (`_OUTBOX_URGENT`): a link full of data
+  still answers a PING, or it reads as dead when it is only busy. Routed types are not
+  in it, or a stranger's would push ours back.
+
+A medium with room it can tell of answers `offer(packet)`; without it, a packet left
+on an idle link costs one task.
 
 ### Names and numbers (`transports/resolve.py`)
 
@@ -227,6 +275,12 @@ stays high means that peer is not draining, which no packet counter shows) and
 current RTO, the smoothed round trip, the congestion window and what is in
 flight against it, and missed keepalives.
 
+**Closing is bounded** (`medium.close`, `CLOSE_TIMEOUT`, 3 s). A `close()` that
+never returned blocked the node's stop. Past the bound it is cancelled and left
+behind, whether it takes the cancellation or not; `faults` has the reason. The
+manager closes everything through it, and its listeners together, so a bad one
+costs its bound once.
+
 ## Link quality (`metrics.LinkQuality`)
 
 A single RTT cannot tell a steady 40 ms link from one oscillating between 5 and
@@ -270,8 +324,8 @@ there, or reached from there (`_address_held_by`). The proof is the same
 signature, made on that link. Dialling it anyway is refused at the handshake,
 but only after the far end has answered and counted the new link as its own —
 and its reaper then closes the older, healthy link to us as redundant
-(`BUGSVULNS.MD` 71). A second link to the *same* node is still dialled: address
-steering does that on purpose.
+(`BUGSVULNS.MD` 71). A second link to the *same* node is still dialled:
+multi-link operation and the rescue loop do that on purpose.
 
 The third is the net for a self-dial at an address we did not recognise as ours:
 it ends the link before a 21 kB handshake is built for it, but a *claim* must
@@ -292,7 +346,7 @@ the part that matters to an operator — record the same outcome against the sam
 address. It never raises: a dial that fails is the normal case, not an error.
 
 **One dial per address at a time.** Those callers do not know about each other:
-the neighbour loop, the address-retry loop and a routed packet's upgrade can all
+the loop that dials in the background, the console and a routed packet's upgrade can all
 pick the same unlinked node in the same second, and each walks its addresses.
 `_dial_uri` keeps `_dials_in_flight`, keyed by node and address, and a caller
 arriving while that dial is open waits for its outcome — under its *own*
@@ -303,9 +357,10 @@ the waiters `None`.
 
 ## Re-dialling an address
 
-Four mechanisms, one dial function (above). Three of them run by themselves;
-the first exists so that an operator can *watch* one address, not so that they
-have to stand in for the others.
+Four mechanisms, one dial function (above). The first exists so that an operator
+can *watch* one address; the others run by themselves, from one book and one loop
+that never dials a node twice at once (see
+[`routing.md`](routing.md#one-owner-per-node-the-book-of-wanted-links-meshlinkspy-meshkeepingpy)).
 
 **By hand** — `console_retry_addresses(node_hex, uri="")` replays one specific
 address, or all of them (stopping at the first that works: "give me back a
@@ -314,35 +369,34 @@ identity**: the console is authenticated, but "type an address and the node
 connects to it" is a different feature with a different threat model. The reply
 says what each address did, in the words of the table above.
 
-**Periodically** — `_address_retry_loop`. A node that dropped because its ISP
+**Periodically** — `MEDIUM` (`_look_at_media`). A node that dropped because its ISP
 hiccuped, its laptop slept or a switch rebooted comes back on its own address;
 without this, nothing tries again until something needs a route. The **cadence
 belongs to the medium**: `retry_interval` is an option declared by the transport
 (0 = never, the default), because a radio that costs a battery per attempt and
 an Ethernet have no business sharing a number. What is fixed in the core is the
-**shape** of the loop, so that an operator's setting cannot turn it into a
+**shape**, so that an operator's setting cannot turn it into a
 flood:
 
 | bound | value | what it prevents |
 |---|---|---|
-| `_RETRY_TICK` | 5 s | a loop running flat out |
-| `_RETRY_MAX_PER_PASS` | 4 dials | a node with 200 known peers dialling 200 times |
-| `_RETRY_NODES_SCANNED` | 64 | the pass growing with the table |
-| `_RETRY_DIAL_TIMEOUT` | 8 s | a dead address holding the pass |
+| `_RETRY_MAX_PER_PASS`, `_RETRY_TICK` | 4 dials per 5 s | a node with 200 known peers dialling 200 times |
+| `_RETRY_NODES_SCANNED` | 64 | the scan growing with the table |
+| `_RETRY_DIAL_TIMEOUT` | 8 s | a dead address holding its place |
 
-A node already linked is never re-dialled, and the loop dies on nothing: a
-recovery loop that stops is a silent loss of recovery.
+One address per dial, so a node with many of them takes its turn like the others.
+A node already linked is never re-dialled.
 
-**When a link dies** — the reconnect book (`_reconnect`, see
-[`routing.md`](routing.md#getting-back-a-node-whose-link-just-died-_reconnect)).
-This is the one that covers a stock node, since the loop above is off on every
+**When a link dies** — `LOST` (see
+[`routing.md`](routing.md#getting-back-a-node-whose-link-just-died-lost)).
+This is the one that covers a stock node, since the retries above are off on every
 transport by default: an established link lost *involuntarily* enrols its
 identity and `_ensure_route_to` works down every address we hold for it and
 then tries a hole punch — hard for two minutes, patiently for as long as we
 want that node. A link **we** cut (tarpit, noise, a revocation enforced) never
 enrols: dialling it back undoes the cut and tells it what we noticed.
 
-**When a link stops working without dying** — `_rescue_loop`, below. Neither of
+**When a link stops working without dying** — `RESCUE`, below. Neither of
 the two above covers it: the link is up, so nothing died, and a node already
 linked is never re-dialled.
 
@@ -364,8 +418,8 @@ watched it connect first go. The button looked cleverer than the node. It was
 only more patient.
 
 So a dial nobody is waiting on says so: `_RECOVERY_TIMEOUT`
-(`_RETRY_DIAL_TIMEOUT × _DIAL_LOG_ADDRESSES`) is what `_reconnect_node` and
-`_maintain_neighbors` pass, so a whole walk can give every address what the
+(`_RETRY_DIAL_TIMEOUT × _DIAL_LOG_ADDRESSES`) is what `LOST` and `NEAR`
+pass (`_pursue`), so a whole walk can give every address what the
 button gives it. Nothing is blocked meanwhile — `_pending_connections` makes a
 concurrent on-demand caller wait on its *own* timeout, not on this one.
 
@@ -408,8 +462,7 @@ Two intended properties:
 
 - **Both halves are mapped onto 0..1 absolutely**, not against each other. A
   score therefore means the same thing on every pass: two addresses compared
-  today and tomorrow give the same answer, and the steering loop can use a fixed
-  margin.
+  today and tomorrow give the same answer.
 - **Latency *curves*, it does not scale.** 0 ms is worth 1, 25 ms 0.5, 4 s still
   something. A linear scale would let one absurd measurement flatten every real
   difference between 5 and 50 ms.
@@ -421,7 +474,7 @@ that is no reason to stop dialling.
 `node._preferred(uris, node_hex)` sorts by descending score; a **global IPv6**
 address breaks a tie (reachable end to end, it avoids NAT entirely). That is the
 sort *every* path choosing an address uses: the routing-table walk, the re-dial,
-the join block, the hole punch. `node.transport_preference()` returns the order
+the hole punch. `node.transport_preference()` returns the order
 of the schemes alone, so the console can show it without reimplementing the rule
 in JavaScript.
 
@@ -463,9 +516,7 @@ punished for being new.
 `_authenticated_peers()` returns the **best** link per identity by the same
 score (identities keep the order they were first seen in, so a list on a screen
 does not reshuffle when two links swap rank), which puts routing, gossip
-fan-out and the neighbourhood on it too. Address steering multiplies by the same
-factor on both sides of its comparison — a lossy incumbent is precisely what
-steering exists to leave, so it has to count there or it never gets left.
+fan-out and the neighbourhood on it too.
 
 ### Cutting a link that answers nothing (`_reap_silent_links`)
 
@@ -496,13 +547,13 @@ Three things keep it from cutting something that works:
 - **each link is judged on its own probes**, so a node reached over `tcp` and
   `udp` loses only the medium that stopped answering.
 - **relayed and `probation` links are left alone** — the first carries no probes
-  of its own, the second belongs to the steering pass.
+  of its own, the second belongs to the rescue pass.
 
 Cutting heals the link rather than losing the node: the identity, its addresses
 and the routes through it are untouched (`_safe_stop_peer`, not `_reap_peer`),
 maintenance is woken, and the next pass dials it again.
 
-## Replacing a link that is losing too much to be one (`_rescue_loop`)
+## Replacing a link that is losing too much to be one (`RESCUE`)
 
 Scoring loss keeps a rotten link out of the traffic; `_reap_silent_links` cuts
 one that answers **nothing**. Between the two sits the link an operator
@@ -526,10 +577,10 @@ pass does exactly what the button does.
 2. **Only an identity every one of whose links is failing.** A node reached
    over two media still has a working way there and `_link_score` already sends
    the traffic down it; opening a third link to fix that is paying a handshake
-   to solve nothing. An identity that recovers is dropped from the book rather
-   than left to be spent later.
+   to solve nothing. An identity that recovers leaves the book, and its backoff
+   stays: the link may only be flapping round the threshold.
 3. **Dialling** (`_rescue_link`). Down that identity's addresses in preference
-   order, at most `_RESCUE_DIALS_PER_PASS = 4`, stopping at the first that
+   order, at most `_RESCUE_ADDRESSES = 4`, stopping at the first that
    authenticates. **The address already in use is a candidate like any other**,
    and is often the only one there is: a half-open TCP connection and a NAT
    mapping that expired are both repaired by a *new* connection to the same
@@ -540,57 +591,20 @@ pass does exactly what the button does.
    (`_measure_peer`) and compared on `_link_score` — the same rule that chooses
    which link carries traffic and which address gets dialled, because those are
    one question and a second rule here would contradict the first the day
-   either changes. One verdict differs from steering's: an incumbent that
-   answers **nothing** loses outright, since that silence is the entire reason
-   we dialled. The loser is closed either way.
+   either changes. An incumbent that answers **nothing** loses outright, since
+   that silence is the entire reason we dialled. The loser is closed either way.
 
 Every bound is one the MLO second-link dial already uses, because it is the
 same risk — a loop that a peer's behaviour can start:
 
 | bound | value | what it prevents |
 |---|---|---|
-| one identity per pass | — | a bad minute on the network costing a dial per node |
+| `_RESCUE_PER_PASS` | 1 | a bad minute on the network costing a dial per node |
 | `_RESCUE_FLOOR` | 5 s | a link flapping around the threshold buying a handshake per sweep |
 | `_RESCUE_MIN` … `_RESCUE_MAX` | 60 s → 900 s | re-dialling a node whose every address is as bad as the link we hold |
-| `_RESCUE_TRACKED` | 16 | either book growing with the network |
-| `_RESCUE_IDLE_MAX` | 300 s | a wake somehow missed costing the feature rather than a delay |
+| `_RESCUE_TRACKED` | 16 | the book growing with the network |
 
-The loop waits on the book being filled and on nothing else: a node whose links
-all work never wakes it. It never raises — this one dying would be a silent
-loss of recovery, in the state an operator notices last.
-
-## Steering an address on latency (`dynamic_address`, off by default)
-
-A node reachable at several addresses is usually reachable at several
-**qualities** — a LAN address and the same machine's public one, IPv4 and IPv6
-over different paths. The one in use is the one dialled first: chosen by order,
-not by what it is worth.
-
-`_address_steering_loop` fixes that when the operator asks
-(`--dynamic-address`, the `dynamic_address` key, or the console's button).
-**One** candidate per pass:
-
-1. a live link whose latency we have measured, and an address of the same node
-   that is neither the one in use nor measured recently
-   (`_ADDR_STEER_COOLDOWN`);
-2. the current latency is measured with real probes (`_ADDR_STEER_PROBES`);
-3. the candidate is **dialled** and measured the same way — an address that
-   looks fast but cannot finish a handshake is not a better address;
-4. we only move if the **score** (above, so priority *and* latency) wins by at
-   least `_ADDR_STEER_MIN_GAIN`. Deliberately the same score as the dial order:
-   "this medium is preferred" and "this address is faster" are settled by one
-   rule, not by two that can contradict each other. Two milliseconds is noise;
-   at equal latency, the preferred medium wins.
-
-The loser is closed either way: the node never keeps two links to one peer
-beyond the measurement. It is off by default because it is a trade — a dial and
-a handshake against a few milliseconds — and only the operator knows whether it
-is worth it.
-
-The candidate is dialled with `_dial_uri(..., probe=True)`, which marks it
-`probation` **before** its handshake can complete. That is what keeps the
-duplicate reaper below out of the measurement: a second link opened on purpose,
-whose loser this pass closes itself.
+A node whose links all work never wakes the loop for this.
 
 ## One link per node per medium (`_collapse_redundant_links`)
 
@@ -605,7 +619,7 @@ which both ends already know:
 
 > **The canonical link is the one dialled by the larger node id.**
 
-The same rule as the hole punch's initiator (`_complete_punch`), for the same
+The same rule as the side that opens in a meeting (`_find_way`), for the same
 reason: one comparison, one answer, no exchange. Each end runs it at the moment
 a link authenticates (both handshake handlers) and closes what the new link
 supersedes — with `_safe_stop_peer`, not `_reap_peer`, because the *node* is
@@ -616,8 +630,12 @@ Two guards keep it from eating something legitimate:
 - **only the same scheme**. A node reached over both `tcp://` and `udp://` holds
   one link on each and that is the design; two `tcp://` links to one node is the
   accident.
-- **never a `probation` link** (address steering, above) and never a relayed
-  virtual peer — a tunnelled link has no medium and no port to duplicate.
+- **never a `probation` link**: a second one opened on purpose by the rescue pass,
+  which closes the loser itself.
+
+A sealed link is kept before one that is not, whichever end dialled it, and a link on
+which a machine is still entering is not judged before its `JOINED`
+([`links-and-sessions.md`](links-and-sessions.md#sealed-frames)).
 
 When both links run the same way round (we dialled twice, or were dialled
 twice), direction cannot choose, and the **older** one wins: the far end sees
@@ -626,9 +644,8 @@ the same pair in the same order.
 ### The rule only holds while both ends see both links
 
 The canonical rule settles a **simultaneous dial**, and that is bounded in time:
-two dials cross within one open-and-authenticate, which this node already
-bounds at `_HANDSHAKE_DEADLINE` (60 s). A link much older than that when a new
-one authenticates is not the other half of anything — it is a link the far end
+two dials that cross begin within `_CROSSED_DIALS` (10 s), since nobody dials a
+node it has a link to. A link older than that when a new one authenticates is not the other half of anything — it is a link the far end
 no longer has (it restarted, its address moved, its TCP went half-open), and it
 is dialling us again precisely because it has none.
 
@@ -638,10 +655,17 @@ and closed the link that had just proved itself. From the dialler, over two
 minutes: eleven `HANDSHAKE` out, eleven `CHALLENGE` in, **no `HANDSHAKE_ACK`
 at all**, for ever.
 
-So when the keeper the rule chooses is more than `_HANDSHAKE_DEADLINE` older
+So when the keeper the rule chooses is more than `_CROSSED_DIALS` older
 than the newest link, the newest one is kept instead: it is the one that has
 just been proved, and the other is the one nobody on the far side has. A pair
-that really did cross is seconds apart and is still settled by the two ids.
+that really did cross is still settled by the two ids. The bound was 60 s, which
+kept a laptop that changed network a moment after linking out for the minute.
+
+**Both ends must order the same two links alike.** Two sealed links that run the same
+way are ordered by `SealedLink.tag`, a number derived from the keys, and not by age,
+which each end measures for itself. When the ages differ by about `_CROSSED_DIALS`, one
+end may find them crossed and the other not: the lower id then waits
+`_COLLAPSE_LATER` for the other's choice.
 
 The `_reap_silent_links` sweep above is the other half of this: the ghost that
 made the rule misfire is exactly a link that stopped answering, and it now goes
@@ -709,6 +733,22 @@ confirms it by connecting. `veil://` is the same stream with that removed:
   the padding is 0–512 random bytes behind a two-byte length. Both directions'
   stream keys come from HKDF over the key and the salt. After the hello, the
   ordinary TCP framing runs inside the stream, so lengths are hidden as well.
+* **The listener adds a salt before a link exists.** Its answer is
+  `salt(16) | mark(16)`, the mark an HMAC over both salts; everything after, both
+  ways, is under keys from the two salts, and the listener hands the link to the
+  node only once the dialler has sent its own mark under them. A copied hello
+  opens no link on any listener, and never draws the same key stream twice. It
+  used to work, once per listener or restart, within the clock window. What is
+  left: such a listener still *answers* a copied hello once, so somebody who
+  recorded one can find, for five minutes, another port of the same circle.
+  Closing that needs the listener to speak first or the dialler to name an
+  address the listener knows itself by, and behind a NAT it does not.
+* **Nodes from before that still connect, both ways.** The dialler says it
+  expects a salt in the last six bytes of its own (an HMAC of the first ten,
+  `_new_salt`), which an older listener takes for random and answers as it did;
+  the mark tells the two answers apart. In the salt and not in the padding: the
+  tag covers it, whereas a stream cipher lets anybody flip a bit and turn a hello
+  into an old one. An old dialler's hello can still be copied.
 * **A listener answers only a hello that proves the key.** A wrong tag, a salt
   already seen (only proved hellos are remembered, `MAX_SEEN`, so the table
   cannot be filled by someone without the key), a minute outside
@@ -727,6 +767,10 @@ confirms it by connecting. `veil://` is the same stream with that removed:
   next one. It is a network-wide secret: whoever holds it can recognise the
   traffic, so it hides the mesh from a censor outside the circle, not from the
   circle. The node-to-node authentication and encryption run inside, unchanged.
+
+A veil link says `veil` wherever it is named: `TransportManager.scheme_of` takes
+the class of the link before the one it is built on, and `endpoints()` uses its
+own scheme. An accepted one used to be counted as `tcp`.
 
 It is `TCPTransport` with a cipher between the socket and the framing
 (`_SealedReader`, `_SealedWriter`), so every TCP setting applies. What it does
@@ -770,6 +814,37 @@ UDP is connectionless and unreliable → a **reliability layer**:
     event** — a loss among frames sent before the last reduction is the same
     event — and dropped to its floor on a timeout. What a timeout resends at
     once is bounded by the window too;
+  - **Every timer restarts when the far end's cursor moves** (RFC 6298, 5.3). A
+    frame waiting behind others that are being acknowledged is in a queue, not
+    lost. Judged on its own age, a 125 kB/s line had whole windows resent into
+    it, none of which could be timed, and carried 10 kB/s of new data;
+  - **the window is bounded by delay too** (`_watch_delay`). A router that queues
+    megabytes before dropping gives loss nothing to say while every packet waits
+    seconds. The path's round trip is the shortest of the last five to ten
+    minutes (`_BASE_BUCKET`); once per round trip (50 ms at least) the shortest
+    trip of the frames sent in that round is compared with it, and `_DELAY_TARGET`
+    (150 ms) above, twice running, is a queue of ours: the window is cut in
+    proportion and slow start ends. The round's shortest, and twice, because one
+    wifi stall delays everything in flight. When a bucket ends, a window in use
+    drops to a quarter for two round trips, so our own queue is not taken for the
+    path. A wait that a cut did not shorten, or that stands with the smallest
+    window, is not ours and becomes the path;
+  - **the send queue is bounded in bytes** (`_MAX_SEND_QUEUE_BYTES`, 128 kB, one
+    packet more at most) as well as packets: it is first in, first out, and 128
+    packets of 60 kB are eight seconds of a 1 MB/s line.
+
+    Measured with `tests/test_udp_bottleneck.py` (two real transports in simulated
+    time, 20 ms round trip, 4 MB buffer, 16 kB packets, 2026-12-29), a one-byte
+    packet sent every 250 ms during the transfer:
+
+    | line, frames | before | after |
+    |---|---|---|
+    | 1 MB/s, split | 0.94 MB/s, median wait 2.3 s | 0.98 MB/s, 0.36 s |
+    | 1 MB/s, whole | 0.28 MB/s, 5.0 s | 0.99 MB/s, 0.37 s |
+    | 125 kB/s, split | 0.01 MB/s, 195 s | 0.12 MB/s, 1.8 s |
+    | 1 MB/s, split, 1 % loss | 0.86 MB/s | 0.89 MB/s |
+    | 10 MB/s, whole, 1 % loss | 7.6 MB/s | 7.9 MB/s |
+
   - **F-RTO** (RFC 5682) on a first timeout: the oldest frame is resent
     **alone**, and the next two ACKs decide. Two in a row that move the cursor
     are originals arriving late — the cut to the window is undone
@@ -890,6 +965,32 @@ UDP is connectionless and unreliable → a **reliability layer**:
     a new dial it opens a transport whose fresh random cursor the far end, in
     turn, takes for a new dial of its own (`gotchas.md` "Two listeners
     accepting each other").
+- **A frame that is not the link's earns nothing** (`_ReliableLink.owns`, `_WINDOW`
+  either side of the cursor): no acknowledgement read, no liveness. Any frame
+  from the address used to keep a dead link alive.
+- **A far end that crashed gets its link back at once**, not after the 75 s of the
+  keepalive. Both ways need the link to have been silent for `_LINK_SILENT` (2 s),
+  so one in use cannot be touched:
+  - it took our frames for a new link, and what it answers has a foreign sequence
+    *and acknowledges what we sent last* (`answers`, one guess in 2^24, as for a
+    FIN). The old link can work on neither side, so it ends on both
+    (`_far_end_restarted`, on dialled and accepted links alike), its FIN being in
+    the window the far end took from our frames, and a dial finds the way clear;
+  - it dials us from the same port. Its frames open **one successor** beside the
+    old link (`_successors`), announced as a new connection. Each frame goes to
+    the link whose window it is in; the old one is not touched, since a source
+    address proves nothing, and the successor takes its place when it ends
+    (`remove_transport`). `holds` and `adopt` speak of the first. A successor
+    counts in the table and can be evicted like any unanswered link; a stranger's
+    gives way to another after `_SUCCESSOR_GAP` (5 s).
+- **A far end whose NAT changed its port keeps its link** (`_moved`). A frame from
+  an unknown port of the same address, with a sequence in the window *and* an
+  acknowledgement of what we sent last (2^46 for a blind guess) of exactly one
+  link, silent for `_LINK_SILENT`, moves that link there, once per `_MOVE_GAP`
+  (5 s). Until it may, the frame is dropped rather than taken for a new link, which
+  would acknowledge the old one's data. Somebody who sees the traffic can copy a
+  frame and move a quiet link away until its far end next speaks after the gap;
+  they could already cut it, and they read nothing of it.
 - **It says what happens to it** (`note`): a retransmit timeout that dropped the
   window to its floor (once per `_NOTE_GAP`, with how many since), a send
   refused, the peer going silent, the peer closing — each with the round trip,
@@ -968,9 +1069,20 @@ A `spool://` address is taken from this node's configuration only
 The mesh also runs over a **directory/file** (`spool://DIR`): each node writes
 its outgoing packets to a file and polls (`_POLL = 0.02 s`) the peer's file. For
 offline / very high latency links ("a USB stick carried on foot"). The same
-invite/handshake/E2E, with no socket.
+handshakes and sessions, with no socket. It does not keep order
+(`ORDERED = False`), so a version-2 link over it accepts frames in any order inside its
+window.
 
-Whoever can write to that directory decides how many sessions appear, so
+**Whoever can write to that directory chooses what its names lead to**, so
+`_open` takes a spool file only if it is a plain file with one name, in a session
+directory that is not a link (`O_NOFOLLOW` on both, opened relative to the
+directory, then `fstat`; `O_NONBLOCK`, or a pipe would hold the thread). Anything
+else ends that link, or leaves that session unaccepted, and the listener goes on.
+A symbolic or hard link there had this node write its packets into, and read them
+from, any file it could open. The path of the spool itself is the operator's, links
+included. A file is read `_MAX_READ` (256 kB) at a time and parsed off the loop.
+
+They also decide how many sessions appear, so
 `SpoolServer` bounds both: `_MAX_SESSIONS` live links at once, `_MAX_SEEN`
 remembered names, and a directory whose name is not exactly what `connect`
 writes (`sess-` + 16 hex characters, `_SESSION_RE`) is not a session at all.
@@ -981,14 +1093,13 @@ answer and the first message it unlocks, and a message no session can open is
 dropped. The descriptor is never closed under a write (`_close_out`): its number
 would go to the next file the process opens, with the rest of the record.
 
-## NAT hole punching (in `node.py`)
+## NAT traversal: meetings (`mesh/traversal.py`, `proto2/meeting.py`)
 
 > This is the one place the core knows a concrete medium, and it is declared as
 > such in `AGENTS.md` §3 rather than admitted in a heading. A hole is punched
 > through a stateful datagram NAT by sending from the very socket the listener
 > owns; there is no transport-agnostic way to say that.
-> `tests/test_medium_agnostic.py` holds the exception to exactly UDP and the
-> node's own relayed transport, and holds the punch path to the interface: it
+> `tests/test_medium_agnostic.py` holds the exception to exactly UDP, and holds the punch path to the interface: it
 > reads **no** private of a medium.
 
 What the punch path actually needs is declared on `BaseServer`, so the core asks
@@ -997,10 +1108,10 @@ rather than inspects (`src/transports/contract.py`):
 | capability | who calls it | why |
 |---|---|---|
 | `bound_endpoint()` | `udp_port`, the join check | the port a peer must reach — read off the socket, so a port-0 listener reports the real one |
-| `send_raw(data, remote)` | probes, acks, STUN keepalives, hole-openers | signals that have no link yet, so no `send()`; best-effort, never raises |
+| `send_raw(data, remote)` | meeting datagrams, questions about our address, hole-openers | signals that have no link yet, so no `send()`; best-effort, never raises |
 | `holds(remote)` | the hole-opener | "is a link forming?" — so opening stops the moment one is |
 | `dial(address)` | join | `adopt` for `host:port` as a person writes it: resolves a name off the loop, and answers `None` when the listener's socket cannot reach it, so the caller dials an ordinary link |
-| `adopt(remote)` | `dial`, `_complete_punch` | a link over the *listener's* socket (a fresh socket traverses nothing); idempotent, so one link per address |
+| `adopt(remote)` | `dial`, `_open_met` | a link over the *listener's* socket (a fresh socket traverses nothing); idempotent, so one link per address |
 
 A medium that cannot punch inherits the defaults, which make the traversal
 simply not happen — the honest answer for a stream or a file. This is why the
@@ -1012,8 +1123,8 @@ prod a link that cannot yet speak packets, so they are not `send()`:
 
 | capability | who calls it | why |
 |---|---|---|
-| `scheme()` | `_peer_scheme`, `_note_punch_link_up` | "what medium is this link?" — the replacement for an `isinstance`, carried by the *link* rather than the listener |
-| `is_closed()` | `_udp_join_bridge`, `_kick_punched_link` | stop the burst the moment the link dies, instead of sleeping out the count on a dead socket |
+| `scheme()` | `_peer_scheme` | "what medium is this link?" — the replacement for an `isinstance`, carried by the *link* rather than the listener |
+| `is_closed()` | `_udp_join_bridge`, `_open_met` | stop the burst the moment the link dies, instead of sleeping out the count on a dead socket |
 | `keepalive()` | the same two | one link-level keepalive on the wire, before there is a session; returns False on a medium with no such notion, ending the burst |
 
 `scheme()` is on the transport, not the server, and that placement is the
@@ -1028,55 +1139,93 @@ reach-keyed-on-owner check missed `transport._closed` and `transport._link`
 inside a loop whose parameter was an unannotated local, so those two survived
 until the check was widened.
 
-The goal: establish a **direct UDP** link between two nodes behind NAT,
-coordinated by a shared relay. The machinery (`_PUNCH_*` constants):
+### How two nodes meet
 
-1. A sends `PUNCH_REQUEST(target, my_udp_port)` to the relay (over TCP).
-2. The relay sends `PUNCH_RELAY` **to both**: to the target C (with A's real UDP
-   address) and to the requester A (with C's **TCP** address — often empty,
-   because on the relay's server side `remote_addr` is `None`).
-3. Each creates a `_punch_pending` state and sends a **burst of raw UDP PROBEs**,
-   ML-DSA signed (`_send_punch_probes`).
-   - **Careful:** if the peer's UDP address is unknown (empty), **we keep the state** and do
-     not probe: the peer has our address and is probing us; an incoming PROBE
-     completes the punch from its source address. (A historical bug: deleting the
-     state blocked the initiator — see `gotchas.md`.)
-4. On receiving a valid PROBE → ACK + `_complete_punch`. The node with the
-   **larger NodeID** is the initiator: it opens the `UDPTransport`, registers it,
-   and **kicks** the responder (a burst of keepalives, `_kick_punched_link`, to
-   survive a lost datagram). The responder accepts through the normal UDP path.
-   Then the standard handshake → an authenticated link.
-   - De-duplication: one initiator transport per address (both peers often punch
-     at the same time).
-5. `_maybe_upgrade_path`: sending data to a peer only reachable through a relay
-   automatically triggers an attempt at a direct link (rate-limited per target,
-   `_UPGRADE_COOLDOWN`).
+Between two version-2 members only. Everything is said inside the end-to-end
+session they have through some relay, which sees one more session message and no
+address. A version-1 node cannot be met; packet types 0x10 to 0x13 are ignored and
+never reused.
 
-### What a punch probe signs
+1. `_ensure_route_to` found nothing to dial, or `_maybe_upgrade_path` wants better
+   than a relay (at most once per `_UPGRADE_COOLDOWN`): `_meet(target, timeout)`.
+   The meeting is a task of its own and goes on past `timeout`: its link is worth
+   having even late.
+2. Each side gathers up to 8 **candidates**: its address seen from outside, the next
+   ports when its box counts, its global IPv6 addresses, its local ones.
+   A sends `MEET(meeting 8, secret 32, candidates)`, B answers
+   `MEET_REPLY(meeting, candidates)`. A repeats, `V2_MEET_ASKS` in all. No clock is
+   involved.
+3. Both send at once, **from the listener's socket**, to the addresses worth trying
+   (below): 9 rounds in 5 s, close together at first. A datagram that comes from an
+   address nobody announced makes it a candidate too, 4 at most.
+4. An address is **the way** when it answered a number we had sent *to it*. Then the
+   larger `NodeID` opens the link there (`adopt`), and knocks until the other end
+   challenges it; the smaller one waits for it. From there it is an ordinary link,
+   sealed and authenticated like any other, with the identity we meant to meet
+   (`expected_id`).
 
-`magic ‖ src_id ‖ dst_id ‖ nonce ‖ minute` — the **recipient** and the minute,
-not just the sender. Signing `magic ‖ src ‖ nonce` alone made every probe a
-bearer token: captured once, it verified at any node that knew the sender, for
-ever, and each replay bought a signature and a ~3.4 kB ack sent to whatever
-source address the replayer forged. The receiver accepts the current minute or
-the previous one, so a probe crossing a boundary is not treated as a replay.
+A datagram has 38 bytes:
 
-Raw punch datagrams are also metered per **source address**
-(`_punch_datagram_allowed`) before any verification — there is no peer and no
-identity to key on, and they are the only expensive thing reachable with no link
-at all. A spoofed source therefore spends only the budget of the address it
-forged. The budget is per IP address (per /64 in IPv6), not per port, which a
-sender changes for nothing. Everybody together gets `_PUNCH_DGRAM_TOTAL` a
-window, since addresses can be forged too, and an address we are punching towards
-is let through past that one. `PUNCH_RELAY` is rate limited per link: each one
-makes this node send a burst to an address the relay chose.
+```
+"NPPB" ‖ meeting(8) ‖ role(1) ‖ seen(1) ‖ number(8) ‖ tag(16)
+tag = HMAC-SHA256(HMAC-SHA256(secret, L ‖ "meeting" ‖ meeting), all before)[:16]
+```
+
+`seen = 0` asks and `seen = 1` repeats the number asked with. A copy sent on from
+elsewhere may add a candidate; it never makes a way, because the answer has to come
+back from where the number was sent.
+
+`worth_trying` chooses among the candidates of the other end, who may lie: a private
+address on a network we stand on, two others at most when both seem to be behind one
+box, and no port below 1024 but 80 and 443.
+
+**Both ask at once**: the meeting of the larger id stands, and whoever waited for the
+other waits for this one. **It fails**: the relay goes on serving, and that node is
+not tried again for 60 s, doubling to 15 min, until this machine changes network.
+
+### Where we are seen from
+
+Only our own listener's socket can ask, since a box gives each socket its own
+mapping, and only when a meeting needs it: nothing runs and nothing is kept open
+between meetings. Two places at different addresses are asked: members of the
+network with a public UDP address first (`"NPAK"`: 36 bytes asked, 24 or 36
+answered, so a forged source is no gain), then STUN servers for what is missing.
+`stun = false` leaves the members alone. The answer is kept 30 s when both agree,
+since some boxes forget a silent mapping after that; and dropped when we move.
+
+Two different ports mean a box that gives **each conversation its own**. If they are
+at most 16 apart it counts, and the next four are announced as well.
+
+| box A | box B | |
+|---|---|---|
+| one port for all (ordinary) | the same | a way |
+| each conversation its own, at random | lets an address answer from any port | a way: B learns A's port when it arrives |
+| the same, counting | anything ordinary | a way, if nobody else took the next ports |
+| each its own, at random | lets in only address **and port** written to (Linux) | none: relayed |
+| each its own, at random | the same | none: relayed |
+| none, IPv6 with a firewall | the same | a way, with a listener on `[::]` |
+
+### What a member can make us send, and where
+
+A `MEET` names addresses, so a bad member can name somebody else's.
+
+- **Which**: never loopback, link-local, multicast, reserved, unspecified, a
+  private `.255`, or IPv4 written as IPv6: the message is refused. A private address
+  is tried only when both are seen at one outside address, or when it is on a
+  network we stand on.
+- **How much**: 12 addresses × 9 rounds = 108 datagrams of 38 bytes for a meeting,
+  7 kB with headers; 4 meetings a minute for one member and 30 for all; 8 answered at
+  once. Answers are one for one, 64 at most, to authentic datagrams only. So one bad
+  member buys less than 0.5 kB/s towards somebody else, and the whole network less
+  than 4 kB/s from one node.
+- **For nothing**: a datagram of no meeting under way costs a comparison of 8 bytes,
+  and one with a wrong tag costs an HMAC. No signature is ever checked.
 
 ## Address discovery & reachability
 
 **A STUN response is only believed if we sent that request.**
-`_send_nat_keepalive` records the transaction id it generated and the server it
-went to (`_note_stun_request`); `_handle_stun_keepalive_response` requires both
-to match and consumes the entry. `stun._parse_binding_response` *does* compare
+`_ask_places` keeps the transaction id it drew and the address it wrote to;
+`_outside_answer` requires both and takes one answer. `stun._parse_binding_response` *does* compare
 the transaction id — but it was handed `data[8:20]`, the id out of the datagram
 being checked, which makes the comparison a tautology. The listener socket is
 unconnected, so that left any host able to set the address this node believes it
@@ -1112,9 +1261,8 @@ after `_OWN_ADDR_TTL`.
 **A peer's word alone is never enough.** An address is *vouched for* when a probe
 of our own or the operator says it, or two peers on two different networks do
 (a /24, or a /48 in IPv6: two identities on one machine are one witness). Until
-then it is known and never announced. `PUNCH_RELAY` teaches us nothing at all:
-the address in it is where the relay sees **the other node**, and each side used
-to keep it as its own.
+then it is known and never announced. What a member answers about our outside UDP
+address is used for one meeting and never kept as an address of ours.
 
 **A proof covers exactly what was tried**: scheme, port, address family, address.
 It records who dialled us back and when.
@@ -1164,12 +1312,9 @@ off (`note_wrong_address`, "it answers as somebody else").
   about. It is announced without proof, with `source: "configured"`, and is not
   called confirmed until somebody has dialled it. A concrete listen URI
   (`tcp://their.public.ip:9000`) is still returned unchanged.
-- **What an invitation names** (`issue_join_ticket`): a proved public address;
-  then a configured one or a global IPv4 address an interface holds
-  (`_untried_endpoints`, answered with `confirmed: false`) — the first node of a
-  server has nobody to be proved by; then a confirmed LAN address; then a relay;
-  then an untried LAN address. An address we were merely told about is never
-  offered untried.
+- **What an invitation names** (`InvitesMixin._addresses_of`,
+  [`network.md`](network.md#inviting)): the addresses a node announces, each dialled by
+  another member before a short code is made of one.
 - **When a collision happens anyway, the cause is named.** "It answers as
   somebody else" is true and useless; `_wrong_node_detail` says *both nodes are
   behind 93.184.216.33, and one port can only reach one of them*.
@@ -1379,7 +1524,7 @@ node that will not start over a hand-edited file is worse.
 Both ends then apply `mlo.accord` to the two declarations and get the same
 answer, so **nothing is exchanged to settle it** and there is no state where one
 end thinks something was agreed and the other does not (the same trick as the
-canonical link and the punch initiator).
+canonical link and who opens in a meeting).
 
 ```
 fast = max(the two fast floors)          … and a fast mode exists only if
@@ -1697,16 +1842,16 @@ back from yet is the failure the whole mechanism exists to avoid.
 MLO worked, and *started* by accident.
 
 A bundle is two links to one identity, and a node holds one. `_ensure_route_to`
-stops at the first address that answers; the address-retry loop skips a node it
-is already linked to. Neither is wrong — one link is all routing needs — so the
+stops at the first address that answers; a medium's retries skip a node
+we are already linked to. Neither is wrong — one link is all routing needs — so the
 second one existed only when the pair happened to dial each other over two
 media, or when an operator pressed **Retry every address** by hand. A node could
 sit next to a perfectly bundleable peer for a week and never bundle.
 
-So MLO asks for it (`_mlo_dial_loop`). `_update_bundles` is already the one
-place that decides who could be bundled, so it is the one place that notices an
-identity **one link short** and writes it down (`_mlo_short`); the loop spends
-that book, one dial at a time.
+So MLO asks for it (`SECOND` in the
+[book of wanted links](routing.md#one-owner-per-node-the-book-of-wanted-links-meshlinkspy-meshkeepingpy)).
+`_update_bundles` is already the one place that decides who could be bundled, so
+it is the one place that notices an identity **one link short** and names it.
 
 Two rules pick the address (`_mlo_second_address`), and neither is a preference:
 
@@ -1729,11 +1874,11 @@ And the bounds are the ones every other dial in the node obeys: it dials only
 addresses **already known for that identity** (like the retry loop and the
 console's button — "type a host and the node connects to it" is a different
 feature with a different threat model), the far end must still prove it is that
-identity, one dial per pass, `_MLO_DIAL_FLOOR` between passes, an exponential
+identity, one dial at a time, `_MLO_DIAL_FLOOR` between two, an exponential
 backoff per identity from `_MLO_DIAL_MIN` (10 s) to `_MLO_DIAL_MAX` (15 min),
 doubling — a single lost handshake retries within a sweep, a dead address soon
 costs one dial a quarter hour (it started at a minute, and one lost handshake
-cost a minute of bundle, then two, then four: `BUGSVULNS.MD` 73) — and both books
+cost a minute of bundle, then two, then four: `BUGSVULNS.MD` 73) — and a book
 bounded at `_MLO_DIAL_TRACKED`. It asks for nothing at all while the node is
 asleep: the link it would open exists to be probed ten times a second.
 
@@ -1741,9 +1886,8 @@ What it does not do is close one. A link opened is a link the node has, and MLO
 never takes one away — a node that goes back to sleep keeps both, at one probe
 per link every twenty seconds.
 
-> A peer only reachable through a hole punch is the one case this cannot serve:
-> a punch is coordinated when there is **no** route, and by then there is one.
-> Such a pair bundles when the punched path arrives on its own.
+> A peer only reachable through a meeting is the one case this cannot serve: one
+> is held when there is **no** direct link, and by then there is one.
 
 `mlo_status()["waiting"]` is the same book, for an operator: what is one link
 short, and the address MLO would open it on — which is what the console's

@@ -52,6 +52,7 @@ import tarfile
 import time
 from collections import deque
 
+from ..proto2 import codes
 from . import fleet_ssh
 from .fleet_ssh import SshCredentials, SshError
 
@@ -82,6 +83,12 @@ MAX_PUBLISHER_NAME = 64
 
 PREAUTH_FILENAME = "fleet_preauth.json"
 INSTALL_SCRIPT = "deploy.sh"          # phase two, in the staging directory
+PREAUTH_VERSION = 2                   # 1 carried addresses and a code of protocol 1
+MAX_PREAUTH = 64 * 1024
+# The machine uses its invitation only after installing its dependencies, which on
+# a small box can take hours. It is single use and travels over an authenticated
+# SSH channel, so a long window is the right trade.
+INVITE_SECONDS = 3 * 3600
 
 
 class ProvisionError(Exception):
@@ -90,6 +97,10 @@ class ProvisionError(Exception):
     def __init__(self, message: str = "", code: str = "") -> None:
         super().__init__(message)
         self.code = code
+
+
+class OldPreauth(ProvisionError):
+    """A pre-authorisation of a format this version no longer honours."""
 
 
 # ---------------------------------------------------------------------------
@@ -135,14 +146,16 @@ def _payload_filter(info: tarfile.TarInfo):
 
 
 def make_preauth(operator_id: bytes, operator_pub: bytes, *,
-                 capabilities: list[str], join_uris: list[str],
-                 join_code: str | None, label: str = "",
+                 capabilities: list[str], invitation: str = "", label: str = "",
                  publishers: list[dict] | None = None) -> tuple[dict, bytes]:
     """Build the pre-authorisation document and its single-use token.
 
     Returns ``(document, token)``. The **operator keeps** ``sha256(token)``; the
     token itself only ever exists in the payload and on the new node, where it is
     consumed once and deleted.
+
+    ``invitation`` is a long invitation (``Docs/Design/protocol-v2.md`` §8.3), the
+    whole of what the machine needs to join; empty when none could be made.
 
     ``publishers`` are the release publishers this machine should accept, each
     ``{"key", "name", "auto"}``. They ride the same SSH channel as the operator's
@@ -151,18 +164,24 @@ def make_preauth(operator_id: bytes, operator_pub: bytes, *,
     console, so without this it would install nothing from the mesh, for ever."""
     token = secrets.token_bytes(TOKEN_LEN)
     document = {
-        "v": 1,
+        "v": PREAUTH_VERSION,
         "operator_id": operator_id.hex(),
         "operator_pub": operator_pub.hex(),
         "capabilities": sorted({str(c)[:32] for c in capabilities})[:16],
-        "join_uris": [str(u)[:256] for u in join_uris][:8],
-        "join_code": (join_code or "")[:64],
+        "invitation": long_invitation(invitation),
         "label": str(label)[:128],
         "publishers": clean_publishers(publishers),
         "token": token.hex(),
         "issued_at": int(time.time()),
     }
     return document, token
+
+
+def long_invitation(text) -> str:
+    """``text`` when it is a whole long invitation, and nothing else than that."""
+    if not isinstance(text, str) or len(text) > MAX_PREAUTH:
+        return ""
+    return text if isinstance(codes.classify(text), codes.LongInvite) else ""
 
 
 def clean_publishers(publishers) -> list[dict]:
@@ -205,13 +224,13 @@ def token_digest(token: bytes) -> str:
 
 def read_preauth(path: str) -> dict | None:
     """Load a pre-authorisation file on the *new* node. Hostile-input safe: any
-    problem yields None and the node simply starts unmanaged."""
+    problem yields None and the node simply starts unmanaged. Only one is worth
+    telling an operator, and raises :class:`OldPreauth`."""
     try:
-        if os.path.getsize(path) > 64 * 1024:
-            return None
-        with open(path, encoding="utf-8") as handle:
-            document = json.load(handle)
-    except (OSError, ValueError):
+        with open(path, "rb") as handle:
+            data = handle.read(MAX_PREAUTH + 1)
+        document = json.loads(data) if len(data) <= MAX_PREAUTH else None
+    except (OSError, ValueError, RecursionError):
         return None
     return parse_preauth(document)
 
@@ -219,8 +238,15 @@ def read_preauth(path: str) -> dict | None:
 def parse_preauth(document) -> dict | None:
     """Validate a pre-authorisation document. Returns the decoded fields, or
     None if anything about it is off — the node then simply starts unmanaged
-    rather than trusting a half-understood grant."""
-    if not isinstance(document, dict) or document.get("v") != 1:
+    rather than trusting a half-understood grant. Raises :class:`OldPreauth` for
+    one written by a version whose invitations nobody honours any more."""
+    if not isinstance(document, dict) or type(document.get("v")) is not int:
+        return None
+    if document["v"] == 1:
+        raise OldPreauth("this machine was installed by an older version of "
+                         "NMesh, whose invitation no longer works — install it "
+                         "again from an up-to-date node, or invite it by hand")
+    if document["v"] != PREAUTH_VERSION:
         return None
     try:
         operator_id = bytes.fromhex(str(document.get("operator_id", "")))
@@ -235,19 +261,16 @@ def parse_preauth(document) -> dict | None:
     if hashlib.sha256(operator_pub).digest()[:20] != operator_id:
         return None
     capabilities = document.get("capabilities")
-    join_uris = document.get("join_uris")
     return {
         "operator_id": operator_id,
         "operator_pub": operator_pub,
         "token": token,
         "capabilities": [c for c in capabilities if isinstance(c, str)][:16]
                         if isinstance(capabilities, list) else [],
-        "join_uris": [u for u in join_uris if isinstance(u, str)][:8]
-                     if isinstance(join_uris, list) else [],
-        "join_code": str(document.get("join_code") or "")[:64],
+        "invitation": long_invitation(document.get("invitation")),
         "label": str(document.get("label") or "")[:128],
         "publishers": clean_publishers(document.get("publishers")),
-        # When the invitation in it was minted; 0 when the file does not say.
+        # When the invitation in it was made; 0 when the file does not say.
         "issued_at": _stamp(document.get("issued_at")),
     }
 
@@ -303,7 +326,7 @@ _PATH_RE = re.compile(r"\A/[A-Za-z0-9._/-]{1,255}\Z")
 _SERVICE_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._-]{0,31}\Z")
 # Node flags a deploy may turn on. An allowlist rather than a free field: the
 # other end of this is an argument vector on somebody else's machine.
-NODE_FLAGS = ("--fleet", "--chat", "--lan-discovery")
+NODE_FLAGS = ("--fleet",)
 
 
 def clean_install_options(raw) -> dict:

@@ -25,9 +25,14 @@ document **in the same commit**.
   four layers, and the map of `src/`.
 - [`Architecture/protocol.md`](Architecture/protocol.md) — wire format, `msg_id`,
   AAD, message types, validation gates, forwarding.
-- [`Architecture/security.md`](Architecture/security.md) — identity, crypto,
-  certificates and trust, renewal/compaction/revocation, invitations,
-  handshakes, E2E, app identity and permissions.
+- [`Architecture/links-and-sessions.md`](Architecture/links-and-sessions.md) —
+  version 2 between two nodes: sealed links, end-to-end sessions that repair
+  themselves.
+- [`Architecture/network.md`](Architecture/network.md) — version 2 of belonging: who
+  decides, bans, invitations, joining, the move from version 1.
+- [`Architecture/security.md`](Architecture/security.md) — identity, crypto, trust
+  and reputation, app identity and permissions, and the version-1 certificates,
+  handshake and sessions.
 - [`Architecture/routing.md`](Architecture/routing.md) — routing table,
   Kademlia, DHT, pseudo and package directories, neighbourhood maintenance,
   routed paths, address propagation.
@@ -47,6 +52,14 @@ document **in the same commit**.
   and what must not.
 - [`Architecture/gotchas.md`](Architecture/gotchas.md) — the traps, with a
   diagnosis-first index. **Start here before debugging a hang.**
+
+## Designs — `Design/`
+
+The format and the reasons. What the code does is in `Architecture/`.
+
+- [`Design/protocol-v2.md`](Design/protocol-v2.md) — invitations, encrypted
+  links, sessions and the right to invite in version 2, with reference vectors in
+  `tests/vectors/v2/`.
 
 ## Guides — by area
 

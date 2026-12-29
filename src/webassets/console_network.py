@@ -12,8 +12,6 @@ HTML = """        <article class="card">
               <button id="reach-probe" data-i18n="console.confirm_reachability">Confirm reachability</button>
               <button id="net-recheck" data-i18n="console.re_check_network">Re-check network</button>
             </div>
-            <label class="check card-like"><input type="checkbox" role="switch" id="dyn-toggle">
-              <span><b data-i18n="console.move_to_a_better_address">Move to a better address</b><br><span class="muted small" data-i18n="console.move_to_a_better_address_what">Moves a live link to another address of the same machine when that one does better: a local address instead of a public one, for example.</span></span></label>
             <label class="field" for="balance"><span data-i18n="console.choosing_between_a_node_s_addresses">Choosing between a machine's addresses</span>
               <span class="hint" data-i18n="console.balance_what">A machine can often be reached in several ways. This decides which is tried first: the fastest one measured, or the medium you prefer.</span>
               <input id="balance" type="range" min="0" max="100" step="5" value="50"
@@ -82,8 +80,8 @@ JS = r"""
 // ---- network ---------------------------------------------------------------
 function paintNetwork(state){
   const network = state.network || {};
-  // What is said here is about the *node*: can it see out at all, and how many
-  // seeks are in flight. A public IP is a fact about IP, and it lives in the
+  // What is said here is about the *node*: can it see out at all, and be seen
+  // from there. A public IP is a fact about IP, and it lives in the
   // transport that dials with it.
   const verdict = reachVerdict(state);
   paintStats("network-summary", [
@@ -91,7 +89,6 @@ function paintNetwork(state){
       : t(network.internet ? "state.online" : "state.offline")],
     ["reach", t("console.reachable_from_outside"), !verdict || verdict.ok == null
       ? t("common.unknown") : t(verdict.ok ? "console.yes" : "console.no")],
-    ["seeks", t("console.pending_seeks"), state.pending_seeks || 0],
   ]);
   // Aggregated from the live links rather than reported per scheme: the peers
   // are where the bytes and the latency actually are.
@@ -106,7 +103,6 @@ function paintNetwork(state){
     if(rtt != null) row.rtt.push(rtt);
   }
   TRANSPORT_LIVE = byScheme;
-  paintSwitch($("dyn-toggle"), state.dynamic_address);
   paintBalance(state);
   paintMLO(state);
   const none = t("common.none");
@@ -226,9 +222,6 @@ $("balance").addEventListener("change", async (event) => {
 });
 $("net-recheck").addEventListener("click", (event) => withBusy(event.target, () =>
   run("network.recheck", {}, t("console.checking_the_network"))));
-$("dyn-toggle").addEventListener("change", (event) =>
-  askSwitch(event.target, "network.dynamic", {enabled: event.target.checked},
-            t("console.setting_updated")));
 $("reach-probe").addEventListener("click", (event) => withBusy(event.target, async () => {
   try{
     const data = await CHANNEL.call("network.probe");
@@ -386,10 +379,6 @@ function readOption(scheme, field){
 const SOCKET_FLAGS = {
   punch: {op:"network.punch", field:"punch_enabled",
           label:"console.flag_punch", what:"console.flag_punch_what"},
-  keepalive: {op:"network.punch_keepalive", field:"punch_keepalive",
-              label:"console.flag_keepalive", what:"console.flag_keepalive_what"},
-  lan: {op:"network.discovery", field:"lan_discovery",
-        label:"console.flag_lan", what:"console.flag_lan_what"},
 };
 const switchRow = (attr, label, what) =>
   '<label class="check card-like"><input type="checkbox" role="switch" ' + attr + "><span><b>" +

@@ -10,11 +10,12 @@ checkable with no dependency: structure, bounds, determinism.
 import pytest
 
 from src import qr
-from src import join_ticket
+from src.proto2 import codes
 
 
-def _ticket_text():
-    return join_ticket.encode("203.0.113.7", 9000, b"\x01" * 8, 1_800_000_000)
+def _short_code():
+    """The longest one: a port of its own, and the spaces it is written with."""
+    return codes.make_short(1, "203.0.113.7", 9001, 5)
 
 
 class TestStructure:
@@ -26,9 +27,9 @@ class TestStructure:
     def test_a_version_1_symbol_is_21_modules(self):
         assert len(qr.encode("A")) == 21
 
-    def test_a_ticket_fits_in_a_small_symbol(self):
-        """34 alphanumeric characters have to fit in version 2."""
-        assert len(qr.encode(_ticket_text())) == 25
+    def test_a_short_code_fits_in_a_small_symbol(self):
+        """31 characters with its spaces: version 2."""
+        assert len(qr.encode(_short_code())) == 25
 
     def test_the_finder_patterns_are_where_they_belong(self):
         matrix = qr.encode("HELLO WORLD")
@@ -121,8 +122,8 @@ def test_a_real_decoder_reads_it_back(text):
     assert _decode(qr.encode(text)) == text
 
 
-def test_a_real_decoder_reads_a_join_ticket():
-    text = _ticket_text()
+def test_a_real_decoder_reads_a_short_code():
+    text = _short_code()
     assert _decode(qr.encode(text)) == text
 
 
@@ -131,7 +132,7 @@ def test_the_svg_itself_decodes():
     rectangles, not the matrix. We read them back to check they say the same
     thing."""
     import re
-    text = _ticket_text()
+    text = _short_code()
     scale, quiet = 4, 4
     svg = qr.svg_for(text, scale=scale, quiet=quiet)
     matrix = qr.encode(text)

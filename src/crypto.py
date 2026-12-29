@@ -45,8 +45,12 @@ _verifier_pool: list = []
 _verifier_lock = threading.Lock()
 
 
-def verify_signature(message: bytes, signature: bytes, public_key: bytes) -> bool:
-    """Verify an ML-DSA signature, borrowing a verifier from the pool."""
+def verify_signature(message: bytes, signature: bytes, public_key: bytes,
+                     context: bytes = b"") -> bool:
+    """Verify an ML-DSA signature, borrowing a verifier from the pool.
+
+    ``context`` is the FIPS 204 context string. v1 signs with the empty one, so
+    a signature made under one is never good under another."""
     # The wrapper copies into fixed buffers and pads what is short, so without
     # this two different inputs could be one to the library.
     if len(public_key) != _DSA_PUBLIC or len(signature) != _DSA_SIGNATURE:
@@ -56,6 +60,9 @@ def verify_signature(message: bytes, signature: bytes, public_key: bytes) -> boo
     if verifier is None:
         verifier = oqs.Signature(DSA_ALG)
     try:
+        if context:
+            return verifier.verify_with_ctx_str(message, signature, context,
+                                                public_key)
         return verifier.verify(message, signature, public_key)
     finally:
         with _verifier_lock:
@@ -114,6 +121,12 @@ class CryptoIdentity:
 
     def sign(self, message: bytes) -> bytes:
         return self._signer.sign(message)
+
+    def sign_as(self, context: bytes, message: bytes) -> bytes:
+        """Sign under a FIPS 204 context string: every v2 signature has one."""
+        if not context:
+            raise ValueError("a context string is what separates v2 from v1")
+        return self._signer.sign_with_ctx_str(message, context)
 
     def verify(self, message: bytes, signature: bytes, public_key: bytes) -> bool:
         return verify_signature(message, signature, public_key)

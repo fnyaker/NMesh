@@ -1,0 +1,361 @@
+[
+  {
+    "id": "v2-client-judges",
+    "what": "A node that dials shows itself to one that is not a member.",
+    "file": "src/mesh/sealing.py",
+    "old": "            if not verdict.ok:\n                raise ex.Denied(",
+    "new": "            if False:\n                raise ex.Denied(",
+    "tests": [
+      "tests/test_v2_links.py::TestAnExchangeThatFails::test_a_node_of_another_network_is_left_before_we_say_who_we_are"
+    ]
+  },
+  {
+    "id": "v2-server-judges",
+    "what": "Whoever finishes an exchange gets a link, a member or not.",
+    "file": "src/mesh/sealing.py",
+    "old": "            if not verdict.ok:\n                self._note_unrecognised(",
+    "new": "            if False:\n                self._note_unrecognised(",
+    "tests": [
+      "tests/test_v2_links.py::TestAnExchangeThatFails::test_a_banned_node_is_told_so_and_gets_nothing_more"
+    ]
+  },
+  {
+    "id": "v2-exchange-deadline",
+    "what": "An exchange nobody finishes holds its link for ever.",
+    "file": "src/mesh/sealing.py",
+    "old": "now - going.started >= V2_EXCHANGE_SECONDS:",
+    "new": "now - going.started >= 1e9:",
+    "tests": [
+      "tests/test_v2_links.py::TestAnExchangeThatFails::test_an_exchange_nobody_finishes_ends"
+    ]
+  },
+  {
+    "id": "v2-exchange-rate",
+    "what": "One address may have us do key exchanges without end.",
+    "file": "src/mesh/sealing.py",
+    "old": "        if self._init_rate.full(source, now):",
+    "new": "        if False:",
+    "tests": [
+      "tests/test_v2_links.py::TestAnExchangeThatFails::test_a_source_that_keeps_asking_is_refused",
+      "tests/test_v2_invitations.py::TestGuessing::test_one_source_gets_so_many_tries"
+    ]
+  },
+  {
+    "id": "v2-forged-step",
+    "what": "On a medium anybody can write to, one forged step ends somebody's exchange.",
+    "file": "src/mesh/sealing.py",
+    "old": "        except Refused as exc:\n            if peer.ordered:\n",
+    "new": "        except Refused as exc:\n            if True:\n",
+    "tests": [
+      "tests/test_v2_links.py::TestAnExchangeThatFails::test_a_forged_step_elsewhere_does_not_end_it"
+    ]
+  },
+  {
+    "id": "v2-clear-refusal",
+    "what": "A refusal nobody proved ends an attempt on such a medium.",
+    "file": "src/mesh/sealing.py",
+    "old": "            if sealed or peer.ordered:",
+    "new": "            if True:",
+    "tests": [
+      "tests/test_v2_links.py::TestAnExchangeThatFails::test_a_refusal_in_the_clear_proves_nothing_elsewhere"
+    ]
+  },
+  {
+    "id": "v2-ahead-of-welcome",
+    "what": "What overtakes WELCOME is read on a link that is nobody's yet.",
+    "file": "src/node.py",
+    "old": "        if peer.opening is not None:",
+    "new": "        if False:",
+    "tests": [
+      "tests/test_v2_links.py::TestAHostileWire::test_what_overtakes_the_welcome_waits_for_it"
+    ]
+  },
+  {
+    "id": "v2-stream-frame",
+    "what": "On a stream, a frame that does not verify is only skipped.",
+    "file": "src/mesh/peers.py",
+    "old": "getattr(transport, \"ORDERED\", False) is True",
+    "new": "False",
+    "tests": [
+      "tests/test_v2_links.py::TestAHostileWire::test_a_changed_frame_ends_a_stream",
+      "tests/test_v2_links.py::TestAHostileWire::test_a_missing_frame_ends_a_stream"
+    ]
+  },
+  {
+    "id": "v2-ban-spread",
+    "what": "A ban stays on the machine where it was decided.",
+    "file": "src/mesh/network.py",
+    "old": "        for kind, doc in signed:\n            self._pass_on(kind, doc.raw)\n",
+    "new": "",
+    "tests": [
+      "tests/test_v2_network.py::TestABan::test_it_reaches_everybody_and_nobody_lets_the_node_back"
+    ]
+  },
+  {
+    "id": "v2-gov-forward",
+    "what": "What a node learns of the network goes no further than itself.",
+    "file": "src/mesh/network.py",
+    "old": "            self._pass_on(message.kind, message.document, exclude=peer)\n",
+    "new": "",
+    "tests": [
+      "tests/test_v2_network.py::TestABan::test_it_goes_from_neighbour_to_neighbour"
+    ]
+  },
+  {
+    "id": "v2-judged-again",
+    "what": "A link outlives the membership it was opened with.",
+    "file": "src/mesh/network.py",
+    "old": "            else:\n                self._end_link(peer, f\"no longer a member",
+    "new": "            elif False:\n                self._end_link(peer, f\"no longer a member",
+    "tests": [
+      "tests/test_v2_network.py::TestMembershipLasts::test_a_link_ends_when_its_membership_does",
+      "tests/test_v2_network.py::TestRemovingWhoInvited::test_those_it_let_in_have_a_moment_and_then_go"
+    ]
+  },
+  {
+    "id": "v2-orphans-wait",
+    "what": "Removing who invited cuts those it let in before anybody can keep them.",
+    "file": "src/mesh/network.py",
+    "old": "peer.orphan_until = now + V2_ORPHAN_SECONDS",
+    "new": "peer.orphan_until = now - 1",
+    "tests": [
+      "tests/test_v2_network.py::TestRemovingWhoInvited::test_those_it_let_in_have_a_moment_and_then_go"
+    ]
+  },
+  {
+    "id": "v2-session-judged",
+    "what": "An end-to-end session outlives the membership of the other end.",
+    "file": "src/mesh/network.py",
+    "old": "        self._judge_sessions_again()\n        self._note_change(\"nodes\")",
+    "new": "        self._note_change(\"nodes\")",
+    "tests": [
+      "tests/test_v2_network.py::TestRemovingWhoInvited::test_their_sessions_end_too"
+    ]
+  },
+  {
+    "id": "v2-two-roots",
+    "what": "With two roots of v1, the first network that shows up is taken.",
+    "file": "src/proto2/registry.py",
+    "old": "    return \"ask\" if len(others) > 1 else \"yes\"",
+    "new": "    return \"yes\"",
+    "tests": [
+      "tests/test_v2_network.py::TestWhichNetworkIsOurs::test_with_two_roots_it_asks"
+    ]
+  },
+  {
+    "id": "v2-legacy-closed",
+    "what": "Version 1 is still spoken once the network closed it.",
+    "file": "src/mesh/network.py",
+    "old": "        if not self._registry.legacy_allowed:\n            return False\n        return node_id is None",
+    "new": "        return node_id is None",
+    "tests": [
+      "tests/test_v2_links.py::TestBesideVersion1::test_a_network_without_v1_refuses_it",
+      "tests/test_v2_network.py::TestClosingVersion1",
+      "tests/test_v2_sessions.py::TestBesideVersion1::test_closing_v1_ends_its_sessions"
+    ]
+  },
+  {
+    "id": "v2-committed",
+    "what": "A node that asked for v2 only is still spoken to in v1.",
+    "file": "src/mesh/network.py",
+    "old": "            node_id.raw in self._registry.committed_ids()\n            or node_id.raw",
+    "new": "            node_id.raw",
+    "tests": [
+      "tests/test_v2_sessions.py::TestBesideVersion1::test_a_node_committed_to_v2_is_never_spoken_to_in_v1"
+    ]
+  },
+  {
+    "id": "v2-asked-first",
+    "what": "v1 is tried at the same moment as v2.",
+    "file": "src/mesh/sessions.py",
+    "old": "            v1_now = v1 and now - asked >= _V1_AFTER",
+    "new": "            v1_now = v1",
+    "tests": [
+      "tests/test_v2_sessions.py::TestBesideVersion1::test_a_node_that_answers_in_v1_only_gets_v1"
+    ]
+  },
+  {
+    "id": "v2-repair",
+    "what": "A session one end lost is never made again.",
+    "file": "src/mesh/sessions.py",
+    "old": "        await self._send_outs(outs)\n        if outs:",
+    "new": "        if outs:",
+    "tests": [
+      "tests/test_v2_sessions.py::TestAnEndThatForgot::test_a_restart_is_repaired_by_what_the_other_sends"
+    ]
+  },
+  {
+    "id": "v2-network-kept",
+    "what": "A network just made is written when the debounce gets to it.",
+    "file": "src/mesh/network.py",
+    "old": "        return await asyncio.to_thread(self._write_network_now, self._network_taken())\n",
+    "new": "        return True\n",
+    "tests": [
+      "tests/test_v2_network.py::TestARestart::test_a_power_cut_right_after_founding_loses_nothing",
+      "tests/test_v2_invitations.py::TestCutInTheMiddle::test_a_reservation_outlives_the_host_s_power"
+    ]
+  },
+  {
+    "id": "v2-single-use",
+    "what": "An invitation lets a second machine in.",
+    "file": "src/proto2/invitations.py",
+    "old": "        if held.holder not in (b\"\", joiner):\n            raise AlreadyUsed",
+    "new": "        if False:\n            raise AlreadyUsed",
+    "tests": [
+      "tests/test_v2_invitations.py::TestARefusalSaysWhy::test_used_by_another_machine",
+      "tests/test_v2_invitations.py::TestCutInTheMiddle::test_a_reservation_outlives_the_host_s_power"
+    ]
+  },
+  {
+    "id": "v2-reservation-on-disk",
+    "what": "A host answers before its reservation is on disk.",
+    "file": "src/mesh/invites.py",
+    "old": "        if not await self._keep_network():\n            raise ex.Denied(\"the disk",
+    "new": "        if False:\n            raise ex.Denied(\"the disk",
+    "tests": [
+      "tests/test_v2_invitations.py::TestTheDisk::test_a_host_whose_disk_refuses_lets_nobody_in",
+      "tests/test_v2_invitations.py::TestCutInTheMiddle::test_a_reservation_outlives_the_host_s_power"
+    ]
+  },
+  {
+    "id": "v2-joiner-banned",
+    "what": "A banned machine comes back with a new invitation.",
+    "file": "src/mesh/invites.py",
+    "old": "        if reg.is_banned(subject) or subject[:20] in reg.banned_ids():",
+    "new": "        if False:",
+    "tests": [
+      "tests/test_v2_invitations.py::TestARefusalSaysWhy::test_banned"
+    ]
+  },
+  {
+    "id": "v2-inviter-still-may",
+    "what": "An invitation outlives the right of whoever made it.",
+    "file": "src/mesh/invites.py",
+    "old": "        if (issuer is None or grant.net != authority.net\n                or reg.is_banned(grant.issuer) or not grant.verify(issuer)):\n            raise",
+    "new": "        if False:\n            raise",
+    "tests": [
+      "tests/test_v2_invitations.py::TestARefusalSaysWhy::test_made_by_somebody_who_no_longer_may"
+    ]
+  },
+  {
+    "id": "v2-probe-office",
+    "what": "Any member can have a witness dial where it likes.",
+    "file": "src/mesh/invites.py",
+    "old": "        if (self._registry.authority.in_office(kh)\n                and len(calls) < V2_PROBES_PER_MINUTE):",
+    "new": "        if len(calls) < V2_PROBES_PER_MINUTE:",
+    "tests": [
+      "tests/test_v2_invitations.py::TestTheWitness::test_it_dials_only_for_somebody_in_office"
+    ]
+  },
+  {
+    "id": "v2-probe-rate",
+    "what": "A witness dials without end for one inviter.",
+    "file": "src/mesh/invites.py",
+    "old": "                and len(calls) < V2_PROBES_PER_MINUTE):",
+    "new": "                ):",
+    "tests": [
+      "tests/test_v2_invitations.py::TestTheWitness::test_it_does_so_many_a_minute"
+    ]
+  },
+  {
+    "id": "v2-probe-inside",
+    "what": "A witness dials inside its own network for somebody else.",
+    "file": "src/mesh/invites.py",
+    "old": "        if (parts is None or not is_global_ip(parts[1]) or self._own.knows(parts[1])",
+    "new": "        if (parts is None or self._own.knows(parts[1])",
+    "tests": [
+      "tests/test_v2_invitations.py::TestTheWitness::test_it_never_dials_inside_its_own_network"
+    ]
+  },
+  {
+    "id": "v2-checked-address",
+    "what": "An address nobody could reach is put in an invitation.",
+    "file": "src/mesh/invites.py",
+    "old": "        if answers[-1] != inv.ProbeResult.PROVED:\n            return False",
+    "new": "        if False:\n            return False",
+    "tests": [
+      "tests/test_v2_invitations.py::TestWhoHosts::test_an_address_that_does_not_answer_is_not_shown",
+      "tests/test_v2_invitations.py::TestWhoHosts::test_a_stranger_at_our_address_does_not_pass_for_us"
+    ]
+  },
+  {
+    "id": "v2-other-network",
+    "what": "A machine that has a network is taken into another.",
+    "file": "src/mesh/invites.py",
+    "old": "        if reg.authority is not None and (net is None or net != reg.net):",
+    "new": "        if False:",
+    "tests": [
+      "tests/test_v2_invitations.py::TestARefusalSaysWhy::test_a_machine_that_has_a_network_already"
+    ]
+  },
+  {
+    "id": "judge-dropped",
+    "what": "A busy node drops the pass that cuts the banned, for good.",
+    "file": "src/mesh/network.py",
+    "old": "        self._detach(self._judge_again())\n",
+    "new": "        self._spawn_bounded(self._judge_again())\n",
+    "tests": [
+      "tests/test_v2_insiders.py::TestJudgingAgain::test_it_is_not_dropped_when_the_node_is_busy"
+    ]
+  },
+  {
+    "id": "answers-unbounded",
+    "what": "Each list a peer sends makes 64 documents wait.",
+    "file": "src/mesh/network.py",
+    "old": "if len(peer.gov_answers) < len(HAVE_ORDER):",
+    "new": "if True:",
+    "tests": [
+      "tests/test_v2_insiders.py::TestJudgingAgain::test_a_flood_of_lists_makes_one_task_and_few_answers"
+    ]
+  },
+  {
+    "id": "session-outlives",
+    "what": "A session outlives the credential it rests on.",
+    "file": "src/mesh/network.py",
+    "old": " or self._sessions2.expired(wall):",
+    "new": ":",
+    "tests": [
+      "tests/test_v2_insiders.py::TestJudgingAgain::test_a_session_ends_with_the_credential_it_rests_on"
+    ]
+  },
+  {
+    "id": "older-copy-lands",
+    "what": "An older copy of the network is written over a newer one.",
+    "file": "src/mesh/network.py",
+    "old": "            if rev <= self._network_saved:\n                return True\n",
+    "new": "",
+    "tests": [
+      "tests/test_v2_insiders.py::TestTheDisk::test_an_older_copy_never_lands_on_a_newer_one"
+    ]
+  },
+  {
+    "id": "member-before-disk",
+    "what": "The lasting membership leaves before the disk has it.",
+    "file": "src/mesh/invites.py",
+    "old": "        if self._network_dirty and not await self._keep_network():\n            return\n",
+    "new": "",
+    "tests": [
+      "tests/test_v2_insiders.py::TestTheDisk::test_a_membership_leaves_after_the_disk_has_it"
+    ]
+  },
+  {
+    "id": "closing-expired",
+    "what": "Closing version 1 forgets whose membership ran out.",
+    "file": "src/mesh/network.py",
+    "old": "        moved = reg.in_now(_now()) | set(reg.banned())\n",
+    "new": "        moved = reg.known_keys()\n",
+    "tests": [
+      "tests/test_v2_insiders.py::TestClosingVersion1"
+    ]
+  },
+  {
+    "id": "stranger-listed",
+    "what": "Any key at all is offered for approval.",
+    "file": "src/mesh/network.py",
+    "old": "        if net is None or not (\n",
+    "new": "        if False and not (\n",
+    "tests": [
+      "tests/test_v2_insiders.py::TestMachinesToRecognise"
+    ]
+  }
+]

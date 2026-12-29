@@ -914,5 +914,25 @@
     "tests": [
       "tests/test_fleet_codes.py::TestWhatIsLetThrough"
     ]
+  },
+  {
+    "id": "fleet-invite-anything",
+    "what": "A managed machine's answer is shown as an invitation whatever it holds.",
+    "file": "src/apps/fleet.py",
+    "old": "if kind is None or not isinstance(found, kind) or len(text) > MAX_INVITE_TEXT:",
+    "new": "if not isinstance(text, str) or form is None:",
+    "tests": [
+      "tests/test_fleet.py::TestInvite"
+    ]
+  },
+  {
+    "id": "fleet-alone-anything-truthy",
+    "what": "A machine is installed in no network on a word that is not a plain yes.",
+    "file": "src/apps/fleet.py",
+    "old": "alone=document.get(\"alone\") is True))",
+    "new": "alone=bool(document.get(\"alone\"))))",
+    "tests": [
+      "tests/test_fleet.py::TestAMachineWithNoNetworkToJoin"
+    ]
   }
 ]

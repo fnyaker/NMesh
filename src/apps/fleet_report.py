@@ -25,7 +25,7 @@ MAX_KEYS = 8                      # host keys on one scanned machine
 MAX_RESULTS = 64                  # machines one installation may answer for
 MAX_OUTPUT = 60                   # lines of what one of them printed
 
-_CODE_RE = re.compile(r"\A[a-z][a-z_]{0,47}\Z")
+_CODE_RE = re.compile(r"\A[a-z][a-z0-9_]{0,47}\Z")
 # Words this node says about its own waiting: a machine does not get to claim
 # that it never answered.
 _OURS = frozenset({"no_answer"})
@@ -203,6 +203,8 @@ def clean_results(raw) -> list[dict]:
                ("host", "label", "status", "error", "token_digest")},
             "ok": _flag(entry.get("ok")),
             "code": clean_code(entry.get("code")),
+            # Why it was left alone: no invitation could be made for it.
+            "why": clean_code(entry.get("why")),
             "keys": clean_keys(entry.get("keys")),
             "steps": _texts(entry.get("steps"))[:MAX_OUTPUT],
             "output": _texts(output[-MAX_OUTPUT:]

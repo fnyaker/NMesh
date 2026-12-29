@@ -36,7 +36,7 @@ def test_a_page_signs_in_through_the_shared_door(page):
     assert "/api/login" not in source
 
 
-@pytest.mark.parametrize("page", ["console_join", "nodeview", "fleet"])
+@pytest.mark.parametrize("page", ["network", "nodeview"])
 def test_a_drawing_from_a_node_goes_through_the_one_check(page):
     """The page may be driving another node, and this is that node's markup."""
     source = pathlib.Path(webassets.__file__).with_name(page + ".py").read_text(

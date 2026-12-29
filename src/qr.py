@@ -3,17 +3,17 @@ A QR code encoder, in the standard library and nothing else.
 
 Written rather than depended on: this project takes a new runtime dependency
 only when there is no alternative, and a QR encoder is a few hundred lines of
-well-specified arithmetic (ISO/IEC 18004). A package that renders a join ticket
+well-specified arithmetic (ISO/IEC 18004). A package that renders an invitation
 is not worth another name in the supply chain.
 
-Scope is deliberately narrow — what a join ticket needs and no more:
+Scope is deliberately narrow — what an invitation needs and no more:
 
 * versions 1 to 10 (21×21 to 57×57 modules),
 * error correction level M, and level L when a payload will not otherwise fit,
 * alphanumeric mode, and byte mode for anything outside its 45-character set.
 
-The smallest version that fits is chosen automatically. A join ticket is 34
-uppercase base32 characters, which is alphanumeric mode and lands in version 2.
+The smallest version that fits is chosen automatically. A short code is 21 to 25
+uppercase letters and digits: alphanumeric mode, in version 2 at most.
 
 Numeric mode is deliberately absent: an all-digit payload encodes here in
 alphanumeric mode instead, which is a few modules larger and reads back exactly
@@ -426,7 +426,7 @@ def to_svg(matrix, *, scale: int = 6, quiet: int = 4) -> str:
     parts = [
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{total}" '
         f'height="{total}" viewBox="0 0 {total} {total}" '
-        f'shape-rendering="crispEdges" role="img" aria-label="Join ticket QR code">',
+        f'shape-rendering="crispEdges" role="img" aria-label="QR code">',
         f'<rect width="{total}" height="{total}" fill="#ffffff"/>',
     ]
     for row in range(size):

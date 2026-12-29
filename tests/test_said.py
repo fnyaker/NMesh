@@ -28,8 +28,8 @@ CATALOGUE = {language: json.loads(
 # these, or somebody whose files were changed by hand.
 LEFT = {
     # `nmeshctl` and MCP build their own arguments; the console's are its own.
-    "a ticket carries both; do not send either",
     "app and op are required",
+    "nothing to change",
     "x.x is not open to this app",
     # A medium's own declaration is wrong: its author's to read.
     "unknown kind x",
@@ -61,6 +61,11 @@ def _arms(node):
         yield text
 
 
+# The node is one class in several files: `src/node.py` and its parts.
+NODE = ("src/node.py", *sorted(str(path.relative_to(ROOT))
+                               for path in (ROOT / "src" / "mesh").glob("*.py")))
+
+
 def _calls(path, *names):
     tree = ast.parse((ROOT / path).read_text(encoding="utf-8"))
     for call in ast.walk(tree):
@@ -87,22 +92,24 @@ def _refusals():
 def _told():
     """Every sentence the node tells of itself: the feed, the notice board, the
     connections it turned away, the joins that failed, the rules broken."""
-    for call in _calls("src/node.py", "_refuse_handshake"):
-        yield from _arms(call.args[1])
-    for call in _calls("src/node.py", "note"):
-        if ast.unparse(call.func) == "self._activity.note":
-            yield from _arms(call.args[1])
-    for path in ("src/node.py", "src/data_connector.py"):
+    for path in NODE:
+        for call in _calls(path, "_refuse_handshake"):
+            if len(call.args) > 1:
+                yield from _arms(call.args[1])
+        for call in _calls(path, "note"):
+            if ast.unparse(call.func) == "self._activity.note":
+                yield from _arms(call.args[1])
+        for found in ast.walk(ast.parse((ROOT / path).read_text(encoding="utf-8"))):
+            if isinstance(found, ast.Dict):
+                row = {key.value: value for key, value in zip(found.keys, found.values)
+                       if isinstance(key, ast.Constant)}
+                if "ok" in row and "reason" in row:
+                    yield from _arms(row["reason"])
+    for path in (*NODE, "src/data_connector.py"):
         for call in _calls(path, "raise_alert"):
             for value in (*call.args[1:2],
                           *(k.value for k in call.keywords if k.arg == "detail")):
                 yield from _arms(value)
-    for found in ast.walk(ast.parse((ROOT / "src/node.py").read_text(encoding="utf-8"))):
-        if isinstance(found, ast.Dict):
-            row = {key.value: value for key, value in zip(found.keys, found.values)
-                   if isinstance(key, ast.Constant)}
-            if "ok" in row and "reason" in row:
-                yield from _arms(row["reason"])
     for rule in RULES:
         yield rule.summary
 
@@ -122,9 +129,10 @@ class TestEverySentenceHasAName:
 # -- everything a build can send has its words --------------------------------
 
 def _jobs():
-    for call in _calls("src/node.py", "register"):
-        if ast.unparse(call.func) == "self._activity.register":
-            yield ast.literal_eval(call.args[0]).replace("-", "_")
+    for path in NODE:
+        for call in _calls(path, "register"):
+            if ast.unparse(call.func) == "self._activity.register":
+                yield ast.literal_eval(call.args[0]).replace("-", "_")
 
 
 def _transport_options():

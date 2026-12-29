@@ -22,6 +22,7 @@ from src import MeshNode
 from src.transport_manager import TransportManager
 from src.tcp_transport import TCPTransport, TCPServer
 from tests.integration import free_port
+from tests.network_kit import designate, join
 
 pytestmark = pytest.mark.xdist_group("stop_relay")
 
@@ -43,8 +44,7 @@ async def _until(predicate, seconds: float = 15.0) -> bool:
 async def _behind(relay_addr: str, relay: MeshNode) -> MeshNode:
     node = _node()
     await node.start([])
-    await node.join(relay_addr, relay.generate_invite())
-    await node.wait_for_session(timeout=15.0)
+    await join(node, relay, relay_addr)
     return node
 
 
@@ -122,8 +122,8 @@ class TestTheRequestGoesBackAlongThePath:
         far, near = _node(), _node()
         await far.start([f"tcp://127.0.0.1:{base}"])
         await near.start([f"tcp://127.0.0.1:{base + 1}"])
-        await near.join(f"tcp://127.0.0.1:{base}", far.generate_invite())
-        await near.wait_for_session(timeout=15.0)
+        await join(near, far, f"tcp://127.0.0.1:{base}")
+        await designate(far, near)
         sender = await _behind(f"tcp://127.0.0.1:{base}", far)        # sender — far
         target = await _behind(f"tcp://127.0.0.1:{base + 1}", near)   # near — target
         nodes = (sender, target, near, far)

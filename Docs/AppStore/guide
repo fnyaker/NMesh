@@ -73,8 +73,8 @@ A packet type `CATALOG_ANNOUNCE` (0x18) carries a signed release between
    re-stamped at each hop). Since a duplicate or older entry is not
    re-announced, **the epidemic stops on its own** (no loop, no amplification).
 
-At the end of a handshake, a node **pushes its whole catalogue** to the new peer
-(`_sync_catalog_to`): a node that joins catches up on apps published before it
+At the end of a handshake, each node says what it holds and is sent **what it
+lacks** (`src/mesh/catchup.py`): a node that joins catches up on apps published before it
 arrived. The rate is bounded per link (`_CATALOG_RATE_MAX`/window), the
 catalogue is capped (`MAX_APPS`), and a release is ≤ one DHT value.
 

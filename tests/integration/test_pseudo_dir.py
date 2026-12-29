@@ -17,6 +17,7 @@ from src import MeshNode
 from src.transport_manager import TransportManager
 from src.tcp_transport import TCPTransport, TCPServer
 from src.pseudo_dir import dir_key
+from tests.network_kit import join
 
 
 def make_node(pseudo=None) -> MeshNode:
@@ -28,11 +29,8 @@ def make_node(pseudo=None) -> MeshNode:
 async def _pair(addr: str, host_name=None, guest_name=None):
     host = make_node(host_name)
     guest = make_node(guest_name)
-    code = host.generate_invite()
     await host.start([f"tcp://{addr}"])
-    await guest.join(f"tcp://{addr}", code)
-    await guest.wait_for_session(timeout=15.0)
-    await host.wait_for_session(timeout=15.0)
+    await join(guest, host, f"tcp://{addr}")
     await guest.bootstrap()
     await host.bootstrap()
     return host, guest
@@ -92,10 +90,8 @@ class TestGossip:
         a = make_node("Alice Ada")
         b = make_node("bob")
         await relay.start(["tcp://127.0.0.1:19176"])
-        await a.join("tcp://127.0.0.1:19176", relay.generate_invite())
-        await a.wait_for_session(timeout=15.0)
-        await b.join("tcp://127.0.0.1:19176", relay.generate_invite())
-        await b.wait_for_session(timeout=15.0)
+        await join(a, relay, "tcp://127.0.0.1:19176")
+        await join(b, relay, "tcp://127.0.0.1:19176")
         a._punch_enabled = False
         b._punch_enabled = False
         try:
@@ -168,10 +164,8 @@ class TestDirectory:
         a = make_node("alice")
         b = make_node()
         await relay.start(["tcp://127.0.0.1:19173"])
-        await a.join("tcp://127.0.0.1:19173", relay.generate_invite())
-        await a.wait_for_session(timeout=15.0)
-        await b.join("tcp://127.0.0.1:19173", relay.generate_invite())
-        await b.wait_for_session(timeout=15.0)
+        await join(a, relay, "tcp://127.0.0.1:19173")
+        await join(b, relay, "tcp://127.0.0.1:19173")
         a._punch_enabled = False
         b._punch_enabled = False
         try:

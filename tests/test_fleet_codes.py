@@ -190,7 +190,8 @@ class TestWhatIsLetThrough:
             assert job["state"] == "failed"
             assert job["results"] == [{
                 "host": "192.0.2.5", "label": "", "ok": False, "status": "",
-                "error": "changed", "code": "host_key_changed", "keys": [KEY]}]
+                "error": "changed", "code": "host_key_changed", "why": "",
+                "keys": [KEY]}]
         assert "ssh: no" in json.dumps(bridge.snapshot()["log"])
 
 

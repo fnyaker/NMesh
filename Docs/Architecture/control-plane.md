@@ -181,14 +181,17 @@ Reject by default, three times over:
 
 `src/control/params.py`. The kinds an app already declares (`src/app_api.py` —
 `node`, `text`, `flag`, `count`, `tokens`) are **reused, not restated**: the
-shape of a `NodeID` is checked in one place in this project. Five are added for
+shape of a `NodeID` is checked in one place in this project. The rest are added for
 the management plane — `line` (a path or URI: longer than a label, still one
 line), `document` (a bounded mapping, two levels, scalars at the leaves),
 `choice` (one of a closed list the operation writes down), `hex` (bytes written
 as hex, with a limit: a certificate is 14 kB of it), `secret` (a passphrase,
 and the only kind that is never trimmed — a space at the end of one *is* the
-passphrase) and `payload` (the arguments of *another* operation, on their way
-through `jobs.start`).
+passphrase), `blob` (a chunk of a file, in base64), `pasted` (text somebody
+pasted, lines and all, with a limit: an invitation inside the e-mail it came in,
+never repeated in a refusal because it is a secret), `nodes` (a list of machines,
+each a `NodeID` or the hash of a key, with a limit on how many) and `payload`
+(the arguments of *another* operation, on their way through `jobs.start`).
 
 `payload` is deliberately not a `document`: a document is a settings file's
 worth of values and caps a leaf at 512 characters, which would have quietly
@@ -379,7 +382,8 @@ What each of them covers:
 | `releases.apply` `publish` `install` | what program it becomes, and what it signs in its own name |
 | `packages.trust` `subscribe` `install` | the same decision, reached through a record |
 | `keys.*` (bar the overview) | private keys this node holds, and the passphrases over them |
-| `join.invite` `ticket` `block` | who is let into its network — a credential, not a setting |
+| `invite.*` | who is let into its network — a credential, not a setting |
+| `members.*` (bar `status`, `list` and `falls_with`) | who belongs to that network and who decides: signed with this node's key, binding on every member |
 | `trust.*` | which roots it accepts, whose memberships and grudges it drops, whose word it counts |
 | `apps.permit` `grant` `forget` | what an app may do here (`grant` is `permit` under its older name) |
 | some settings of `config.save` | the same decisions under a setting's name, below |
@@ -427,8 +431,7 @@ another node open a connection to this one? Read off the same snapshot as the
 details under it (`modules/node.py:reachable`, which lists the codes). `null`
 is "nothing says": a listener nobody has tried is not a closed door.
 
-**The older routes outside the plane ask for the same.** `/api/relay/invite` and
-`/api/connect/accept` hand out a way into the network, `/api/app/publish` and
+**The older routes outside the plane ask for the same.** `/api/app/publish` and
 `/api/store/publish` sign in the node's name; the relay reaches them by path, so
 the console holds a replayed call to `govern` there itself
 (`webconsole._GOVERN_ROUTES`).
@@ -513,7 +516,7 @@ keeps working, with one implementation behind it.
 |---|---|---|
 | `node` | `state` `list` `ping` `ping_node` `speedtest`~ `forget` `rootcert` `restart` `retry`~ | `/api/state`, `/api/nodes`, `/api/ping`, `/api/ping/node`, `/api/nodes/forget`, `/api/rootcert`, `/api/restart`, `/api/peers/retry` |
 | `trust` | `add`\* `untrust`\* `revoke`\* `forgive`\* `accept_change`\* `witness`\* | `/api/trust`, `/api/trust/*` |
-| `network` | `probe` `recheck` `dynamic` `balance` `mlo` `punch` `punch_keepalive` `punch_open` `discovery` `udp` `listen` `unlisten` | `/api/reachability/probe`, `/api/net/recheck`, `/api/addressing/*`, `/api/mlo`, `/api/punch*`, `/api/lan/discovery`, `/api/udp`, `/api/listen`, `/api/unlisten` |
+| `network` | `probe` `recheck` `balance` `mlo` `punch` `udp` `listen` `unlisten` | `/api/reachability/probe`, `/api/net/recheck`, `/api/addressing/*`, `/api/mlo`, `/api/punch`, `/api/udp`, `/api/listen`, `/api/unlisten` |
 | `config` | `get` `save` `profile` | `/api/config` |
 | `transports` | `options` `save` | `/api/transports` |
 | `trace` | `status` `set` `export` | `/api/trace`, `/api/trace/export` |
@@ -528,12 +531,19 @@ keeps working, with one implementation behind it.
 | `keys` | `overview` `create`\*~ `adopt`\*~ `offer`\*~ `accept`\*~ `refuse`\* `forget`\* | `/api/keys`, `/api/keys/*` |
 | `store` | `overview` `list` `install` `update` `uninstall` | `/api/store`, `/api/store/catalog`, `/api/store/installed`, `/api/store/install|update|uninstall` |
 | `transfer` | `kinds` `fetch`~ `take` `offer` `put` `commit`~ `drop` | `/api/packages/<id>/download`, `/api/app/publish`, `/api/store/publish` |
-| `join` | `network` `invite`\* `ticket`\* `block`\* `use_block` `status` | `/api/join`, `/api/invite`, `/api/ticket`, `/api/invite/block`, `/api/join/block` |
+| `join` | `read` `start` `status` | — (new) |
+| `invite` | `create`\*~ `list`\* `withdraw`\* `hosts`\* `set_hosts`\* | — (new) |
+| `members` | `status` `list` `create`\* `adopt`\* `leave`\* `ban`\* `unban`\* `accept`\* `falls_with` `authority`\* `commit`\* `forget_commit`\* | — (new) |
 | `web` | `routes` `request`° | — (new) |
 
-`join.network` and `join.use_block` may answer `{"pending": true}`: the join is
-still running and `join.status` says how it ends. That is neither a success nor
-a failure, and a page must not report either one.
+`join.start` answers before anything was dialled: `{"ok": true, "running": true}`
+is neither a success nor a failure, and `join.status` says how it ends
+(`running`, then `ok` or `why`). A text that cannot be used is an answer too —
+`{"ok": false, "why": …}`, with `why: "confirm"` when a mistake was corrected in
+a short code: show `text`, and send the same again with `confirmed` once somebody
+said yes. `invite.create` refuses as a `conflict` with `detail.why`. Every `why`
+is a key each interface has a sentence for (`mesh/invites.py`,
+`proto2/codes.py`; the terminal's are `WHY` in `scripts/nmeshctl.py`).
 
 `\*` needs the fleet's `govern` capability as well as `manage`. `~` travels as a
 **job** — `jobs.start` hands back a ticket, `jobs.poll` answers what became of
@@ -562,9 +572,6 @@ list than it used to be, and each entry is outside for a reason that is not
   (24 kB) and a reply to `CONSOLE_RESP_MAX`; a 64 MB upload is not a sentence,
   and cutting it into frames would be a transport written twice. The fleet app
   already carries files to a machine you manage, and that is where it belongs.
-* **The relay and connect blocks.** 32 kB by their own ceiling
-  (`node._RELAY_BLOCK_MAX_LEN`), larger than a frame — and pasted into the
-  console of the machine you are sitting at anyway.
 * **Chat and fleet's own page surfaces.** Relayed by path, each behind a grant
   of its own: chat's with `apps`, fleet's with `full` — the one grant that
   makes a managed node a jump host. What those apps choose to expose *as
@@ -663,6 +670,8 @@ cannot disagree.
 | `plane.MAX_MODULES` / `MAX_OPERATIONS` / `MAX_PARAMS` | 32 / 32 / 12 | the declaration cannot itself be an attack |
 | `params.MAX_LINE` / `MAX_KEYS` / `MAX_VALUE` | 1024 / 64 / 512 | an argument cannot become a payload |
 | `params.MAX_HEX` | 20000 | a certificate (about 14 kB of hex) and no more |
+| `params.MAX_PASTED` | 16 kB | a pasted invitation, 8192 characters of its own, inside its e-mail |
+| `params.MAX_NODES` | 256 | machines named in one call; a frame carries no more |
 | `params.MAX_SECRET` | 512 | a passphrase, which is the one field never trimmed |
 
 `tests/test_control_plane.py` asserts the first three pairs, and that **every**

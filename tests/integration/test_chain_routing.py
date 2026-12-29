@@ -15,6 +15,7 @@ import pytest
 from src import MeshNode
 from src.transport_manager import TransportManager
 from src.tcp_transport import TCPTransport, TCPServer
+from tests.network_kit import connect, enrol
 
 
 def make_node() -> MeshNode:
@@ -27,20 +28,12 @@ async def _line(n: int, base: int):
     nodes = [make_node() for _ in range(n)]
     for i, nd in enumerate(nodes):
         await nd.start([f"tcp://127.0.0.1:{base + i}"])
+    enrol(*nodes)
     for i in range(n - 1):
-        await nodes[i].join(f"tcp://127.0.0.1:{base + i + 1}", nodes[i + 1].generate_invite())
-        await nodes[i].wait_for_session(timeout=15.0)
+        await connect(nodes[i], nodes[i + 1], f"tcp://127.0.0.1:{base + i + 1}")
     for nd in nodes:
         nd._punch_enabled = False
         await nd._stop_neighbor_maintenance()  # no XOR-nearest shortcuts: force the chain
-    # One trust anchor for the whole line so E2E can authenticate end to end
-    # (routing reaches the far end regardless; E2E additionally needs trust).
-    for x in nodes:
-        for y in nodes:
-            if x is not y:
-                y._cert_store.add(x._identity.self_signed_cert())
-                y._cert_store.add_root(x.id)
-    await asyncio.sleep(0.3)
     return nodes
 
 

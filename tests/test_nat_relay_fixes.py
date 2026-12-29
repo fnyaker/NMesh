@@ -38,7 +38,8 @@ from src.node_id import NodeID
 from src.packet import Packet
 from src.crypto import SessionKey
 from tests.conftest import FakeTransport, make_node, make_manager
-from tests.test_e2e import _cross_trust, _make_authed_pair, _until
+from tests.network_kit import trust_v1
+from tests.test_e2e import _make_authed_pair, _until
 
 
 # ---------------------------------------------------------------------------
@@ -164,7 +165,7 @@ class TestE2ERekey:
         ends held different keys forever. Now: candidate parked, live kept."""
         node_a, fake_a = await make_node()
         node_b, fake_b = await make_node()
-        _cross_trust(node_a, node_b)
+        trust_v1(node_a, node_b)
         await _make_authed_pair(node_a, fake_a, node_b, fake_b)
 
         live = SessionKey(os.urandom(32))
@@ -185,7 +186,7 @@ class TestE2ERekey:
         handshake and its DATA proves it: the candidate is promoted."""
         node_a, fake_a = await make_node()
         node_b, fake_b = await make_node()
-        _cross_trust(node_a, node_b)
+        trust_v1(node_a, node_b)
         await _make_authed_pair(node_a, fake_a, node_b, fake_b)
 
         stale = SessionKey(os.urandom(32))
@@ -221,7 +222,7 @@ class TestE2ERekey:
         before (reject by default, nothing leaks)."""
         node_a, fake_a = await make_node()
         node_b, fake_b = await make_node()
-        _cross_trust(node_a, node_b)
+        trust_v1(node_a, node_b)
         await _make_authed_pair(node_a, fake_a, node_b, fake_b)
 
         node_b._e2e_sessions[node_a.id] = SessionKey(os.urandom(32))
@@ -262,7 +263,7 @@ class TestE2ERetriedAttempts:
         import src.node as nodemod
         node_a, fake_a = await make_node()
         node_b, fake_b = await make_node()
-        _cross_trust(node_a, node_b)
+        trust_v1(node_a, node_b)
         await _make_authed_pair(node_a, fake_a, node_b, fake_b)
 
         await node_a.send_data(node_b.id, b"a2b")
@@ -274,16 +275,20 @@ class TestE2ERetriedAttempts:
                                           - nodemod._E2E_RETRY_INTERVAL - 1)
         await node_a._initiate_e2e_handshake(node_b.id)
 
-        # B has its own message queued, and answers the *first* attempt: it
-        # installs that session and flushes the queue under it.
+        # B has its own message queued, and answers the *first* attempt. Its
+        # queue leaves under that session once A's own data proved it.
         node_b._e2e_pending_data[node_a.id] = [b"b2a"]
         before = len(fake_b.sent)
         fake_b.inject(first)
         await _until(lambda: any(p.type == E2E_HANDSHAKE_ACK
                                  for p in fake_b.sent[before:]))
-        answer = fake_b.sent[before:]
-        fake_a.inject(next(p for p in answer if p.type == E2E_HANDSHAKE_ACK))
-        fake_a.inject(next(p for p in answer if p.type == DATA))
+        fake_a.inject(next(p for p in fake_b.sent[before:]
+                           if p.type == E2E_HANDSHAKE_ACK))
+        await _until(lambda: any(p.type == DATA for p in fake_a.sent))
+        assert not any(p.type == DATA for p in fake_b.sent[before:])
+        fake_b.inject(next(p for p in fake_a.sent if p.type == DATA))
+        await _until(lambda: any(p.type == DATA for p in fake_b.sent[before:]))
+        fake_a.inject(next(p for p in fake_b.sent[before:] if p.type == DATA))
 
         src, payload = await asyncio.wait_for(node_a.receive_data(), timeout=3.0)
         assert (src, payload) == (node_b.id, b"b2a")
@@ -296,7 +301,7 @@ class TestE2ERetriedAttempts:
         import src.node as nodemod
         node_a, fake_a = await make_node()
         node_b, fake_b = await make_node()
-        _cross_trust(node_a, node_b)
+        trust_v1(node_a, node_b)
         await _make_authed_pair(node_a, fake_a, node_b, fake_b)
 
         await node_a._initiate_e2e_handshake(node_b.id)

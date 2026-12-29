@@ -3,6 +3,7 @@ import pytest
 from src.transport_manager import TransportManager, TransportError
 from src.transport import BaseTransport, BaseServer
 from src.packet import Packet
+from src.transports import medium
 from tests.conftest import FakeTransport, FakeServer
 
 
@@ -194,6 +195,45 @@ class TestCloseAll:
         await m.listen("ok://x")
         await m.close_all()  # should not raise
         assert "ok" in closed
+
+    @pytest.mark.parametrize("stubborn", [False, True])
+    async def test_a_medium_that_never_closes_costs_its_bound_once(
+            self, monkeypatch, stubborn):
+        """Whether or not it takes a cancellation: stopping a node waited for
+        ever on either."""
+        monkeypatch.setattr(medium, "CLOSE_TIMEOUT", 0.2)
+        let_go = asyncio.Event()
+
+        class Stuck(FakeServer):
+            async def close(self) -> None:
+                while not let_go.is_set():
+                    try:
+                        await let_go.wait()
+                    except asyncio.CancelledError:
+                        if not stubborn:
+                            raise
+
+        class StuckLink(FakeTransport):
+            async def connect(self, _address) -> None:
+                raise OSError("no")
+            close = Stuck.close
+
+        m = TransportManager()
+        m.register("stuck", StuckLink, Stuck)
+        for name in "abcd":
+            await m.listen(f"stuck://{name}")
+        try:
+            async with asyncio.timeout(1.5):
+                started = asyncio.get_running_loop().time()
+                assert await m.stop_listen("stuck://a")
+                with pytest.raises(TransportError, match="no"):
+                    await m.connect("stuck://b")
+                await m.close_all()
+                assert asyncio.get_running_loop().time() - started < 0.9
+        finally:
+            let_go.set()
+            await asyncio.sleep(0.01)
+        assert m.listening_uris() == []
 
 
 # ---------------------------------------------------------------------------

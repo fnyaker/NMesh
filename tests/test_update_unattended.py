@@ -95,7 +95,7 @@ class TestTheBookKeepsWhatMatters:
         try:
             for patch in range(5):
                 node._releases.offer(_release(b"key", f"0.4.{patch}"), _verify)
-            await node._sync_releases_to(peer)
+            await node._send_missing(peer, {})
             first = cr.parse_release(peer.sent[0].payload[1:], _verify)
             assert first["version"] == "0.4.4" and len(peer.sent) == 5
         finally:

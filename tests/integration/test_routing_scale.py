@@ -29,6 +29,8 @@ from src.packet import Packet
 from src.transport_manager import TransportManager
 from src.tcp_transport import TCPTransport, TCPServer
 from tests.integration import free_port
+from src.proto2.wire import key_hash
+from tests.network_kit import connect, enrol, join
 
 pytestmark = pytest.mark.xdist_group("routing_scale")
 
@@ -50,8 +52,7 @@ async def _relay_star(base: int, leaves: int = LEAVES):
     for _ in range(leaves):
         leaf = MeshNode(_mgr())
         await leaf.start([])
-        await leaf.join(f"tcp://127.0.0.1:{base}", relay.generate_invite())
-        await leaf.wait_for_session(timeout=15.0)
+        await join(leaf, relay, f"tcp://127.0.0.1:{base}")
         nodes.append(leaf)
     for n in [relay] + nodes:
         n._punch_enabled = False
@@ -67,18 +68,12 @@ async def _line(base: int, count: int):
     nodes = [MeshNode(_mgr()) for _ in range(count)]
     for i, nd in enumerate(nodes):
         await nd.start([f"tcp://127.0.0.1:{base + i}"])
+    enrol(*nodes)
     for i in range(count - 1):
-        await nodes[i].join(f"tcp://127.0.0.1:{base + i + 1}",
-                            nodes[i + 1].generate_invite())
-        await nodes[i].wait_for_session(timeout=15.0)
+        await connect(nodes[i], nodes[i + 1], f"tcp://127.0.0.1:{base + i + 1}")
     for nd in nodes:
         nd._punch_enabled = False
         await nd._stop_neighbor_maintenance()
-    for x in nodes:                     # one trust anchor across the line
-        for y in nodes:
-            if x is not y:
-                y._cert_store.add(x._identity.self_signed_cert())
-                y._cert_store.add_root(x.id)
     return nodes
 
 
@@ -90,15 +85,15 @@ class TestBiggerMesh:
         a, z = leaves[0], leaves[-1]
         try:
             certified = [e for e in relay._routing.all_entries()
-                         if relay._cert_store.get_chain_to_root(e.node_id)]
+                         if key_hash(e.dsa_pub) in relay._registry.known_keys()]
             assert len(certified) >= 5, "topology must be past the old cliff"
 
             # 1) the relay can actually answer a lookup
             found = await asyncio.wait_for(
                 a._kad_query_node(relay.id, z.id), timeout=15.0)
             assert found, "FIND_NODE must come back with entries"
-            assert all(a._cert_store.verify_chain(e.cert_chain) is not None
-                       for e in found)
+            members = {kh[:20] for kh in a._registry.known_keys()}
+            assert all(e.node_id.raw in members for e in found)
 
             # 2) knowing only the relay, A must still find an id through it —
             #    the on-demand routing path for a node it has never met

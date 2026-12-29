@@ -8,6 +8,7 @@ and its parameter filling are held to the Python ones by running both.
 import glob
 import json
 import os
+import pathlib
 import random
 import re
 
@@ -437,8 +438,8 @@ from tests.test_said import FAMILIES as SAID_FAMILIES
 # directory: a screen added tomorrow is held to the catalogue too.
 _CONSOLE = tuple(sorted(os.path.basename(path)[:-3] for path in glob.glob(
     os.path.join(os.path.dirname(ui.__file__), "console*.py"))))
-_PAGES = ("channel", "chat", *_CONSOLE, "contacts", "fleet", "nodeview", "packages",
-          "terminal", "ui")
+_PAGES = ("channel", "chat", *_CONSOLE, "contacts", "fleet", "network", "nodeview",
+          "packages", "terminal", "ui")
 _SOURCES = {name: open(os.path.join(os.path.dirname(ui.__file__), name + ".py"),
                        encoding="utf-8").read() for name in _PAGES}
 _LEAF = re.compile(
@@ -457,7 +458,7 @@ def _norm(text):
 
 
 _QUOTED = re.compile(
-    r'"((?:chat|console|contacts|fleet|node|pkg|term|ui|common|state|count|language|config)(?:\.[a-z0-9_]+)+)"')
+    r'"((?:chat|console|contacts|fleet|node|net|invite|join|pkg|term|ui|common|state|count|language|config)(?:\.[a-z0-9_]+)+)"')
 _PLURALS = re.compile(r'plural\([^"]*"([a-z ]+)"')
 
 
@@ -515,12 +516,35 @@ class TestThePagesUseTheCatalogue:
                         wrong.append((name, key))
         assert not wrong, wrong[:10]
 
+    def test_every_reason_the_node_gives_has_its_sentence(self):
+        """A reason with no sentence is a page that says "the machine refused"
+        and nothing to do about it. Read off the code that gives them."""
+        from src.mesh import invites
+        from src.proto2 import codes
+        source = pathlib.Path(invites.__file__).read_text(encoding="utf-8")
+        to_invite = set(re.findall(r'CannotInvite\(\s*"(\w+)"', source))
+        to_join = ({why.value for why in codes.Why} | set(invites._JOIN_WHY.values())
+                   | {a or b for a, b in re.findall(r'"why": "(\w+)"|why="(\w+)"', source)}
+                   | {"unreachable", "no_answer", "refused", "failed"})
+        assert len(to_invite) >= 8 and len(to_join) > 14
+        wanted = ({"invite.why." + why for why in to_invite}
+                  | {"join.why." + why for why in to_join})
+        for language in i18n.LANGUAGES:
+            missing = sorted(wanted - set(_raw(language)))
+            assert not missing, (language, missing)
+        # And no sentence for a reason nobody gives.
+        written = {key for key in _raw("en") if key.startswith("join.why.")}
+        assert written <= wanted, sorted(written - wanted)
+        assert not [key for key in _raw("en") if key.startswith("invite.why.")
+                    and f'"{key.rpartition(".")[2]}"' not in source]
+
     def test_no_key_is_left_unused(self):
         used = _used_keys()
         shared = ("common.", "state.", "count.", "language.", "config.")
-        # Contacts builds these two families from a code the node sends.
-        built = shared + ("contacts.err.", "contacts.color.",
-                          # …and these from what `tests/test_said.py` lists.
+        # Families built from a code the node sends, and these from what
+        # `tests/test_said.py` lists.
+        built = shared + ("contacts.err.", "contacts.color.", "invite.why.", "join.why.",
+                          "net.why.", "console.alert.",
                           *(family + "." for family in SAID_FAMILIES))
         orphans = sorted(key for key in _raw("en")
                          if key not in used and not key.startswith(built))

@@ -273,7 +273,6 @@ async def test_the_node_still_answers_how_to_reach_it(kind):
     try:
         await node.start(["fake://here:1"])
         assert all(isinstance(entry, dict) for entry in node.reachability())
-        assert isinstance(node.public_endpoints(), list)
         assert (await node.console_snapshot())["broken"] == []
     finally:
         await node.stop()

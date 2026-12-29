@@ -25,6 +25,7 @@ from src.transports.tcp import TCPServer, TCPTransport
 from src.transports.udp import (FLAG_DATA, FLAG_KEEPALIVE, UDPServer,
                                 UDPTransport, _FRAME, _MAGIC)
 from src.transports.veil import VeilServer, VeilTransport
+from tests.network_kit import join
 
 NAME = "node-a.example"
 
@@ -192,10 +193,8 @@ class TestAUdpAddressByName:
             await a.start_udp(0, "127.0.0.1")
             await b.start_udp(0, "127.0.0.1")
             await a.start([])
-            await b.join(f"udp://{host}:{a.udp_port()}", a.generate_invite())
+            await join(b, a, f"udp://{host}:{a.udp_port()}")
             assert await _authenticated(b, a.id)
-            # It went out of the listener's socket, demultiplexed by the number.
-            assert ("127.0.0.1", a.udp_port()) in b._udp_server._transports
         finally:
             await b.stop()
             await a.stop()
@@ -263,7 +262,7 @@ class TestUdpOverIpv6:
             await a.start_udp(0, "::1")
             await b.start_udp(0, "::1")
             await a.start([])
-            await b.join(f"udp://[::1]:{a.udp_port()}", a.generate_invite())
+            await join(b, a, f"udp://[::1]:{a.udp_port()}")
             assert await _authenticated(b, a.id)
         finally:
             await b.stop()
@@ -277,7 +276,7 @@ class TestUdpOverIpv6:
             await a.start_udp(0, "::1")
             await b.start_udp(0, "127.0.0.1")
             await a.start([])
-            await b.join(f"udp://[::1]:{a.udp_port()}", a.generate_invite())
+            await join(b, a, f"udp://[::1]:{a.udp_port()}")
             assert await _authenticated(b, a.id)
         finally:
             await b.stop()

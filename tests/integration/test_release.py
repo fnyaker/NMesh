@@ -20,6 +20,7 @@ from src import updater
 from src.node import MeshNode
 from src.transport_manager import TransportManager
 from src.tcp_transport import TCPTransport, TCPServer
+from tests.network_kit import join
 
 
 def _mgr() -> TransportManager:
@@ -50,11 +51,8 @@ def _tree(root: str, version: str) -> str:
 
 async def _pair(port: int) -> tuple[MeshNode, MeshNode]:
     publisher, node = MeshNode(_mgr()), MeshNode(_mgr())
-    code = publisher.generate_invite()
     await publisher.start([f"tcp://127.0.0.1:{port}"])
-    await node.join(f"tcp://127.0.0.1:{port}", code)
-    await node.wait_for_session(timeout=15.0)
-    await publisher.wait_for_session(timeout=15.0)
+    await join(node, publisher, f"tcp://127.0.0.1:{port}")
     return publisher, node
 
 
@@ -127,10 +125,8 @@ class TestAReleaseCrossesTheMesh:
 
             # A third node joins through the middle one, and the publisher is
             # taken off the air entirely.
-            code = middle.generate_invite()
             await middle.start(["tcp://127.0.0.1:19394"])
-            await latecomer.join("tcp://127.0.0.1:19394", code)
-            await latecomer.wait_for_session(timeout=15.0)
+            await join(latecomer, middle, "tcp://127.0.0.1:19394", root=publisher)
             async with asyncio.timeout(20.0):
                 while latecomer._releases.get(info["release"]) is None:
                     await asyncio.sleep(0.1)
@@ -186,9 +182,7 @@ class TestAReleaseCrossesTheMesh:
                 while first._releases.get(info["release"]) is None:
                     await asyncio.sleep(0.1)
 
-            code = publisher.generate_invite()
-            await latecomer.join("tcp://127.0.0.1:19392", code)
-            await latecomer.wait_for_session(timeout=15.0)
+            await join(latecomer, publisher, "tcp://127.0.0.1:19392")
             async with asyncio.timeout(20.0):
                 while latecomer._releases.get(info["release"]) is None:
                     await asyncio.sleep(0.1)

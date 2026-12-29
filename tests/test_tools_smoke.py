@@ -40,7 +40,7 @@ class TestTheSimulator:
                          "--nodes", "4", "--degree", "2", "--pairs", "1",
                          "--settle", "0.5", "--wait", "20")
         assert result.returncode == 0, result.stdout + result.stderr
-        assert "built 4 nodes" in result.stdout and "0 joins failed" in result.stdout
+        assert "built 4 nodes" in result.stdout and "0 links failed" in result.stdout
         assert "first contacts 1/1" in result.stdout, result.stdout
 
 

@@ -63,7 +63,7 @@ which is the one grant whose meaning *is* "every other one".
 | `status` | reading uptime, load, memory, disks |
 | `logs` | reading that node's log, and following it live as it is recorded |
 | `links` | reading which nodes that one is connected to, and following it live — the mesh map's third layer |
-| `invite` | minting a single-use invitation to **that node's** mesh, on its behalf — offered wherever somebody is inviting a machine, including the console's own *Add a node* page |
+| `invite` | asking **that node** for an invitation to its network, good for one machine. It works only where that node may itself invite: its network's main machine, or one it named |
 | `update` | running the machine's package manager upgrade |
 | `scan` | scanning this machine's LAN for SSH hosts |
 | `provision` | installing NMesh on machines of that LAN |
@@ -190,7 +190,7 @@ it is the handful of things that are not operation but judgement:
 | **installing and publishing** releases | what program this machine becomes, and what it signs in its own name |
 | pinning and subscribing to a **package** | the same decision, reached through a record |
 | **private keys** this node holds, and the passphrases over them | custody, not configuration |
-| minting an **invitation**, a ticket or a block | who is let into its network — a credential, not a setting |
+| making an **invitation**; creating, naming, banning in its **network** (`invite.*`, `members.*` but reading) | who is let into its network — a credential, not a setting |
 | **roots, witnesses**, revoking a membership, forgiving a node | whose word it takes, and what it holds against whom |
 | what an **app** may do there | a permission is given by whoever answers for the node |
 | the **settings** that decide any of it: automatic publishing, the quorum, the branch followed, abuse gossip, where the console listens and whether over TLS | the same decisions, under a setting's name |
@@ -442,42 +442,28 @@ the same ask, and having to grant the second to obtain the first is the
 over-grant this ledger is here to prevent. So the two are independent, and
 `manage` does **not** imply `invite`.
 
-The console's own **Add a node** button is on the other side of the same line:
-minting a code is `join.invite`, which is one of the operations `govern`
-covers — so driving a node's console does not get you there either, and neither
-of the two grants is a way round the other. `invite` remains the narrow one, and
-the one to give when *minting on that node's behalf* is all somebody needs.
+Making one from that node's own console is on the other side of the same line: it is
+`invite.create`, which `govern` covers — so driving a node's console does not get you
+there either, and neither of the two grants is a way round the other. `invite` remains
+the narrow one, and the one to give when *an invitation from that node* is all somebody
+needs.
 
-The node that will honour the invitation is the node that mints it. It checks
-the right, it chooses the lifetime (the operator's number is a request, capped
-at `INVITE_TTL_MAX`, one hour), and it can take the right back at any moment.
-Whoever redeems the code runs the ordinary invite → handshake path, so their
-certificate is **issued and signed by that node** and chains from there — the
-operator is not in the chain at all.
+The node asked checks the right, makes the invitation as it would for itself
+([`../Architecture/network.md`](../Architecture/network.md#inviting)), and can take the
+right back at any moment. It must be one that may invite in its network; an ordinary
+member answers that it may not. The operator is no part of the membership that results.
 
-`INVITE_REQUEST` carries `{ttl, ticket}`; `INVITE_ISSUED` comes back with the
-`uris`, the single-use `code`, and — whenever that node has any route in at
-all — the same invitation in the compact scannable form plus its QR. That one
-carries both routes: an address of the node's own when it has one, and a relay
-to reach it through when it does not. A node with neither returns the invitation
-without it rather than refusing.
+`INVITE_REQUEST` carries `{form, seconds}`; `INVITE_ISSUED` comes back with `{form,
+text, expires_at}`. The number of seconds is a request: 15 minutes unless said and at
+most an hour for a short code, an hour unless said and at most a day for a long
+invitation. Making one asks other nodes to check an address, so it runs **off the
+receive loop** and the operator waits up to 80 seconds. When it cannot be made, the
+reason comes back with a key the page has a sentence for (`why`).
 
-Minting runs **off the receive loop**: a scannable invitation leaves a
-rendezvous with a relay first, which is a round trip over the mesh, and the
-receive loop is not somewhere to wait for one.
-
-**Where the choice is offered.** The console's own *Add a node* page lists every
-node that granted this one `invite`, under *Into which node's network* — because
-the node which will honour a code is the node that mints it, and somebody
-inviting a machine into a mesh reached *through* another one should be choosing
-that one rather than handing out a code for a node the joiner may have no route
-to. The fleet page's own **Invite** button does the same thing for one node.
-
-The code **is** the secret, so it is treated like one: it never enters the
-activity log (a bounded list that sits on a screen), the console holds it until
-the dialog that asked collects it, and the collection is a **read once** — a
-second poll gets nothing. What the log says is that an invitation was issued and
-how long it lasts.
+The text **is** the secret, so it is treated like one: it never enters the activity log
+(a bounded list that sits on a screen), the console holds it until the dialog that asked
+collects it, and the collection is a **read once** — a second poll gets nothing. What the
+log says is that an invitation was issued and how long it lasts.
 
 ## `update` and `shell`: two routes to root, deliberately different
 
@@ -1514,7 +1500,8 @@ leads nowhere for whoever has to fix it. A machine that refuses to be
 provisioned is a **result**, not an exception: the batch carries on.
 
 A machine's result is `{host, ok, steps, status, error, code, keys, pinned,
-output}`. `error` is a sentence, `code` the same reason for a page to act on:
+output, joins, join_error, why}`. The last is why no invitation could be made, when the
+machine was left untouched for it. `error` is a sentence, `code` the same reason for a page to act on:
 
 | `code` | What happened |
 |---|---|
@@ -1535,27 +1522,28 @@ to click "accept" on a box with no screen.
 
 Two distinct things happen here, and it is worth not confusing them:
 
-- **membership of the network** — a signed certificate, a place in the mesh;
+- **membership of the network** — a signed document, a place in the mesh;
 - **the management relationship** — who this machine will *obey*.
 
-**The certificate is signed by the node that ran the scan.** It is that node
-which issues a **fresh, single-use invitation, one per machine** (never shared:
-one failing must not burn another's), and writes it into the pre-authorisation
-along with its own URIs. On first start, the new machine joins the mesh through
-that invitation: it is the ordinary **invitation → handshake → `issue_cert`**
-flow, simply automated. The certificate issued then chains up to the network's
-root.
+**The invitation comes from the node that ran the scan.** It makes a **fresh long
+invitation for each machine** (never shared: one failing must not burn another's) and
+writes it into the pre-authorisation. That node must be one that may invite. For a
+machine at a private address the invitation names that node's own local addresses,
+otherwise the public addresses the network answers at; when the one cannot be made the
+other is tried. On first start the new machine joins with it, as a person would.
 
 It is also the right node topologically: it is on the **same LAN** as the
 machine being installed, and therefore reachable, where the operator may be
 behind a NAT on the other side of the world.
 
-> **The invitation's window.** A code typed by hand lives 5 minutes. This one is
-> redeemed only **after** the dependencies are installed, which can take tens of
-> minutes on a small machine: `generate_invite(ttl)` therefore allows a longer
-> window (3 h at provisioning, bounded by `_INVITE_MAX_TTL`). It stays
-> **single-use**, delivered to a single machine over an authenticated SSH
-> channel, and the limits on wrong codes apply unchanged.
+> **The invitation's window.** It is used only **after** the dependencies are
+> installed, which can take tens of minutes on a small machine: it is good for three
+> hours (`fleet_provision.INVITE_SECONDS`), for one machine, and travels over an
+> authenticated SSH channel.
+>
+> **Versions must match.** A pre-authorisation written by a node of version 1 carries an
+> invitation that no longer works: the new machine says so in an alert instead of
+> trying. Update the node that deploys first.
 
 The pre-authorisation carries the **operator's node id and public key**
 (delivered over the authenticated SSH channel, which is that side's root of
@@ -1565,9 +1553,8 @@ trust), the **release publishers** the machine should accept, and a
 1. **pins the publishers**, before anything else and whatever the mesh does
    next — whose code this machine accepts has nothing to do with whether it
    managed to join;
-2. joins the mesh through the invitation, and **waits for the session** — a
-   `join` that returns proves nothing, the handshake that delivers the
-   certificate comes after;
+2. joins the network with the invitation (`join_and_wait`), and goes on only once a
+   host has let it in;
 3. enrols the operator with the intended capabilities;
 4. proves possession of the token, which lets the operator **bind this brand-new
    mesh identity to the provisioning run** they just did — and, in the same
@@ -1618,8 +1605,11 @@ document has no operator to ask.
 
 If joining fails, the machine claims nothing and says so: claiming would go
 nowhere with no route to anyone, and a "provisioned" machine that is on no
-network must see itself as such. The provisioning result carries `joins: false`
-when no invitation could be issued.
+network must see itself as such.
+
+**When no invitation can be made**, the machine is left untouched and its result says
+why (`joins: false`, `join_error`). The form can ask to *install all the same*
+(`alone`): the machine then runs in no network until somebody invites it.
 
 The token is not a long-term secret: it answers once to "is the node that just
 appeared really the one I installed?". The operator keeps only
@@ -1954,10 +1944,12 @@ ends as **no answer** (`why: "no_answer"`), instead of "in progress" for ever.
 | Kind | Silence allowed |
 |---|---|
 | status, links, logs, opening a shell | 45 s |
-| invitation, notice | 60 s |
+| invitation | 90 s: its address is checked from elsewhere first |
+| notice | 60 s |
 | docker | 150 s, or 70 min for a slow operation |
 | scan | 8 min |
-| update, provisioning | 2 min for the first word, then 62 min / 32 min |
+| update | 2 min for the first word, then 62 min |
+| provisioning | 4 min for the first word (an invitation is made first), then 32 min |
 
 "No answer" is not "it did not happen". An answer that arrives in the following 10
 minutes (`LATE`) is still accepted and corrects the row. The book holds 1024
@@ -1989,9 +1981,10 @@ says about it arrives in `jobs` (see "Tracking operations").
 **A refusal may carry a `code`** beside its sentence: `stack_exists`,
 `file_exists`, `host_key_changed`, `bad_port`… The machine that refused puts it in
 its `ERROR` frame, and it is kept to the page, which acts on it and says it in the
-reader's language. A code is a lowercase word of at most 48 letters or it is
+reader's language. A code is a lowercase word of at most 48 letters and digits or it is
 dropped (`fleet_report.clean_code`); `no_answer` is this node's own and is never
-taken from a machine. An older one sends none, and the sentence is then all there
+taken from a machine. Why an invitation could not be made travels as `why` instead,
+the name version 0.5.0 reads, with the same limits. An older one sends none, and the sentence is then all there
 is. Input past `SHELL_PASTE_MAX` answers 413, `input_too_long`: nothing was sent.
 
 | Method | Route | Role |
@@ -2010,7 +2003,7 @@ is. Input past `SHELL_PASTE_MAX` answers 413, `input_too_long`: nothing was sent
 | POST | `/api/remote/connect` / `disconnect` | opens / closes a session on a managed node's console. `{node, password}`, or `{node}` alone when that node granted `passwordless` |
 | *(any console route)* | the `X-NMesh-Node: <id>` header | relays the call to that node instead of running it here — for a control frame, the same frame goes down the relay and that node's plane decides |
 | POST | `/api/fleet/status` / `update` / `scan` | actions |
-| POST | `/api/fleet/invite` | `{node, ttl?, ticket?}` → the invitation itself. The one fleet route that **waits** for its answer: what comes back is a single-use secret the page shows once |
+| POST | `/api/fleet/invite` | `{node, form}` (`short` or `long`) → `{form, text, expires_at}`, with a QR code when the text fits one. The one fleet route that **waits** for its answer: what comes back lets one machine in, and the page shows it once |
 | POST | `/api/fleet/password` | `{node}` → `{node, host, label, at, password}`, the console password a machine provisioned from here sent with its claim. Readable again for 10 minutes after the first time (`forget_at`), then 404. The snapshot's `passwords` lists who has one waiting, never the password |
 | POST | `/api/fleet/shell` / `input` / `resize` / `close` | the shell |
 | GET | `/api/fleet/shell?node=` | the live session on that node — what a page re-attaching to a shell it did not open asks |

@@ -74,7 +74,7 @@ const goFar = async (page, node = FAR) => {
 const at = (page, hash) => page.evaluate((wanted) => { location.hash = wanted; }, '#' + hash)
   .then(() => page.waitForTimeout(150));
 const text = (page, selector) => page.locator(selector).first().innerText();
-const SCREENS = ['home', 'machines', 'machines/add/invite', 'apps', 'settings',
+const SCREENS = ['home', 'machines', 'machines/network', 'machines/add/invite', 'machines/add/use', 'apps', 'settings',
   'advanced/network', 'advanced/trust', 'advanced/publishing', 'advanced/config',
   'advanced/diagnostics', 'advanced/developer'];
 
@@ -92,7 +92,30 @@ const machine = (n, more) => ({id: id(n), pseudo: 'm' + n, authenticated_id: id(
   transport: 'tcp', address_status: [{uri: 'tcp://192.0.2.7:9', outcome: 'refused',
     detail: 'said no', ago: 4, ms: 3}],
   link: link(1), links: [link(1), link(2)], quality, ...more});
+const member = (n, role, more) => ({key: id(n) + 'ef'.repeat(12), node: id(n), role, name: 'm' + n,
+  expires_at: 4e9, committed: false, retired: false, self: false, ...more});
+const mine = member(1, 'root', {self: true});
+// A network with one of everything the page can say about one.
+const NETWORK = {adopted: true, offers: [{net: 'ee'.repeat(32), name: 'other', mark: 'AAAABBBB'}],
+  net: 'ff'.repeat(32), name: 'Home', mark: 'QQQQWWWW', epoch: 3, legacy_allowed: true,
+  member_days: 30, is_root: true, may_invite: true, banned: false, membership: 1, inviters: 2,
+  own: mine, members: [mine, member(2, 'inviter'), member(3, 'retired', {retired: true}),
+    member(4, 'member'), member(5, 'provisional', {host: 'garage'})],
+  bans: [member(6, 'banned', {expires_at: null})], known: [{node: id(7), name: 'm7'}],
+  not_ready: [member(4, 'member')], committed: false,
+  unrecognised: [{key: id(8) + 'ef'.repeat(12), node: id(8), name: '', address: 'tcp://192.0.2.7:9', at: 5}]};
 function everything(op, result){
+  if(op === 'members.status') return NETWORK;
+  if(op === 'invite.list') return {invitations: ['placed', 'used', 'completed', 'withdrawn', 'odd'].map(
+    (status, n) => ({id: id(n), form: n % 2 ? 'long' : 'short', label: n ? 'for ' + n : '', status,
+      expires_at: 4e9, subject: status === 'used' ? id(n) : '', name: 'm' + n, hosts: [id(1)]}))};
+  if(op === 'invite.hosts') return {total: 30, hosts: [
+    {...member(2, 'inviter'), office: true, addresses: ['tcp://192.0.2.7:9']},
+    {...member(4, 'member'), office: false, ticked: true, addresses: []}]};
+  if(op === 'join.status') return {ok: false, running: false, connected: null, node: id(2), why: 'unreachable',
+    detail: 'said no', network: 'Home', mark: 'QQQQWWWW', tried: [
+      {uri: 'tcp://192.0.2.7:9', why: 'refused', detail: 'said no'},
+      {uri: 'tcp://192.0.2.8:9', why: 'odd', detail: 'odd'}]};
   if(op === 'node.state') return Object.assign(result, {
     link_count: 3, node_count: 2, relay_capable: true,
     topology: {direct: [machine(1), machine(2)],
@@ -273,7 +296,8 @@ const SCENARIOS = {
     await goFar(page);
     const secrets = {'advanced/publishing': ['key-pass', 'share-pass', 'share-node'],
                      'settings': ['pw-current', 'pw-new', 'pseudo-input'],
-                     'machines/add/use': ['tk-in', 'cx-reply-in'],
+                     'machines/add/invite': ['invite-address', 'invite-label'],
+                     'machines/add/use': ['join-text'],
                      'advanced/trust': ['revoke-node']};
     const typed = [];
     for(const [screen, ids] of Object.entries(secrets)){
@@ -453,8 +477,8 @@ const SCENARIOS = {
   async standing(page){
     far.answer['node.restart'] = {restarting: true};
     let needed = ['listen', 'no_udp'];
-    let state = {};
-    far.edit = (op, result) => op === 'node.state'
+    let state = {}, net = NETWORK;
+    far.edit = (op, result) => op === 'members.status' ? net : op === 'node.state'
       ? Object.assign(result, {restart_needed: needed, can_restart: true, running: true}, state) : null;
     await goFar(page);
     for(const screen of ['home', 'apps', 'advanced/trust']){
@@ -482,31 +506,66 @@ const SCENARIOS = {
           await reach({ok: false, why: 'constructor'}) === 'Not directly|');
     check('a machine too old to say is not made to', await reach(undefined) === null);
     // One sentence, one button.
-    const head = async (more) => {
-      state = more;
-      await page.evaluate(() => tick(false));
+    const head = async (more, inside) => {
+      state = more; net = inside || NETWORK;
+      await page.evaluate(() => Promise.all([tick(false), loadNet()]));
       await page.waitForTimeout(300);
       return page.evaluate(() => $('home-state').textContent + '|' +
-        ($('home-go').hidden ? '' : $('home-go').textContent));
+        ['home-go', 'home-other'].filter((id) => !$(id).hidden)
+          .map((id) => $(id).textContent).join('|'));
     };
-    const root = {standing: 'root'};
-    for(const [name, more, wanted] of [
+    const root = {standing: 'root'}, none = {standing: 'none'};
+    const outside = {adopted: false, offers: [], known: [], is_root: false, may_invite: false};
+    const alone = {...NETWORK, members: [mine], own: mine};
+    const online = {node_count: 2, trust: none};
+    for(const [name, more, wanted, inside] of [
       ['connected', {node_count: 3, trust: root}, 'Connected to 3 machines|Add a machine'],
       ['one', {node_count: 1, trust: root}, 'Connected to 1 machine|Add a machine'],
       ['stopped', {running: false, trust: root}, 'Problem: this machine is stopped|Restart'],
       ['expired', {trust: {standing: 'expired'}},
-       'Problem: the network no longer accepts this machine|Use an invitation'],
-      ['none', {trust: {standing: 'none'}}, 'Not in a network yet|Add a machine'],
+       'Problem: the network no longer accepts this machine|Use an invitation', outside],
+      ['none', {trust: none}, 'Not in a network yet|Use an invitation|Create your network', outside],
+      // Version 1 lets nobody in any more: a network comes first, once.
+      ['version 1', {node_count: 3, trust: root}, 'Connected to 3 machines|Create your network', outside],
+      ['version 1, not its root', {node_count: 3, trust: {standing: 'member'}},
+       'Connected to 3 machines|See this network', {...outside, other_root: id(2)}],
+      ['asked to choose', {trust: none}, 'Which network is yours?|Choose',
+       {...outside, offers: NETWORK.offers}],
+      // Its other machines may be on the local network: no Internet is no reason.
+      ['first machine', {node_count: 0, trust: none, network: {internet: false}}, 'Your network is ready|Invite a machine', alone],
+      ['may not invite', online, 'Connected to 2 machines|See this network',
+       {...NETWORK, is_root: false, may_invite: false}],
+      ['banned', online, 'Problem: this machine is banned from its network|See this network', {...NETWORK, banned: true}],
+      ['membership over', online, 'Problem: the network no longer accepts this machine|See this network',
+       {...NETWORK, membership: null, legacy_allowed: false}],
       ['offline', {node_count: 0, trust: root, network: {internet: false}},
        'Problem: no internet connection|Check again'],
       ['alone', {node_count: 0, trust: root, network: {internet: true}},
        'Not connected to any machine|Add a machine'],
-    ]) check('home: ' + name, await head(more) === wanted, await head(more));
+    ]){
+      const said = await head(more, inside);
+      check('home: ' + name, said === wanted, said);
+    }
+    // Let in on one machine's word: which one is said.
+    await head(online, {...NETWORK, own: {...mine, role: 'provisional', host: 'attic'}});
+    check('home: whose word it rests on', (await text(page, '#home-lede')).includes('attic'),
+          await text(page, '#home-lede'));
+    // A machine from before these networks is sent to its updates, and no command
+    // it does not have is offered.
+    far.edit = (op, result) => op === 'node.state' ? Object.assign(result, {running: true, trust: none}) : null;
+    far.refuse['members.status'] = 'no such operation'; far.refusal = {code: 'not_found'};
+    await page.evaluate(() => Promise.all([tick(false), loadNet()]));
+    check('home: too old', (await page.evaluate(() => $('home-go').textContent)) === 'Updates' &&
+          (await text(page, '#home-lede')).includes('Update it first'),
+          await page.evaluate(() => [NET_OLD, NET, STATE.trust, NET_ERROR, $('home-state').textContent]));
+    await at(page, 'machines/add/invite');
+    check('nothing to press on a machine too old', await page.locator('#add-too-old').isVisible() &&
+          !(await page.locator('#add-choices').isVisible()) && !(await page.locator('#add-invite').isVisible()));
   },
 
   // A17, A19. A success is said after the node said yes, and never otherwise.
   async refused(page){
-    far.edit = (op, result) => ['node.state', 'keys.overview', 'releases.overview'].includes(op)
+    far.edit = (op, result) => ['node.state', 'keys.overview', 'releases.overview', 'members.status'].includes(op)
       ? everything(op, result) : null;
     ['trust.accept_change', 'trust.forgive', 'trust.untrust', 'trust.revoke', 'keys.accept',
      'keys.refuse', 'alerts.ack', 'alerts.drop', 'network.balance', 'node.restart',
@@ -518,6 +577,7 @@ const SCENARIOS = {
       await page.evaluate(() => $$('#toasts .toast').forEach((toast) => toast.remove()));
       const before = sent(op).length;
       const button = page.locator(selector).first();
+      await page.evaluate(() => { $('net-v1').open = true; });
       await button.click();
       if(await page.locator('#confirm-dialog').isVisible()) await page.click('#confirm-ok');
       await page.waitForTimeout(500);
@@ -538,7 +598,7 @@ const SCENARIOS = {
     await answered('a trace', 'advanced/diagnostics', '#trace-start', 'trace.set');
     check('and it is still the machine on screen', await page.evaluate(() => CONTEXT.node) === FAR);
     // The same word from a machine this console has no session on any more.
-    far.gone = true;
+    far.gone = true; far.refusal = {detail: {no_session: true}};
     await page.click('#trace-start');
     await page.waitForFunction(() => !CONTEXT.node);
     check('a session that is gone is handed back',

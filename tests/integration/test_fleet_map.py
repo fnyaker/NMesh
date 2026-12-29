@@ -30,6 +30,7 @@ from src.apps.fleet_web import FleetBridge
 from src.data_connector import ConnectorClient, DataConnector
 from src.tcp_transport import TCPTransport, TCPServer
 from src.transport_manager import TransportManager
+from tests.network_kit import join
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(
     os.path.abspath(__file__))))
@@ -94,11 +95,8 @@ async def _party(node, *, grants=True, bridge=False) -> Party:
 async def _linked_pair(port: int, *, grants=True, bridge=False):
     host = MeshNode(_mgr())
     guest = MeshNode(_mgr())
-    code = host.generate_invite()
     await host.start([f"tcp://127.0.0.1:{port}"])
-    await guest.join(f"tcp://127.0.0.1:{port}", code)
-    await guest.wait_for_session(timeout=20.0)
-    await host.wait_for_session(timeout=20.0)
+    await join(guest, host, f"tcp://127.0.0.1:{port}")
     return (await _party(host, bridge=bridge),
             await _party(guest, grants=grants))
 
@@ -156,8 +154,8 @@ class TestTheMapIsLive:
 
             # A machine the operator has never met joins the agent.
             await agent.node.start(["tcp://127.0.0.1:19336"])
-            await third.join("tcp://127.0.0.1:19336", agent.node.generate_invite())
-            await third.wait_for_session(timeout=20.0)
+            await join(third, agent.node, "tcp://127.0.0.1:19336",
+                       root=operator.node)
 
             async with asyncio.timeout(30.0):
                 while True:

@@ -17,6 +17,7 @@ from src.apps.fleet import (
     CommandResult, Failure, NodeAdopted, Revoked,
 )
 from src.apps.fleet_state import FleetState
+from src.mesh.invites import CannotInvite
 from tests.test_fleet import Peer, deliver, enrol, settle
 from tests.test_fleet_state import MemoryStore, PUB
 
@@ -556,22 +557,22 @@ class TestOneOperatorIsNotEverybody:
 
 
 class TestWhyAnInvitationCouldNotBeMade:
-    async def _ask(self, operator, agent, mint):
+    async def _ask(self, operator, agent, error):
+        async def mint(_form, **_how):
+            raise error
         agent.app._mesh_invite = mint
         await enrol(operator, agent, caps=["invite"])
         await operator.app.request_invite(agent.id)
         await deliver(operator, agent)
         await deliver(agent, operator)
         failure, = _failures(operator)
-        return failure.error
+        return failure
 
-    async def test_the_nodes_own_reason_travels(self, operator, agent):
-        async def mint(ttl=None, ticket=False):
-            raise ValueError("this node's own membership has expired")
-        assert "membership has expired" in await self._ask(operator, agent, mint)
+    @pytest.mark.parametrize("why", ["not_allowed", "no_ipv4"])
+    async def test_the_nodes_own_reason_travels(self, operator, agent, why):
+        failure = await self._ask(operator, agent, CannotInvite(why, "the reason"))
+        assert (failure.error, failure.code) == ("the reason", why)
 
-    async def test_an_accident_is_named_and_no_more(self, operator, agent):
-        async def mint(ttl=None, ticket=False):
-            raise OSError("/secret/path")
-        said = await self._ask(operator, agent, mint)
-        assert "OSError" in said and "secret" not in said
+    async def test_an_accident_is_one_and_no_more(self, operator, agent):
+        failure = await self._ask(operator, agent, OSError("/secret/path"))
+        assert failure.code == "failed" and "secret" not in failure.error

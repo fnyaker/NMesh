@@ -100,6 +100,19 @@ everything it was carrying and paid a handshake to get back to a congested
 link. Refuse *before* writing anything, so a refusal can never leave half a
 frame in a stream.
 
+### Sealed links
+
+On a link of version 2 the node hands you an object whose `pack()` gives an encrypted
+frame, up to `packet.MAX_FRAME` bytes (26 more than the largest packet). Three rules:
+
+- **Call `pack()` once, when the bytes are about to go**, in the order they leave.
+  That call numbers the frame; one packed and never sent leaves a gap.
+- **Return `read_frame(data)`** (`src/packet.py`) from `receive()`, not
+  `Packet.unpack(data)`, which knows nothing of a sealed frame.
+- **Say `ORDERED = True` only of a stream**: everything arrives, once, in order, or not
+  at all. There, a missing or altered frame closes the link. The default, `False`,
+  drops it and goes on.
+
 ### Saying what happened to the link
 
 Two optional calls let a medium tell the operator what only it can see. Both
@@ -130,7 +143,7 @@ manager = TransportManager()
 manager.register("mine", MyTransport, MyServer)
 node = MeshNode(manager)
 await node.start(["mine://address"])
-await node.join("mine://other_address", code)
+await node.join_and_wait(invitation)       # the text another node made
 ```
 
 The node ships with `tcp`, `udp`, `veil` (TCP that is random bytes to anyone without its key, see `Docs/Architecture/transports.md`) and `spool`; `scripts/nmesh_node.py` builds its
@@ -196,7 +209,7 @@ rather than a gap.
 
 ## Worked example: the spool transport (store-and-forward)
 
-The `spool` transport runs the whole mesh — invite, handshake, routing, E2E —
+The `spool` transport runs the whole mesh — joining, links, routing, sessions —
 over a **shared directory** instead of a socket. It is the substrate for
 store-and-forward: the directory can live on removable media (a USB stick).
 
@@ -214,7 +227,7 @@ one per direction:
     s2c.spool   server -> client
 ```
 
-- **Client** (`node.join("spool://<link>", code)`): creates a session
+- **Client** (it dials `spool://<link>`): creates a session
   subdirectory, writes to `c2s.spool`, reads `s2c.spool`.
 - **Server** (`node.start(["spool://<link>"])`): watches the directory and
   creates one transport per new session it detects (multi-client), writes

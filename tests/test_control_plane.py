@@ -25,11 +25,11 @@ import pytest
 
 from src import app_api
 from src import control
-from src import join_ticket
 from src.apps import fleet as fleet_app
 from src.apps import fleet_console
 from src.control import frame as frame_mod
 from src.control import jobs as jobs_mod
+from src.control import listing as listing_mod
 from src.control import params as params_mod
 from src import faults as faults_mod
 from src.control import transfer as transfer_mod
@@ -37,7 +37,11 @@ from src.control.modules.jobs import JobsModule
 from src.control.modules.transfer import TransferModule
 from src.control.errors import ControlError
 from src.control.plane import ControlPlane, Origin, REMOTE_BUDGET, operation
+from src.mesh.invites import CannotInvite
 from src.node import MeshNode
+from src.proto2.registry import NotAllowed
+from src.transports.manager import TransportManager
+from src.transports.registry import register_all
 from src.webconsole import CONTROL_PATH, WebConsole, _STATUS_BY_CODE
 from tests.conftest import make_manager
 
@@ -612,6 +616,8 @@ class TestTheLedgerIsTrue:
         assert f"| `frame.MAX_REPLY` | {frame_mod.MAX_REPLY // 1024} kB |" in quoted
         assert f"| `plane.REMOTE_BUDGET` | {REMOTE_BUDGET:g} s |" in quoted
         assert (f"| `params.MAX_HEX` | {params_mod.MAX_HEX} |") in quoted
+        assert (f"| `params.MAX_PASTED` | {params_mod.MAX_PASTED // 1024} kB |") in quoted
+        assert (f"| `params.MAX_NODES` | {params_mod.MAX_NODES} |") in quoted
         assert (f"| `params.MAX_SECRET` | {params_mod.MAX_SECRET} |") in quoted
 
 
@@ -896,8 +902,8 @@ class TestAppsOnTheChannel:
         assert remotes(FleetBridge) == {"relation"}
 
 
-class TestStoreAndJoining:
-    """Apps somebody else wrote, and the ways into a network."""
+class TestStore:
+    """Apps somebody else wrote."""
 
     class _Node:
         pseudo = ""
@@ -909,7 +915,6 @@ class TestStoreAndJoining:
 
         def __init__(self):
             self.did = []
-            self.ttl = None
 
         def store_overview(self):
             return {"catalog": [{"app_id": "aa", "name": "one", "ts": 2},
@@ -928,36 +933,6 @@ class TestStoreAndJoining:
 
         def uninstall_app(self, app_id):
             return app_id == "aa"
-
-        def generate_invite(self):
-            return "a-code"
-
-        def console_invite_block(self):
-            return "a-block"
-
-        def console_join_block(self, block):
-            self.did.append(("block", block))
-            return {"candidates": 3}
-
-        def join_status(self):
-            return {"running": True, "connected": None}
-
-        async def issue_join_ticket(self, ttl):
-            # Minting leaves a rendezvous with a relay before it hands the
-            # string over, so it is a round trip rather than a local read.
-            self.ttl = ttl
-            return {"ticket": "TICKET", "ttl": ttl, "code": "secret",
-                    "relay_uri": "tcp://relay:9000"}
-
-        async def console_use_ticket(self, text):
-            self.did.append(("ticket", text))
-            return {"ok": False, "reason": "no_session",
-                    "detail": "the relay in that ticket did not answer"}
-
-        async def console_join(self, uri, code):
-            self.did.append(("join", uri, code))
-            return {"ok": False, "reason": "the invitation was refused",
-                    "detail": "it had been used"}
 
     def _channel(self, node, origin=Origin.LOCAL):
         return control.LocalChannel(control.build(control.Context(
@@ -993,104 +968,263 @@ class TestStoreAndJoining:
                                       "store.list", {"scope": "everything"})
         assert bad.ok is False and bad.code == "bad_request"
 
-    async def test_minting_stays_here_and_joining_travels(self):
-        node = self._Node()
-        plane = control.build(control.Context(node=node,
-                                              loop=asyncio.get_event_loop()))
-        remote = {row["name"] for module in plane.catalogue(Origin.REMOTE)
-                  for row in module["operations"] if module["module"] == "join"}
-        # A code this node issues lets somebody into *its* network, and the
-        # fleet has a capability for asking a node you manage to mint one.
-        # Pointing a machine you manage at a network is provisioning it.
-        # `status` is the answer to the other two.
-        assert remote == {"network", "use_block", "status"}
 
-    async def test_a_ticket_carries_both_or_you_send_both(self):
-        channel = self._channel(self._Node())
-        for params in ({}, {"uri": "tcp://host:9000"},
-                       {"ticket": "T", "code": "c"}):
-            reply = await asyncio.to_thread(channel.call, "join.network",
-                                            params)
-            assert reply.ok is False and reply.code == "bad_request", params
+class _Networked:
+    """What the ``join``, ``invite`` and ``members`` modules ask of a node."""
 
-    async def test_a_join_that_fails_says_which_way(self):
-        node = self._Node()
-        reply = await asyncio.to_thread(
-            self._channel(node).call, "join.network",
-            {"uri": "tcp://127.0.0.1:1", "code": "no"})
-        assert reply.ok is False and reply.code == "unavailable"
-        # The node names which of the five ways, and the detail travels beside
-        # it rather than being folded into the sentence.
-        assert reply.error == "the invitation was refused"
-        assert reply.detail["detail"] == "it had been used"
+    def __init__(self):
+        self.did = []
+        self._transport_manager = register_all(TransportManager())
 
-    async def test_a_ticket_is_handed_to_the_node_whole(self):
-        """It may name two routes and the node owns the order it tries them in;
-        taking it apart here would put half of that decision in the wrong
-        place."""
-        node = self._Node()
-        reply = await asyncio.to_thread(
-            self._channel(node).call, "join.network",
-            {"ticket": "NM1AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"})
-        # Not a ticket — refused before anything is dialled.
-        assert reply.ok is False and reply.code == "bad_request"
+    def _said(self, name):
+        def call(*args, **kwargs):
+            self.did.append((name, args, kwargs))
+            return {"ok": True}
+        return call
+
+    def _awaited(self, name):
+        said = self._said(name)
+
+        async def call(*args, **kwargs):
+            return said(*args, **kwargs)
+        return call
+
+    def __getattr__(self, name):
+        if name in ("read_invitation", "join_network", "join_status",
+                    "network_falls_with"):
+            return self._said(name)
+        if name in ("create_network", "ban_member", "accept_member",
+                    "change_authority", "commit_v2"):
+            return self._awaited(name)
+        raise AttributeError(name)
+
+    def network_status(self):
+        return {"adopted": True, "may_invite": True}
+
+    def invitations(self):
+        return [{"id": "aa"}]
+
+    def invitation_hosts(self):
+        return [{"key": "ab" * 32}]
+
+    def set_invitation_hosts(self, keys):
+        self.did.append(("set_invitation_hosts", (keys,), {}))
+
+    def withdraw_invitation(self, ident):
+        return False
+
+    def adopt_network(self, net):
+        raise NotAllowed("no such network was offered")
+
+    def forget_network(self):
+        self.did.append(("forget_network", (), {}))
+
+    def forget_commit(self, node):
+        self.did.append(("forget_commit", (node,), {}))
+
+    async def create_invitation(self, form, **how):
+        self.did.append(("create_invitation", (form,), how))
+        if form == "short":
+            raise CannotInvite("no_witness", "no other node could check")
+        return {"id": "aa", "form": form, "text": self.text}
+
+    text = "nmesh2:abc;"
+
+
+class TestJoiningAndTheNetwork:
+    def _ask(self, node, op, params=None, origin=Origin.LOCAL):
+        channel = control.LocalChannel(control.build(control.Context(
+            node=node, loop=asyncio.get_event_loop())), origin)
+        return asyncio.to_thread(channel.call, op, params or {})
+
+    def test_joining_travels_and_letting_in_needs_the_second_grant(self):
+        plane = control.build(control.Context(node=None))
+
+        def reach(origin):
+            return {module["module"]: {row["name"] for row in module["operations"]}
+                    for module in plane.catalogue(origin)}
+        remote, govern = reach(Origin.REMOTE), reach(Origin.GOVERN)
+        assert remote["join"] == {"read", "start", "status"}
+        assert "invite" not in remote
+        assert remote["members"] == {"status", "list", "falls_with"}
+        assert govern["invite"] == {"create", "list", "withdraw", "hosts",
+                                    "set_hosts"}
+        assert {"create", "ban", "authority"} <= govern["members"]
+
+    async def test_a_pasted_text_reaches_the_node_as_it_was(self):
+        node = _Networked()
+        text = "> Hello,\n> nmesh2:AbC+-\n> dE;\n\nSee you\t!" + "é" * 40
+        assert (await self._ask(node, "join.read", {"text": text})).ok
+        assert (await self._ask(node, "join.start", {"text": text})).ok
+        assert (await self._ask(node, "join.start",
+                                {"text": text, "confirmed": True})).ok
+        assert node.did == [("read_invitation", (text,), {}),
+                            ("join_network", (text,), {"confirmed": False}),
+                            ("join_network", (text,), {"confirmed": True})]
+
+    @pytest.mark.parametrize("bad", [None, 7, ["a"], {"a": 1}, "a\x00b",
+                                     "x" * (params_mod.MAX_PASTED + 1)])
+    async def test_what_is_not_a_text_never_reaches_the_node(self, bad):
+        node = _Networked()
+        for op in ("join.read", "join.start"):
+            reply = await self._ask(node, op, {"text": bad})
+            assert reply.ok is False and reply.code == "bad_request"
         assert node.did == []
 
-    async def test_a_block_with_a_few_addresses_goes_through_whole(self):
-        """8192 characters were announced and 200 accepted: a real block, with
-        three addresses in it, was refused as too long."""
-        block = base64.b64encode(json.dumps({"v": 1, "code": "a" * 10, "uris": [
-            f"tcp://192.0.2.{n}:9000" for n in range(16)]}).encode()).decode()
-        assert len(block) > 400
-        node = self._Node()
-        reply = await asyncio.to_thread(self._channel(node).call,
-                                        "join.use_block", {"block": block})
-        assert reply.ok is True
-        assert node.did == [("block", block)]
-        # Started, not joined.
-        assert reply.result["pending"] is True
-        for bad in ("A" * 8196, "not base64!", ""):
-            reply = await asyncio.to_thread(self._channel(node).call,
-                                            "join.use_block", {"block": bad})
-            assert reply.ok is False and reply.code == "bad_request"
+    async def test_an_unusable_text_is_an_answer_and_not_a_refusal(self):
+        """Against the node's own reading, which needs no node."""
+        class Reader:
+            read_invitation = staticmethod(MeshNode.read_invitation)
+        for text, why in (("", "empty"), ("nmesh3:zz;", "newer"),
+                          ("nmesh2:zz", "cut"), ("nmesh-join:abc", "old")):
+            reply = await self._ask(Reader(), "join.read", {"text": text})
+            assert reply.ok is True
+            assert (reply.result["ok"], reply.result["why"]) == (False, why)
 
-    async def test_a_join_still_running_is_neither_joined_nor_failed(self):
-        node = self._Node()
-
-        async def slow(text):
-            return {"ok": False, "pending": True, "reason": "still running"}
-
-        node.console_use_ticket = slow
-        ticket = join_ticket.encode("192.0.2.1", 9000, b"s" * 8,
-                                    time.time() + 600)
-        reply = await asyncio.to_thread(self._channel(node).call,
-                                        "join.network", {"ticket": ticket})
-        assert reply.ok is True
-        assert reply.result["pending"] is True and not reply.result["node"]
-        reply = await asyncio.to_thread(self._channel(node).call,
-                                        "join.status", {})
-        assert reply.result["running"] is True
+    async def test_an_invitation_comes_with_its_picture_when_one_fits(self):
+        node = _Networked()
+        made = await self._ask(node, "invite.create", {
+            "form": "long", "seconds": 600, "lan": True, "label": "Ana"})
+        assert made.result["text"] == node.text
+        assert made.result["qr_svg"].startswith("<svg")
+        assert node.did == [("create_invitation", ("long",), {
+            "label": "Ana", "seconds": 600, "lan": True, "addresses": ()})]
+        node.text = "nmesh2:" + "a" * 8000 + ";"
+        made = await self._ask(node, "invite.create", {"form": "long"})
+        assert made.ok and made.result["qr_svg"] == ""
+        assert node.did[-1][2]["seconds"] is None       # the node's own default
 
     async def test_a_node_that_cannot_invite_says_why(self):
-        node = self._Node()
+        reply = await self._ask(_Networked(), "invite.create", {"form": "short"})
+        assert (reply.ok, reply.code) == (False, "conflict")
+        assert reply.detail == {"why": "no_witness"}
+        for bad in ("medium", "", None):
+            reply = await self._ask(_Networked(), "invite.create", {"form": bad})
+            assert reply.code == "bad_request"
 
-        def lapsed():
-            raise ValueError("this node's own membership has expired")
+    async def test_the_invitations_and_who_answers_them(self):
+        node = _Networked()
+        assert (await self._ask(node, "invite.list")).result == {
+            "invitations": [{"id": "aa"}], "may_invite": True}
+        assert (await self._ask(node, "invite.withdraw",
+                                {"id": "ab" * 16})).result == {"withdrawn": False}
+        hosts = await self._ask(node, "invite.set_hosts", {"keys": ["AB" * 32]})
+        assert hosts.result == {"hosts": [{"key": "ab" * 32}], "total": 1}
+        assert node.did == [("set_invitation_hosts", (["ab" * 32],), {})]
 
-        node.generate_invite = node.console_invite_block = lapsed
-        for name in ("join.invite", "join.block"):
-            reply = await asyncio.to_thread(self._channel(node).call, name, {})
-            assert reply.ok is False and reply.code == "conflict"
-            assert "membership has expired" in reply.error
+    @pytest.mark.parametrize("bad", [
+        "ab" * 32, ["ab"], ["zz" * 32], [7], [None], ["ab" * 20 + "\n"],
+        [["ab" * 32]], {"a": 1}, None, ["%040x" % n for n in range(17)]])
+    async def test_a_list_of_machines_is_one(self, bad):
+        node = _Networked()
+        reply = await self._ask(node, "invite.set_hosts", {"keys": bad})
+        if bad == ["ab" * 20 + "\n"]:           # what surrounds an id is not it
+            assert reply.ok and node.did[0][1] == (["ab" * 20],)
+            return
+        assert reply.ok is False and reply.code == "bad_request", reply
+        assert node.did == []
 
-    async def test_a_silly_ticket_lifetime_is_clamped_by_the_ticket(self):
-        from src import join_ticket
-        node = self._Node()
-        reply = await asyncio.to_thread(self._channel(node).call,
-                                        "join.ticket", {"ttl": 10 ** 9})
-        assert reply.ok is True and node.ttl == join_ticket.MAX_TTL
-        # And the code inside it is not repeated beside it.
-        assert "code" not in reply.result and reply.result["ticket"] == "TICKET"
+    async def test_only_what_was_given_changes_the_authority(self):
+        node, key = _Networked(), "ab" * 32
+        await self._ask(node, "members.authority", {"designate": [key]})
+        await self._ask(node, "members.authority",
+                        {"name": "Home", "legacy_allowed": False})
+        assert [kwargs for _name, _args, kwargs in node.did] == [
+            {"designate": [key]}, {"name": "Home", "legacy_allowed": False}]
+        reply = await self._ask(node, "members.authority", {"name": ""})
+        assert reply.code == "bad_request" and len(node.did) == 2
+
+    async def test_every_decision_reaches_the_node_method_it_names(self):
+        node, one = _Networked(), "cd" * 20
+        for op, params, expected in (
+                ("create", {"name": "Home", "members": [one]},
+                 ("create_network", ("Home", [one]), {})),
+                ("ban", {"node": one, "reason": 2}, ("ban_member", (one, 2), {})),
+                ("unban", {"node": one}, ("ban_member", (one,), {"lift": True})),
+                ("accept", {"node": one}, ("accept_member", (one,), {})),
+                ("falls_with", {"node": one}, ("network_falls_with", (one,), {})),
+                ("commit", {"on": False}, ("commit_v2", (False,), {})),
+                ("forget_commit", {"node": one}, ("forget_commit", (one,), {})),
+                ("leave", {}, ("forget_network", (), {}))):
+            assert (await self._ask(node, "members." + op, params)).ok, op
+            assert node.did[-1] == expected
+
+    async def test_a_whole_network_never_has_to_fit_in_one_answer(self):
+        """Thousands of machines: counted, shown by the page, and found."""
+        def row(n, name=""):
+            return {"key": "%064x" % n, "node": ("%064x" % n)[:40], "name": name,
+                    "role": "root" if n == 1 else "member", "self": n == 3999,
+                    "retired": False, "committed": False, "expires_at": 1_900_000_000}
+        node, rows = _Networked(), [row(n, f"machine {n}") for n in range(1, 4001)]
+        node.network_status = lambda: {
+            "adopted": True, "may_invite": True, "members": list(rows), "bans": rows[:700],
+            "known": rows[:300], "not_ready": [r["key"] for r in rows],
+            "unrecognised": []}
+        assert len(json.dumps(rows)) > frame_mod.MAX_REPLY
+        status = (await self._ask(node, "members.status")).result
+        assert len(json.dumps(status)) < frame_mod.MAX_REPLY / 10
+        assert status["counts"] == {"members": 4000, "bans": 700, "known": 300,
+                                    "not_ready": 4000, "unrecognised": 0}
+        assert [r["node"] for r in status["officers"]] == [rows[0]["node"]]
+        assert status["own"] == rows[3998]
+        assert status["not_ready"][0]["name"] == "machine 1"
+        seen = []
+        while len(seen) < 4000:
+            page = (await self._ask(node, "members.list", {
+                "offset": len(seen), "limit": listing_mod.MAX_LIMIT})).result
+            assert page["total"] == 4000 and len(page["rows"]) == listing_mod.MAX_LIMIT
+            seen += page["rows"]
+        assert seen == rows
+        for of, query, total in (("members", "MACHINE 4000", 1), ("bans", "", 700),
+                                 ("members", rows[41]["key"], 1), ("known", "zz", 0),
+                                 ("not_ready", "machine 399", 11)):
+            page = (await self._ask(node, "members.list", {"of": of, "query": query})).result
+            assert page["total"] == total, (of, query)
+        assert (await self._ask(node, "members.list", {"of": "offers"})).code == "bad_request"
+
+    async def test_the_address_of_an_invitation_may_be_given_by_hand(self):
+        node = _Networked()
+        for given, reaches in (("", ()), ("203.0.113.5", ("tcp://203.0.113.5:9000",)),
+                               ("203.0.113.5:9443, tcp://198.51.100.7:9000",
+                                ("tcp://203.0.113.5:9443", "tcp://198.51.100.7:9000")),
+                               ("home.example:9001", ("tcp://home.example:9001",)),
+                               ("[2001:db8::1]:9000", ("tcp://[2001:db8::1]:9000",))):
+            reply = await self._ask(node, "invite.create",
+                                    {"form": "long", "addresses": given})
+            assert reply.ok, (given, reply)
+            assert node.did[-1][2]["addresses"] == reaches
+        did = len(node.did)
+        for bad in ("127.0.0.1:9000", "0.0.0.0", "[ff02::1]:9000", "203.0.113.5:0",
+                    "203.0.113.5:99999", "not an address", "http://203.0.113.5/", "[::1]:9000",
+                    "203.0.113", "home.example..", "tcp://home:9000", "home.example:x",
+                    " ".join(f"203.0.113.{n}" for n in range(1, 6))):
+            reply = await self._ask(node, "invite.create", {"form": "long", "addresses": bad})
+            assert (reply.code, (reply.detail or {}).get("why")) == ("conflict", "address"), (
+                bad, reply)
+        assert len(node.did) == did
+
+    async def test_what_the_rules_forbid_is_a_conflict_in_their_own_words(self):
+        reply = await self._ask(_Networked(), "members.adopt", {"net": "ab" * 32})
+        assert reply.detail == {"why": "failed"}        # it gave no closer reason
+        assert (reply.code, reply.error) == ("conflict",
+                                             "no such network was offered")
+
+    async def test_on_a_real_node(self):
+        node = MeshNode(transport_manager=make_manager())
+        try:
+            before = await self._ask(node, "invite.create", {"form": "long"})
+            assert before.detail == {"why": "no_network"}
+            long_name = await self._ask(node, "members.create", {"name": "n" * 200})
+            assert (long_name.code, long_name.detail) == ("conflict", {"why": "name"})
+            assert (await self._ask(node, "members.create", {"name": "Home"})).ok
+            status = (await self._ask(node, "members.status")).result
+            assert status["name"] == "Home" and status["is_root"]
+            again = await self._ask(node, "members.create", {"name": "Other"})
+            assert again.code == "conflict"
+            assert (await self._ask(node, "members.leave")).ok
+            assert not (await self._ask(node, "members.status")).result["adopted"]
+        finally:
+            await node.stop()
 
 
 class TestPackagesAndKeys:
@@ -1444,7 +1578,6 @@ class TestTrustAndNetwork:
         def __init__(self):
             self.trusted = []
             self.punch = True
-            self.dynamic = None
             self.balance = None
             self.mlo = {}
 
@@ -1461,9 +1594,6 @@ class TestTrustAndNetwork:
         def console_set_punch_enabled(self, enabled):
             self.punch = enabled
             return enabled
-
-        def set_dynamic_address(self, enabled):
-            self.dynamic = enabled
 
         def set_transport_balance(self, value):
             if not 0 <= int(value) <= 100:
@@ -1567,7 +1697,7 @@ class TestTrustAndNetwork:
         assert "trust" not in remote
         assert govern["trust"] == {"add", "untrust", "revoke", "forgive",
                                    "accept_change", "witness"}
-        assert "punch_open" in remote["network"] and "mlo" in remote["network"]
+        assert "punch" in remote["network"] and "mlo" in remote["network"]
         assert "restart" in remote["node"]
 
 
@@ -2269,7 +2399,6 @@ class TestTransfer:
 
     @staticmethod
     def _b64(raw):
-        import base64
         return base64.b64encode(raw).decode("ascii")
 
     async def _upload(self, plane, kind, meta, files, origin=Origin.LOCAL):
@@ -2324,7 +2453,6 @@ class TestTransfer:
     async def test_a_chunk_fits_a_frame_with_its_envelope_around_it(self):
         """The bound that makes the whole thing possible, held against the one
         the relay actually carries rather than against a number in a comment."""
-        import base64
         biggest = control.encode({
             "v": 1, "id": "0123", "op": "transfer.put",
             "params": {"transfer": "f" * 16, "path": "a" * 200, "seq": 999999,

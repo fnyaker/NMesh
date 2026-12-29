@@ -40,26 +40,6 @@
     ]
   },
   {
-    "id": "T15-issued-certificate",
-    "what": "An invited node no longer keeps the certificate it was issued.",
-    "file": "src/node.py",
-    "old": "            self._cert_add(issued_cert)\n            # On disk",
-    "new": "            # On disk",
-    "tests": [
-      "tests/test_cert.py::TestNodeHandshakeCertIntegration::test_handshake_with_invite_accepted_issues_cert"
-    ]
-  },
-  {
-    "id": "TF13",
-    "what": "A handshake whose chain reaches no trusted root is accepted without an invitation.",
-    "file": "src/node.py",
-    "old": "            anchor = self._cert_store.verify_chain_of(claimed_id, chain)\n            if anchor is None:",
-    "new": "            anchor = self._cert_store.verify_chain_of(claimed_id, chain)\n            if False:",
-    "tests": [
-      "tests/test_cert.py::TestNodeHandshakeCertIntegration::test_a_stranger_gets_a_link_only_by_invitation"
-    ]
-  },
-  {
     "id": "T19-api-fuzz",
     "what": "The console answers its state to a request with no session.",
     "file": "src/webconsole.py",
@@ -657,9 +637,9 @@
   {
     "id": "A7-conflict",
     "what": "Any conflict a driven node answers ends the context.",
-    "file": "src/webassets/ui.py",
-    "old": "if(!target || !target.connected) this.lost(reason);",
-    "new": "this.lost(reason);",
+    "file": "src/webassets/channel.py",
+    "old": "(reply.code === \"conflict\" && (reply.detail || {}).no_session)",
+    "new": "reply.code === \"conflict\"",
     "tests": [
       "tests/test_console_browser.py::test_driving_another_machine[refused]"
     ]
@@ -802,6 +782,26 @@
     "new": "",
     "tests": [
       "tests/test_console_browser.py::test_driving_another_machine"
+    ]
+  },
+  {
+    "id": "NET-member",
+    "what": "A member's name, chosen by its machine, is written into the network's page as markup.",
+    "file": "src/webassets/network.py",
+    "old": "  return '<div><span class=\"who\">' + esc(netWho(row)) +\n    (row.expires_at",
+    "new": "  return '<div><span class=\"who\">' + netWho(row) +\n    (row.expires_at",
+    "tests": [
+      "tests/test_console_browser.py::test_driving_another_machine[hostile]"
+    ]
+  },
+  {
+    "id": "NET-old",
+    "what": "A machine from before networks is offered commands it does not have, over the network of the one read before it.",
+    "file": "src/webassets/network.py",
+    "old": "    if(NET_OLD) NET = null;\n",
+    "new": "",
+    "tests": [
+      "tests/test_console_browser.py::test_driving_another_machine[standing]"
     ]
   }
 ]

@@ -2,7 +2,7 @@
 Integration: two NATted nodes through one relay — the exact reported topology.
 
 B is a relay with an open port; A and C are "behind NATs" (no listeners — they
-can only dial out). Both join B by invite code. Everything they exchange must
+can only dial out). Both join B by invitation. Everything they exchange must
 travel through B:
 
   1. routed liveness ping A↔C (console_ping_node, ECHO multi-hop),
@@ -27,6 +27,7 @@ from src.tcp_transport import TCPTransport, TCPServer
 import src.node as nodemod
 from src.packet import Packet
 from tests.integration import free_port
+from tests.network_kit import as_v1, connect, join, v1_members
 
 
 def _mgr() -> TransportManager:
@@ -35,18 +36,23 @@ def _mgr() -> TransportManager:
     return m
 
 
-async def _nat_trio(base: int):
-    """Start relay B on 127.0.0.1:base; join NATted (listener-less) A and C."""
+async def _nat_trio(base: int, v1: bool = False):
+    """Start relay B on 127.0.0.1:base; join NATted (listener-less) A and C.
+    ``v1``: a mesh none of whose nodes has been updated yet."""
     b = MeshNode(_mgr())
     a = MeshNode(_mgr())
     c = MeshNode(_mgr())
+    if v1:
+        v1_members(b, *map(as_v1, (a, c)))
+        as_v1(b)
     await b.start([f"tcp://127.0.0.1:{base}"])
     await a.start([])
     await c.start([])
-    await a.join(f"tcp://127.0.0.1:{base}", b.generate_invite())
-    await a.wait_for_session(timeout=15.0)
-    await c.join(f"tcp://127.0.0.1:{base}", b.generate_invite())
-    await c.wait_for_session(timeout=15.0)
+    for n in (a, c):
+        if v1:
+            await connect(n, b, f"tcp://127.0.0.1:{base}")
+        else:
+            await join(n, b, f"tcp://127.0.0.1:{base}")
     # hole punching disabled: relay routing is the only path
     for n in (a, b, c):
         n._punch_enabled = False
@@ -78,13 +84,16 @@ class TestNatRelayRouting:
             await b.stop()
 
 
-class TestE2ESessionRobustness:
+class TestV1SessionRobustness:
+    """The sessions of version 1, for as long as nodes of it remain; those of
+    version 2 have their own in ``tests/test_v2_sessions.py``."""
+
     async def test_stale_handshake_does_not_poison_session(self):
         """A duplicate handshake arriving after establishment must leave the
         live session key intact on the responder (candidate parked instead),
         so delivery keeps working in both directions."""
         base = free_port()
-        a, b, c = await _nat_trio(base)
+        a, b, c = await _nat_trio(base, v1=True)
         try:
             await a.send_data(c.id, b"first")
             got = await asyncio.wait_for(c.receive_data(), timeout=15.0)
@@ -125,7 +134,7 @@ class TestE2ESessionRobustness:
         """A 'restarted' A (E2E state wiped) re-handshakes; C parks a candidate
         and A's first DATA under the new key promotes it — delivery resumes."""
         base = free_port()
-        a, b, c = await _nat_trio(base)
+        a, b, c = await _nat_trio(base, v1=True)
         try:
             await a.send_data(c.id, b"first")
             got = await asyncio.wait_for(c.receive_data(), timeout=15.0)

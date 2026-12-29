@@ -14,13 +14,14 @@ import pytest
 
 import src.node
 
+from src.mesh.links import NEAR
 from src.node import (
     MeshNode, _NEIGHBOR_FLOOR, _NEIGHBOR_TARGET, _NEIGHBOR_WATCH_TRACKED,
     PING,
 )
 from src.node_id import NodeID
 from src.packet import Packet
-from tests.conftest import FakeTransport, make_manager
+from tests.conftest import FakeTransport, make_manager, owe
 
 
 async def _node() -> MeshNode:
@@ -473,7 +474,8 @@ class TestTheLeafSet:
         ghost = _id_at_distance(node, 3)
         node._routing.add(ghost, ["fake://ghost"], b"k")
         await node._maintain_neighbors()          # the set is new to us
-        node._neighbor_retry[ghost] = (src.node._LEAF_GIVE_UP, time.monotonic() + 3600)
+        owe(node, ghost, NEAR, attempts=src.node._LEAF_GIVE_UP, due_in=3600,
+            wanted=False)
         self.looked_up.clear()
         await node._maintain_neighbors()
         assert self.looked_up == []

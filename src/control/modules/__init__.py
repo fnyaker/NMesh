@@ -21,10 +21,12 @@ from .jobs import JobsModule
 from .node import NodeModule
 from .pseudo import PseudoModule
 from .releases import ReleasesModule
+from .invite import InviteModule
 from .join import JoinModule
 from .keys import KeysModule
 from .alerts import AlertsModule
 from .logs import LogsModule
+from .members import MembersModule
 from .network import NetworkModule
 from .packages import PackagesModule
 from .settings import ConfigModule, TransportsModule
@@ -38,7 +40,7 @@ from .web import WebModule
 BUILT_IN = (NodeModule, ConfigModule, TransportsModule, TraceModule,
             PseudoModule, AppsModule, TrustModule, NetworkModule,
             ReleasesModule, PackagesModule, KeysModule, StoreModule,
-            JoinModule, TransferModule, LogsModule, AlertsModule, WebModule)
+            JoinModule, InviteModule, MembersModule, TransferModule, LogsModule, AlertsModule, WebModule)
 
 
 def install(plane: ControlPlane, context) -> ControlPlane:
