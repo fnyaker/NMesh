@@ -240,7 +240,7 @@ the half of the mesh most likely to be publicly reachable.
 It now follows the rule above: every authenticated peer, by the addresses **it
 advertises** — what it says a stranger can reach it at, and (since
 `advertised_uris` requires proof, see
-[`transports.md`](../Architecture/transports.md#our-own-public-address-is-proved-not-guessed))
+[`transports.md`](../Architecture/transports.md#which-addresses-are-ours-own_addressespy))
 a claim it has had to earn — world-reachable first, the rest after, because a
 LAN joiner still wants the LAN ones and an ordered list costs nothing.
 

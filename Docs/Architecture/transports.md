@@ -1074,95 +1074,158 @@ has, and then advertises to the mesh. The lookup also goes through
 site in the tree still using the executor asyncio joins at shutdown (gotchas §2).
 
 **An AutoNAT answer is only believed if we asked the question.** `probe_reachability`
-records `(peer id, scheme)` with a short TTL (`_note_reach_probe`), and
-`_handle_reach_probe_ack` requires a match, consumes it, and ignores anything
-else. What a node advertises and whether it offers itself as a relay rests on
-this, so an unsolicited "yes" from one peer could make a NATted node announce
-itself as reachable — a black hole for everyone who then routes through it.
-Contrast the *passive* signal in `_handle_handshake`: an inbound connection
-that authenticated is proof, not a claim.
+records `(peer id, scheme)` with the port asked about and a short TTL
+(`_note_reach_probe`), and `_handle_reach_probe_ack` requires a match, consumes
+it, and ignores anything else. What a node advertises and whether it offers
+itself as a relay rests on this, so an unsolicited "yes" from one peer could make
+a NATted node announce itself as reachable — a black hole for everyone who then
+routes through it.
 
-### Our own public address is proved, not guessed
+### Which addresses are ours (`own_addresses.py`)
 
-`_extra_addrs` holds IPs somebody reported seeing us at — the HTTPS probe,
-`OBSERVED_ADDR`, STUN. `advertised_uris()` paired each of them with the **local
-listener port** and announced the result. That is not an address. It is a claim
-that the NAT in front of this machine forwards that port, made from no evidence,
-and the mesh carried it to everybody.
+An address of this node that no interface holds keeps **its source and its
+proof**. They are two tables, because they answer two questions.
 
-Two nodes behind one household or office IP therefore announced the **same
-URI**, and took turns being wrong about it: whoever the router forwards to
-answers, so the other one's entry is struck off (`note_wrong_address` — "it
-answers as somebody else"), and a node whose own router forwards back to itself
-dials its own public address and refuses its own handshake ("the challenge
-presents our own identity"). Both were read as bugs in the mesh. Neither was:
-the mesh was doing exactly the right thing with a false claim.
+| source | who says it | slot |
+|---|---|---|
+| `http` | an HTTPS service we asked | one per address family |
+| `stun` | a STUN server we asked | one per address family |
+| `peer` | `OBSERVED_ADDR`, or the address a peer dialled back | one per peer, `_MAX_EXTRA_ADDRS` peers |
+| `configured` | the operator, `public_address` | `_CONFIGURED_ADDRS_MAX` |
 
-`public_endpoints()` — what a join ticket carries — already held the rule:
-*we think this address is public* is not the same as *an inbound connection
-arrived on it*. The gossip path simply never applied it.
+A source replaces its own slot and can fill nobody else's. It used to be one
+list of eight strings where the first eight won for good: one peer could send
+all eight. Addresses the internet does not route are refused. A slot expires
+after `_OWN_ADDR_TTL`.
+
+**A peer's word alone is never enough.** An address is *vouched for* when a probe
+of our own or the operator says it, or two peers on two different networks do
+(a /24, or a /48 in IPv6: two identities on one machine are one witness). Until
+then it is known and never announced. `PUNCH_RELAY` teaches us nothing at all:
+the address in it is where the relay sees **the other node**, and each side used
+to keep it as its own.
+
+**A proof covers exactly what was tried**: scheme, port, address family, address.
+It records who dialled us back and when.
+
+| what happens | what falls |
+|---|---|
+| STUN answers from another port, the internet comes back, a container bridge appears | nothing |
+| our own probe finds another public address | proofs about the old one, and whoever still names it |
+| the interface address the path ended on is gone | that proof: the router forwards to nobody |
+| nothing listens on the port any more | that proof (`keep_only`) |
+| `_PROOF_DENIALS` = 2 networks fail to reach us since the last success | that proof. One "no" is one node's trouble, or its malice |
+| nobody renews it for `_PROOF_TTL` = 1 h | that proof |
+
+A discovered address is advertised while a live proof covers it and it is
+vouched for, and stops the moment either ends. Pairing an address with our own
+listener port on no evidence is a claim about somebody else's NAT: two nodes
+behind one public IP used to announce the same URI and strike each other's entry
+off (`note_wrong_address`, "it answers as somebody else").
 
 - **Two audiences, two proofs** (`ip_utils.ip_reachability`). A `lan`
   descriptor is confirmed by any inbound authenticated link: the listener
   works. A link-local address is no audience at all and gets no descriptor
   (`advertisable_ips`). A descriptor follows the **bind host**, as
   `expand_listen_uri` does: a wildcard listener has one per address the machine
-  holds, one bound to an address has that one, a loopback listener has none. A `world` descriptor is a claim about the NAT, and only a connection
-  from **off our own networks** supports it — `node._off_our_networks`, which is
-  a globally-routable source address and nothing subtler. A relayed link is
-  never evidence about a listener: nothing was opened to us.
-- **`_inbound_schemes` and `_public_schemes`** are the two sets that follow
-  from that. The first still decides relay-*capability* in the LAN sense; the
-  second is what `advertised_uris()` requires before pairing a discovered public
-  IP with a listener's port, and what `relay_capable()` ends up resting on.
-- **Local addresses need no proof.** They are addresses of interfaces on this
-  machine; a peer that cannot reach one simply fails to. That is why the first
-  invitation of a network may name a `lan` address no connection has reached yet
-  (`issue_join_ticket`, `local_endpoints(confirmed=False)`, answered with
-  `confirmed: false`): a node nobody has connected to has nothing confirmed, and
-  without this its first short invitation was refused. A `world` address that
-  nothing has reached is still never offered.
-- **The operator's escape hatch already existed**: only *wildcard* listen URIs
-  are expanded, so somebody who knows their forwarding works states it as a
-  concrete `tcp://their.public.ip:9000` and nothing here applies.
+  holds, one bound to an address has that one, a loopback listener has none. A
+  `world` descriptor is a claim about the NAT, and `node._name_sources` holds
+  each one to a proof of its own address and port, whatever the medium answered
+  for its scheme as a whole.
+- **Only the families a listener is bound to** (`ip_utils.listen_families`).
+  `0.0.0.0` is IPv4 and `[::]` is IPv6 (`asyncio` sets `IPV6_V6ONLY`). The
+  default listener is IPv4 only and its port used to be announced on the
+  machine's IPv6 addresses too, which dialers try first. Announcing less was
+  chosen over listening on both: an IPv6 address has no NAT in front of it, and
+  opening a port on it is the operator's decision (`tcp://[::]:9000` as a second
+  listener).
+- **"Off our own networks"** (`node._off_our_networks`) is a globally routable
+  source address that is not on our site: not our own public address looped back
+  by the router, and in IPv6 not in the same /56 as an address of ours. The
+  laptop beside us has a global IPv6 address too. A relayed link is never
+  evidence: nothing was opened to us.
+- **Interface addresses need no proof to be advertised.** A peer that cannot
+  reach one simply fails to.
+- **The operator's word** is the `public_address` setting (`host` or
+  `host:port`), for what the machine cannot see: a container knows only its
+  bridge address. A host alone is announced at each listener's own port; a port
+  is the one the outside sees **for TCP**, and it is then that port AutoNAT asks
+  about. It is announced without proof, with `source: "configured"`, and is not
+  called confirmed until somebody has dialled it. A concrete listen URI
+  (`tcp://their.public.ip:9000`) is still returned unchanged.
+- **What an invitation names** (`issue_join_ticket`): a proved public address;
+  then a configured one or a global IPv4 address an interface holds
+  (`_untried_endpoints`, answered with `confirmed: false`) — the first node of a
+  server has nobody to be proved by; then a confirmed LAN address; then a relay;
+  then an untried LAN address. An address we were merely told about is never
+  offered untried.
 - **When a collision happens anyway, the cause is named.** "It answers as
   somebody else" is true and useless; `_wrong_node_detail` says *both nodes are
   behind 93.184.216.33, and one port can only reach one of them*.
 
-### …and the proof is produced rather than waited for
+`console_snapshot` carries the whole table under `own_addresses`.
 
-`probe_reachability` was written, documented and tested, and the only thing
-that ever called it was a button in the console — the shape `gotchas.md` calls
-"a feature whose precondition nothing produces". That did not matter while the
-node announced its public address regardless. It matters now, because the
-announcement rests on it.
+### The proof is produced rather than waited for
 
-`_autonat_loop` asks. It waits on an event and on nothing else, because a probe
-costs the peer a dial back:
+`_autonat_loop` asks a peer to dial us back. It waits on an event and on nothing
+else, because a probe costs that peer a connection:
 
 | bound | value | what it is for |
 |---|---|---|
 | `_AUTONAT_FIRST` | 5 s | after start, once there is somebody to ask |
 | `_AUTONAT_RETRY_MIN` … `_MAX` | 30 s → 900 s | per round that proved nothing new — an ACK saying "no" is a complete answer, and asking again in thirty seconds will not change it |
-| `_AUTONAT_REFRESH` | 1800 s | a confirmation nobody re-checks is how a node goes on announcing an address that stopped working months ago |
+| `_AUTONAT_REFRESH` | 1800 s | a proof older than this is asked about again |
 | `_AUTONAT_IDLE_MAX` | 300 s | nothing to ask, or nobody to ask: a wake ends it, the ceiling only bounds a wake we miss |
 
-It asks a peer off our own networks by preference, because only that peer's
-dial-back can prove a public path — the responder dials the address it observed
-*us* at, and for a LAN peer that is our LAN address. Addressing moving clears
-`_public_schemes` outright: whatever was proved was proved about an address we
-no longer have.
+**Whom it asks**: a peer off our own networks, the one asked longest ago. It used
+to be the first in the list every time, so one node decided alone. A peer proves
+only the family it reaches us over, and is asked only about listeners of that
+family. It is not asked about UDP when we have been sending datagrams to its
+address: our NAT lets that address in whatever the router forwards.
 
+**What it asks**, `REACH_PROBE`: `scheme length(1) | port(2) | scheme`. The
+responder dials the address it observes us at, never one we name.
+
+**What comes back**, `REACH_PROBE_ACK`:
+`scheme length(1) | reachable(1) | scheme [| port(2) | address dialled]`. The
+bracketed part is newer; an older node stops reading before it and its own
+answers end there (`decode_reach_answer` reads both).
+
+**Who answered matters.** Two nodes behind one router share an address, and the
+port leads to one of them. The responder used to say yes when any NMesh node
+picked up; it now compares the id in the challenge with the node that asked. An
+older responder still says yes for anybody, so the node that asked holds every
+yes against its own listener (`_reach_witnessed`): it must have accepted a
+connection since the question, and from off its networks when the answer does not
+come from a responder that checks.
+
+**An inbound connection from the internet is a reason to ask, not a proof.** It
+shows that some port of some address leads here, and a router may forward 19000
+to 9000. The peer that just arrived is asked at once instead
+(`_ask_autonat_soon`, never more often than `_AUTONAT_RETRY_MIN`).
+
+### A listener that did not start
+
+A taken port does not stop the node: it can still dial, relay and serve its
+console. `start()` and the launcher's UDP listener record what failed
+(`_note_listen_failure`): in the snapshot under `listen_failures` (`uri`,
+`reason`, `retrying`, `age`), as an alert, and on the startup banner, which lists
+what the listeners themselves answer. The failed address is never announced. It
+is tried again from `_LISTEN_RETRY_MIN` to `_LISTEN_RETRY_MAX`, and by
+`retry_listeners()`; removing the listener ends that. A `start_udp` that fails
+leaves nothing behind, so the next one starts afresh. A listener asked for from
+the console fails to the person asking and is not retried.
+
+### Where addresses come from
 
 - `OBSERVED_ADDR`: a peer accepting our connection sends back the source IP it
-  sees → our public address as seen from there (bounded addition to
-  `_extra_addrs`).
-- STUN (`stun.py`): the public reflexive UDP address. Bounded DNS resolution
-  (`_bounded_getaddrinfo`, a daemon thread abandoned on timeout — otherwise a
-  stuck DNS freezes shutdown, see `gotchas.md`).
-- **AutoNAT**: `REACH_PROBE`/`REACH_PROBE_ACK` — asking a peer to call us back to
-  **actively confirm** that we are reachable (before declaring ourselves a public
-  relay).
+  sees. One slot for that peer. A new address makes us re-check our addressing,
+  at most once per `_OWN_ADDR_NEWS_GAP` for one peer whatever it invents.
+- STUN (`stun.py`): the public reflexive UDP address. Only its **address** is
+  compared between two checks: each request leaves from a new socket, so its port
+  differs every time. Bounded DNS resolution (`_bounded_getaddrinfo`, a daemon
+  thread abandoned on timeout — otherwise a stuck DNS freezes shutdown, see
+  `gotchas.md`).
 - `NetMonitor` (`net_monitor.py`): re-checks local addressing on a short timer
   and re-runs the network probes (public IP over HTTP, STUN) on a *trigger* (a
   changed local IP, a clock jump = suspend/resume, a `poke` from the node, a

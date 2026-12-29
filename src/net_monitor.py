@@ -215,8 +215,13 @@ class NetMonitor:
         if public_ip is not None and public_ip != self.public_ip:
             changes["public_ip"] = (self.public_ip, public_ip)
             self.public_ip = public_ip
-        if stun_addr is not None and stun_addr != self.stun_addr:
-            changes["stun_addr"] = (self.stun_addr, stun_addr)
+        # Every STUN request leaves from a new socket, so the port of the answer
+        # is different each time and says nothing about where we are. Reported
+        # as a change it had the node drop what it had proved about its public
+        # address at every check, five minutes apart.
+        if stun_addr is not None:
+            if self.stun_addr is None or stun_addr[0] != self.stun_addr[0]:
+                changes["stun_addr"] = (self.stun_addr, stun_addr)
             self.stun_addr = stun_addr
 
     # -- reporting ----------------------------------------------------------

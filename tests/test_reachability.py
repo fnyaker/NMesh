@@ -109,7 +109,7 @@ class TestNodeReachability:
         await node.start(["tcp://0.0.0.0:0"])
         try:
             node._local_ips = ["192.168.1.5"]
-            node._extra_addrs = ["1.1.1.1"]
+            node._own.learn("1.1.1.1", "http")
             descs = node.reachability()
             scopes = {d["scope"] for d in descs}
             assert "world" in scopes and "lan" in scopes
@@ -156,7 +156,7 @@ class TestNodeReachability:
         await node.start(["tcp://0.0.0.0:0"])
         try:
             node._local_ips = ["192.168.1.5"]
-            node._extra_addrs = ["1.1.1.1"]
+            node._own.learn("1.1.1.1", "http")
             assert node.relay_capable() is False  # not yet confirmed
             node._inbound_schemes.add("tcp")      # …the laptop next to us
             assert node.relay_capable() is False

@@ -21,7 +21,7 @@ import zlib
 
 from src import (accusation, app_auth, app_package, app_perms, console_feed,
                  core_release, features, join_ticket, key_share, lan_discovery,
-                 pkg_dir, pseudo_dir, revocation, stop_relay, stun)
+                 own_addresses, pkg_dir, pseudo_dir, revocation, stop_relay, stun)
 from src.apps import call, fleet_provision
 from src.cert import Certificate
 from src.control import frame
@@ -285,6 +285,12 @@ def _app_perms(data: bytes):
     app_perms.parse_manifest(document)
 
 
+def _reach_seeds():
+    return [lambda: own_addresses.encode_reach_answer("tcp", True, 9000, "192.0.2.1"),
+            lambda: own_addresses.encode_reach_answer("udp", False, 1, "2001:db8::1"),
+            lambda: b"\x03\x01tcp"]
+
+
 def _stun_seeds():
     txn = b"\x11" * 12
     attr = struct.pack("!HHBBH", stun._STUN_ATTR_XOR_MAPPED_ADDR, 8, 0, 1,
@@ -388,6 +394,7 @@ TARGETS = [
     Target("preauth", _preauth, (), _seeds(_preauth_seeds)),
     Target("app_permissions", _app_perms, (app_perms.ManifestError,),
            _seeds(_permission_seeds)),
+    Target("reach_answer", own_addresses.decode_reach_answer, (), _seeds(_reach_seeds)),
     Target("stun", _stun_parse, (), _seeds(_stun_seeds)),
     Target("lan_answer", lan_discovery._decode_answer, (), _seeds(_lan_seeds)),
     Target("call_header", call.decode_header, (), _seeds(_call_seeds)),

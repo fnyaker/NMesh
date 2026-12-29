@@ -177,6 +177,26 @@ would reject is reported here instead of leaving a node running unnamed — see
 [`Docs/Pseudos/guide`](../Pseudos/guide). It is also editable live from the
 console (Settings → Identity), which writes it back to this file.
 
+**When other nodes cannot reach this one.** A node finds its own addresses, and
+announces a public one once another node has dialled it back. In a container it
+sees only the container's address, and behind a router that forwards another port
+it cannot know that port. Say it:
+
+```
+public_address = 203.0.113.10
+```
+
+`host` or `host:port`, a name or an IP address, several separated by commas. A
+port is the one the outside sees for **TCP**; without one each listener keeps its
+own. In Docker the same thing is `NMESH_PUBLIC_ADDRESS`, and
+`docker/docker-compose.yml` publishes 9000/tcp and 9001/udp. It is read at
+startup. Invitations use it and say it is unverified until a node outside has
+reached it. The default listener is IPv4 only, and so is what is announced for
+it.
+
+If a port is already taken the node starts anyway, prints `NOT LISTENING` with
+the reason, and tries again for as long as it runs.
+
 - `./install.sh --fleet --console-host 0.0.0.0` writes those settings into the
   file instead of putting them in `ExecStart`; what the file cannot express
   stays on the command line, nothing is silently lost. The merge is done by the

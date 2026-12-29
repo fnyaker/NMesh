@@ -51,6 +51,6 @@ RUN chmod +x /entrypoint.sh
 VOLUME ["/data"]
 
 # 9000 = mesh TCP transport ; 8787 = web console.
-EXPOSE 9000 8787
+EXPOSE 9000 9001/udp 8787
 
 ENTRYPOINT ["/entrypoint.sh"]

@@ -21,6 +21,12 @@ services:
       NMESH_LISTEN: "0.0.0.0:9000"
       NMESH_CONSOLE_HOST: "0.0.0.0"
       NMESH_CONSOLE_PORT: "8787"
+      # The address other nodes reach this machine at. A container only sees its
+      # own bridge address, so say it here if this node is to be invited to or
+      # joined directly: the server's public IP or name, or its LAN address on a
+      # home network. If the outside sees another TCP port than 9000, add it
+      # (host:port). Several are separated by commas.
+      # NMESH_PUBLIC_ADDRESS: "203.0.113.10"
       # Dashboard password. Easiest: uncomment the next line and set your own —
       # then you log in with exactly that. If you leave it commented out, a
       # strong random password is generated on first start and kept out of the
@@ -35,6 +41,7 @@ services:
       # NMESH_FLEET: "1"
     ports:
       - "9000:9000"                 # mesh TCP — reachable so this node can relay
+      - "9001:9001/udp"             # mesh UDP — direct links and NAT hole punching
       - "8787:8787"                 # web console — exposed on all interfaces
                                     # (HTTPS + password + login lockout). To keep
                                     # it host-only instead: "127.0.0.1:8787:8787".
