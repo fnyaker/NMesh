@@ -12,8 +12,9 @@ import pytest
 from src.data_connector import (
     DataConnector, ConnectorClient, _read_frame, _write_frame, _LEN,
     _AUTH, _SEND, _WHOAMI, _AUTH_OK, _AUTH_FAIL, _RECV, _WHOAMI_RESP,
-    _ATTENDED,
+    _ATTENDED, _MAX_FRAME, _STORE_OK, _STORE_PUT,
 )
+from src.app_storage import MAX_KEY_LEN, MAX_VALUE
 from src.app_channel import APP_ID_LEN, GENERIC_APP_ID, builtin_id, frame
 from src.node_id import NodeID
 from src.node import MeshNode
@@ -144,7 +145,8 @@ class TestHardening:
             reader, writer = await _open(conn)
             writer.write(_LEN.pack(10 ** 7))   # absurd length prefix
             await writer.drain()
-            assert await reader.read(1) == b""  # server rejected + closed
+            # At once: nothing more of it is waited for.
+            assert await asyncio.wait_for(reader.read(1), 2) == b""
             writer.close()
         finally:
             await conn.stop(); await node.stop()
@@ -291,9 +293,6 @@ class TestLocalStore:
             await client.close(); await conn.stop(); await node.stop()
 
     async def test_large_value_within_frame_roundtrips(self):
-        # Values up to the connector's frame budget round-trip intact. (Values
-        # beyond one frame are refused at the transport layer — see
-        # test_oversized_frame_closes — never reaching the store.)
         node, _, conn = await _make()
         client = ConnectorClient(conn.host, conn.port, TOKEN, GENERIC_APP_ID)
         try:
@@ -303,6 +302,75 @@ class TestLocalStore:
             assert await client.store_get("blob") == big
         finally:
             await client.close(); await conn.stop(); await node.stop()
+
+    async def test_the_largest_value_the_drawer_takes_goes_through(self):
+        """Past 70 KB the node hung up on the frame, and the app that had only
+        kept a picture lost its connection and everything it was doing."""
+        node, _, conn = await _make()
+        client = ConnectorClient(conn.host, conn.port, TOKEN, GENERIC_APP_ID)
+        try:
+            await client.connect()
+            assert client.max_value == MAX_VALUE
+            big, key = os.urandom(MAX_VALUE), "\U0001F600" * MAX_KEY_LEN
+            assert await client.store_put(key, big) is True
+            assert await client.store_get(key) == big
+        finally:
+            await client.close(); await conn.stop(); await node.stop()
+
+    async def test_past_that_the_app_is_told_and_stays_connected(self):
+        node, _, conn = await _make()
+        client = ConnectorClient(conn.host, conn.port, TOKEN, GENERIC_APP_ID)
+        try:
+            await client.connect()
+            with pytest.raises(ValueError, match="split it"):
+                await client.store_put("blob", bytes(MAX_VALUE + 1))
+            with pytest.raises(ValueError, match="key"):
+                await client.store_put("k" * (MAX_KEY_LEN + 1), b"v")
+            with pytest.raises(ValueError, match="one message"):
+                await client.send(NodeID(os.urandom(20)), bytes(_MAX_FRAME))
+            assert await client.store_put("k", b"v") is True
+        finally:
+            await client.close(); await conn.stop(); await node.stop()
+
+    async def test_a_node_from_before_is_not_sent_what_it_hangs_up_on(self):
+        """It answers AUTH with an empty body, and takes 70 000 bytes a frame."""
+        frames = []
+
+        async def old_node(reader, writer):
+            await _read_frame(reader)
+            await _write_frame(writer, _AUTH_OK, b"")
+            while True:
+                ftype, body = await _read_frame(reader)
+                if ftype == _STORE_PUT:
+                    frames.append(len(body))
+                    await _write_frame(writer, _STORE_OK, b"\x01")
+
+        server = await asyncio.start_server(old_node, "127.0.0.1", 0)
+        client = ConnectorClient("127.0.0.1", server.sockets[0].getsockname()[1],
+                                 TOKEN, GENERIC_APP_ID)
+        try:
+            await client.connect()
+            with pytest.raises(ValueError, match="split it"):
+                await client.store_put("blob", bytes(80_000))
+            key = "\U0001F600" * MAX_KEY_LEN
+            assert await client.store_put(key, bytes(client.max_value)) is True
+            assert frames and frames[0] < _MAX_FRAME
+        finally:
+            await client.close(); server.close()
+
+    async def test_only_a_drawer_value_may_be_that_long(self):
+        node, _, conn = await _make()
+        try:
+            reader, writer = await _open(conn)
+            assert await _auth(reader, writer) == _AUTH_OK
+            await _write_frame(writer, _SEND, bytes(_MAX_FRAME + 1))
+            try:
+                assert await asyncio.wait_for(reader.read(1), 5) == b""
+            except ConnectionResetError:
+                pass                # closed on the bytes it did not read
+            writer.close()
+        finally:
+            await conn.stop(); await node.stop()
 
 
 class TestAppDHT:
