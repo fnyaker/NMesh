@@ -29,7 +29,9 @@ from .packet import Packet
 from .seen import SeenSet
 from .activity import Activity
 from .crypto import CryptoIdentity, SessionKey
-from .invite import InviteManager, compute_response
+from .invite import (InviteManager, WHY_BUSY, WHY_MEMBERSHIP, WHY_TAKEN,
+                     WHY_UNKNOWN, REFUSED_UNSAID, compute_response,
+                     refusal_text, source_key)
 from .cert import Certificate, FINGERPRINT_LEN
 from .cert_store import CertStore
 from . import revocation
@@ -229,7 +231,10 @@ class MeshNode:
         # Rendezvous offers other nodes left with us: h_code -> what a seek for
         # that code needs to become. Bounded, expiring, and only ever written by
         # an authenticated peer about *itself*.
-        self._offers: OrderedDict[bytes, dict] = OrderedDict()
+        # Keyed by issuer *and* code, so nobody can replace somebody else's.
+        self._offers: OrderedDict[tuple[bytes, bytes], dict] = OrderedDict()
+        # (relay id, h_code) -> the answer to an offer of ours, while it is due.
+        self._offer_answers: dict[tuple[bytes, bytes], asyncio.Future] = {}
         self._offer_rate: OrderedDict[bytes, tuple] = OrderedDict()
         self._carry_rate: OrderedDict[bytes, tuple] = OrderedDict()     # _rate_key(peer) -> (count, window)
         self._relay_peers: dict[bytes, _Peer] = {}   # remote_id -> virtual peer (tunnelled)
@@ -727,10 +732,28 @@ class MeshNode:
 
     def generate_invite(self, ttl_seconds: float | None = None) -> str:
         """Issue an invitation code. ``ttl_seconds`` widens the window (bounded
-        by `invite._MAX_TTL`) for invitations that are not typed by hand —
+        by `_INVITE_MAX_TTL`) for invitations that are not typed by hand —
         typically the one left on a machine being provisioned, which will not
-        use it until the install is done."""
+        use it until the install is done.
+
+        Raises ``ValueError`` when this node has no network to invite into."""
+        self._require_membership()
         return self._invite.generate_code(ttl_seconds)
+
+    def _membership_expired(self) -> bool:
+        """Were we admitted to a network, and are we not any more?
+
+        Whoever we invited then would be signed into a chain that ends at us:
+        their join succeeds and every other member refuses them. A node that
+        never joined anything is a different case — it is founding a network."""
+        return self.trust_status()["standing"] == "expired"
+
+    def _require_membership(self) -> None:
+        if self._membership_expired():
+            raise ValueError(
+                "this node's own membership has expired, so whoever it invited "
+                "would be refused by everybody else — it has to rejoin its "
+                "network first")
 
     async def start(self, addresses: list[str]) -> None:
         self._running = True
@@ -1241,11 +1264,16 @@ class MeshNode:
                                "uris": announcement_order(advertised, limit)}
         return list(self._announced["uris"])
 
-    async def join(self, address: str, code: str) -> '_Peer':
+    async def join(self, address: str, code: str,
+                   expected: NodeID | None = None) -> '_Peer':
+        """Open a link and present ``code`` on it. ``expected`` is the inviter
+        the invitation names, when it names one: an answer from any other node
+        is then refused before a certificate or a root is taken from it."""
         transport = await self._connect_for_join(address)
         peer = self._new_peer(transport, is_client_side=True)
         peer.remote_addr = address
         peer.join_code = code
+        peer.expected_id = expected
         self._peers.append(peer)
         self._running = True
         self._ensure_link_keepalive()
@@ -1256,7 +1284,8 @@ class MeshNode:
         return peer
 
     async def console_join(self, address: str, code: str,
-                           timeout: float | None = None) -> dict:
+                           timeout: float | None = None,
+                           expected: NodeID | None = None) -> dict:
         """Join through one address, and say what actually happened.
 
         `join` opens the link and returns; the handshake it starts finishes, or
@@ -1271,20 +1300,24 @@ class MeshNode:
         way it failed. The link is torn down unless it authenticated — a
         half-open join is not a link, it is a leak, and it is exactly what the
         node would go on to count under "connected"."""
-        deadline = time.monotonic() + (timeout or self._join_try_timeout)
+        allowed = timeout or self._join_try_timeout
         before = {row["reason"]: row["count"] for row in self.handshake_refusals()}
         try:
-            peer = await self.join(address, code)
+            # Opening the link is bounded on its own: a medium's own connect
+            # timeout may be longer than anybody waiting on this answer.
+            peer = await asyncio.wait_for(self.join(address, code, expected),
+                                          allowed)
         except Exception as exc:
             return {"ok": False, "reason": "that address could not be reached",
-                    "detail": (str(exc) or type(exc).__name__)[:120]}
+                    "detail": self._why_unreachable(exc)}
+        deadline = time.monotonic() + allowed
         try:
             while time.monotonic() < deadline:
                 if peer.session is not None and peer.authenticated_id is not None:
                     return {"ok": True, "node": peer.authenticated_id.raw.hex()}
                 if peer.invite_refused:
                     return {"ok": False, "reason": "the invitation was refused",
-                            "detail": "a code is good for one use and expires"}
+                            "detail": peer.invite_refusal or REFUSED_UNSAID}
                 if peer not in self._peers:
                     return {"ok": False, "reason": "the other node closed the link"}
                 await asyncio.sleep(_AUTH_POLL_INTERVAL)
@@ -1298,10 +1331,29 @@ class MeshNode:
                 return {"ok": False, "reason": "this node refused the answer",
                         "detail": "; ".join(fresh[:3])}
             return {"ok": False, "reason": "the handshake was never finished",
-                    "detail": "the address answered but proved nothing"}
+                    "detail": self._why_unfinished(peer)}
         finally:
             if peer.session is None:
+                self._log_link_end(peer, "the join through this address failed")
                 await self._safe_stop_peer(peer)
+
+    @staticmethod
+    def _why_unreachable(exc: BaseException) -> str:
+        """What a failed connect says to a person. The class of an exception is
+        the last thing it can mean to one, and several media raise with nothing
+        else in them."""
+        said = " ".join(str(exc).split()).removeprefix("connect failed:").strip()
+        return said[:120] or "nothing answered in time"
+
+    @staticmethod
+    def _why_unfinished(peer: '_Peer') -> str:
+        if peer.joined_by_invite:
+            # Not an accusation: this end cannot tell a refusal from a lost
+            # answer. The other end wrote down which it was.
+            return ("the code was accepted, then the other node said nothing "
+                    "more; its own console lists what it refused, and the same "
+                    "code can be tried again from this machine")
+        return "the address answered but proved nothing"
 
     async def _connect_for_join(self, address: str) -> BaseTransport:
         """Open a transport for a join. A ``udp://`` target reuses the shared
@@ -1430,6 +1482,9 @@ class MeshNode:
         await self._stop_cert_renewal()
         await self._stop_deferred_routes()
         await self._stop_state_writer()
+        if self._join_task is not None and not self._join_task.done():
+            self._join_task.cancel()
+            await asyncio.gather(self._join_task, return_exceptions=True)
         # Concurrently: each peer.stop() is individually bounded, and stopping
         # 128 links one after another would stack those bounds into minutes.
         await asyncio.gather(*(peer.stop() for peer in list(self._peers)),
@@ -6107,7 +6162,7 @@ class MeshNode:
                                None),
             "punch_enabled": self._punch_enabled,
             "punch_keepalive": self._punch_keepalive,
-            "join_status": self._join_status,
+            "join_status": self._join_status and self.join_status(),
             # Empty on a healthy node, which is the only state it should ever
             # be seen in. A name here means a section of this page is missing
             # and the log says why.
@@ -6522,6 +6577,7 @@ class MeshNode:
         can act on is worse than none, because it fails after it has been
         shared."""
         from . import join_ticket
+        self._require_membership()
         window = join_ticket.clamp_ttl(ttl)
         expires_at = time.time() + window
 
@@ -6566,16 +6622,12 @@ class MeshNode:
                 "manual exchange instead.")
 
         code, seed = self._invite.generate_seeded_code(window)
-        relay = None
-        if candidates:
-            # Left before the string is handed over, so what stands between the
-            # two is one network trip — against a human reading a QR code off a
-            # screen. Not a handshake: an acknowledgement would be a second
-            # message type to buy a margin nobody can spend.
-            for peer, host, port in candidates[:_RELAY_TRIES]:
-                if await self.leave_rendezvous(peer, code, int(expires_at)):
-                    relay = (host, port)
-                    break
+        relay, relay_confirmed = await self._leave_rendezvous_with_one(
+            candidates, code, int(expires_at))
+        if direct is None and relay is None:
+            self._invite.spend(code)
+            raise ValueError("this node has no confirmed public address, and no "
+                             "peer agreed to carry an invitation for it")
 
         text = join_ticket.encode(
             direct[0] if direct else "", direct[1] if direct else 0,
@@ -6585,6 +6637,9 @@ class MeshNode:
             "ticket": text,
             "uri": f"tcp://{direct[0]}:{direct[1]}" if direct else "",
             "relay_uri": f"tcp://{relay[0]}:{relay[1]}" if relay else "",
+            # False when the relay never said it holds the invitation — every
+            # relay older than the answer says nothing either way.
+            "relay_confirmed": relay_confirmed,
             # Which audience the direct address is for. A page showing a ticket
             # has to be able to say "this one only works on your own network"
             # rather than let somebody find out after sharing it.
@@ -6598,49 +6653,144 @@ class MeshNode:
             "endpoints": endpoints,
         }
 
-    async def console_use_ticket(self, text: str) -> dict:
+    async def console_use_ticket(self, text: str,
+                                 wait: float = _JOIN_ANSWER_WITHIN) -> dict:
         """Act on a ticket: dial the inviter, or reach it through the relay.
 
         Direct first, because a direct link is the thing a relayed one exists to
         stand in for — and because trying it costs one connection. The fallback
         is not a second invitation: it is the same code, over the rendezvous the
-        inviter left with the node named in the string."""
+        inviter left with the node named in the string.
+
+        Both routes together can outlast what whoever asked may wait. The join
+        then carries on, and the answer is ``pending`` — neither a success nor a
+        failure — with the outcome in `join_status`."""
         from . import join_ticket
         parsed = join_ticket.decode(text)          # TicketError, never anything else
-        code = parsed["code"]
-        if parsed["uri"]:
-            outcome = await self.console_join(parsed["uri"], code)
-            if outcome.get("ok"):
-                return dict(outcome, through="direct")
-            if not parsed["relay_uri"]:
-                return outcome
-        elif not parsed["relay_uri"]:
+        if not parsed["uri"] and not parsed["relay_uri"]:
             raise ValueError("that ticket points nowhere")
+        inviter = None
+        if parsed["node"]:
+            try:
+                inviter = NodeID(bytes.fromhex(parsed["node"]))
+            except (ValueError, TypeError):
+                raise ValueError("that ticket names no inviter") from None
+            if inviter == self._id:
+                raise ValueError("that is our own invitation")
+        if parsed["relay_uri"] and inviter is None:
+            raise ValueError("that ticket names no inviter")
+        self._begin_join()
+        task = self._join_task = asyncio.create_task(
+            self._ticket_join_task(parsed, inviter))
+        await asyncio.wait({task}, timeout=wait)
+        if not task.done():
+            return {"ok": False, "pending": True,
+                    "reason": "the join is still running", "detail": ""}
+        return task.result()
+
+    async def _ticket_join_task(self, parsed: dict,
+                                inviter: NodeID | None) -> dict:
+        """Both routes of a ticket, in order. Never raises."""
+        code = parsed["code"]
+        outcome = {"ok": False, "reason": "the join failed", "detail": ""}
         try:
-            inviter = NodeID(bytes.fromhex(parsed["node"]))
-        except (ValueError, TypeError):
-            raise ValueError("that ticket names no inviter") from None
-        if inviter == self._id:
-            raise ValueError("that is our own invitation")
-        ok = await self._relay_join_short(parsed["relay_uri"], inviter, code)
-        return {"ok": ok, "through": "relay",
-                "reason": "" if ok else "no_session",
-                "detail": "" if ok else
-                          "the relay in that ticket did not produce a session"}
+            if parsed["uri"]:
+                self._join_status["current"] = parsed["uri"]
+                outcome = dict(await self.console_join(
+                    parsed["uri"], code, expected=inviter), through="direct")
+                self._note_join_try(parsed["uri"], outcome)
+                if outcome["ok"] or not parsed["relay_uri"]:
+                    return outcome
+            direct = outcome["reason"] if parsed["uri"] else ""
+            self._join_status["current"] = parsed["relay_uri"]
+            outcome = dict(await self._relay_join_short(
+                parsed["relay_uri"], inviter, code), through="relay")
+            self._note_join_try(parsed["relay_uri"], outcome)
+            if not outcome["ok"] and direct:
+                outcome["detail"] = (f"{outcome['detail']}; "
+                                     f"directly: {direct}")[:200]
+            return outcome
+        except Exception:                 # noqa: BLE001 — a join never raises
+            outcome = {"ok": False, "reason": "the join failed", "detail": ""}
+            return outcome
+        finally:
+            self._end_join(outcome)
+
+    # -- what a join in progress says about itself --------------------------
+
+    def _begin_join(self) -> None:
+        """One join at a time: they share a code, a status and, relayed, the
+        inviter's one virtual link."""
+        if self._join_task is not None and not self._join_task.done():
+            raise ValueError("a join is already in progress")
+        self._join_status = {"running": True, "current": None,
+                             "tried": [], "connected": None,
+                             "node": "", "reason": "", "detail": ""}
+
+    def _note_join_try(self, uri: str, outcome: dict) -> None:
+        status = self._join_status
+        if outcome["ok"]:
+            status["connected"] = uri
+            status["node"] = outcome.get("node", "")
+            return
+        said = outcome["reason"]
+        if outcome.get("detail"):
+            said += f" ({outcome['detail']})"
+        status["tried"].append({"uri": uri, "error": said[:200]})
+
+    def _end_join(self, outcome: dict | None = None) -> None:
+        """Close the book on a join. ``running`` goes false last and only here,
+        so what is read beside it is the outcome and not a state on the way."""
+        status = self._join_status
+        if status["connected"] is None:
+            outcome = outcome or {}
+            status["reason"] = outcome.get("reason") or "no address worked"
+            status["detail"] = outcome.get("detail") or ""
+        status["current"] = None
+        status["running"] = False
+        self._note_change("links")
+
+    def join_status(self) -> dict:
+        """The last join this node started, finished or not."""
+        return dict(self._join_status or {"running": False, "current": None,
+                                          "tried": [], "connected": None,
+                                          "node": "", "reason": "",
+                                          "detail": ""})
 
     async def _relay_join_short(self, relay_uri: str, inviter: NodeID,
-                                code: str) -> bool:
+                                code: str) -> dict:
         """The relayed half of a ticket: one short seek, then the tunnel.
 
         Same machinery as a relay-invite block, with one difference — the seek
         carries the code's hash and nothing else, because the proof the inviter
         signed is already sitting with the relay."""
-        if self._join_task is not None and not self._join_task.done():
-            raise ValueError("a join is already in progress")
+        # Half of what a relay accepts, not the least of it: the figure is read
+        # against the relay's clock, and this leaves the same room either way.
+        exp = int(time.time() + _SEEK_MAX_FUTURE / 2)
+        return await self._relay_join_through(
+            relay_uri, inviter, code,
+            Packet.create(INVITE_SEEK, self._id.raw, inviter.raw,
+                          struct.pack("!Q", exp) + _h_code(code),
+                          ttl=_SEEK_TTL))
+
+    async def _relay_join_through(self, relay_uri: str, inviter: NodeID,
+                                  code: str, seek: Packet) -> dict:
+        """Open a link to a relay, send ``seek`` over it, and run the join with
+        ``inviter`` through the tunnel that opens. Same answer as
+        `console_join`; leaves nothing behind when it fails."""
         rlink = None
         vpa = None
+        joined = False
+        before = {row["reason"]: row["count"] for row in self.handshake_refusals()}
         try:
-            transport = await self._transport_manager.connect(relay_uri)
+            try:
+                transport = await asyncio.wait_for(
+                    self._transport_manager.connect(relay_uri),
+                    self._join_try_timeout)
+            except Exception as exc:
+                return {"ok": False,
+                        "reason": "the relay in that invitation did not answer",
+                        "detail": self._why_unreachable(exc)}
             rlink = self._new_peer(transport, is_client_side=True)
             rlink.relay_only = True
             rlink.remote_addr = relay_uri
@@ -6652,31 +6802,49 @@ class MeshNode:
                                  is_client_side=True,
                                  on_dead=self._relay_on_dead(inviter.raw))
             vpa.join_code = code
+            # The relay carries every byte of this, so it could answer in the
+            # inviter's place. The handshake refuses anybody else before a root
+            # or a certificate is taken from the answer.
+            vpa.expected_id = inviter
             self._relay_peers[inviter.raw] = vpa
             self._peers.append(vpa)
             await vpa.start(self._handle_packet)
-
-            await rlink.send(Packet.create(
-                INVITE_SEEK, self._id.raw, inviter.raw,
-                struct.pack("!Q", int(time.time() + _RELAY_INVITE_TTL))
-                + _h_code(code),
-                ttl=_SEEK_TTL))
+            await rlink.send(seek)
 
             deadline = time.monotonic() + self._relay_join_timeout
             while time.monotonic() < deadline:
                 if vpa.session is not None and vpa.authenticated_id == inviter:
-                    return True
+                    joined = True
+                    return {"ok": True, "node": inviter.raw.hex()}
+                if vpa.invite_refused:
+                    return {"ok": False, "reason": "the invitation was refused",
+                            "detail": vpa.invite_refusal or REFUSED_UNSAID}
                 if vpa not in self._peers or rlink not in self._peers:
-                    break
-                await asyncio.sleep(0.05)
-            return False
-        except (OSError, ValueError) as exc:
-            raise ValueError(f"that relay could not be reached ({exc})"[:160]) from None
+                    return {"ok": False, "reason": "the relay closed the link",
+                            "detail": "before the node that invited you answered"}
+                await asyncio.sleep(_AUTH_POLL_INTERVAL)
+            if vpa.received_challenge is None:
+                return {"ok": False,
+                        "reason": "the relay could not reach the node that "
+                                  "invited you",
+                        "detail": "that node may be off, the invitation may have "
+                                  "expired, or the relay no longer holds it"}
+            fresh = [row["reason"] for row in self.handshake_refusals()
+                     if row["count"] > before.get(row["reason"], 0)]
+            if fresh:
+                return {"ok": False, "reason": "this node refused the answer",
+                        "detail": "; ".join(fresh[:3])}
+            return {"ok": False, "reason": "the handshake was never finished",
+                    "detail": self._why_unfinished(vpa)}
+        except (OSError, ValueError):
+            return {"ok": False, "reason": "the relay closed the link",
+                    "detail": "before the node that invited you answered"}
         finally:
-            if (vpa is not None and
-                    (vpa.session is None or vpa.authenticated_id != inviter)):
-                self._relay_peers.pop(inviter.raw, None)
-                await self._safe_stop_peer(vpa)
+            if not joined:
+                if vpa is not None:
+                    if self._relay_peers.get(inviter.raw) is vpa:
+                        self._relay_peers.pop(inviter.raw, None)
+                    await self._safe_stop_peer(vpa)
                 if rlink is not None:
                     await self._safe_stop_peer(rlink)
 
@@ -7653,8 +7821,8 @@ class MeshNode:
         send back. The block is hostile input — fully validated."""
         data = _decode_conn_block(block, "req")
         peer_uris = self._valid_candidate_uris(data.get("uris"))
+        code = self.generate_invite()
         self._open_holes_from_uris(peer_uris, _CONN_HOLE_SUSTAIN)
-        code = self._invite.generate_code()
         return _encode_conn_block("inv", code=code,
                                   uris=self.announced_uris(_JOIN_BLOCK_MAX_URIS))
 
@@ -7710,10 +7878,7 @@ class MeshNode:
         return opened
 
     def _start_join(self, candidates: list[str], code: str) -> dict:
-        if self._join_task is not None and not self._join_task.done():
-            raise ValueError("a join is already in progress")
-        self._join_status = {"running": True, "current": None,
-                             "tried": [], "connected": None}
+        self._begin_join()
         self._join_task = asyncio.create_task(
             self._join_block_task(candidates, code))
         return {"candidates": len(candidates)}
@@ -7789,7 +7954,7 @@ class MeshNode:
         """Generate a single invite block for a node we want to bring in, even
         with no direct link: it carries a signed rendezvous token plus a list
         of relays the joiner can reach us through."""
-        code = self._invite.generate_code()
+        code = self.generate_invite()
         exp = int(time.time()) + _RELAY_INVITE_TTL
         token = self._identity.sign(_seek_signed_blob(_h_code(code), exp))
         payload = {
@@ -7849,10 +8014,7 @@ class MeshNode:
         can_discover = self._udp_server is not None
         if not candidates and not can_discover:
             raise ValueError("no reachable relay in block")
-        if self._join_task is not None and not self._join_task.done():
-            raise ValueError("a join is already in progress")
-        self._join_status = {"running": True, "current": None,
-                             "tried": [], "connected": None}
+        self._begin_join()
         self._join_task = asyncio.create_task(
             self._relay_join_task(inviter_id, inviter_pub, code, exp, token,
                                   candidates, discover=can_discover))
@@ -7918,6 +8080,7 @@ class MeshNode:
     async def _relay_join_task(self, inviter_id, inviter_pub, code, exp, token,
                                relays: list[str], discover: bool = False) -> None:
         status = self._join_status
+        outcome = {"reason": "no relay was found", "detail": ""}
         try:
             candidates = list(relays)
             # Opportunistic: ask the LAN if a member can relay us, and append
@@ -7932,62 +8095,15 @@ class MeshNode:
                 return
             for uri in candidates:
                 status["current"] = uri
-                try:
-                    if await self._relay_join_one(uri, inviter_id, inviter_pub,
-                                                  code, exp, token):
-                        status["connected"] = uri
-                        return
-                    status["tried"].append({"uri": uri, "error": "no session"})
-                except Exception as exc:
-                    status["tried"].append(
-                        {"uri": uri, "error": (str(exc) or type(exc).__name__)[:80]})
+                outcome = await self._relay_join_through(
+                    uri, inviter_id, code,
+                    self._seek_from_block(inviter_id, inviter_pub, code, exp,
+                                          token))
+                self._note_join_try(uri, outcome)
+                if outcome["ok"]:
+                    return
         finally:
-            status["running"] = False
-            status["current"] = None
-
-    async def _relay_join_one(self, relay_uri: str, inviter_id: NodeID,
-                              inviter_pub: bytes, code: str, exp: int,
-                              token: bytes) -> bool:
-        """Open a relay link, launch a tunnelled invite handshake toward the
-        inviter, and wait for a session. Cleans up on failure."""
-        rlink = None
-        vpa = None
-        try:
-            transport = await self._transport_manager.connect(relay_uri)
-            rlink = self._new_peer(transport, is_client_side=True)
-            rlink.relay_only = True
-            rlink.remote_addr = relay_uri
-            self._peers.append(rlink)
-            self._running = True
-            await rlink.start(self._handle_packet)
-
-            vpa = self._new_peer(RelayedTransport(self, inviter_id, rlink),
-                                 is_client_side=True,
-                                 on_dead=self._relay_on_dead(inviter_id.raw))
-            vpa.join_code = code
-            self._relay_peers[inviter_id.raw] = vpa
-            self._peers.append(vpa)
-            await vpa.start(self._handle_packet)
-
-            await rlink.send(self._seek_from_block(inviter_id, inviter_pub,
-                                                   code, exp, token))
-
-            deadline = time.monotonic() + self._relay_join_timeout
-            while time.monotonic() < deadline:
-                if vpa.session is not None and vpa.authenticated_id == inviter_id:
-                    return True
-                if vpa not in self._peers or rlink not in self._peers:
-                    break
-                await asyncio.sleep(0.05)
-            return False
-        finally:
-            if (vpa is not None and
-                    (vpa.session is None or vpa.authenticated_id != inviter_id)):
-                self._relay_peers.pop(inviter_id.raw, None)
-                if vpa is not None:
-                    await self._safe_stop_peer(vpa)
-                if rlink is not None:
-                    await self._safe_stop_peer(rlink)
+            self._end_join(outcome)
 
     async def _safe_stop_peer(self, peer: '_Peer', why: str = "") -> None:
         self._log_link_end(peer, why or "closed by this node")
@@ -8003,7 +8119,7 @@ class MeshNode:
     def console_invite_block(self) -> str:
         """A shareable join bundle: base64 JSON with a fresh invite code and
         every URI we advertise. The receiving node tries them all."""
-        code = self._invite.generate_code()
+        code = self.generate_invite()
         payload = {"v": 1, "code": code,
                    "uris": self.announced_uris(_JOIN_BLOCK_MAX_URIS)}
         return base64.b64encode(
@@ -8034,38 +8150,16 @@ class MeshNode:
 
     async def _join_block_task(self, uris: list[str], code: str) -> None:
         """Try each candidate URI until one yields an authenticated session."""
-        status = self._join_status
+        outcome = None
         try:
             for uri in uris:
-                status["current"] = uri
-                peer = None
-                try:
-                    peer = await asyncio.wait_for(
-                        self.join(uri, code), self._join_try_timeout)
-                    deadline = time.monotonic() + self._join_try_timeout
-                    while peer.session is None:
-                        if time.monotonic() >= deadline:
-                            raise TimeoutError("no session established")
-                        if peer not in self._peers:
-                            raise ConnectionError("link died")
-                        await asyncio.sleep(0.05)
-                    status["connected"] = uri
+                self._join_status["current"] = uri
+                outcome = await self.console_join(uri, code)
+                self._note_join_try(uri, outcome)
+                if outcome["ok"]:
                     return
-                except Exception as exc:
-                    if peer is not None:
-                        self._log_link_end(peer, "the join through this address failed")
-                        try:
-                            await peer.stop()
-                        except Exception:
-                            pass
-                        if peer in self._peers:
-                            self._peers.remove(peer)
-                    status["tried"].append(
-                        {"uri": uri,
-                         "error": (str(exc) or type(exc).__name__)[:80]})
         finally:
-            status["running"] = False
-            status["current"] = None
+            self._end_join(outcome)
 
     def console_root_cert_hex(self) -> str:
         """Our self-signed root cert, hex-encoded — paste it into another node's
@@ -8243,6 +8337,11 @@ class MeshNode:
         # here is how long it takes to notice. See `_tarpit`.
         if peer.tarpit_until:
             return
+        if peer.invite_code is not None and peer.session is not None:
+            # It answers on the link its certificate went down: the join it was
+            # invited for is complete, and only now is the code used up.
+            self._invite.spend(peer.invite_code)
+            peer.invite_code = None
         if packet.type == INVITE_SEEK:
             # Pre-auth, token-gated, bounded — handled entirely on its own.
             await self._handle_invite_seek(peer, packet)
@@ -8398,7 +8497,7 @@ class MeshNode:
             return
         exp, h_code, inviter_pub, token = decoded
         now = time.time()
-        if exp < now or exp > now + _SEEK_MAX_FUTURE:
+        if exp < now or exp > now + _SEEK_MAX_FUTURE + _SEEK_CLOCK_SKEW:
             return  # expired or absurdly far ahead
         inviter = NodeID(packet.dst_id)
         seeker = NodeID(packet.src_id)
@@ -8441,17 +8540,17 @@ class MeshNode:
             return
         h_code = packet.payload[8:_SHORT_SEEK_LEN]
         now = time.time()
-        if exp < now or exp > now + _SEEK_MAX_FUTURE:
+        if exp < now or exp > now + _SEEK_MAX_FUTURE + _SEEK_CLOCK_SKEW:
             return
-        offer = self._offers.get(h_code)
+        # The ticket names the inviter and the offer is filed under whoever left
+        # it, so a rendezvous cannot be aimed at a third node, nor somebody
+        # else's offer for the same code answer in its place.
+        key = (packet.dst_id, h_code)
+        offer = self._offers.get(key)
         if offer is None:
             return
         if offer["exp"] < now:
-            self._offers.pop(h_code, None)
-            return
-        # The ticket names the inviter; the offer names who left it. A mismatch
-        # is somebody trying to aim a rendezvous at a third node.
-        if packet.dst_id != offer["inviter"]:
+            self._offers.pop(key, None)
             return
         if packet.src_id == offer["inviter"]:
             return                      # a node seeking itself is not a joiner
@@ -8501,6 +8600,9 @@ class MeshNode:
             return
         if packet.src_id != peer.authenticated_id.raw:
             return
+        if len(packet.payload) == _OFFER_ANSWER_LEN:
+            self._note_offer_answer(peer, packet)
+            return
         if not self._offer_allowed(peer):
             return
         if packet.replay_key() is None:
@@ -8509,8 +8611,11 @@ class MeshNode:
         if decoded is None:
             return
         exp, h_code, inviter_pub, token = decoded
+        answers = self.peer_announces(peer, features.RENDEZVOUS_ANSWER)
         now = time.time()
-        if exp < now or exp > now + _SEEK_MAX_FUTURE:
+        if exp < now or exp > now + _SEEK_MAX_FUTURE + _SEEK_CLOCK_SKEW:
+            if answers:
+                self._spawn_bounded(self._answer_offer(peer, h_code, held=False))
             return
         try:
             if NodeID.from_public_key(inviter_pub) != peer.authenticated_id:
@@ -8521,31 +8626,104 @@ class MeshNode:
         except Exception:
             return
         self._prune_offers(now)
-        while len(self._offers) >= _OFFER_MAX:
-            self._offers.popitem(last=False)
-        self._offers[h_code] = {"inviter": packet.src_id, "exp": exp,
-                                "pub": inviter_pub, "token": token}
+        key = (packet.src_id, h_code)
+        self._offers.pop(key, None)
+        self._make_room_for_offer(packet.src_id)
+        self._offers[key] = {"inviter": packet.src_id, "exp": exp,
+                             "pub": inviter_pub, "token": token}
+        if answers:
+            self._spawn_bounded(self._answer_offer(peer, h_code, held=True))
+
+    def _make_room_for_offer(self, issuer: bytes) -> None:
+        """Whoever holds the most gives way, its own oldest first. Evicting the
+        oldest of everybody's would let one inviter flush the table."""
+        held: dict[bytes, int] = {}
+        for owner, _ in self._offers:
+            held[owner] = held.get(owner, 0) + 1
+        victim = None
+        if held.get(issuer, 0) >= _OFFER_PER_ISSUER:
+            victim = issuer
+        elif len(self._offers) >= _OFFER_MAX:
+            victim = max(held, key=held.get)
+        if victim is not None:
+            del self._offers[next(k for k in self._offers if k[0] == victim)]
+
+    async def _answer_offer(self, peer: '_Peer', h_code: bytes, *,
+                            held: bool) -> None:
+        """Tell the inviter whether its invitation is held here. 33 bytes, only to the
+        peer that sent the offer, and only one that announced it listens."""
+        try:
+            await peer.send(Packet.create(
+                INVITE_OFFER, self._id.raw, peer.authenticated_id.raw,
+                (b"\x00" if held else b"\x01") + h_code))
+        except Exception:
+            pass          # unanswered reads as "not confirmed", which is true
+
+    def _note_offer_answer(self, peer: '_Peer', packet: Packet) -> None:
+        """A relay answers an offer of ours. Worth nothing unless we are waiting
+        for exactly this answer from exactly this peer."""
+        waiting = self._offer_answers.get(
+            (peer.authenticated_id.raw, packet.payload[1:]))
+        if (waiting is not None and not waiting.done()
+                and packet.replay_key() is not None):
+            waiting.set_result(packet.payload[0] == 0)
 
     def _prune_offers(self, now: float) -> None:
         for key in [k for k, entry in self._offers.items() if entry["exp"] < now]:
             del self._offers[key]
 
     async def leave_rendezvous(self, peer: '_Peer', code: str,
-                               exp: int) -> bool:
-        """Tell one relay to expect a seek for ``code``. Best effort."""
+                               exp: int) -> str:
+        """Tell one relay to expect a seek for ``code``, and say what is known.
+
+        ``"held"``: it answered that it holds it. ``"unconfirmed"``: it was sent
+        and nothing came back, which is all a relay older than the answer can
+        ever give. ``""``: it was not sent, or was turned down."""
         if peer.session is None or peer.authenticated_id is None:
-            return False
+            return ""
         if not self.peer_announces(peer, features.RENDEZVOUS):
-            return False
+            return ""
         h_code = _h_code(code)
+        # The relay reads this figure against its own clock. Padded, so one that
+        # runs ahead does not drop it early, and kept inside the hour that one
+        # running behind would refuse without a word. Only we decide whether the
+        # code still works, so the padding admits nobody.
+        exp = int(min(exp + _SEEK_CLOCK_SKEW,
+                      time.time() + _SEEK_MAX_FUTURE - _SEEK_CLOCK_SKEW))
         token = self._identity.sign(_seek_signed_blob(h_code, exp))
         payload = _encode_seek(exp, h_code, self._identity.dsa_public_key, token)
+        answers = self.peer_announces(peer, features.RENDEZVOUS_ANSWER)
+        key = (peer.authenticated_id.raw, h_code)
+        waiting = asyncio.get_running_loop().create_future()
+        if answers:
+            self._offer_answers[key] = waiting
         try:
             await peer.send(Packet.create(INVITE_OFFER, self._id.raw,
                                           peer.authenticated_id.raw, payload))
+            if not answers:
+                return "unconfirmed"
+            return "held" if await asyncio.wait_for(
+                waiting, _OFFER_ANSWER_WAIT) else ""
+        except (asyncio.TimeoutError, TimeoutError):
+            return "unconfirmed"
         except Exception:
-            return False
-        return True
+            return ""
+        finally:
+            self._offer_answers.pop(key, None)
+
+    async def _leave_rendezvous_with_one(self, candidates: list, code: str,
+                                         exp: int) -> tuple:
+        """``((host, port), confirmed)`` of the relay a ticket should name, or
+        ``(None, False)``. One that says it holds the invitation beats one that
+        came first and said nothing."""
+        silent = None
+        for peer, host, port in candidates[:_RELAY_TRIES]:
+            left = await self.leave_rendezvous(peer, code, exp)
+            if left == "held":
+                return (host, port), True
+            if left and silent is None:
+                silent = (host, port)
+        return silent, False
 
     def _rendezvous_candidates(self) -> list[tuple]:
         """Peers that could carry an invitation for us, best first.
@@ -8600,14 +8778,25 @@ class MeshNode:
             "h_code": h_code, "recognized": recognized,
             "peer": peer, "at": time.monotonic(),
         }
-        if recognized and seeker.raw not in self._relay_peers:
+        if recognized:
             self._spawn_bounded(self._start_relay_invite(seeker, peer))
 
     async def _start_relay_invite(self, seeker: NodeID, via: '_Peer') -> None:
         """Inviter side: challenge the seeker over a relayed virtual peer,
         mirroring _on_new_transport but tunnelled through *via*."""
-        if seeker.raw in self._relay_peers or seeker == self._id:
+        if seeker == self._id:
             return
+        old = self._relay_peers.get(seeker.raw)
+        if old is not None:
+            # A joiner that seeks again has given up on its last attempt. Only
+            # one that went all the way — authenticated, and heard from since —
+            # is a link, and a claim on a seek does not take that down.
+            if old.session is not None and old.invite_code is None:
+                return
+            await self._drop_relay_invite(old, seeker.raw,
+                                          "the joiner started over")
+            if seeker.raw in self._relay_peers:
+                return          # another seek got here while that one closed
         if len(self._relay_peers) >= _MAX_RELAY_PEERS or len(self._peers) >= _MAX_PEERS:
             return
         vp = self._new_peer(RelayedTransport(self, seeker, via),
@@ -8616,13 +8805,30 @@ class MeshNode:
         self._relay_peers[seeker.raw] = vp
         self._peers.append(vp)
         await vp.start(self._handle_packet)
+        # Nothing else ends this link: its medium never times out, and the
+        # sweeps leave relayed links alone because a join is allowed to take a
+        # while. This is that while.
+        asyncio.get_running_loop().call_later(
+            _RELAY_INVITE_DEADLINE, self._expire_relay_invite, vp, seeker.raw)
         challenge = self._invite.generate_challenge()
         vp.pending_challenge = challenge
         pkt = Packet.create(CHALLENGE, self._id.raw, _BROADCAST_ID, challenge)
         try:
             await vp.send(pkt)
         except Exception:
-            pass
+            await self._drop_relay_invite(vp, seeker.raw,
+                                          "the relay would not carry it")
+
+    def _expire_relay_invite(self, vp: '_Peer', seeker_raw: bytes) -> None:
+        if vp.session is None and self._relay_peers.get(seeker_raw) is vp:
+            self._spawn_bounded(self._drop_relay_invite(
+                vp, seeker_raw, "the relayed join was never finished"))
+
+    async def _drop_relay_invite(self, vp: '_Peer', seeker_raw: bytes,
+                                 why: str) -> None:
+        if self._relay_peers.get(seeker_raw) is vp:
+            del self._relay_peers[seeker_raw]
+        await self._safe_stop_peer(vp, why)
 
     def _relay_on_dead(self, remote_raw: bytes):
         async def _cb(peer: '_Peer') -> None:
@@ -12956,27 +13162,68 @@ Hints come first (the ``have`` byte on an announce, from an
         peer.invite_sent = True
         await peer.send(invite_pkt)
 
+    def _invite_source(self, peer: _Peer) -> bytes:
+        """What wrong codes on this link are counted against, besides the link.
+
+        A relayed join has no address of its own, so it is counted against the
+        node that carries it. A medium with no addresses gets one count per
+        link, which is what it had."""
+        if isinstance(peer.transport, RelayedTransport):
+            return b"relay:" + self._rate_key(peer.transport.via)
+        return (source_key(medium.remote_ip(peer.transport))
+                or b"link:%d" % peer.serial)
+
     async def _handle_invite(self, peer: _Peer, packet: Packet) -> None:
+        """Somebody presents a code.
+
+        Every limit is on whoever is presenting: this link, then the address
+        (or relay) behind it. There is no node-wide refusal — one existed, and
+        three wrong codes a minute from anybody kept every invitation shut. A
+        wrong code is worth very little here: ten characters out of 62 is 59.5
+        bits, a ticket's seed is 64."""
         if peer.pending_challenge is None:
             return
-        if peer._invite_failures >= 3 and time.monotonic() - peer._invite_lockout_ts < 60:
-            return
-        if not self._invite.verify_response(peer.pending_challenge, packet.payload):
-            # Both counters. The per-link one cuts an abusive link without
-            # locking out an honest joiner; the manager's is node-wide, and it
-            # is the one `Docs/Architecture/security.md` describes — it existed
-            # and nothing ever called it, so dropping the connection bought
-            # three fresh attempts at no cost.
+        if peer._invite_failures >= _INVITE_LINK_FAILURES:
+            if (time.monotonic() - peer._invite_lockout_ts
+                    < _INVITE_SOURCE_WINDOW):
+                return
+            peer._invite_failures = 0
+        delay = self._invite.work_delay()
+        if delay:
+            # In this link's own receive loop: it is the only one that waits.
+            await asyncio.sleep(delay)
+            if peer.pending_challenge is None or peer not in self._peers:
+                return
+        source = self._invite_source(peer)
+        code, why = None, 0
+        if self._invite.is_locked_out(source):
+            why = WHY_BUSY          # not counted: that would extend it
+        else:
+            code = self._invite.match(peer.pending_challenge, packet.payload)
+            if code is None:
+                why = WHY_UNKNOWN
+                self._invite.record_failure(source)
+            elif self._invite.held_by_another(code, packet.src_id):
+                why = WHY_TAKEN
+            elif self._membership_expired():
+                why = WHY_MEMBERSHIP
+                self._refuse_handshake(
+                    packet, "an invitation was presented, but this node's own "
+                            "membership has expired")
+        if why:
+            # Any refusal counts on the link: a joiner opens one per attempt, so
+            # only somebody hammering a single link reaches the silence.
             peer._invite_failures += 1
-            self._invite.record_failure()
-            if peer._invite_failures >= 3:
+            if peer._invite_failures >= _INVITE_LINK_FAILURES:
                 peer._invite_lockout_ts = time.monotonic()
-            ack = Packet.create(INVITE_ACK, self._id.raw, packet.src_id,
-                                bytes([_ACK_REJECTED]))
-            await peer.send(ack)
+            await peer.send(Packet.create(INVITE_ACK, self._id.raw,
+                                          packet.src_id,
+                                          bytes([_ACK_REJECTED, why])))
             return
-        self._invite.consume(peer.pending_challenge, packet.payload)
+        # Not consumed, nor even reserved: nothing here has proved a key yet.
+        # `_handle_handshake` reserves it for the identity that does.
         peer.invite_accepted = True
+        peer.invite_code = code
         ack = Packet.create(INVITE_ACK, self._id.raw, packet.src_id,
                             bytes([_ACK_ACCEPTED]))
         await peer.send(ack)
@@ -12994,6 +13241,7 @@ Hints come first (the ``have`` byte on an announce, from an
             peer.joined_by_invite = True
             await self.initiate_handshake(peer)
         else:
+            peer.invite_refusal = refusal_text(packet.payload)
             peer.invite_refused = True
 
     async def _handle_e2e_handshake(self, peer: _Peer, packet: Packet) -> None:
@@ -13229,8 +13477,12 @@ Hints come first (the ``have`` byte on an announce, from an
         # and before the post-quantum verification, so the refusal costs us
         # almost nothing and reconnecting is not a way to reset an allowance.
         if self._reputation.is_hostile(claimed_id):
+            # Said to whoever runs this node and never to the peer.
             return self._refuse_handshake(
-                packet, "this node is held as hostile here")
+                packet, "this node is held as hostile here"
+                if not peer.invite_accepted else
+                "an invited node is held as hostile here; its invitation was "
+                "not used up")
         if not peer.note_handshake_attempt():
             return self._refuse_handshake(packet, "this link had used its tries")
         if not self._identity.verify(peer.pending_challenge + kem_pub + bob_dsa_pub,
@@ -13244,7 +13496,16 @@ Hints come first (the ``have`` byte on an announce, from an
 
         issued_cert: Certificate | None = None
         if peer.invite_accepted:
-            issued_cert = self._identity.issue_cert(claimed_id, bob_dsa_pub)
+            code = peer.invite_code
+            # The one place a code is bound to somebody: the key has just been
+            # proved, and nothing between here and the certificate awaits.
+            if code is not None and not self._invite.reserve(code, claimed_id.raw):
+                return self._refuse_handshake(
+                    packet, "its invitation was already used by another node")
+            issued_cert = self._invite.certificate(code)
+            if issued_cert is None:
+                issued_cert = self._identity.issue_cert(claimed_id, bob_dsa_pub)
+                self._invite.keep_certificate(code, issued_cert)
             self._cert_add(issued_cert)
         else:
             if not chain:
@@ -13334,6 +13595,20 @@ Hints come first (the ``have`` byte on an announce, from an
             except Exception:
                 pass
 
+    @staticmethod
+    def _chain_holds(chain: list[Certificate], subject: NodeID) -> bool:
+        """Does ``chain`` run unbroken from ``subject`` to a self-signed root?
+
+        `CertStore.verify_chain` with the anchor left out: a joiner is about to
+        adopt that anchor, so it cannot ask whether it already trusts it. Every
+        signature was checked when the chain was parsed."""
+        if chain[0].subject_id != subject or not chain[-1].is_self_signed:
+            return False
+        return (not any(cert.is_expired() for cert in chain)
+                and all(low.issuer_id == high.subject_id
+                        and low.issuer_pub == high.subject_pub
+                        for low, high in zip(chain, chain[1:])))
+
     async def _handle_handshake_ack(self, peer: _Peer, packet: Packet) -> None:
         if peer.pending_kem_secret is None:
             return          # not a refusal: nothing was in flight on this link
@@ -13372,6 +13647,15 @@ Hints come first (the ``have`` byte on an announce, from an
             return self._refuse_handshake(
                 packet, "the address answered as another node than the one dialled")
 
+        # Before anything is adopted: an answer whose key cannot be opened is a
+        # join that failed, and a failed join must leave nothing behind.
+        try:
+            shared_secret = self._identity.kem_decapsulate(
+                ciphertext, peer.pending_kem_secret)
+        except Exception:
+            return self._refuse_handshake(
+                packet, "the session key in the answer could not be opened")
+
         # Adopting a root is the one irreversible thing a handshake can do to
         # this node: from then on every chain anchored there authenticates. So
         # the branch is chosen by OUR record of having presented a code, never
@@ -13386,6 +13670,14 @@ Hints come first (the ``have`` byte on an announce, from an
             if issued_cert.subject_id != self._id:
                 return self._refuse_handshake(
                     packet, "the certificate we were issued names another subject")
+            if (issued_cert.is_expired()
+                    or self._cert_store.is_revoked(issued_cert)):
+                return self._refuse_handshake(
+                    packet, "the certificate we were issued is not valid here; "
+                            "check this machine's clock")
+            if server_chain and not self._chain_holds(server_chain, server_id):
+                return self._refuse_handshake(
+                    packet, "the inviter's own certificate chain does not hold")
             for cert in server_chain:
                 self._cert_add(cert)
             if server_chain:
@@ -13418,8 +13710,6 @@ Hints come first (the ``have`` byte on an announce, from an
         self._routing.add(server_id, addrs, alice_dsa_pub,
                           verified=(peer.expected_id is not None
                                     or peer.joined_by_invite))
-        shared_secret         = self._identity.kem_decapsulate(ciphertext,
-                                                                peer.pending_kem_secret)
         peer.session          = SessionKey(shared_secret)
         peer.pending_kem_secret = None
         kept = self._collapse_redundant_links(peer)
@@ -13911,6 +14201,7 @@ Hints come first (the ``have`` byte on an announce, from an
             return          # nobody can revoke us out of our own store
         self._forget_e2e(subject)
         self._routing.remove(subject)
+        self._invite.forget_holder(subject.raw)
         # Before the links go: reaping one enrols the node for reconnection, and
         # a node whose membership was taken back is the last one to chase.
         self._stop_chasing(subject)

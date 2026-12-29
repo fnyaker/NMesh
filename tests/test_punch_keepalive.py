@@ -258,7 +258,7 @@ class TestWhoseAddressARelayedPunchTeaches:
         requester, target = await self._coordinate()
         node, theirs = {"requester": (requester, self.TARGET_IP),
                         "target": (target, self.REQUESTER_IP)}[end]
-        believed = list(node._extra_addrs)
+        believed = list(node._own.external())
         await requester.stop()
         await target.stop()
         assert theirs not in believed

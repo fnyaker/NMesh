@@ -350,7 +350,7 @@ the one to give when *minting on that node's behalf* is all somebody needs.
 
 The node that will honour the invitation is the node that mints it. It checks
 the right, it chooses the lifetime (the operator's number is a request, capped
-at `INVITE_TTL_MAX`, six hours), and it can take the right back at any moment.
+at `INVITE_TTL_MAX`, one hour), and it can take the right back at any moment.
 Whoever redeems the code runs the ordinary invite → handshake path, so their
 certificate is **issued and signed by that node** and chains from there — the
 operator is not in the chain at all.
@@ -1220,9 +1220,9 @@ behind a NAT on the other side of the world.
 > **The invitation's window.** A code typed by hand lives 5 minutes. This one is
 > redeemed only **after** the dependencies are installed, which can take tens of
 > minutes on a small machine: `generate_invite(ttl)` therefore allows a longer
-> window (3 h at provisioning, bounded by `invite._MAX_TTL`). It stays
+> window (3 h at provisioning, bounded by `_INVITE_MAX_TTL`). It stays
 > **single-use**, delivered to a single machine over an authenticated SSH
-> channel, and the anti-bruteforce lockout applies unchanged.
+> channel, and the limits on wrong codes apply unchanged.
 
 The pre-authorisation carries the **operator's node id and public key**
 (delivered over the authenticated SSH channel, which is that side's root of
@@ -1240,7 +1240,10 @@ trust), the **release publishers** the machine should accept, and a
    mesh identity to the provisioning run** they just did — and, in the same
    signed, end-to-end encrypted claim, hands them the **console password** it
    generated on this start;
-5. **deletes the file**, whatever happens.
+5. **deletes the file** — once that is done, or once the invitation has run out.
+   Until then it tries again, after 15 s and then less and less often, up to
+   every 15 minutes, across restarts too: this is the only invitation the machine
+   will be given, and a first attempt fails for reasons as small as a cable.
 
 ### The new machine's console password
 

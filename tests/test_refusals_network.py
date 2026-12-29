@@ -42,7 +42,7 @@ EFFECTS = {
            lambda node, peer, w: any(p.type == PONG
                                      for p in peer.transport.sent)),
     OBSERVED_ADDR: (lambda w: b"198.51.100.77",
-                    lambda node, peer, w: "198.51.100.77" in node._extra_addrs),
+                    lambda node, peer, w: "198.51.100.77" in node._own.external()),
     PUNCH_RELAY: (lambda w: _encode_punch_relay(
                       w.third.id.raw, "198.51.100.9:40001", "203.0.113.7"),
                   _effect_punch),

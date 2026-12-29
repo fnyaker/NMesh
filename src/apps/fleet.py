@@ -186,9 +186,9 @@ UPDATE_CHUNK = 4096
 SCAN_TIMEOUT = 300.0
 # An invitation minted for somebody else. The operator asks for a window; the
 # node that will honour it decides, because it is the one carrying the risk of
-# a code that stays live. `src.invite` caps it again at `_MAX_TTL`.
+# a code that stays live. `src.invite` caps it again at `_INVITE_MAX_TTL`.
 INVITE_TTL_DEFAULT = 300.0
-INVITE_TTL_MAX = 6 * 3600.0
+INVITE_TTL_MAX = 3600.0           # what a relay will hold an invitation for
 MAX_KEY_DATA = 64 * 1024          # an uploaded private key, bounded
 # Docker. The reads are one round trip; an update pulls images for minutes and
 # holds a slot for all of them, so the two are counted apart — a page must still

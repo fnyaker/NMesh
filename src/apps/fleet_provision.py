@@ -239,7 +239,15 @@ def parse_preauth(document) -> dict | None:
         "join_code": str(document.get("join_code") or "")[:64],
         "label": str(document.get("label") or "")[:128],
         "publishers": clean_publishers(document.get("publishers")),
+        # When the invitation in it was minted; 0 when the file does not say.
+        "issued_at": _stamp(document.get("issued_at")),
     }
+
+
+def _stamp(value) -> int:
+    """A unix time from a file, or 0 for anything that is not one."""
+    return (value if isinstance(value, int) and not isinstance(value, bool)
+            and 0 < value < 2 ** 40 else 0)
 
 
 # ---------------------------------------------------------------------------

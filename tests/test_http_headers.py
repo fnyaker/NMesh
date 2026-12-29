@@ -7,7 +7,7 @@ import asyncio
 
 import pytest
 
-from src.http_headers import SECURITY_HEADERS
+from src.http_headers import SECURITY_HEADERS, headers_for
 from src.node import MeshNode
 from src.webconsole import WebConsole
 from tests.conftest import make_manager
@@ -30,8 +30,26 @@ async def console():
 @pytest.mark.parametrize("path", ["/", "/api/state", "/nowhere", "/robots.txt"])
 async def test_every_answer_carries_the_policy(console, path):
     _status, headers, _body, _ = await asyncio.to_thread(_request, console, "GET", path)
-    for name, value in SECURITY_HEADERS.items():
+    for name, value in headers_for(path).items():
         assert headers.get(name.lower()) == value, name
+
+
+@pytest.mark.parametrize("path", ["/", "/?next=1"])
+async def test_the_console_page_may_scan_an_invitation(console, path):
+    """It offers a camera button; under `camera=()` the browser refuses it
+    whatever the person answers."""
+    _status, headers, _body, _ = await asyncio.to_thread(_request, console, "GET", path)
+    policy = headers["permissions-policy"]
+    assert "camera=(self)" in policy and "camera=()" not in policy
+    # …and that is the only word that changed.
+    assert policy.replace("camera=(self)", "camera=()") \
+        == SECURITY_HEADERS["Permissions-Policy"]
+
+
+@pytest.mark.parametrize("path", ["/api/state", "/chat", "/node", "/fleet",
+                                  "//", "/index.html"])
+def test_no_other_page_may(path):
+    assert headers_for(path) == SECURITY_HEADERS
 
 
 async def test_the_server_line_names_no_interpreter(console):

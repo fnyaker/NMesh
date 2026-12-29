@@ -858,6 +858,10 @@ _JOIN_TRY_TIMEOUT    = 6.0    # per-URI connect + session wait
 _SEEK_TAG          = b"NMESH-INVITE-SEEK-v1"  # domain separation for the token
 _SEEK_MAX_PAYLOAD  = 8192      # cert + token, bounded before any parse
 _SEEK_MAX_FUTURE   = 3600.0    # exp accepted at most this far ahead (replay window)
+# How wrong two honest clocks may be about each other. A relay adds it to what
+# it accepts; an inviter also keeps this far inside `_SEEK_MAX_FUTURE`, because
+# a relay from before this refuses a second past it and says nothing.
+_SEEK_CLOCK_SKEW   = 300.0
 _SEEK_TTL          = 16        # max hops a seek travels
 # …and what an *unauthenticated* link's seek is worth. One packet handed to the
 # edge of the mesh was carried by up to _SEEK_TTL authenticated links, by
@@ -897,13 +901,33 @@ _REACH_PENDING_MAX    = 64
 # with the relay, and the ticket carries an identity and a seed.
 _SHORT_SEEK_LEN    = 40        # exp(8) | h_code(32) — nothing else fits in it
 _OFFER_MAX         = 256       # rendezvous offers one node holds for others
+_OFFER_PER_ISSUER  = 16        # …of which one inviter may hold this many
 _OFFER_RATE_MAX    = 8         # offers one peer may leave us per window
+_OFFER_ANSWER_LEN  = 33        # status(1) | h_code(32) — a relay's answer to one
+_OFFER_ANSWER_WAIT = 2.0       # seconds an inviter waits for that answer
 _SHORT_SEEK_GAP    = 2.0       # seconds between two forwards of one rendezvous
 _RELAY_INVITE_TTL  = 300       # relay-invite block lifetime, seconds (== code TTL)
 _RELAY_BLOCK_MAX_LEN = 32768   # v3 block cap (carries an ML-DSA key + signature)
 _RELAY_JOIN_TIMEOUT = 12.0     # per-relay attempt: seek + tunnelled handshake
 _RELAY_TRIES       = 3         # relays a ticket's rendezvous is offered to
 _MAX_RELAY_PEERS   = 64        # bounded virtual (relayed) peer table
+# A virtual link to a joiner that has not authenticated by then is dropped. Well
+# past `_RELAY_JOIN_TIMEOUT`, after which the joiner itself has given up.
+_RELAY_INVITE_DEADLINE = 30.0
+# How long a join from a ticket is waited for before the caller is told it is
+# still running. Under the 15 s a control operation may take from a distance.
+_JOIN_ANSWER_WITHIN = 12.0
+
+# Invitation codes (`invite.py`). Every limit is on whoever is presenting them.
+_INVITE_MAX_TTL    = 3 * 3600  # a provisioned machine installs before it joins
+_INVITE_CODES_MAX  = 256       # codes live at once
+_INVITE_HOLD_GRACE = 300.0     # seconds a reserved code outlives its window
+_INVITE_LINK_FAILURES   = 3    # wrong answers before one link is ignored…
+_INVITE_SOURCE_FAILURES = 10   # …and before one address (or one relay) is
+_INVITE_SOURCE_WINDOW   = 60.0 # seconds, from the first of them
+_INVITE_SOURCES_MAX     = 1024 # sources tracked
+_INVITE_SLOW_AFTER = 64        # wrong answers in a window, all sources together…
+_INVITE_SLOW_DELAY = 0.5       # …past which each answer waits this long
 _RELAY_QUEUE_MAX   = 32        # packets a relayed tunnel may hold undelivered
 
 # Hole punching
@@ -1067,6 +1091,16 @@ __all__ = [
     "_HOLE_OPEN_INTERVAL",
     "_HOLE_OPEN_MAGIC",
     "_HS_HEADER",
+    "_INVITE_CODES_MAX",
+    "_INVITE_HOLD_GRACE",
+    "_INVITE_LINK_FAILURES",
+    "_INVITE_MAX_TTL",
+    "_INVITE_SLOW_AFTER",
+    "_INVITE_SLOW_DELAY",
+    "_INVITE_SOURCES_MAX",
+    "_INVITE_SOURCE_FAILURES",
+    "_INVITE_SOURCE_WINDOW",
+    "_JOIN_ANSWER_WITHIN",
     "_JOIN_BLOCK_MAX_LEN",
     "_JOIN_BLOCK_MAX_URIS",
     "_JOIN_TRY_TIMEOUT",
@@ -1136,6 +1170,9 @@ __all__ = [
     "_LINK_IDLE_SECONDS",
     "_OWN_ADDR_NEWS_GAP",
     "_OWN_ADDR_TTL",
+    "_OFFER_ANSWER_LEN",
+    "_OFFER_ANSWER_WAIT",
+    "_OFFER_PER_ISSUER",
     "_PEER_WANTS_TTL",
     "_IDLE_CLOSED_MAX",
     "_PROOFS_MAX",
@@ -1153,6 +1190,7 @@ __all__ = [
     "_PATH_IDLE_MAX",
     "_PATH_PROBES_PER_PASS",
     "_PATH_PROBE_INTERVAL",
+    "_RELAY_INVITE_DEADLINE",
     "_ROUTE_HOLD_DEFAULT",
     "_ROUTE_HOLD_MAX",
     "_ROUTE_LEADS_TRACKED",
@@ -1254,6 +1292,7 @@ __all__ = [
     "_ROUTE_HINT_MAX",
     "_ROUTE_HINT_TTL",
     "_ROUTE_SEND_FANOUT",
+    "_SEEK_CLOCK_SKEW",
     "_SEEK_FANOUT",
     "_SEEK_MAX_FUTURE",
     "_SEEK_MAX_PAYLOAD",
