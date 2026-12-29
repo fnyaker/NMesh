@@ -81,7 +81,9 @@ which is the one grant whose meaning *is* "every other one".
    top of `/fleet`. Somebody has to answer.
 3. **Review & accept** opens the list of capabilities asked for. It can
    **narrow**, never widen: approving cannot grant more than the request
-   displayed.
+   displayed. With nothing ticked there is nothing to grant, so the button
+   waits; and "Access granted" is said on the console's word, never on having
+   sent the request — a refusal stays in the dialog with its reason.
 4. On acceptance the operator receives a **signed grant** it keeps — proof that
    this node really consented, verifiable months later.
 
@@ -300,7 +302,9 @@ act on this machine, with their capabilities as checkboxes. **Apply rights**
 applies the ticked box immediately — additions included. That is legitimate and
 it is the only place a right is added: the person ticking is on the machine that
 carries the consequence, and already holds the authority the right delegates.
-Unticking everything amounts to `Cut off` (a full revocation).
+Unticking everything would amount to a full revocation without a word, so the
+page does not offer it: the button waits, and **Cut off** — which asks first — is
+the way to end the relationship.
 
 The operator is told by an `ENROL_GRANT` restating the grant, so that their own
 list stops showing buttons that would now be refused — and starts showing one
@@ -329,7 +333,9 @@ a signed `ENROL_NARROW`.
 On the target side, this frame is the only one accepted with no human, and it is
 because it is **intersected** with what the sender already holds: at worst, a
 forged or replayed frame removes rights from its own sender. Handing back the
-last right ends the relationship. Losing `shell` closes the shells already open
+last right ends the relationship, so the page asks first, naming the machine;
+rights ticked in the same go are then sent as a first request (`enrol`), since
+there is nothing left to add them to. Losing `shell` closes the shells already open
 — otherwise revoking would only stop the *next* one.
 
 An unknown capability name is **not** read as "no rights": the request is
@@ -485,6 +491,22 @@ into a fresh screen **without answering** the questions in it: they were asked
 of a terminal that is gone, and answering them again types the answers into
 whatever is running now.
 
+### The machine shown is the machine connected
+
+A picker beside a terminal is read as its title, so while a session is held the
+picker names **its** machine and a chip beside it says "Connected to …". Choosing
+another one is a question; a yes closes the shell first, a no leaves everything
+where it was. The same goes for the **Shell** button on another machine's card,
+and for a machine that leaves the list while its shell is open: it stays named.
+A session that merely ended is forgotten when another machine is chosen, so
+Enter cannot reopen it under the wrong name.
+
+Under that, every session has a **turn** (`ShellSession.begin`). A read is held
+for as long as the shell is quiet, so the answer of the last session routinely
+arrives during the next one: an answer from another turn is dropped, keys typed
+but not yet sent are dropped, and a shell that finishes opening after it was
+given up is closed on its machine rather than left there.
+
 ### What a full-screen program needs, and gets
 
 A log pane shows what a shell *printed*. A terminal shows what a program
@@ -618,6 +640,14 @@ already `ls`, `cat` and `tee` anything that user can reach. What it adds is the
 case a terminal is bad at, and a phone worse: getting a file off the machine, or
 onto it, without typing `scp`.
 
+The window names the machine it is on, always the one the terminal's picker names;
+moving to another machine drops the path and the listing, and a listing that
+arrives late is not drawn. An upload that would replace a file asks first, with the
+file, the folder and the machine named. The folder is read again just before
+asking, and a listing that was cut short asks too, because it cannot say a name is
+free. The node itself still replaces without a word: between that read and the
+upload, a file that appears is replaced.
+
 Four operations, and deliberately only four for now: **list**, **download**,
 **upload**, **new folder**.
 
@@ -643,6 +673,14 @@ that appears only once a step is finished is a summary, not progress):
 `step 1/2: apt-get update`, then the real output, then the result with the
 elapsed time. The node list shows a bar and the current step, and keeps the last
 outcome once it is done.
+
+### A machine that says nonsense
+
+A machine's status is its own word, and it is drawn on a card that also carries
+the button to get rid of it. So a status that cannot be read is said to be
+unreadable in its place, a card that cannot be drawn at all is replaced by one
+with its name, its id and **Revoke**, and each part of the page is painted on its
+own: one machine costs at most its own card (`statusPart`, `eachCard`).
 
 ## How a node is named here
 
@@ -967,6 +1005,18 @@ containers are behind after a check. A long act — an update, a check, a pull, 
 deploy — shows on its card with its elapsed time and is asked about every two
 seconds (`op: answer`) until the node replies; an update's result stays on the
 card, with its output.
+
+The machine is an **argument** of every call, taken when the operator acted; what
+the panel shows (`DK.node`) can be another one by the time an answer is in.
+Changing machine drops everything read from the last one and moves `DK.turn`, and
+an answer from an earlier turn is not drawn. What runs and how it ended are kept
+per machine *and* stack, since two machines often have a stack of the same name; a
+result for a machine no longer shown is announced with its name, and every
+confirmation says which machine it is about.
+
+What a machine answers is read as what it was supposed to be (`dockerAnswer`): a
+row that is not one is left out, a word of the wrong type is empty. Numbers
+included, everything is escaped where it is drawn.
 
 ## Groups: pointing at several machines at once
 
@@ -1473,7 +1523,9 @@ An action sent to a remote node answers **asynchronously**: the HTTP request
 returns at once, the answer arrives later over the mesh. The console bridge
 therefore keeps a register of operations (`jobs` in the snapshot): `rid`, type,
 the node targeted, state (`running` / `ok` / `failed`) and a detail. The
-deployment panel follows its own instead of staying frozen on "in progress".
+deployment and scan panels follow their own instead of staying frozen on "in
+progress", and a request the console refuses outright is shown as refused, with
+the reason — never as running.
 
 The interface presents them in the **notification centre** — the bell in the top
 bar, with an unread counter. Pending access requests are there too: those are
@@ -1578,6 +1630,12 @@ All behind the console session (Bearer or cookie). Details:
   not stay up), the states a check tells apart, and the compose argv.
 - [`tests/test_console_fleet.py`](../../tests/test_console_fleet.py) — routes and
   app toggles.
+- [`tests/test_fleet_page.py`](../../tests/test_fleet_page.py) with
+  [`tests/fleet_page_test.js`](../../tests/fleet_page_test.js) — the page and the
+  terminal in a real browser, against a console answered from the test: refusals,
+  answers held back until another machine is on screen, markup in every field,
+  malformed machines, keys and files that must not reach the wrong one. Needs
+  `node` with Playwright and Chromium; skipped without them.
 - [`tests/integration/test_fleet.py`](../../tests/integration/test_fleet.py) —
   two real nodes, a real mesh.
 
