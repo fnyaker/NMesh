@@ -9,6 +9,8 @@ survives the certificate store being written and read back.
 import os
 import tempfile
 
+import pytest
+
 from src.cert_store import CertStore
 from src.lineage import MAX_ANCESTORS, Lineage
 from src.node_id import NodeID
@@ -72,3 +74,24 @@ class TestItIsKeptWithTheCertificates:
             store.save(path)
             back = CertStore.load(path, own)
         assert back.lineage.ancestors(_id(3)) == (_id(2),)
+
+
+class TestWhoHadASay:
+    """Asked before a revocation takes anything back: did its signer stand above
+    this member on a chain somebody shortened?"""
+
+    ROOT, HIGH, LOW, MEMBER, OTHER = (bytes([n]) * 20 for n in range(1, 6))
+
+    @pytest.mark.parametrize("issuer, subject, had", [
+        (LOW, MEMBER, True),        # the member's own issuer
+        (HIGH, MEMBER, True),       # further up the same chain
+        (HIGH, LOW, True),          # between two issuers on it
+        (LOW, HIGH, False),         # below is not above
+        (MEMBER, LOW, False),
+        (OTHER, MEMBER, False),
+        (HIGH, OTHER, False),
+    ])
+    def test_only_those_above(self, issuer, subject, had):
+        book = Lineage()
+        assert book.record(self.MEMBER, (self.LOW, self.HIGH))
+        assert book.vouched(issuer, subject) is had

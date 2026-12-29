@@ -471,6 +471,7 @@ _E2E_RETRY_INTERVAL = 5.0
 # state dirty; one task writes. Anything shorter and a burst of handshakes is
 # back to one full serialise-and-fsync each.
 _STATE_WRITE_INTERVAL = 2.0
+_STATE_RETRY_INTERVAL = 60.0     # …after a write the disk refused
 # Addresses learnt in flight ask for a write at once, then at most this often:
 # they arrive on probes and on routing answers, so a peer sets their pace.
 _ADDRESS_SAVE_INTERVAL = 10.0
@@ -1335,6 +1336,7 @@ __all__ = [
     "_SPEED_PROBE_TIMEOUT",
     "_SPEED_QUEUE_SLACK_MS",
     "_SPEED_WINDOW",
+    "_STATE_RETRY_INTERVAL",
     "_STATE_WRITE_INTERVAL",
     "_STORE_RATE_MAX",
     "_STOP_RELAY_TTL",

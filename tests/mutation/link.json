@@ -601,7 +601,7 @@
     "id": "certs-write-retry",
     "what": "Certificates whose write failed are taken for written.",
     "file": "src/node.py",
-    "old": "                self._certs_dirty = True\n",
+    "old": "                self._certs_dirty = self._write_failed = True\n",
     "new": "                pass\n",
     "tests": [
       "tests/test_membership_on_disk.py::test_a_write_that_failed_is_tried_again"

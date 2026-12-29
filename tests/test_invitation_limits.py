@@ -185,3 +185,19 @@ class TestBounds:
         assert invite.refusal_text(b"\x01\xff") == invite.REFUSED_UNSAID
         assert "wait" in invite.refusal_text(bytes([1, invite.WHY_BUSY]))
         assert invite.refusal_text(b"") == invite.REFUSED_UNSAID
+
+
+class TestTheDelayForEverybody:
+    def test_it_starts_at_the_threshold_and_ends_with_the_window(self, monkeypatch):
+        now = [1000.0]
+        monkeypatch.setattr(invite, "time", lambda: now[0])
+        pool = invite.InviteManager()
+        for index in range(_INVITE_SLOW_AFTER):
+            assert pool.work_delay() == 0
+            pool.record_failure(b"%d" % index)
+        assert pool.work_delay() > 0
+        now[0] += invite._INVITE_SOURCE_WINDOW
+        assert pool.work_delay() == 0
+
+    def test_nobody_holds_a_code_that_is_gone(self):
+        assert not invite.InviteManager().held_by_another("gone", b"x" * 20)

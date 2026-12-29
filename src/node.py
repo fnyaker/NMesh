@@ -350,6 +350,7 @@ class MeshNode:
         self._state_wakeup = asyncio.Event()
         # The writer's thread and a join's write the same files.
         self._disk_lock = threading.Lock()
+        self._write_failed = False      # the disk refused the last pass
         # Set when data is queued for a peer we have no session with, and when
         # a route appears that a stalled handshake may now travel.
         self._e2e_wakeup = asyncio.Event()
@@ -6028,6 +6029,7 @@ class MeshNode:
             "writes the session store, the certificates and the names, off the loop"
             " thread",
             "something was marked dirty")
+        wait = _STATE_WRITE_INTERVAL
         while True:
             if not self._state_is_dirty():
                 if not self._running:
@@ -6036,30 +6038,46 @@ class MeshNode:
                 if not self._state_is_dirty():   # set between test and clear
                     await self._state_wakeup.wait()
                 continue
-            await asyncio.sleep(_STATE_WRITE_INTERVAL)
+            await asyncio.sleep(wait)
             job.ran()
+            # Copied here, on the loop, and written over there: a table that
+            # changes while a thread walks it is a write that never happens.
             if self._state_dirty:
-                await asyncio.to_thread(self._write_state_now)
+                await asyncio.to_thread(self._write_state_now, self._state_taken())
             if self._certs_dirty:
                 await asyncio.to_thread(self._write_certs_now)
             if self._pseudo_dirty:
-                await asyncio.to_thread(self._write_pseudos_now)
+                await asyncio.to_thread(self._write_pseudos_now,
+                                        self._pseudos_taken())
+            # Something still dirty that nobody touched since is a disk that
+            # refused it. It will not have changed its mind in two seconds.
+            wait = (_STATE_RETRY_INTERVAL if self._write_failed
+                    else _STATE_WRITE_INTERVAL)
+            self._write_failed = False
 
-    def _write_state_now(self) -> None:
+    def _state_taken(self) -> tuple:
+        """What the session store saves, copied. Taking it is what clears the
+        flag, so a change that comes during the write is written after it."""
+        self._state_dirty = False
+        return (dict(self._e2e_sessions), dict(self._e2e_pending_kem),
+                dict(self._e2e_pending_nonce),
+                {k: list(v) for k, v in self._e2e_pending_data.items()},
+                self._routing.export_entries())
+
+    def _pseudos_taken(self) -> list:
+        self._pseudo_dirty = False
+        return self._pseudo_book.claims()
+
+    def _write_state_now(self, taken: tuple | None = None) -> None:
         if self._session_store is None:
             return
+        taken = self._state_taken() if taken is None else taken
         with self._disk_lock:
-            self._state_dirty = False
             try:
-                self._session_store.save(
-                    self._e2e_sessions, self._e2e_pending_kem,
-                    self._e2e_pending_nonce, self._e2e_pending_data,
-                    self._routing.export_entries(),
-                )
-            except Exception:
-                # A full disk, or a table that changed under the thread reading
-                # it. Still unwritten either way: the writer tries again.
-                self._state_dirty = True
+                self._session_store.save(*taken)
+            except Exception as exc:
+                self._state_dirty = self._write_failed = True
+                faults.note("writing the session store", exc)
 
     async def _stop_state_writer(self) -> None:
         if self._address_save_timer is not None:
@@ -8307,10 +8325,11 @@ class MeshNode:
             self._certs_dirty = False
             try:
                 self._cert_store.save(self._cert_store_path)
-            except Exception:
+            except Exception as exc:
                 # A disk problem must not take the node down, and must not
                 # lose the certificate either: the writer tries again.
-                self._certs_dirty = True
+                self._certs_dirty = self._write_failed = True
+                faults.note("writing the certificate store", exc)
 
     async def _keep_membership(self) -> None:
         """Put the membership just received on disk now, not after a debounce.
@@ -8321,7 +8340,7 @@ class MeshNode:
         self._note_cert_change()
         self._persist_state()
         await asyncio.to_thread(self._write_certs_now)
-        await asyncio.to_thread(self._write_state_now)
+        await asyncio.to_thread(self._write_state_now, self._state_taken())
 
     def _is_seen(self, key: int) -> bool:
         """Have we handled this exact packet already? Records it if not.
@@ -11135,14 +11154,16 @@ Hints come first (the ``have`` byte on an announce, from an
         self._pseudo_dirty = True
         self._wake_state_writer()
 
-    def _write_pseudos_now(self) -> None:
+    def _write_pseudos_now(self, taken: list | None = None) -> None:
         if self._pseudo_store is None:
             return
-        self._pseudo_dirty = False
-        try:
-            self._pseudo_store.save(self._pseudo_book.claims())
-        except Exception:
-            pass
+        taken = self._pseudos_taken() if taken is None else taken
+        with self._disk_lock:
+            try:
+                self._pseudo_store.save(taken)
+            except Exception as exc:
+                self._pseudo_dirty = self._write_failed = True
+                faults.note("writing the names this node learned", exc)
 
     def set_pseudo(self, pseudo: str) -> str:
         """Adopt ``pseudo`` as this node's name and sign a fresh claim for it.

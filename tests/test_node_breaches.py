@@ -16,6 +16,7 @@ import pytest
 from src import cert_store as cert_store_module
 from src import node as node_module
 from src.cert_store import CertStore
+from src.crypto import verify_signature
 from src.mesh.codecs import (_decode_punch_relay, _encode_chain,
                              _encode_e2e_handshake, _encode_punch_relay,
                              _encode_punch_request)
@@ -457,3 +458,67 @@ class TestTheVersionByte:
         raw[0] = version
         with pytest.raises(PacketError):
             Packet.unpack(bytes(raw))
+
+
+class TestWhatTheStoreMakesOfARevocation:
+    """`CertStore` alone, on the edges of each of its answers."""
+
+    def _store(self, world, **bounds):
+        store = CertStore(NodeID.generate(), **bounds)
+        store.add_root(world.root.id)
+        for cert in (world.root_cert, world.member_cert, world.third_cert):
+            store.add(cert)
+        return store
+
+    def test_an_issuer_of_a_shortened_chain_reaches_its_member(self, world):
+        store = self._store(world)
+        store.lineage.record(world.member.id.raw, (world.middle.id.raw,))
+        assert store.revoke(world.middle.revokes(world.member.id),
+                            verify_signature)["reaches"]
+        assert not store.revoke(world.middle.revokes(world.third.id),
+                                verify_signature)["reaches"]
+
+    def test_disowned_is_taken_back_and_nothing_left(self, world):
+        store = self._store(world)
+        assert not store.is_disowned(world.member.id)
+        assert not store.is_disowned(world.stranger.id), "never admitted"
+        store.revoke(world.stranger.revokes(world.member.id), verify_signature)
+        assert not store.is_disowned(world.member.id), "its chain still holds"
+        store.revoke(world.root.revokes(world.member.id), verify_signature)
+        assert store.is_disowned(world.member.id)
+
+    def test_what_was_signed_after_is_not_taken_back(self, world):
+        store = self._store(world)
+        at = world.member_cert.issued_at
+        store.revoke(world.third.revokes(world.member.id, issued_at=at - 1),
+                     verify_signature)
+        assert not store.took_back(world.third.id, world.member_cert)
+        store.revoke(world.third.revokes(world.member.id, issued_at=at),
+                     verify_signature)
+        assert store.took_back(world.third.id, world.member_cert)
+
+    def test_a_table_full_of_what_the_root_said_stays_whole(self, world):
+        store = self._store(world, max_revocations=2)
+        for _ in range(4):
+            assert store.revoke(world.root.revokes(NodeID.generate()),
+                                verify_signature)
+        assert len(store.revocations()) == 4
+
+    def test_strangers_give_way_before_members_when_full(self, world):
+        store = self._store(world, max_revocations=2)
+        store.revoke(world.third.revokes(world.member.id), verify_signature)
+        for _ in range(2):
+            store.revoke(world.stranger.revokes(NodeID.generate()),
+                         verify_signature)
+        assert len(store.revocations()) == 2
+        assert store.took_back(world.third.id, world.member_cert)
+
+    def test_the_bound_holds_for_a_file_too(self, world, tmp_path, monkeypatch):
+        store = self._store(world)
+        for _ in range(5):
+            store.revoke(world.stranger.revokes(NodeID.generate()),
+                         verify_signature)
+        store.save(str(tmp_path / "certs"))
+        monkeypatch.setattr(cert_store_module, "MAX_STRANGER_REVOCATIONS", 2)
+        again = CertStore.load(str(tmp_path / "certs"), NodeID.generate())
+        assert len(again.revocations()) == 2
