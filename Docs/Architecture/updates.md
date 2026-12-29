@@ -1,0 +1,195 @@
+# Installing and updating — one signed package, versions side by side
+
+How a node gets its next version, from any source, and how it gets the last one
+back. The operator's view is [`../Updates/guide`](../Updates/guide).
+
+Five rules, and everything below follows from them:
+
+1. **One package, whatever the source.** GitHub, the mesh and a USB stick carry
+   the same bytes and the same signatures. Where it came from proves nothing.
+2. **Beside, then at once.** A version is unpacked, given its environment and
+   tried next to the running one. Installing is replacing one symbolic link.
+3. **Running is not having worked.** A version is proven once it stayed up *and*
+   got back on the mesh, if the node was on it before.
+4. **A version that failed is never installed again without a person.**
+5. **The account that runs the node does not own the program**, wherever the
+   machine has a root to own it.
+
+## The package
+
+Two files. `nmesh-<version>-<platform>.nmpkg` is the **artifact**; `nmesh-<version>.json`
+is the **envelope** that says which bytes are good and who says so.
+
+```
+envelope = {"manifest": "<JSON text, exactly as signed>",
+            "signatures": [{"key": "<ML-DSA-65 public key, hex>", "sig": "<hex>"}, …]}
+manifest = {"format": 2, "name": "nmesh", "version": "0.5.0", "ts": 1798000000,
+            "notes": "…", "python": "3.11",
+            "artifacts": [{"platform": "any", "size": n, "sha256": "<hex>",
+                           "piece": 65536, "pieces": ["<sha256 hex>", …]}, …]}
+```
+
+- **Signed**: `b"nmesh-release-v2\0" + manifest text as UTF-8`. The text is carried
+  as it was signed and never re-serialised. Unknown manifest keys are allowed (a
+  later version may add one), an unknown `format` is refused. Each signature
+  stands alone, so a second person signs a file the first one sent them. One key
+  counts once; a signature that does not verify makes the envelope invalid.
+- **Platform**: `any`, or `<system>-<machine>` such as `linux-x86_64`. A node takes
+  its own platform's artifact, else `any`, else says the release has none for it.
+  This is what will carry a compiled core.
+- **Pieces** let a download be checked, resumed and shared out as it goes. The
+  piece size is a power of two from 64 KiB up, the smallest that gives at most
+  128 pieces.
+- **The artifact** is a deterministic `tar.gz`: sorted paths, no times, no owners,
+  mode 0755 for what is executable in the source tree and 0644 for the rest,
+  regular files only. **Any top-level name is allowed** except the reserved
+  `data`, `versions`, `envs`, `current`, `previous`, `keys.json`, `state.json`,
+  `nmesh.conf` and names starting with a dot (`.gitignore`-style files are not
+  shipped): the package decides what it contains, not the version that installs it.
+- `version` must equal `__version__` in the artifact's `src/version.py`.
+
+Limits: envelope 48 KiB, 8 signatures, 16 artifacts, artifact 64 MiB packed and
+256 MiB unpacked, 16384 files, notes 4000 characters.
+
+### Whose signature counts
+
+`scripts/release-keys.json` in the running version names the project's keys;
+`<prefix>/keys.json` holds those the operator added. Both have the same form:
+`{"keys": [{"name": "…", "key": "<hex>"}]}`. A key arriving over the network can
+be shown, never added.
+
+| | needs |
+|---|---|
+| a person installs | one accepted key |
+| the node installs on its own (`updates = auto`) | **two different** accepted keys, a newer version, not one refused here |
+| no key is accepted here at all | nothing can be verified: only a person, with an explicit "unsigned", and never where root owns the program |
+
+An installation always moves to a **newer** version. Going back is a different
+operation, and only ever to `previous`.
+
+## On disk
+
+```
+<prefix>/
+  start.sh, boot.py          stable entry points, see below
+  versions/<version>-<12 hex of the artifact's sha256>/     whole trees, never modified
+  envs/<16 hex>/{venv,oqs}   Python packages and liboqs, shared by versions that need the same
+  current -> versions/…      what runs
+  previous -> versions/…     the last version that was proven before it
+  state.json, lock, keys.json
+<data>/update/               what the node may say: request.json, package/, confirmed, stopped, gave_up
+```
+
+An environment is named by the digest of `requirements.lock`, `scripts/liboqs.lock`,
+the Python minor and the machine. A version whose dependencies did not move costs
+no installation; one that adds a dependency gets its own environment.
+
+A version directory is complete once it holds `.ready`, written last. Anything in
+`versions/` or `envs/` without it is a leftover, removed by the next step. Kept:
+`current`, `previous`, and nothing else.
+
+### Who owns what
+
+| | program and `state.json` | data | who runs the step |
+|---|---|---|---|
+| **system** install (`sudo ./install.sh`) | root, read-only for the node | the node's account | root, before each start (systemd `ExecStartPre=+`, OpenRC `start_pre`, runit/launchd wrapper) |
+| **personal** install, Termux | the same account | the same account | `start.sh`, before each start |
+
+Same code in both. In a system install the node can only leave a request; root
+reads it as hostile input (no links followed, regular files, bounded) and checks
+the signatures itself against keys the node cannot write.
+
+## The step: `boot.py step --prefix P --data D`
+
+Runs before every start, standard library only, and **never prevents a start**:
+whatever goes wrong is printed and the current version starts. In order, under
+`<prefix>/lock`:
+
+1. **Settle.** If a trial is open: `confirmed` naming this version closes it; a
+   `gave_up` or `MAX_TRIAL_BOOTS` (3) starts already counted goes back. A `stopped`
+   note takes the last start off the count.
+2. **Go back**, when decided: `current` → what `previous` names, the failed
+   version into `refused` with the reason, trial closed.
+3. **Serve a request**, if there is one: `install` or `rollback`. The request is
+   consumed first (renamed), so a request that kills the step is not retried.
+   `install` = verify, unpack, environment, try, switch, open a trial. A request
+   that fails leaves a readable reason in `state.json` and changes nothing.
+4. **Count** this start, if a trial is open.
+5. **Clean** leftovers.
+
+`state.json` is the only record of a decision, and it is written before the
+links move:
+
+```
+{"format": 1,
+ "trial": null | {"id", "version", "from": "<id>", "boots": n, "needs_link": bool, "at": ts},
+ "refused": [{"id", "version", "reason", "at"}],          newest 16
+ "last": {"action": "install|rollback", "version", "outcome": "trial|proven|rolled_back|failed", "reason", "at"},
+ "switch": null | {"current": "<id>", "previous": "<id>|null"}}
+```
+
+**The switch.** `switch` names where both links must point. It is written, then
+each link is replaced by a rename, then it is cleared with the trial opened in the
+same write. A step that finds `switch` set finishes it. So a power cut at any
+instant leaves the old version or the new one on trial, never a half.
+
+**Trying** a version (`preflight`): its own environment runs its own
+`scripts/nmesh_node.py --help`, as the node's account when the step is root.
+
+**The node's part.** It confirms after `HEALTHY_AFTER` (120 s) up, and, when
+`needs_link` is set, once it holds an authenticated link; after `LINK_WITHIN`
+(30 min) without one it gives up and restarts. `needs_link` is whether the node
+had a link when the installation was asked for, by a person or not.
+
+**Personal installs** prepare the version (verify, unpack, environment, try)
+while the node still runs, and only then restart: the step finds it `.ready`. A
+system install prepares at the restart, which takes seconds unless a dependency
+changed.
+
+**With nothing to restart it** (a terminal), `start.sh` stays as the parent while
+a trial is open and starts the node again when it dies, so three failures end in a
+rollback there too.
+
+### From the layout before
+
+A tree installed by an older version has its files directly in `<prefix>` and
+`.venv`, `_oqs` beside them. The first step or `install.sh` of this version
+**adopts** it: the tree is copied to `versions/<version>-legacy`, its `.venv` and
+`_oqs` are linked from `envs/legacy`, `current` points at it, and `<prefix>/start.sh`
+becomes the stable one. An old service unit calls `<prefix>/start.sh` and needs no
+change. Keys pinned for this node's own program become `keys.json`.
+`sudo ./install.sh` then turns an old system install into a root-owned one.
+
+## The commands
+
+| | |
+|---|---|
+| `nmeshctl update` | look, show the version, its signers and notes, ask, install, wait, say how it ended |
+| `nmeshctl update --file F` / `--check` / `--yes` / `--unsigned` | from a file / look only / do not ask / see above |
+| `nmeshctl update --all` | every node this one manages, one at a time, this one last; stops at the first that does not come back proven |
+| `nmeshctl rollback` | back to `previous` |
+
+Operations, for the console and Fleet alike: `updates.status`, `updates.check`,
+`updates.install {version, confirm, unsigned?}`, `updates.rollback {confirm}`,
+`updates.mode {mode}`, `updates.keys`, `updates.trust {key, name, confirm}`,
+`updates.untrust {key_id, confirm}`.
+
+`updates.status` answers:
+
+```
+{"version", "state": "proven|trial|rolled_back|failed", "reason",
+ "previous": "<version>|null", "can_rollback": bool,
+ "mode": "manual|auto", "owner": "node|system", "can_restart": bool,
+ "available": null | {"version", "notes", "source": "mesh|github|file",
+                      "signers": [{"key_id", "name", "accepted"}], "unsigned": bool,
+                      "can_install": bool, "why": "<code>"},
+ "refused": [{"version", "reason", "at"}], "progress": null | {"done", "total"}}
+```
+
+## Between nodes
+
+A node keeps the envelope and artifact it runs and serves both. A download asks
+for one slice at a time by `(artifact sha256, offset, length)` with a random
+request number that the answer must repeat; several sources are asked at once,
+each piece is checked as it completes, a bad piece costs its source and not the
+download, and a restart resumes from the pieces already on disk.
