@@ -890,6 +890,27 @@ _PUNCH_KEEPALIVE_INTERVAL = 20.0  # NAT mapping refresh for the UDP listener
 # milliseconds; anything much later is not an answer to our question.
 _STUN_PENDING_TTL         = 15.0
 _STUN_PENDING_MAX         = 8
+# Names looked up by the transports (`transports/resolve.py`). A lookup cannot
+# be cancelled, only walked away from, so what a few dead names can hold is
+# bounded by how many run at once. An answer is cut too: a name may come from a
+# peer, and its owner decides how many addresses it has.
+DNS_TIMEOUT       = 5.0
+DNS_LOOKUPS_MAX   = 32
+DNS_ADDRESSES_MAX = 8
+# A UDP dial's opening datagram creates the link on the far side, and nothing
+# acknowledges it: losing it used to lose the connection. Sent again after each
+# of these waits until the far end answers, then left to the ordinary keepalive.
+UDP_OPENING_WAITS = (0.2, 0.4, 0.8, 1.6, 3.2)
+# A UDP listener whose socket the system took away opens it again: the first
+# wait, doubled up to the second.
+UDP_REOPEN_FIRST = 0.05
+UDP_REOPEN_MAX   = 30.0
+# Connections to a veil listener that have not proved the key, in all and per
+# source (an IPv4 address, an IPv6 /64). Past either, the oldest of the source
+# holding the most is let go: the global bound alone let one machine shut out
+# everybody else.
+VEIL_SILENT_MAX            = 128
+VEIL_SILENT_PER_SOURCE_MAX = 16
 # Manual (out-of-band) hole punching: open a NAT mapping toward a peer whose
 # public UDP endpoint an operator supplies by hand — no relay needed.
 _HOLE_OPEN_MAGIC    = b"NHOL"  # ignored by the receiver; only opens our mapping

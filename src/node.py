@@ -813,13 +813,13 @@ class MeshNode:
     async def start_udp(self, port: int, host: str = "0.0.0.0") -> None:
         """Start a UDP listener for hole-punching and direct UDP links."""
         from .transports.udp import UDPServer
-        uri = f"udp://{host}:{port}"
+        uri = f"udp://[{host}]:{port}" if ":" in host else f"udp://{host}:{port}"
         if self._udp_server is not None:
             return  # already listening
         self._udp_server = UDPServer()
         self._udp_server.on_new_connection = self._on_new_transport
         self._udp_server.on_raw_datagram = self.handle_udp_datagram
-        await self._udp_server.listen(f"{host}:{port}")
+        await self._udp_server.listen(uri.split("://", 1)[1])
         self._udp_listen_uri = uri
         if uri not in self._addresses:
             self._addresses.append(uri)
@@ -1179,26 +1179,20 @@ class MeshNode:
         if (parsed is not None and parsed[0] == "udp"
                 and self._udp_server is not None
                 and self._udp_server.bound_endpoint() is not None):
-            hp = split_host_port(parsed[1])
-            if hp is not None:
-                try:
-                    host, port = hp[0], int(hp[1])
-                except ValueError:
-                    host = None
-                if host is not None and 0 < port < 65536:
-                    transport = self._udp_listener_transport(host, port)
-                    if transport is not None:
-                        return transport
+            transport = await self._udp_listener_transport(parsed[1])
+            if transport is not None:
+                return transport
         # Either not udp://, or the shared listener could not take it (it is
-        # full, or it went away between the check above and the call) — so let
+        # full, it went away between the check above and the call, or it speaks
+        # the other address family) — so let
         # the manager open an ordinary link rather than fail the join.
         return await self._transport_manager.connect(address)
 
-    def _udp_listener_transport(self, host: str, port: int) -> BaseTransport | None:
-        """Create a UDP transport bound to (host, port) on the *listener* socket
-        and register it so the peer's replies route to it. Sends an initial
-        keepalive burst to open our mapping and prod the peer to accept."""
-        transport = self._udp_server.adopt((host, port))
+    async def _udp_listener_transport(self, address: str) -> BaseTransport | None:
+        """Create a UDP transport to ``address`` (``host:port``) on the *listener*
+        socket and register it so the peer's replies route to it. Sends an
+        initial keepalive burst to open our mapping and prod the peer to accept."""
+        transport = await self._udp_server.dial(address)
         if transport is None:
             return None
         asyncio.create_task(self._udp_join_bridge(transport))
@@ -14329,7 +14323,8 @@ Hints come first (the ``have`` byte on an announce, from an
             return
         peer = self._new_peer(transport, is_client_side=True)
         host, port = addr
-        peer.remote_addr = f"udp://{host}:{port}"
+        peer.remote_addr = (f"udp://[{host}]:{port}" if ":" in host
+                            else f"udp://{host}:{port}")
         self._peers.append(peer)
         existing = self._routing.get(state.target)
         self._routing.add(state.target, [peer.remote_addr],

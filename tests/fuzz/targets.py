@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import functools
 import json
+import socket
 import struct
 import time
 import zlib
@@ -28,7 +29,7 @@ from src.crypto import CryptoIdentity
 from src.mesh import codecs
 from src.node_id import NodeID
 from src.packet import Packet, PacketError
-from src.transports import bundle, spool
+from src.transports import bundle, resolve, spool
 
 from .engine import Target
 
@@ -322,6 +323,27 @@ def _console_have(data: bytes):
     console_feed.parse_have(data.decode("utf-8", "replace"))
 
 
+def _address_seeds():
+    return [lambda: b"192.0.2.1:9000", lambda: b"[2001:db8::1]:9001",
+            lambda: b"[fe80::1%2]:9001", lambda: b"[::ffff:192.0.2.1]:80",
+            lambda: b"node.example:443"]
+
+
+def _address(data: bytes):
+    """An address a peer names, up to the point where a datagram is sent to it:
+    whatever `numeric` lets through, the socket call must be able to encode."""
+    text = data.decode("utf-8", "surrogateescape")
+    host, _, port = text.rpartition(":")
+    number = int(port) if port.lstrip("-").isdecimal() and len(port) < 40 else port
+    known = resolve.numeric(host.strip("[]"), number)
+    if known is not None:
+        family, sockaddr = known
+        socket.inet_pton(family, sockaddr[0])
+        struct.pack("!H", sockaddr[1])
+        resolve.source_key(resolve.canonical(sockaddr)[0])
+    resolve.host_port(text)
+
+
 TARGETS = [
     # The core: what any peer, authenticated or not, can put on a link.
     Target("packet", lambda d: Packet.unpack(d), (PacketError,), _seeds(_packet_seeds)),
@@ -333,6 +355,7 @@ TARGETS = [
     Target("chain", codecs._decode_chain, (ValueError,), _seeds(_chain_seeds),
            max_len=16384),
     Target("addresses", codecs._decode_addresses, (ValueError,), _seeds(_addresses_seeds)),
+    Target("transport_address", _address, (ValueError,), _seeds(_address_seeds)),
     Target("entries", _decode_entries, (ValueError,), _seeds(_entries_seeds)),
     Target("seek", codecs._decode_seek, (), _seeds(_seek_seeds)),
     Target("punch", _decode_punch, (), _seeds(_punch_seeds)),
