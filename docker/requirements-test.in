@@ -1,0 +1,4 @@
+# What the tests need beyond requirements.txt: a real browser's driver.
+# Locked in requirements-test.lock, with:
+#   uv pip compile --generate-hashes docker/requirements-test.in -o docker/requirements-test.lock
+playwright

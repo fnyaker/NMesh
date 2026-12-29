@@ -1,0 +1,16 @@
+# NMesh test image: the base image plus what only the tests run.
+#
+# Never published and never what a node runs. The base stays as small as it was:
+# node (the pages' scripts), a real browser, and the tools the network lab lays
+# its cables with (tests/lab) are added here, on top of the base that was
+# verified (.github/scripts/provide-base.sh).
+ARG BASE_IMAGE=ghcr.io/fnyaker/nmesh-base:latest
+FROM ${BASE_IMAGE}
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        chromium iproute2 iptables nodejs openssh-client util-linux \
+    && rm -rf /var/lib/apt/lists/*
+ENV NMESH_CHROMIUM=/usr/bin/chromium
+
+COPY docker/requirements-test.lock /tmp/requirements-test.lock
+RUN pip install --no-cache-dir --require-hashes -r /tmp/requirements-test.lock

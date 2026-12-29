@@ -22,7 +22,7 @@ import pytest
 from src import webassets
 from tests.test_webconsole import PW, _make_console
 from tests.tools import api_fuzz
-from tests.tools.js import needs_node, run_node
+from tests.tools.js import IN_CI, needs_node, run_node
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 TOOLS = ROOT / "tests" / "tools"
@@ -107,7 +107,8 @@ def _a_browser_starts() -> bool:
     except ImportError:
         return False
     return _python("-c", "from playwright.sync_api import sync_playwright as s\n"
-                         "with s() as p: p.chromium.launch().close()").returncode == 0
+                         "from tests.tools.ui_walk import launch\n"
+                         "with s() as p: launch(p).close()").returncode == 0
 
 
 class TestThePageWalk:
@@ -147,6 +148,7 @@ class TestThePageWalk:
 
     async def test_a_walk_in_a_real_browser(self, tmp_path):
         if not await asyncio.to_thread(_a_browser_starts):
+            assert not IN_CI, "no browser starts in CI: see docker/Dockerfile.test"
             pytest.skip("needs Playwright and its Chromium, which are optional")
         node, console = await _make_console()
         try:

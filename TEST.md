@@ -149,6 +149,44 @@ nothing. Point such a test at a manager with nothing registered, at a fake that
 decides by a field rather than by `type`, or at a topology that removes the
 shortcut.
 
+### The mutation catalogue
+
+`tests/mutation/*.json` lists the checks this suite promises to notice losing:
+one snippet taken out of the source, and the tests that must go red without it.
+
+```bash
+python -m tests.mutation                     # all of it (CI does, on every change)
+python -m tests.mutation --file src/cert.py  # what is promised about one file
+python -m tests.mutation --diff origin/version-1 tests/test_x.py tests/test_y.py
+```
+
+It works in copies of the tree and never writes to yours. The last form makes its
+own mutants from the lines you changed (conditions, comparisons, returns, calls,
+raises) and runs the tests you name: each survivor is a line no test needs, or a
+mutant that changes nothing observable — say which. A security fix adds its own
+entry to the catalogue. When code an entry quotes moves,
+`tests/test_mutation_tool.py` fails until the entry moves with it.
+
+### A defect that is known and still open
+
+Its test states the right behaviour under
+`@pytest.mark.xfail(strict=True, reason="<audit id>: …")`. The commit that fixes
+the defect removes the mark: strict turns a forgotten one red. To see the test
+fail for its reason first, run it with `--runxfail`.
+
+### Refusals
+
+`tests/refusal_kit.py` builds complete, valid messages from real keys and lets a
+test spoil one field. Always assert that the unspoiled message is accepted: a
+message refused for three reasons proves none of them.
+
+### No test reaches a real machine
+
+`tests/conftest.py` refuses any connection, datagram or name lookup that leaves
+this machine, and any `ssh`/`scp`/`sftp`. The attempt is recorded, so the test
+fails even when the code under test swallowed the error. A fake is the answer;
+`@pytest.mark.real_network` is for the one opt-in download test.
+
 ## Fuzzing
 
 `tests/test_fuzz.py` throws random bytes, which stop at the first length check.
@@ -199,6 +237,9 @@ counted as one.
 and PR, `release.yml` runs it before publishing. It runs inside the base image
 (`docker/Dockerfile.base`) with a compiled liboqs and Python 3.14, so the C
 library is not rebuilt per run and the runtime matches what ships.
+`docker/Dockerfile.test` adds what only the tests need (node, a browser, network
+tools) and is never published. In CI a missing `node` or browser fails: nothing
+is skipped for want of a tool.
 
 Alongside it: CodeQL (Python, JavaScript and the workflows, plus
 `.github/codeql/nmesh` with mesh input as its source), secret scanning with push
