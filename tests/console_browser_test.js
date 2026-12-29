@@ -206,6 +206,32 @@ const SCENARIOS = {
     check('the cross stops it', await says(false) && await bound() === null);
   },
 
+  // The node may take its time to list the transports: a block opened
+  // meanwhile, and the half of it that was chosen, stay as the person left them.
+  async slow(page){
+    await openReach(page);
+    let release;
+    const held = new Promise((done) => { release = done; });
+    let asked = false;
+    await page.route('**/api/control', async (route) => {
+      const sent = route.request().postDataJSON() || {};
+      if(sent.op === 'transports.options'){ asked = true; await held; }
+      return route.fallback();
+    });
+    const udp = page.locator('#transport-blocks [data-scheme="udp"]');
+    await udp.evaluate((block) => { block.open = false; block.dataset.before = '1'; });
+    const loading = page.evaluate(() => loadTransportOptions());
+    while(!asked) await page.waitForTimeout(20);
+    await udp.locator('summary').click();
+    await udp.locator('[data-view="settings"]').click();
+    release();
+    await loading;
+    check('it was drawn again', await udp.getAttribute('data-before') === null);
+    check('a block opened meanwhile stays open', await udp.evaluate((block) => block.open));
+    check('and on the half that was chosen',
+          await udp.locator('[data-view="settings"]').getAttribute('aria-selected') === 'true');
+  },
+
   async listeners(page){
     await openReach(page);
     const listening = () => page.evaluate(async () =>

@@ -420,7 +420,7 @@ class TestIPv6:
         console = WebConsole(node, host="::1", port=0, use_tls=False, password=PW)
         console.start(loop=asyncio.get_running_loop())
         try:
-            assert console.url == f"http://[::1]:{console.port}"
+            assert console.url == f"http://[::1]:{console.port}/"
             status, *_ = await asyncio.to_thread(_request, console, "GET", "/")
             assert status == 200
         finally:

@@ -354,7 +354,10 @@ class TestAMachineNobodyConfirmed:
                                  keys=[keys[0]["line"]])
         assert done["ok"] is True
 
-    async def test_a_key_that_is_not_the_confirmed_one(self, far):
+    async def test_a_key_that_is_not_the_confirmed_one(self, far, monkeypatch):
+        async def nothing_heard(_ip, _port, _timeout):
+            return ""
+        monkeypatch.setattr(fleet_ssh, "_keyscan", nothing_heard)
         far.program(FAKE_SSH, "#!/bin/sh\necho 'Host key verification failed.' >&2\n"
                            "exit 255\n")
         result = await far.install(SshCredentials("bob", password=LOGIN))
