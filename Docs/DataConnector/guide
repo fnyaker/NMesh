@@ -274,7 +274,9 @@ board looks like. `key` names the **problem**, not the occurrence: the same key
 twice is one entry with a count, which is the sentence an operator can act on.
 
 The node namespaces the key with this client's app id, so one app can never
-overwrite another's entry or post as the core, and bounds every field. Like
+overwrite another's entry or post as the core, and bounds every field. An app
+holds at most `MAX_PER_APP` (8) entries; past that its own least severe, oldest
+one goes, and never anybody else's. Like
 `ABUSE`, it is **answered by nothing**: a reply would let an app read the node's
 state back, and what else is wrong with this machine is the operator's business.
 Details and bounds: [`Docs/Architecture/alerts.md`](../Architecture/alerts.md).
