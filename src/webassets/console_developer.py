@@ -5,13 +5,13 @@ offers it to an assistant, and files moved by their content id.
 
 HTML = """        <article class="card" id="mcp-card">
           <div class="card-head"><div class="grow"><h2 data-i18n="console.mcp_server">MCP server</h2>
-            <div class="sub" data-i18n="console.mcp_what">Lets an AI assistant use this node, within what the MCP app is allowed to do</div></div>
+            <div class="sub" data-i18n="console.mcp_what">Lets an AI assistant use this machine, within what the MCP app is allowed to do</div></div>
             <span id="mcp-state" class="badge"></span></div>
           <div class="card-body stack">
             <p id="mcp-off" class="muted small" data-i18n="console.the_mcp_app_is_off">The MCP app is off. Turn it on under Apps, then choose what it may do.</p>
             <div id="mcp-on" class="stack" hidden>
               <dl class="kv">
-                <dt data-i18n="console.endpoint">Endpoint</dt><dd><code id="mcp-url" class="inline"></code></dd>
+                <dt data-i18n="console.endpoint">Address</dt><dd><code id="mcp-url" class="inline"></code></dd>
                 <dt data-i18n="console.listening_on">Listening on</dt><dd id="mcp-where"></dd>
                 <dt data-i18n="console.tools_right_now">Tools right now</dt><dd id="mcp-tools"></dd>
               </dl>
@@ -30,26 +30,26 @@ HTML = """        <article class="card" id="mcp-card">
                     <input id="mcp-port" class="mono" inputmode="numeric" autocomplete="off"></label>
                   <div class="btn-row"><button type="submit" class="primary" data-i18n="console.apply">Apply</button></div>
                 </form>
-                <p class="muted small" data-i18n="console.mcp_address_help">127.0.0.1 keeps it on this machine. With any other address, whoever reaches it with the token can use this node.</p>
+                <p class="muted small" data-i18n="console.mcp_address_help">127.0.0.1 keeps it on this machine. With any other address, whoever reaches it with the token can use this machine.</p>
               </details>
             </div>
           </div>
         </article>
         <article class="card">
           <div class="card-head"><div class="grow"><h2><span data-i18n="console.endpoints">Operations</span> <span id="api-count" class="badge"></span></h2>
-            <div class="sub" data-i18n="console.endpoints_what">Everything a program can ask this node, and the permission it needs</div></div>
-            <label class="search"><span class="sr-only" data-i18n="console.search_endpoints">Search endpoints</span>
-              <input id="api-search" type="search" placeholder="Search endpoints…" data-i18n-attr="placeholder:console.search_endpoints_2"></label></div>
+            <div class="sub" data-i18n="console.endpoints_what">Everything a program can ask this machine, and the permission it needs</div></div>
+            <label class="search"><span class="sr-only" data-i18n="console.search_endpoints">Search operations</span>
+              <input id="api-search" type="search" placeholder="Search operations…" data-i18n-attr="placeholder:console.search_endpoints_2"></label></div>
           <div class="card-body stack">
-            <div class="segmented" role="group" aria-label="Which endpoints" data-i18n-attr="aria-label:console.which_endpoints">
+            <div class="segmented" role="group" aria-label="Which operations" data-i18n-attr="aria-label:console.which_endpoints">
               <button type="button" data-api-kind="all" aria-selected="true" data-i18n="console.all">All</button>
-              <button type="button" data-api-kind="node" aria-selected="false" data-i18n="node.node">Node</button>
+              <button type="button" data-api-kind="node" aria-selected="false" data-i18n="node.node">Machine</button>
               <button type="button" data-api-kind="app" aria-selected="false" data-i18n="console.apps">Apps</button>
               <button type="button" data-api-kind="web" aria-selected="false" data-i18n="console.app_pages">App pages</button>
             </div>
             <p id="api-how" class="muted small"></p>
             <div class="table-wrap long-list" tabindex="0" role="region" aria-label="Operations" data-i18n-attr="aria-label:console.endpoints"><table>
-              <thead><tr><th data-i18n="console.endpoint">Endpoint</th><th data-i18n="console.what_it_does">What it does</th><th data-i18n="console.an_app_needs">An app needs</th><th data-i18n="console.mcp_tool">MCP tool</th></tr></thead>
+              <thead><tr><th data-i18n="console.endpoint">Address</th><th data-i18n="console.what_it_does">What it does</th><th data-i18n="console.an_app_needs">An app needs</th><th data-i18n="console.mcp_tool">MCP tool</th></tr></thead>
               <tbody id="api-rows"></tbody></table></div>
           </div>
         </article>

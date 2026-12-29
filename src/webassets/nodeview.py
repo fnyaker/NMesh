@@ -1446,7 +1446,7 @@ PAGE_HTML = """<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#f6f8fa" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#0a0e13" media="(prefers-color-scheme: dark)">
-<title data-i18n="node.nmesh_node">NMesh node</title>
+<title data-i18n="node.nmesh_node">NMesh machine</title>
 <script src="/theme.js"></script>
 <script src="/i18n.js"></script>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
@@ -1457,12 +1457,11 @@ PAGE_HTML = """<!doctype html>
 <div id="login" class="gate hidden">
   <form id="login-form">
     <div class="mark" aria-hidden="true" data-i18n="console.nm">NM</div>
-    <div><p class="eyebrow" data-i18n="node.node">Node</p><h1 data-i18n="fleet.sign_in">Sign in</h1></div>
-    <p class="muted small" data-i18n="node.this_page_reads_the_console_of_this">This page reads the console of this node, so it needs
-      the console password.</p>
+    <div><p class="eyebrow" data-i18n="node.node">Machine</p><h1 data-i18n="fleet.sign_in">Sign in</h1></div>
+    <p class="muted small" data-i18n="node.this_page_reads_the_console_of_this">This page uses the console of this machine, so it needs the console password.</p>
     <label class="field"><span data-i18n="console.console_password">Console password</span>
       <input id="password" type="password" autocomplete="current-password" autofocus></label>
-    <button type="submit" class="primary wide" data-i18n="fleet.enter">Enter</button>
+    <button type="submit" class="primary wide" data-i18n="fleet.enter">Sign in</button>
     <p id="login-error" class="msg error" role="alert"></p>
   </form>
 </div>
@@ -1470,7 +1469,7 @@ PAGE_HTML = """<!doctype html>
 <main id="main" class="node-page hidden">"""  + ui.ctx_bar(leave=False) + """
   <header class="node-page-head">
     <a class="brand" href="/"><span class="mark" aria-hidden="true" data-i18n="console.nm">NM</span>
-      <span><b>NMesh</b><span data-i18n="node.node">Node</span></span></a>
+      <span><b>NMesh</b><span data-i18n="node.node">Machine</span></span></a>
     <span class="grow"></span>
     <label class="check small"><input type="checkbox" role="switch" data-expert-toggle>
       <span data-i18n="console.expert_mode">Expert mode</span></label>

@@ -6,7 +6,7 @@ what the machines somebody manages say about their own links.
 DIALOG = """<dialog id="map-dialog" class="full" aria-labelledby="map-title">
   <div class="sheet">
     <header class="sheet-head">
-      <h2 id="map-title" data-i18n="console.mesh_map">Mesh map</h2>
+      <h2 id="map-title" data-i18n="console.mesh_map">Map of the network</h2>
       <span class="row small muted gap-4 map-legend">
         <span class="row"><i class="dot self"></i><span data-i18n="console.map_this_machine">this machine</span></span>
         <span class="row"><i class="dot direct"></i><span data-i18n="console.map_direct">direct link</span></span>
@@ -24,11 +24,11 @@ DIALOG = """<dialog id="map-dialog" class="full" aria-labelledby="map-title">
     <div class="sheet-body map-body">
       <div class="map-canvas">
         <svg id="map-svg" class="mesh-graph" viewBox="0 0 900 520" role="img"
-             aria-label="Mesh map, draggable and zoomable" data-i18n-attr="aria-label:console.mesh_map_draggable_and_zoomable"></svg>
+             aria-label="Map of the network, draggable and zoomable" data-i18n-attr="aria-label:console.mesh_map_draggable_and_zoomable"></svg>
         <div class="map-zoom" role="group" aria-label="Zoom" data-i18n-attr="aria-label:console.zoom">
           <button id="map-in" class="icon sm" aria-label="Zoom in" data-i18n-attr="aria-label:console.zoom_in">+</button>
           <button id="map-out" class="icon sm" aria-label="Zoom out" data-i18n-attr="aria-label:console.zoom_out">−</button>
-          <button id="map-fit" class="icon sm" aria-label="Fit the whole mesh" data-i18n-attr="aria-label:console.fit_the_whole_mesh">⤢</button>
+          <button id="map-fit" class="icon sm" aria-label="Show the whole network" data-i18n-attr="aria-label:console.fit_the_whole_mesh">⤢</button>
         </div>
         <p id="map-hint" class="map-hint muted tiny" data-i18n="console.drag_to_move_pinch_or_scroll_to_zoom">Drag to move · pinch or scroll to zoom</p>
       </div>
@@ -37,7 +37,7 @@ DIALOG = """<dialog id="map-dialog" class="full" aria-labelledby="map-title">
         <div id="map-links" class="stack"></div>
         <div id="map-reported" class="stack"></div>
         <div id="map-grow" class="map-grow stack" hidden>
-          <h3 data-i18n="console.beyond_this_node">Beyond this node</h3>
+          <h3 data-i18n="console.beyond_this_node">Beyond this machine</h3>
           <p class="tiny muted" data-i18n="console.map_grow_what">While this map is open, the machines you manage that allow it say what they are connected to. It is their word, not a measurement: it is drawn dashed, and disappears when they go quiet.</p>
           <div id="map-grow-list" class="stack"></div>
           <div class="row">

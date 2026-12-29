@@ -16,7 +16,7 @@ HTML = """      <div data-sub="list" class="stack">
               <input id="active-search" type="search" spellcheck="false" placeholder="Search machines…" data-i18n-attr="placeholder:console.search_machines"></label>
           </div>
           <div class="card-body tight"><div class="table-wrap"><table id="active-table">
-            <thead><tr><th data-i18n="console.machine">Machine</th><th data-i18n="node.state">State</th><th class="only-expert" data-i18n="console.transport">Transport</th><th class="num only-expert" data-i18n="console.rtt">RTT</th><th class="seen" data-i18n="console.seen">Seen</th><th class="tight"></th></tr></thead>
+            <thead><tr><th data-i18n="console.machine">Machine</th><th data-i18n="node.state">State</th><th class="only-expert" data-i18n="console.transport">Transport</th><th class="num only-expert" data-i18n="console.rtt">Answer time</th><th class="seen" data-i18n="console.seen">Last seen</th><th class="tight"></th></tr></thead>
             <tbody id="active-list"></tbody></table></div>
             <div id="active-pager" class="pager"></div></div>
         </article>
@@ -34,7 +34,7 @@ HTML = """      <div data-sub="list" class="stack">
                   <option value="100" data-i18n="console.100_rows">100 rows</option>
                 </select></label></div>
             <div class="table-wrap"><table>
-              <thead><tr><th data-i18n="console.machine">Machine</th><th data-i18n="node.state">State</th><th class="only-expert" data-i18n="console.transport">Transport</th><th class="num only-expert" data-i18n="console.rtt">RTT</th><th class="seen" data-i18n="console.seen">Seen</th><th class="tight"></th></tr></thead>
+              <thead><tr><th data-i18n="console.machine">Machine</th><th data-i18n="node.state">State</th><th class="only-expert" data-i18n="console.transport">Transport</th><th class="num only-expert" data-i18n="console.rtt">Answer time</th><th class="seen" data-i18n="console.seen">Last seen</th><th class="tight"></th></tr></thead>
               <tbody id="known-list"></tbody></table></div>
             <div id="known-pager" class="pager"></div></div>
         </details>
@@ -43,9 +43,9 @@ HTML = """      <div data-sub="list" class="stack">
             <div class="toolbar">
               <label class="field grow"><span data-i18n="fleet.name">Name</span>
                 <input id="pseudo-search" type="search" autocomplete="off" spellcheck="false"></label>
-              <button id="pseudo-wide" data-i18n="console.ask_the_network" title="Also ask the network for this exact name" data-i18n-attr="title:console.also_ask_the_network_for_this_exact">Ask the network</button></div>
+              <button id="pseudo-wide" data-i18n="console.ask_the_network" title="Also search the network for this exact name" data-i18n-attr="title:console.also_ask_the_network_for_this_exact">Search the network</button></div>
             <div class="table-wrap"><table class="rows">
-              <thead><tr><th data-i18n="fleet.name">Name</th><th data-i18n="fleet.node_id">Node id</th><th></th></tr></thead>
+              <thead><tr><th data-i18n="fleet.name">Name</th><th data-i18n="fleet.node_id">Machine id</th><th></th></tr></thead>
               <tbody id="pseudo-results"></tbody></table></div>
             <p id="pseudo-search-status" class="msg"></p>
           </div>

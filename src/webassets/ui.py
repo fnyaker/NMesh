@@ -906,7 +906,7 @@ def ctx_bar(leave: bool = True) -> str:
       <span id="ctx-id" class="mono tiny"></span>
       <span id="ctx-note" class="ctx-note"></span>
       <span id="ctx-trouble" class="ctx-trouble" hidden data-i18n="ui.not_answering">not answering</span>
-""" + ('      <button id="ctx-leave" class="sm" data-i18n="ui.back_to_this_node">Back to this node</button>\n'
+""" + ('      <button id="ctx-leave" class="sm" data-i18n="ui.back_to_this_node">Back to this machine</button>\n'
        if leave else "") + """    </div>
 """
 

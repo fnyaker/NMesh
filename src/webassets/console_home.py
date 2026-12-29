@@ -15,7 +15,7 @@ HTML = """      <div class="page-head">
       <article id="alerts-card" class="card" hidden>
         <div class="card-head"><div class="grow"><h2><span data-i18n="console.wants_attention">Wants attention</span>
           <span id="alerts-count" class="badge"></span></h2>
-          <div class="sub" data-i18n="console.what_this_node_noticed_about_itself">What this node noticed about itself and about the machines it talks to. One line per problem, with how often</div></div>
+          <div class="sub" data-i18n="console.what_this_node_noticed_about_itself">What this machine noticed about itself and about those it talks to. One line per problem, with how often it happened</div></div>
           <button id="alerts-clear" class="sm" data-i18n="console.clear_all">Clear all</button></div>
         <div class="card-body tight"><div id="alerts-list" class="stack"></div></div>
       </article>
@@ -36,7 +36,7 @@ HTML = """      <div class="page-head">
           <div class="card-head"><div class="grow"><h2 data-i18n="console.topology">Map</h2>
             <div class="sub" data-i18n="console.map_sub">Click for the whole map</div></div>
             <span id="map-count" class="badge"></span>
-            <button id="map-open" class="sm" data-i18n="console.expand">Expand</button></div>
+            <button id="map-open" class="sm" data-i18n="console.expand">Enlarge</button></div>
           <div class="card-body">
             <svg id="graph" class="mesh-graph" viewBox="0 0 420 250" role="img" aria-label="Map of the connected machines" data-i18n-attr="aria-label:console.map_of_connected_machines"></svg>
           </div>

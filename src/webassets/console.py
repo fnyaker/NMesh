@@ -51,7 +51,7 @@ INDEX_HTML = """<!doctype html>
     <div class="mark" aria-hidden="true" data-i18n="console.nm">NM</div>
     <div>
       <p class="eyebrow" data-i18n="console.nmesh_console">NMesh Console</p>
-      <h1 data-i18n="console.unlock_this_node">Unlock this node</h1>
+      <h1 data-i18n="console.unlock_this_node">Open the console of this machine</h1>
     </div>
     <p class="muted small" data-i18n="console.the_password_is_checked_on_this">The machine that shows this page checks the password. It opens everything, restarting and updating included.</p>
     <label class="field"><span data-i18n="console.console_password">Console password</span>
@@ -73,7 +73,7 @@ INDEX_HTML = """<!doctype html>
       <button role="tab" data-tab="apps" data-label="Apps" aria-label="Apps" aria-controls="panel-apps" aria-selected="false" data-i18n-attr="data-label:console.apps;aria-label:console.apps"><span class="lbl" data-i18n="console.apps">Apps</span></button>
       <button role="tab" data-tab="settings" data-label="Settings" aria-label="Settings" aria-controls="panel-settings" aria-selected="false" data-i18n-attr="data-label:console.settings;aria-label:console.settings"><span class="lbl" data-i18n="console.settings">Settings</span></button>
       <button role="tab" class="expert-tab" data-tab="advanced" data-label="Advanced" aria-label="Advanced" aria-controls="panel-advanced" aria-selected="false" data-i18n-attr="data-label:console.advanced;aria-label:console.advanced"><span class="lbl" data-i18n="console.advanced">Advanced</span></button>
-      <p class="eyebrow nav-label" data-i18n="console.applications">Applications</p>
+      <p class="eyebrow nav-label" data-i18n="console.applications">Apps</p>
       <div id="app-links"></div>
     </nav>
     <div class="rail-foot">
@@ -175,7 +175,7 @@ INDEX_HTML = """<!doctype html>
 
 <dialog id="node-dialog" class="wide" aria-labelledby="node-dialog-title">
   <div class="sheet">
-    <header class="sheet-head"><h2 id="node-dialog-title" data-i18n="node.node">Node</h2>
+    <header class="sheet-head"><h2 id="node-dialog-title" data-i18n="node.node">Machine</h2>
       <button id="node-dialog-close" class="icon" aria-label="Close" data-i18n-attr="aria-label:common.close"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button></header>
     <!-- The whole body is the shared node view — the same one /node serves. -->
     <div class="sheet-body"><div id="node-detail"></div></div>

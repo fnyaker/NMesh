@@ -4,7 +4,7 @@ Advanced, Configuration: every option this node reads from its file.
 
 HTML = """        <article class="card">
           <div class="card-head"><div class="grow"><h2 data-i18n="console.configuration_file">Configuration file</h2>
-            <div class="sub" data-i18n="console.every_option_this_node_reads_from">Every option this node reads from its file</div></div>
+            <div class="sub" data-i18n="console.every_option_this_node_reads_from">Every option this machine reads from its file</div></div>
             <span id="config-pill" class="badge"></span></div>
           <div class="card-body">
             <p id="config-path" class="msg mono"></p>

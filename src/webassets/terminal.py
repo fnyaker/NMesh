@@ -2094,7 +2094,7 @@ PAGE_HTML = """<!doctype html>
   <form id="login-form">
     <div class="mark" aria-hidden="true" data-i18n="console.nm">NM</div>
     <div><p class="eyebrow" data-i18n="term.terminal">Terminal</p><h1 data-i18n="fleet.sign_in">Sign in</h1></div>
-    <p class="muted small" data-i18n="term.the_terminal_uses_the_console">The terminal uses the console password of this node.</p>
+    <p class="muted small" data-i18n="term.the_terminal_uses_the_console">The terminal uses the console password of this machine.</p>
     <label class="field"><span data-i18n="console.console_password">Console password</span>
       <input id="password" type="password" autocomplete="current-password" autofocus></label>
     <button type="submit" class="primary wide" data-i18n="fleet.sign_in">Sign in</button>
@@ -2104,8 +2104,8 @@ PAGE_HTML = """<!doctype html>
 
 <div id="page" class="page hidden">
   <header class="tbar">
-    <a class="btn ghost sm" href="/fleet" title="Back to the fleet" data-i18n="fleet.fleet" data-i18n-attr="title:term.back_to_the_fleet">Fleet</a>
-    <label class="sr-only" for="node" data-i18n="node.node">Node</label>
+    <a class="btn ghost sm" href="/fleet" title="Back to Fleet" data-i18n="fleet.fleet" data-i18n-attr="title:term.back_to_the_fleet">Fleet</a>
+    <label class="sr-only" for="node" data-i18n="node.node">Machine</label>
     <select id="node" class="sm"></select>
     <span id="state" class="badge" data-i18n="term.idle">idle</span>
     <span class="grow"></span>
@@ -2118,7 +2118,7 @@ PAGE_HTML = """<!doctype html>
   </header>
 
   <div id="term" class="term full" tabindex="0" role="application"
-       aria-label="Remote shell" data-i18n-attr="aria-label:term.remote_shell"></div>
+       aria-label="Remote terminal" data-i18n-attr="aria-label:term.remote_shell"></div>
 
   <div id="keys" class="keys" role="toolbar" aria-label="Terminal keys" data-i18n-attr="aria-label:term.terminal_keys"></div>
 </div>
@@ -2251,7 +2251,7 @@ async function loadNodes(){
     '<option value="' + esc(entry.id) + '">' +
     esc(entry.label || entry.pseudo || shortId(entry.id)) + "</option>").join("");
   if(!NODES.length){
-    select.innerHTML = '<option value="" data-i18n="term.no_node_has_granted_a_shell">No node has granted a shell</option>';
+    select.innerHTML = '<option value="" data-i18n="term.no_node_has_granted_a_shell">No machine lets you open a terminal</option>';
     $("state").textContent = t("term.nothing_to_open");
     return;
   }

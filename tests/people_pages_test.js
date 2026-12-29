@@ -399,7 +399,7 @@ scenarios.an_import_says_everything_it_left_out = async (browser, server) => {
   await importing(page);
   await until("the report", () => page.evaluate(() => document.querySelector("#report").open));
   const seen = await text(page, "#report");
-  for(const wanted of ["2 contacts", "1 was already here", "with other nodes", "3 did not fit",
+  for(const wanted of ["2 contacts", "1 was already here", "with other machines", "3 did not fit",
                        "phone numbers", "first 1000"])
     check(seen.includes(wanted), "the report must say " + wanted, seen);
   await page.click('[data-shut="report"]');

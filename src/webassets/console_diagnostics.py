@@ -18,26 +18,26 @@ HTML = """        <div id="metrics" class="stats"></div>
         </article>
         <article id="feed-card" class="card" hidden>
           <div class="card-head"><div class="grow"><h2 data-i18n="console.happening_now">Happening now</h2>
-            <div class="sub" data-i18n="console.the_last_things_this_node_did_or_was">The last things this node did, or was told</div></div></div>
+            <div class="sub" data-i18n="console.the_last_things_this_node_did_or_was">The last things this machine did, or was told</div></div></div>
           <div class="card-body"><ul id="feed-list" class="feed"></ul></div>
         </article>
         <article class="card" data-part="tasks">
           <div class="card-head"><div class="grow"><h2 data-i18n="console.what_is_running">What is running</h2>
-            <div class="sub" data-i18n="console.every_background_job_this_node_keeps">Every background job this node keeps, and what wakes it</div></div>
+            <div class="sub" data-i18n="console.every_background_job_this_node_keeps">Every background task this machine keeps, and what wakes it</div></div>
             <span id="activity-pill" class="badge"></span></div>
           <div class="card-body">
             <p class="muted small" data-i18n="console.what_is_running_what">Each background task, how often it ran, and what it is waiting for.</p>
             <div class="table-wrap">
-              <table><thead><tr><th data-i18n="console.job">Job</th><th data-i18n="console.does">Does</th><th data-i18n="console.wakes_on">Wakes on</th>
+              <table><thead><tr><th data-i18n="console.job">Task</th><th data-i18n="console.does">Does</th><th data-i18n="console.wakes_on">Wakes on</th>
                 <th class="num" data-i18n="console.passes">Passes</th><th class="num" data-i18n="console.idle">Idle</th></tr></thead>
                 <tbody id="activity-rows"></tbody></table>
             </div>
-            <p id="activity-empty" class="empty" hidden data-i18n="console.nothing_registered_the_node_is_not">Nothing registered — the node is not started.</p>
+            <p id="activity-empty" class="empty" hidden data-i18n="console.nothing_registered_the_node_is_not">No task — the program is not started.</p>
           </div>
         </article>
         <article class="card" data-part="trace">
-          <div class="card-head"><div class="grow"><h2 data-i18n="console.protocol_trace">Protocol trace</h2>
-            <div class="sub" data-i18n="console.what_this_node_actually_sends_and">What this node actually sends and receives, by message type</div></div>
+          <div class="card-head"><div class="grow"><h2 data-i18n="console.protocol_trace">Packet trace</h2>
+            <div class="sub" data-i18n="console.what_this_node_actually_sends_and">What this machine actually sends and receives, by message type</div></div>
             <span id="trace-pill" class="badge"></span></div>
           <div class="card-body">
             <p class="muted small" data-i18n="console.trace_what">Records the type, size and destination of each packet, never its content. It stays in memory and stops by itself.</p>
@@ -58,10 +58,10 @@ HTML = """        <div id="metrics" class="stats"></div>
         </article>
         <article class="card" data-part="logs">
           <div class="card-head"><div class="grow"><h2 data-i18n="console.log_heading">Log</h2>
-            <div class="sub" data-i18n="console.what_this_node_says_about_itself">What this node says about itself — kept only while somebody asks</div></div>
+            <div class="sub" data-i18n="console.what_this_node_says_about_itself">What this machine says about itself — kept only while somebody asks</div></div>
             <span id="nlog-pill" class="badge"></span></div>
           <div class="card-body">
-            <p class="muted small" data-i18n="console.nothing_is_kept_until_it_is_started">Nothing is kept until it is started, and what was kept is dropped when the last one keeping it stops: an operator here, a trace that is running, or a console following this log from elsewhere. It lives in memory only, compressed, and is bounded by the size below.</p>
+            <p class="muted small" data-i18n="console.nothing_is_kept_until_it_is_started">Nothing is kept until recording starts, and what was kept is dropped when nobody needs it any more: an operator here, a running trace, or a console following this log from elsewhere. It stays in memory only, compressed, and never takes more than the size below.</p>
             <div class="toolbar">
               <button id="nlog-start" class="primary" data-i18n="console.start_recording">Start recording</button>
               <button id="nlog-stop" data-i18n="console.stop">Stop</button>

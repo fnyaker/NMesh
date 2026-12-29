@@ -6,19 +6,18 @@ stands around it (the choice between inviting and joining) is in
 ids it carries.
 """
 
-HTML = """        <p class="eyebrow" data-i18n="console.one_invitation_both_ways_round">One invitation, both ways round</p>
+HTML = """        <p class="eyebrow" data-i18n="console.one_invitation_both_ways_round">With an invitation</p>
         <article class="card">
-          <div class="card-head"><div class="grow"><h2 data-i18n="console.invite_a_node">Invite a node</h2>
-            <div class="sub" data-i18n="console.one_short_string_where_to_connect_a">One short string: where to connect, a way through somebody else
-              when that fails, and a single-use code</div></div></div>
+          <div class="card-head"><div class="grow"><h2 data-i18n="console.invite_a_node">Invite a machine</h2>
+            <div class="sub" data-i18n="console.one_short_string_where_to_connect_a">A short text to give to the other machine. It works only once.</div></div></div>
           <div class="card-body">
             <div class="notice warn"><span>The invitation <b data-i18n="console.is">is</b> the secret. Anyone who can
               read it can join this mesh until it expires or is used once.</span></div>
             <div class="split">
               <div class="stack">
                 <h3 data-i18n="console.create_one">Create one</h3>
-                <label class="field"><span data-i18n="console.into_which_node_s_network">Into which node's network</span>
-                  <select id="inv-from"><option value="" data-i18n="console.this_node">This node</option></select></label>
+                <label class="field"><span data-i18n="console.into_which_node_s_network">Into which machine's network</span>
+                  <select id="inv-from"><option value="" data-i18n="console.this_node">This machine</option></select></label>
                 <label class="field"><span data-i18n="console.valid_for">Valid for</span>
                   <select id="tk-ttl">
                     <option value="60" data-i18n="console.1_minute">1 minute</option>
@@ -45,20 +44,18 @@ HTML = """        <p class="eyebrow" data-i18n="console.one_invitation_both_ways
                   <button id="tk-scan-stop" hidden data-i18n="console.stop_camera">Stop camera</button>
                 </div>
                 <video id="tk-video" class="qr-video" hidden muted playsinline></video>
-                <p class="muted small" data-i18n="console.this_field_takes_any_of_them_an">This field takes any of them — an invitation, or a block
-                  pasted from an older node. There is nothing to choose between.</p>
+                <p class="muted small" data-i18n="console.this_field_takes_any_of_them_an">Paste an invitation, or a block of text from an older version: both work here.</p>
                 <p id="tk-scan-status" class="msg"></p>
               </div>
             </div>
           </div>
         </article>
-        <p class="eyebrow" data-i18n="console.when_neither_node_can_reach_the">When neither node can reach the other</p>
-        <details class="card"><summary data-i18n="console.connect_two_nodes_by_hand">Connect two nodes by hand</summary>
+        <p class="eyebrow" data-i18n="console.when_neither_node_can_reach_the">When neither machine can reach the other</p>
+        <details class="card"><summary data-i18n="console.connect_two_nodes_by_hand">Connect two machines by hand</summary>
           <div class="card-body">
-            <p class="muted small" data-i18n="console.for_nodes_that_cannot_see_each_other">For nodes that cannot see each other yet: three blocks of text,
-              moved by whatever channel you already trust.</p>
+            <p class="muted small" data-i18n="console.for_nodes_that_cannot_see_each_other">For machines that cannot see each other yet: three blocks of text, passed on by any means you already trust.</p>
             <div class="split">
-              <div class="stack"><h3 data-i18n="console.join_someone">Join someone</h3>
+              <div class="stack"><h3 data-i18n="console.join_someone">Join them</h3>
                 <button id="cx-request" data-i18n="console.1_create_request">1 · Create request</button>
                 <textarea id="cx-request-out" class="mono" rows="3" readonly placeholder="Send this request block" data-i18n-attr="placeholder:console.send_this_request_block"></textarea>
                 <textarea id="cx-reply-in" class="mono" rows="3" placeholder="3 · Paste their reply block" data-i18n-attr="placeholder:console.3_paste_their_reply_block"></textarea>
@@ -66,26 +63,26 @@ HTML = """        <p class="eyebrow" data-i18n="console.one_invitation_both_ways
               </div>
               <div class="stack"><h3 data-i18n="console.accept_someone">Accept someone</h3>
                 <textarea id="cx-accept-in" class="mono" rows="3" placeholder="Paste their request block" data-i18n-attr="placeholder:console.paste_their_request_block"></textarea>
-                <button id="cx-accept" data-i18n="console.2_make_invite">2 · Make invite</button>
-                <textarea id="cx-accept-out" class="mono" rows="3" readonly placeholder="Send this invite block back" data-i18n-attr="placeholder:console.send_this_invite_block_back_2"></textarea>
+                <button id="cx-accept" data-i18n="console.2_make_invite">2 · Make invitation</button>
+                <textarea id="cx-accept-out" class="mono" rows="3" readonly placeholder="Send this invitation block back" data-i18n-attr="placeholder:console.send_this_invite_block_back_2"></textarea>
               </div>
             </div>
             <p id="connect-status" class="msg"></p>
           </div>
         </details>
-        <p class="eyebrow" data-i18n="console.the_primitives">The primitives</p>
-        <details class="card"><summary data-i18n="console.invite_codes_and_certificates">Invite codes and certificates</summary>
+        <p class="eyebrow" data-i18n="console.the_primitives">Codes and certificates</p>
+        <details class="card"><summary data-i18n="console.invite_codes_and_certificates">Invitation codes and certificates</summary>
           <div class="card-body">
-            <div class="toolbar"><button id="gen-invite" data-i18n="console.generate_invite_code">Generate invite code</button>
+            <div class="toolbar"><button id="gen-invite" data-i18n="console.generate_invite_code">Generate invitation code</button>
               <code id="invite-out" class="mono grow"></code></div>
             <div class="toolbar">
               <label class="field grow"><span class="sr-only" data-i18n="fleet.address">Address</span>
                 <input id="join-uri" class="mono" placeholder="host:port" spellcheck="false" data-i18n-attr="placeholder:console.host_port"></label>
-              <label class="field grow"><span class="sr-only" data-i18n="console.invite_code">Invite code</span>
-                <input id="join-code" class="mono" placeholder="Invite code" spellcheck="false" data-i18n-attr="placeholder:console.invite_code"></label>
+              <label class="field grow"><span class="sr-only" data-i18n="console.invite_code">Invitation code</span>
+                <input id="join-code" class="mono" placeholder="Invitation code" spellcheck="false" data-i18n-attr="placeholder:console.invite_code"></label>
               <button id="join-btn" data-i18n="console.join">Join</button></div>
             <hr>
-            <div class="btn-row"><button id="show-cert" data-i18n="console.show_our_root_certificate">Show our root certificate</button></div>
+            <div class="btn-row"><button id="show-cert" data-i18n="console.show_our_root_certificate">Show this machine's root certificate</button></div>
             <textarea id="cert-out" class="mono" rows="3" readonly></textarea>
             <textarea id="trust-in" class="mono" rows="3" placeholder="Paste a root certificate to trust" data-i18n-attr="placeholder:console.paste_a_root_certificate_to_trust"></textarea>
             <div class="btn-row"><button id="trust-btn" data-i18n="console.trust_certificate">Trust certificate</button></div>

@@ -5,7 +5,7 @@ the media it listens on, and how it uses several links to one machine.
 
 HTML = """        <article class="card">
           <div class="card-head"><div class="grow"><h2 data-i18n="console.reachability">Reachability</h2>
-            <div class="sub" data-i18n="console.whether_other_nodes_can_open_a_link">Whether other nodes can open a link to this one</div></div></div>
+            <div class="sub" data-i18n="console.whether_other_nodes_can_open_a_link">Whether other machines can open a link to this one</div></div></div>
           <div class="card-body">
             <div id="network-summary" class="stats"></div>
             <div class="btn-row">
@@ -14,7 +14,7 @@ HTML = """        <article class="card">
             </div>
             <label class="check card-like"><input type="checkbox" role="switch" id="dyn-toggle">
               <span><b data-i18n="console.move_to_a_better_address">Move to a better address</b><br><span class="muted small" data-i18n="console.move_to_a_better_address_what">Moves a live link to another address of the same machine when that one does better: a local address instead of a public one, for example.</span></span></label>
-            <label class="field" for="balance"><span data-i18n="console.choosing_between_a_node_s_addresses">Choosing between a node’s addresses</span>
+            <label class="field" for="balance"><span data-i18n="console.choosing_between_a_node_s_addresses">Choosing between a machine's addresses</span>
               <span class="hint" data-i18n="console.balance_what">A machine can often be reached in several ways. This decides which is tried first: the fastest one measured, or the medium you prefer.</span>
               <input id="balance" type="range" min="0" max="100" step="5" value="50"
                      aria-describedby="balance-order"></label>
@@ -25,52 +25,52 @@ HTML = """        <article class="card">
         </article>
         <article class="card">
           <div class="card-head"><div class="grow"><h2 data-i18n="console.addressing">Addressing</h2>
-            <div class="sub" data-i18n="console.what_this_node_tells_other_nodes">What this node tells other nodes about itself</div></div></div>
+            <div class="sub" data-i18n="console.what_this_node_tells_other_nodes">What this machine tells the others about itself</div></div></div>
           <div class="card-body"><dl id="addressing" class="kv"></dl></div>
         </article>
         <article class="card">
           <div class="card-head"><div class="grow"><h2 data-i18n="console.transports">Transports</h2>
-            <div class="sub" data-i18n="console.one_block_per_medium_what_is_bound">One block per medium: what is bound, what it carries, what it takes</div></div></div>
+            <div class="sub" data-i18n="console.one_block_per_medium_what_is_bound">One block per medium: its addresses, the links it carries, its settings</div></div></div>
           <div class="card-body">
-            <p class="muted small" data-i18n="console.settings_apply_to_the_running_node">Settings apply to the running node immediately unless one says otherwise, then go to the configuration file so they survive a restart. A value the transport refuses never reaches the file.</p>
+            <p class="muted small" data-i18n="console.settings_apply_to_the_running_node">Settings apply at once unless one says otherwise, then go to the configuration file so they survive a restart. A value the transport refuses never reaches the file.</p>
             <div id="transport-blocks" class="stack"></div>
           </div>
         </article>
         <article class="card">
           <div class="card-head"><div class="grow"><h2 data-i18n="console.multi_link_operation">Multi-link operation</h2>
-            <div class="sub" data-i18n="console.two_links_to_one_node_carrying_its">Two links to one node, carrying its traffic together</div></div></div>
+            <div class="sub" data-i18n="console.two_links_to_one_node_carrying_its">Two links to one machine, carrying its traffic together</div></div></div>
           <div class="card-body">
             <div id="mlo-summary" class="stats"></div>
             <p class="muted small" data-i18n="console.mlo_what">When two links lead to the same machine, packets go down both in turn. Each link is then tested every hundred milliseconds, so this runs only while the machine is in use unless it is always on. A link that loses too much is set aside until it recovers.</p>
-            <p class="muted small" data-i18n="console.packets_spread_over_two_links_arrive">Packets spread over two links arrive out of order by roughly twice the measured skew. Apps have to expect that, with or without this: a mesh routes, and a routed reply was never obliged to arrive after the one before it.</p>
+            <p class="muted small" data-i18n="console.packets_spread_over_two_links_arrive">Packets spread over two links arrive out of order by roughly twice the measured skew. Apps have to expect that, with or without this: on a mesh network, a reply was never obliged to arrive after the one before it.</p>
             <label class="check card-like"><input type="checkbox" role="switch" id="mlo-always">
               <span><b data-i18n="console.mlo_always">Always on</b><br><span class="muted small" data-i18n="console.mlo_always_what">Off, two links work together only while this machine is in use.</span></span></label>
             <div class="form-grid">
-              <label class="field" for="mlo-skew"><span data-i18n="console.skew_two_links_may_differ_by">Skew two links may differ by</span>
-                <span class="hint" data-i18n="console.further_apart_than_this_and_they_are">Further apart than this and they are not bundled: striping across a fast link and a slow one delivers half the packets late.</span>
+              <label class="field" for="mlo-skew"><span data-i18n="console.skew_two_links_may_differ_by">Delay allowed between two links (ms)</span>
+                <span class="hint" data-i18n="console.further_apart_than_this_and_they_are">Further apart than this and they are not combined: sharing packets between a fast link and a slow one makes half of them late.</span>
                 <input id="mlo-skew" type="number" min="1" max="10000" step="1"></label>
-              <label class="field" for="mlo-drop"><span data-i18n="console.drop_share_that_benches_a_link">Drop share that benches a link</span>
-                <span class="hint" data-i18n="console.percent_of_its_last_50_probes_it">Percent of its last 50 probes. It rejoins at half this, so a link at the threshold does not flap in and out on one probe.</span>
+              <label class="field" for="mlo-drop"><span data-i18n="console.drop_share_that_benches_a_link">Loss that sets a link aside</span>
+                <span class="hint" data-i18n="console.percent_of_its_last_50_probes_it">Percent of its last 50 tests. It rejoins at half this, so a link at the limit does not flap in and out on one test.</span>
                 <input id="mlo-drop" type="number" min="1" max="100" step="1"></label>
             </div>
             <hr>
             <p class="muted small" data-i18n="console.probe_ranges_what">How often other machines may ask this one to test a link. Two machines use the fastest pace both accept, and nothing a machine sends can go below these numbers.</p>
             <div class="form-grid">
-              <label class="field" for="ka-fast-min"><span data-i18n="console.fastest_ever">Fastest while busy</span>
-                <span class="hint" data-i18n="console.the_fastest_this_node_will_be_probed">The fastest this node will be probed, striping or not.</span>
+              <label class="field" for="ka-fast-min"><span data-i18n="console.fastest_ever">Shortest test interval while busy (ms)</span>
+                <span class="hint" data-i18n="console.the_fastest_this_node_will_be_probed">This machine is never tested more often than this, links combined or not.</span>
                 <input id="ka-fast-min" type="number" min="50" max="600000" step="10"></label>
-              <label class="field" for="ka-fast-max"><span data-i18n="console.slowest_still_fast">Slowest while busy</span>
-                <span class="hint" data-i18n="console.beyond_this_striping_is_not_worth_it">Beyond this, striping is not worth it to this node.</span>
+              <label class="field" for="ka-fast-max"><span data-i18n="console.slowest_still_fast">Longest test interval while busy (ms)</span>
+                <span class="hint" data-i18n="console.beyond_this_striping_is_not_worth_it">Beyond this, combining links is not worth it to this machine.</span>
                 <input id="ka-fast-max" type="number" min="50" max="600000" step="10"></label>
-              <label class="field" for="ka-slow-min"><span data-i18n="console.fastest_when_idle">Fastest at rest</span>
-                <span class="hint" data-i18n="console.with_nothing_happening_no_more_often">With nothing happening, no more often than this.</span>
+              <label class="field" for="ka-slow-min"><span data-i18n="console.fastest_when_idle">Shortest test interval at rest (ms)</span>
+                <span class="hint" data-i18n="console.with_nothing_happening_no_more_often">At rest, no more often than this.</span>
                 <input id="ka-slow-min" type="number" min="50" max="600000" step="1000"></label>
-              <label class="field" for="ka-slow-max"><span data-i18n="console.slowest_when_idle">Slowest at rest</span>
+              <label class="field" for="ka-slow-max"><span data-i18n="console.slowest_when_idle">Longest test interval at rest (ms)</span>
                 <span class="hint" data-i18n="console.past_this_the_link_stops_being">Past this the link stops being believable. Kept under the medium’s own timeout whatever is agreed.</span>
                 <input id="ka-slow-max" type="number" min="50" max="600000" step="1000"></label>
             </div>
             <div class="table-wrap"><table>
-              <thead><tr><th data-i18n="node.node">Node</th><th data-i18n="console.link">Link</th><th class="num" data-i18n="console.round_trip">Round trip</th>
+              <thead><tr><th data-i18n="node.node">Machine</th><th data-i18n="console.link">Link</th><th class="num" data-i18n="console.round_trip">Round trip</th>
                 <th class="num" data-i18n="console.loss">Loss</th><th data-i18n="node.state">State</th><th class="num" data-i18n="console.reordering">Reordering</th></tr></thead>
               <tbody id="mlo-list"></tbody></table></div>
             <p id="mlo-status" class="msg"></p>

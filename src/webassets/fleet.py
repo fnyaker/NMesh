@@ -36,7 +36,7 @@ FLEET_HTML = """<!doctype html>
   <form id="login-form">
     <div class="mark" aria-hidden="true" data-i18n="console.nm">NM</div>
     <div><p class="eyebrow" translate="no">Fleet</p><h1 data-i18n="fleet.sign_in">Sign in</h1></div>
-    <p class="muted small" data-i18n="fleet.fleet_uses_the_console_password_of">Fleet uses the console password of this node.</p>
+    <p class="muted small" data-i18n="fleet.fleet_uses_the_console_password_of">Fleet uses the console password of this machine.</p>
     <label class="field"><span data-i18n="console.console_password">Console password</span>
       <input id="password" type="password" autocomplete="current-password" autofocus></label>
     <button type="submit" class="primary wide" data-i18n="fleet.sign_in">Sign in</button>
@@ -70,8 +70,8 @@ FLEET_HTML = """<!doctype html>
 
   <main id="main">
     <header class="topbar">
-      <div class="who"><span class="badge" data-i18n="console.this_node">This node</span>
-        <button id="me" class="ghost sm mono" title="This node's id" data-i18n-attr="title:fleet.this_node_s_id"></button></div>
+      <div class="who"><span class="badge" data-i18n="console.this_node">This machine</span>
+        <button id="me" class="ghost sm mono" title="This machine&#x27;s id" data-i18n-attr="title:fleet.this_node_s_id"></button></div>
       <span class="grow"></span>
       <div class="menu-wrap">
         <button id="notif-open" class="icon" data-menu="notif" aria-haspopup="true"
@@ -291,7 +291,7 @@ FLEET_HTML = """<!doctype html>
               <label class="check"><input id="ssh-sudo" type="checkbox" checked>
                 <span data-i18n="fleet.this_user_can_use_sudo">The SSH user is an administrator (sudo)</span></label>
               <div class="form-grid">
-                <label class="field"><span data-i18n="fleet.otherwise_an_account_that_can">Otherwise, an account that is</span>
+                <label class="field"><span data-i18n="fleet.otherwise_an_account_that_can">Otherwise, an administrator account</span>
                   <input id="sudo-user" autocomplete="off" spellcheck="false" disabled></label>
                 <label class="field"><span data-i18n="fleet.its_password">Its password</span>
                   <input id="sudo-pass" type="password" autocomplete="new-password" placeholder="optional" disabled data-i18n-attr="placeholder:fleet.optional"></label>
@@ -330,7 +330,7 @@ FLEET_HTML = """<!doctype html>
         </div>
         <div class="card-body tight">
           <div id="term" class="term" tabindex="0" role="application"
-               aria-label="Remote shell" data-i18n-attr="aria-label:term.remote_shell"></div>
+               aria-label="Remote terminal" data-i18n-attr="aria-label:term.remote_shell"></div>
           <form id="term-form" class="toolbar padded">
             <label class="field grow"><span class="sr-only" data-i18n="fleet.send_a_whole_line">Send a whole line</span>
               <input id="term-in" class="mono" placeholder="Or type a whole line here, then Enter"

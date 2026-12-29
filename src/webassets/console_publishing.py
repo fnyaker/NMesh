@@ -6,7 +6,7 @@ site, whose signature this node accepts, and signing things of its own.
 HTML = """        <article class="card">
           <div class="card-head"><div class="grow"><h2 data-i18n="console.updates_from_the_mesh">Updates from the network</h2>
             <div class="sub" data-i18n="console.updates_from_the_mesh_what">Another machine can hand out a new version, without any website. Ask for it by name and check who signed it.</div></div>
-            <button id="pkg-wide" data-i18n="console.ask_the_network" title="Ask the network, not just what this node already holds" data-i18n-attr="title:console.ask_the_network_not_just_what_this">Ask the network</button></div>
+            <button id="pkg-wide" data-i18n="console.ask_the_network" title="Search the whole network, not just what this machine already has" data-i18n-attr="title:console.ask_the_network_not_just_what_this">Search the network</button></div>
           <div class="card-body stack">
             <p id="update-standing" class="msg"></p>
             <label class="field"><span data-i18n="console.package_name">Package name</span>
@@ -17,25 +17,25 @@ HTML = """        <article class="card">
         </article>
 
         <article class="card">
-          <div class="card-head"><div class="grow"><h2 data-i18n="console.what_you_are_watching">What you are watching</h2>
-            <div class="sub" data-i18n="console.packages_this_node_checks_on_and">Packages this node checks on, and what it may install alone</div></div></div>
+          <div class="card-head"><div class="grow"><h2 data-i18n="console.what_you_are_watching">What you follow</h2>
+            <div class="sub" data-i18n="console.packages_this_node_checks_on_and">Packages this machine checks on, and what it may install alone</div></div></div>
           <div class="card-body stack">
             <div class="table-wrap">
               <table><thead><tr><th data-i18n="pkg.package">Package</th><th data-i18n="console.signed_by">Signed by</th><th data-i18n="console.agreeing">Agreeing</th>
                 <th data-i18n="console.automatic">Automatic</th><th></th></tr></thead>
                 <tbody id="watch-rows"></tbody></table>
             </div>
-            <p id="watch-empty" class="empty" hidden data-i18n="console.nothing_watched">Nothing is being watched. Open a package and turn on Watch for new versions.</p>
+            <p id="watch-empty" class="empty" hidden data-i18n="console.nothing_watched">Nothing is followed. Open a package and turn on “Follow new versions”.</p>
             <p class="muted small" data-i18n="console.agreeing_what">Agreeing counts the keys you chose that signed the very same code. An automatic install waits until as many agree as you asked for.</p>
             <p id="watch-status" class="msg"></p>
           </div>
         </article>
 
         <article class="card">
-          <div class="card-head"><div class="grow"><h2 data-i18n="console.when_this_node_looks">When this node looks</h2>
+          <div class="card-head"><div class="grow"><h2 data-i18n="console.when_this_node_looks">When this machine looks for updates</h2>
             <div class="sub" data-i18n="console.how_often_it_goes_checking_and">How often it goes checking, and whether it bothers when idle</div></div></div>
           <div class="card-body">
-            <dl class="kv"><dt data-i18n="console.sweep">Sweep</dt><dd id="update-cadence">—</dd>
+            <dl class="kv"><dt data-i18n="console.sweep">Checks</dt><dd id="update-cadence">—</dd>
               <dt data-i18n="console.while_nobody_is_here">While nobody is here</dt><dd id="update-idle">—</dd>
               <dt data-i18n="console.says_which_version_it_runs">Says which version it runs</dt><dd id="update-recommend">—</dd></dl>
             <p class="muted small" data-i18n="console.when_this_node_looks_what">An announced version is always noticed. This is about going to look for one unprompted, which costs energy.</p>
@@ -53,7 +53,7 @@ HTML = """        <article class="card">
                 <th data-i18n="console.counts_towards_a_quorum">Counts towards a quorum</th><th></th></tr></thead>
                 <tbody id="publisher-rows"></tbody></table>
             </div>
-            <p id="publisher-empty" class="empty" hidden data-i18n="console.no_key_pinned_this_node_installs">No key pinned — this node installs nothing from the mesh on its own. Find a package above and pin the key that signed it.</p>
+            <p id="publisher-empty" class="empty" hidden data-i18n="console.no_key_pinned_this_node_installs">No key accepted — this machine installs nothing from the network on its own. Find a package above and trust the key that signed it.</p>
             <p class="muted small" data-i18n="console.accepted_for_what">A key taken from an app is accepted for that app only. It can never replace this program.</p>
             <p class="muted small" data-i18n="console.automatic_what">Install automatically lets whoever holds that key replace this program at any time. Choose it only for a key you trust fully.</p>
             <p class="muted small" data-i18n="console.quorum_what">Counts towards a quorum is weaker: the key only has a say when several of them signed the same release. The setting release_quorum says how many must agree; 0 turns this off.</p>
@@ -63,7 +63,7 @@ HTML = """        <article class="card">
 
         <article class="card">
           <div class="card-head"><div class="grow"><h2 data-i18n="console.publisher_keys_held_here">Publisher keys held here</h2>
-            <div class="sub" data-i18n="console.keys_this_node_can_sign_a_release">Keys this node can sign a release with</div></div></div>
+            <div class="sub" data-i18n="console.keys_this_node_can_sign_a_release">Keys this machine can sign a release with</div></div></div>
           <div class="card-body stack">
             <p class="muted small" data-i18n="console.publisher_key_what">A publisher key signs what this machine publishes. It is kept under a passphrase and unlocked only while signing.</p>
             <div class="table-wrap">
@@ -71,18 +71,18 @@ HTML = """        <article class="card">
                 <th></th></tr></thead>
                 <tbody id="key-rows"></tbody></table>
             </div>
-            <p id="key-empty" class="empty" hidden data-i18n="console.no_publisher_key_here_this_node">No publisher key here — this node signs releases with its own identity.</p>
+            <p id="key-empty" class="empty" hidden data-i18n="console.no_publisher_key_here_this_node">No publisher key here — this machine signs releases with its own identity.</p>
             <div class="form-grid">
               <label class="field"><span data-i18n="fleet.name">Name</span>
                 <input id="key-label" autocomplete="off" placeholder="what this key is for" data-i18n-attr="placeholder:console.what_this_key_is_for"></label>
               <label class="field"><span data-i18n="console.passphrase">Passphrase</span>
                 <input id="key-pass" type="password" autocomplete="new-password">
-                <span class="hint" data-i18n="console.it_never_leaves_this_machine_lose_it">It never leaves this machine. Lose it and the key is gone — there is no recovery, which is what makes a copied file useless.</span></label>
+                <span class="hint" data-i18n="console.it_never_leaves_this_machine_lose_it">NMesh cannot recover it: lose it and the key is gone. That is also what makes a copied file useless.</span></label>
             </div>
             <div class="btn-row"><button id="key-create" class="primary" data-i18n="console.make_a_key">Make a key</button></div>
             <details><summary class="small" data-i18n="console.already_have_a_key_file">Already have a key file?</summary>
               <div class="stack">
-                <p class="muted small" data-i18n="console.a_key_made_before_this_node_had">A key made before this node had somewhere to keep them is a file nothing can name — and naming it by id is what lets a release be signed with it, or offered to somebody. Give the path and the passphrase above.</p>
+                <p class="muted small" data-i18n="console.a_key_made_before_this_node_had">Import a key file made elsewhere, or by an older version, to sign with it or give it to somebody from here. Fill in its path and the passphrase above.</p>
                 <label class="field"><span data-i18n="console.path_on_this_machine">Path on this machine</span>
                   <input id="key-path" class="mono" autocomplete="off" spellcheck="false"
                          placeholder="/path/to/publisher.key" translate="no"></label>
@@ -105,7 +105,7 @@ HTML = """        <article class="card">
             <div class="form-grid">
               <label class="field"><span data-i18n="console.key_to_share">Key to share</span>
                 <select id="share-key"></select></label>
-              <label class="field"><span data-i18n="fleet.node_id">Node id</span>
+              <label class="field"><span data-i18n="fleet.node_id">Machine id</span>
                 <input id="share-node" autocomplete="off" spellcheck="false" class="mono" placeholder="who receives it" data-i18n-attr="placeholder:console.who_receives_it"></label>
               <label class="field"><span data-i18n="console.its_passphrase">Its passphrase</span>
                 <input id="share-pass" type="password" autocomplete="off">
@@ -118,8 +118,8 @@ HTML = """        <article class="card">
         </article>
 
         <article class="card">
-          <div class="card-head"><div class="grow"><h2 data-i18n="console.publish_this_node_s_code">Publish this node's code</h2>
-            <div class="sub" data-i18n="console.sign_what_is_installed_here_and">Sign what is installed here and offer it to the mesh</div></div></div>
+          <div class="card-head"><div class="grow"><h2 data-i18n="console.publish_this_node_s_code">Publish this machine's program</h2>
+            <div class="sub" data-i18n="console.sign_what_is_installed_here_and">Sign what is installed here and offer it to the network</div></div></div>
           <div class="card-body stack">
             <p class="muted small" data-i18n="console.publish_code_what">The program installed here is signed and announced. It is sent only when somebody who accepts the key asks for it.</p>
             <label class="field"><span data-i18n="console.release_notes">Release notes</span>
@@ -127,11 +127,11 @@ HTML = """        <article class="card">
             <div class="form-grid">
               <label class="field"><span data-i18n="console.sign_with">Sign with</span>
                 <select id="publish-signer"></select>
-                <span class="hint" data-i18n="console.a_publisher_key_is_the_safer_choice">A publisher key is the safer choice: it is unlocked for this one signature. The node identity is already unlocked and always will be.</span></label>
+                <span class="hint" data-i18n="console.a_publisher_key_is_the_safer_choice">A publisher key is the safer choice: it is unlocked for this one signature. The machine's identity key is already unlocked and always will be.</span></label>
               <label class="field" id="publish-pass-field" hidden><span data-i18n="console.its_passphrase">Its passphrase</span>
                 <input id="publish-pass" type="password" autocomplete="off"></label>
             </div>
-            <dl class="kv"><dt data-i18n="console.this_node_s_identity_key">This node's identity key</dt>
+            <dl class="kv"><dt data-i18n="console.this_node_s_identity_key">This machine's identity key</dt>
               <dd><code id="publish-key" class="inline key-text"></code></dd></dl>
             <div class="btn-row"><button id="publish-go" data-i18n="console.publish">Publish</button></div>
             <p id="publish-status" class="msg"></p>

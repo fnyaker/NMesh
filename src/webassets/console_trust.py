@@ -5,42 +5,42 @@ turned away, and the two ways trust is taken back.
 
 HTML = """        <article class="card">
           <div class="card-head"><div class="grow"><h2 data-i18n="console.membership">Membership</h2>
-            <div class="sub" data-i18n="console.the_certificate_chain_this_node">The certificate chain this node presents to prove it belongs</div></div></div>
+            <div class="sub" data-i18n="console.the_certificate_chain_this_node">The certificate chain this machine shows to prove it belongs</div></div></div>
           <div class="card-body">
-            <p class="muted small" data-i18n="console.a_membership_is_issued_for_a_year">A membership is issued for a year and renewed automatically a month before it runs out, from the node that admitted this one. It is the one trust failure a node can see coming: once the chain expires nothing will authenticate it, and the only way back in is a fresh invitation.</p>
+            <p class="muted small" data-i18n="console.a_membership_is_issued_for_a_year">A membership is issued for a year and renewed automatically a month before it runs out, by the machine that admitted this one. It is the one trust problem that can be seen coming: once it has run out nobody accepts this machine any more, and the only way back in is a new invitation.</p>
             <dl id="trust" class="kv"></dl>
           </div>
         </article>
         <article class="card" id="abuse-card">
-          <div class="card-head"><div class="grow"><h2 data-i18n="console.nodes_under_suspicion">Nodes under suspicion</h2>
-            <div class="sub" data-i18n="console.what_the_applications_and_the_core">What the applications and the core have reported</div></div></div>
+          <div class="card-head"><div class="grow"><h2 data-i18n="console.nodes_under_suspicion">Machines under suspicion</h2>
+            <div class="sub" data-i18n="console.what_the_applications_and_the_core">What the apps and the core have reported</div></div></div>
           <div class="card-body">
-            <p class="muted small" data-i18n="console.being_in_the_network_is_not_being">Being in the network is not being trusted. Each application sets its own idea of too much — only chat knows what too many messages is — and reports the sender; this node decides what the reports add up to. A node past the first threshold stops being served, silently: it is told nothing, so it learns as late as possible. Complaints fade on their own, so a node that misbehaved once and then behaved comes back without anyone doing anything.</p>
+            <p class="muted small" data-i18n="console.being_in_the_network_is_not_being">Being in the network is not being trusted. Each app sets its own idea of too much — only chat knows what too many messages is — and reports the sender; this machine decides what the reports add up to. A machine past the first threshold stops being served, silently: it is told nothing, so it learns as late as possible. Complaints fade on their own, so a machine that misbehaved once and then behaved comes back without anyone doing anything.</p>
             <p id="abuse-none" class="muted small" data-i18n="console.nobody_under_suspicion">No machine is under suspicion.</p>
             <div class="table-wrap" id="abuse-table" hidden><table class="rows">
-            <thead><tr><th data-i18n="node.node">Node</th><th data-i18n="console.standing">Standing</th><th class="num" data-i18n="console.score">Score</th>
+            <thead><tr><th data-i18n="node.node">Machine</th><th data-i18n="console.standing">Standing</th><th class="num" data-i18n="console.score">Score</th>
               <th class="num" data-i18n="console.accusers">Accusers</th><th data-i18n="console.why">Why</th><th></th></tr></thead>
             <tbody id="abuse-list"></tbody></table></div>
             <div id="notice-block" hidden>
               <h3 data-i18n="console.noticed_not_judged">Noticed, not judged</h3>
-              <p class="muted small" data-i18n="console.things_this_node_saw_and_will_not">What this node noticed and leaves to you, because the usual explanation is you: a machine whose traffic suddenly looks like another one (you updated it), or a member that admitted far more machines at once than ever (you added some). It cannot tell this from a stolen key or a made-up crowd. Nothing is held against anyone here: saying it was you makes what they do now the new normal.</p>
+              <p class="muted small" data-i18n="console.things_this_node_saw_and_will_not">What this machine noticed and leaves to you, because the usual explanation is you: a machine whose traffic suddenly looks like another one (you updated it), or a member that admitted far more machines at once than ever (you added some). It cannot tell this from a stolen key or a made-up crowd. Nothing is held against anyone here: saying it was you makes what they do now the new normal.</p>
               <div id="notice-list" class="stack"></div>
             </div>
             <dl id="behaviour" class="kv"></dl>
           </div>
         </article>
         <article class="card" id="refusals-card" hidden>
-          <div class="card-head"><div class="grow"><h2 data-i18n="console.refused_handshakes">Refused handshakes</h2>
-            <div class="sub" data-i18n="console.links_that_reached_this_node_and">Links that reached this node and were turned away, and why</div></div></div>
+          <div class="card-head"><div class="grow"><h2 data-i18n="console.refused_handshakes">Refused connections</h2>
+            <div class="sub" data-i18n="console.links_that_reached_this_node_and">Connections that reached this machine and were turned away, and why</div></div></div>
           <div class="card-body">
-            <p class="muted small" data-i18n="console.a_node_drops_anything_it_cannot">A node drops anything it cannot verify, which is the point — but a mesh that will not connect looks the same from outside as one nobody is calling. These are the tests that failed, newest first. Nothing here is an error on its own: a stranger dialling a closed door lands here too.</p>
+            <p class="muted small" data-i18n="console.a_node_drops_anything_it_cannot">A machine drops anything it cannot verify, which is the point — but a network that will not connect looks the same from outside as one nobody is calling. These are the checks that failed, newest first. Nothing here is an error on its own: a stranger trying a closed door lands here too.</p>
             <div class="table-wrap"><table class="rows">
             <thead><tr><th data-i18n="console.reason">Reason</th><th data-i18n="console.from">From</th><th class="num" data-i18n="console.times">Times</th><th data-i18n="console.last">Last</th></tr></thead>
             <tbody id="refusals-list"></tbody></table></div>
           </div>
         </article>
         <article class="card" data-part="anchors">
-          <div class="card-head"><div class="grow"><h2 data-i18n="console.anchors_this_node_trusts">Anchors this node trusts</h2>
+          <div class="card-head"><div class="grow"><h2 data-i18n="console.anchors_this_node_trusts">Anchors this machine trusts</h2>
             <div class="sub" data-i18n="console.anchors_what">Every membership that leads back to one of these is accepted here</div></div></div>
           <div class="card-body"><div id="roots-list" class="stack"></div>
             <p id="roots-status" class="msg"></p></div>
@@ -50,7 +50,7 @@ HTML = """        <article class="card">
             <div class="sub" data-i18n="console.take_back_what">Only for a machine this one admitted. The whole network is told, and its links here end.</div></div></div>
           <div class="card-body">
             <div class="toolbar">
-              <label class="field grow"><span data-i18n="fleet.node_id">Node id</span>
+              <label class="field grow"><span data-i18n="fleet.node_id">Machine id</span>
                 <input id="revoke-node" class="mono" spellcheck="false" autocomplete="off"></label>
               <label class="field"><span data-i18n="console.reason">Reason</span>
                 <select id="revoke-reason">

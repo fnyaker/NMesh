@@ -34,7 +34,7 @@ HTML = """      <div class="page-head">
           <div class="toolbar">
             <label class="field grow"><span data-i18n="console.app_name">App name</span>
               <input id="app-search" type="search" autocomplete="off" spellcheck="false"></label>
-            <button id="app-wide" data-i18n="console.ask_the_network" title="Ask the network, not just what this node already holds" data-i18n-attr="title:console.ask_the_network_not_just_what_this">Ask the network</button></div>
+            <button id="app-wide" data-i18n="console.ask_the_network" title="Search the whole network, not just what this machine already has" data-i18n-attr="title:console.ask_the_network_not_just_what_this">Search the network</button></div>
           <div id="app-results"></div>
         </div>
       </article>

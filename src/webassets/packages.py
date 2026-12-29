@@ -554,11 +554,10 @@ PAGE_HTML = """<!doctype html>
   <form id="login-form">
     <div class="mark" aria-hidden="true" data-i18n="console.nm">NM</div>
     <div><p class="eyebrow" data-i18n="pkg.package">Package</p><h1 data-i18n="fleet.sign_in">Sign in</h1></div>
-    <p class="muted small" data-i18n="node.this_page_reads_the_console_of_this">This page reads the console of this node, so it needs
-      the console password.</p>
+    <p class="muted small" data-i18n="node.this_page_reads_the_console_of_this">This page uses the console of this machine, so it needs the console password.</p>
     <label class="field"><span data-i18n="console.console_password">Console password</span>
       <input id="password" type="password" autocomplete="current-password" autofocus></label>
-    <button type="submit" class="primary wide" data-i18n="fleet.enter">Enter</button>
+    <button type="submit" class="primary wide" data-i18n="fleet.enter">Sign in</button>
     <p id="login-error" class="msg error" role="alert"></p>
   </form>
 </div>

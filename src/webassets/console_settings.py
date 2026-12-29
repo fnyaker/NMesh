@@ -15,7 +15,7 @@ HTML = """      <div class="page-head">
           <div class="card-body">
             <label class="field"><span data-i18n="fleet.name">Name</span>
               <input id="pseudo-input" type="text" maxlength="50" autocomplete="off" spellcheck="false"></label>
-            <label class="field only-expert"><span data-i18n="fleet.node_id">Node id</span>
+            <label class="field only-expert"><span data-i18n="fleet.node_id">Machine id</span>
               <input id="pseudo-id" type="text" class="mono" readonly></label>
             <div class="btn-row"><button id="pseudo-save" class="primary" data-i18n="console.save_name">Save name</button>
               <button id="pseudo-clear" data-i18n="console.remove_the_name">Remove the name</button></div>
@@ -57,7 +57,7 @@ HTML = """      <div class="page-head">
 
         <article class="card" id="power-card" data-part="energy" hidden>
           <div class="card-head"><div class="grow"><h2 data-i18n="console.energy_and_performance">Energy and performance</h2>
-            <div class="sub" data-i18n="console.how_much_this_node_may_spend_to_stay">How much this node may spend to stay quick</div></div>
+            <div class="sub" data-i18n="console.how_much_this_node_may_spend_to_stay">How much energy this machine may use to stay quick</div></div>
             <span id="power-pill" class="badge"></span></div>
           <div class="card-body">
             <label class="field" for="power-step"><span class="sr-only" data-i18n="console.energy_and_performance">Energy and performance</span>
