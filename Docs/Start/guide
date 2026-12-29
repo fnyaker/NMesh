@@ -1,0 +1,136 @@
+# Quick start
+
+Two machines in a network of your own. One makes the network, the other joins it with
+a code. This is the system install on Linux; a user
+install, macOS, Android and Docker are in [`../Setup/guide`](../Setup/guide).
+
+You need `git` and an account that may use `sudo`. The installer fetches the rest,
+Python 3.11 included where the distribution has it. It also compiles the
+post-quantum library, once per machine: that takes minutes, longer on a small board.
+
+## 1. Install the first machine
+
+Take the one that is most often on. If you have a small public server, take that.
+
+```bash
+git clone https://github.com/fnyaker/NMesh.git
+cd NMesh
+sudo ./install.sh
+```
+
+NMesh now runs as a service and starts with the machine. The last lines say where
+everything is: the program in `/opt/nmesh`, its data in `/var/lib/nmesh`.
+
+## 2. Open the console
+
+Read the first password. It is written nowhere else, and the file disappears at
+the first sign-in:
+
+```bash
+sudo cat /var/lib/nmesh/console.first-password
+```
+
+Then open `https://127.0.0.1:8787` on that machine. For a server with no screen, open
+a way to it from your own computer first, and leave that window open:
+
+```bash
+ssh -L 8787:127.0.0.1:8787 you@server
+```
+
+The browser warns about the certificate, because the machine made it itself. Compare
+its SHA-256 fingerprint with the one in the service's log (`journalctl -u nmesh`),
+then accept it. Once in, set a password of your own in **Settings → Console password**
+and a name in **Settings → Name of this machine**.
+
+## 3. Create the network, and keep its key
+
+**Home → Create your network.** Give it a name. The page names a file,
+`/var/lib/nmesh/node.key`: copy it to a USB stick you keep somewhere safe, tick *I have copied
+this file to a safe place*, then **Create the network**.
+
+This machine is now the *main machine*. It alone can name the others that may invite.
+Without a copy of that key, once the main machine is dead that list never changes again.
+With it, anybody can take the network over: show it to nobody.
+
+Create a network **once**. On every other machine you *join*.
+
+## 4. Add a second machine
+
+Install NMesh on it (step 1) and open its console (step 2). Then, on the **first**
+machine: **Machines → Add a machine → Invite a machine**.
+
+| Where the two machines are | Make |
+|---|---|
+| on the same Wi-Fi or cable network | under **Options**, tick *For this local network only*, then **Make a short code** |
+| anywhere, and a second member can check the address from outside | **Make a short code**: 21 letters and digits, 15 minutes |
+| anywhere, and the first machine is alone in its network | **Make a long invitation**: a text or a `.nmesh` file, 24 hours |
+
+Take the long one whenever you can copy or send a file. It names every machine that can
+answer, and does not depend on one being on. Whoever holds an invitation can come in
+once: keep it private.
+
+On the **new** machine: **Home → Use an invitation**, type the code, or paste the text or
+open the file, then **Join**. It shows the network's name and a *mark* of eight characters:
+compare it with the first machine's. If they differ, press *They differ: leave this network*.
+
+**The first machine must be reachable**: on the same local network, or at a public
+address with TCP port 9000 open. Behind a home router, forward that port to it, then give
+the address under **Options → Advanced: give the address yourself**. No invitation goes
+round this.
+
+The same from a terminal:
+
+```bash
+nmeshctl login                          # on each machine, once every 8 hours
+nmeshctl network create Home            # first machine
+nmeshctl invite --lan                   # first machine; `--long --file laptop.nmesh` for a file
+nmeshctl join 'THE CODE'                # new machine; or: nmeshctl join laptop.nmesh
+```
+
+## 5. Check that it works
+
+**Home** on both says *Connected to 1 machine*. Under **Machines**, open the other one and
+press **Test**: *This machine answers.* In a terminal, `nmeshctl members` lists both.
+
+Then, on the main machine, let a second one invite: **Machines → See this network →
+Let it invite**. Memberships are renewed by such machines, so the network goes on when
+the main one is off. Choose one you trust fully.
+
+## 6. Update, and go back
+
+**Settings → Updates**, or `nmeshctl update`. A system install takes only a version signed
+with a key it accepts. While `nmeshctl keys list` says `(none)`, update from the sources:
+
+```bash
+git pull && sudo ./install.sh
+```
+
+The new version is installed beside the old one. If it does not stay up, or cannot find the
+network again, the old one comes back alone. To go back yourself: **Settings → Updates → Go
+back to version …**, or `nmeshctl rollback`. More: [`../Updates/guide`](../Updates/guide).
+
+## 7. Keep a copy of what matters
+
+| | |
+|---|---|
+| `/var/lib/nmesh/node.key` | who this machine is; on the main one, the network itself |
+| the rest of `/var/lib/nmesh` | settings, memberships, conversations, address books |
+
+```bash
+sudo systemctl stop nmesh
+sudo sh -c 'umask 077; tar -C /var/lib -czf /root/nmesh-backup.tar.gz nmesh'
+sudo systemctl start nmesh
+```
+
+That archive holds secret keys: store it encrypted. Never run a copy while the original
+still runs: two machines with one key contradict each other.
+
+## When a machine does not get in
+
+The page says why, and *What was tried* gives the result for each address. What each
+sentence means, and what to do:
+[`FAQ.md`](../../FAQ.md#i-cannot-get-a-machine-into-the-network). Lost the console password?
+`sudo ./install.sh --reset-password`, from the checkout.
+
+Next: [the console, screen by screen](../WebConsole/guide) ·
+[the command line](../CLI/guide) · [installation in full](../Setup/guide).
