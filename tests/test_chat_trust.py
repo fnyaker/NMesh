@@ -190,6 +190,18 @@ class TestTheProofAnInvitationCarries:
         assert not state.join_group(GID.hex(), "taken", [other], other, proven=True)
         assert state.groups[GID.hex()]["name"] == "renamed"
 
+    def test_repeating_an_invitation_proves_nothing(self, tmp_path):
+        """Whoever came first is still not the founder, at any number of tries."""
+        path = str(tmp_path / "chat.json")
+        state = ChatState(path)
+        owner, first = OWNER.raw.hex(), OUTSIDER.raw.hex()
+        for _ in range(3):
+            assert state.join_group(GID.hex(), "taken", [first], first)
+        assert state.join_group(GID.hex(), "team", [owner], owner, proven=True)
+        again = ChatState(path)                 # and what was proven outlives a restart
+        assert not again.join_group(GID.hex(), "taken", [first], first, proven=True)
+        assert again.groups[GID.hex()]["name"] == "team"
+
 
 class TestInvitationsNeverFillTheTable:
     def _flood(self, app, senders, each):

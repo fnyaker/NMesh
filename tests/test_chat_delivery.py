@@ -334,6 +334,21 @@ class TestTheSameIdTwice:
         assert _one(bridge)["failed"] == "stalled" and bridge.get_file(mid.hex()) is None
         assert app._client.sent == []           # and is not told that it arrived
 
+    async def test_nor_does_another_member_of_the_group(self):
+        app, bridge = await _started()
+        mid = new_mid()
+        app._emit(FileFailed(PEER, mid, "stalled", "f", 5, group_id=GID))
+        app._emit(FileReceived(OTHER, "f", b"other", mid, None, GID))
+        assert _one(bridge)["failed"] == "stalled" and bridge.get_file(mid.hex()) is None
+
+    async def test_nothing_is_added_to_a_message_deleted(self):
+        app, bridge = await _started()
+        mid = new_mid()
+        app._emit(TextMessage(PEER, "x", mid))
+        app._emit(chat.Deleted(PEER, None, mid))
+        app._emit(chat.Reaction(PEER, None, mid, "+"))
+        assert _one(bridge)["reactions"] == {}
+
     async def test_its_sender_does_and_the_page_hears_of_it(self):
         app, bridge, mid = await self._failed()
         before = bridge.snapshot(0)["version"]
@@ -784,6 +799,8 @@ class TestPictures:
         for i in range(200):
             state.learn_profile(f"{i:040x}", avatar=b"x%d" % i)
         assert state.get_avatar("self") == b"me" and len(state._avatars) == 128
+        assert len(state._avatar_revs) == 128
+        assert len([key for key in store.data if key.startswith("avatar:")]) == 128
         assert ChatState(store=store).snapshot()["has_avatar"] is True
 
 
