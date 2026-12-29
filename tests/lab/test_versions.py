@@ -27,6 +27,12 @@ files["src/node.py"] = text.replace(old, new).encode()
 old_updater.apply_files_sync(files, "9.9.9", root=str(root))
 """
 
+# The live version dials a neighbour that has just gone again after up to a
+# minute: restarted seconds after its first links, a node was back at 64 to 65 s,
+# whichever version it came back as (5 s when every node runs this one). A wait
+# of 60 s measured that ladder, not the update.
+LIVE_REDIAL = 120
+
 
 def _all_reach_each_other(machines):
     for one in machines:
@@ -41,7 +47,7 @@ def test_a_live_network_is_updated_one_node_at_a_time(lab, live_tree):
     for node in nodes:
         node.restart(tree=None)
         for each in nodes:
-            each.linked(len(nodes) - 1, timeout=60)
+            each.linked(len(nodes) - 1, timeout=LIVE_REDIAL)
         _all_reach_each_other(nodes)
     assert [node.id for node in nodes] == names, "an update keeps every identity"
 
@@ -50,9 +56,9 @@ def test_a_node_can_go_back_to_the_live_version(lab, live_tree):
     nodes = lab.network(2, tree=live_tree)
     before = nodes[1].id
     nodes[1].restart(tree=None)
-    nodes[1].linked(1, timeout=60)
+    nodes[1].linked(1, timeout=LIVE_REDIAL)
     nodes[1].restart(tree=live_tree)
-    nodes[1].linked(1, timeout=60)
+    nodes[1].linked(1, timeout=LIVE_REDIAL)
     assert nodes[1].id == before
     _all_reach_each_other(nodes)
 
@@ -70,10 +76,10 @@ def test_a_live_network_goes_straight_to_this_version_and_lets_a_laptop_in(lab, 
     a public node, and the laptop enters while two nodes are still old."""
     root, public, *late = nodes = lab.network(4, tree=live_tree)
     root.restart(tree=None)
-    root.linked(3, timeout=60)
+    root.linked(3, timeout=LIVE_REDIAL)
     root.control("members.create", name="home", members=[n.id for n in nodes[1:]])
     public.restart(tree=None)
-    public.linked(3, timeout=60)
+    public.linked(3, timeout=LIVE_REDIAL)
     until(lambda: public.control("members.status")["adopted"], 60, "the network of version 2")
     root.control("members.authority", designate=[public.id])
     until(lambda: public.control("members.status")["may_invite"], 60, "the right to invite")
@@ -89,7 +95,7 @@ def test_a_live_network_goes_straight_to_this_version_and_lets_a_laptop_in(lab, 
 
     for node in late:
         node.restart(tree=None)
-        node.linked(3, timeout=60)
+        node.linked(3, timeout=LIVE_REDIAL)
         until(lambda: node.control("members.status")["adopted"], 60, "adoption")
     _all_reach_each_other([*nodes, by_code, by_file])
 
