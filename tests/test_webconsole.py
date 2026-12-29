@@ -967,24 +967,25 @@ class TestTLS:
             assert c2._check_password(pw)
         await node.stop()
 
-    async def test_explicit_password_used_and_overrides_stored(self):
-        """A caller-supplied password (the NMESH_CONSOLE_PASSWORD path) is the
-        one that authenticates, is never echoed as 'generated', and takes over
-        an existing credential file so a restart with a new value applies it."""
+    async def test_a_launch_password_seeds_and_never_overrides(self):
+        """A caller-supplied password (the NMESH_CONSOLE_PASSWORD path) creates
+        the credential of a first start. It used to rewrite the file at every
+        start, so a password changed in the console because it had leaked came
+        back with the next update."""
         node = MeshNode(transport_manager=make_manager())
         with tempfile.TemporaryDirectory() as d:
-            c1 = WebConsole(node, host="127.0.0.1", port=0, use_tls=False,
-                            state_dir=d, password="first-pass")
+            def start():
+                return WebConsole(node, host="127.0.0.1", port=0, use_tls=False,
+                                  state_dir=d, password="first-password")
+            c1 = start()
             assert c1.generated_password is None      # not auto-generated
-            assert c1._check_password("first-pass")
-            assert os.path.exists(os.path.join(d, "console.cred"))
-
-            # Restart with a different explicit password → the new one wins,
-            # the old one no longer authenticates.
-            c2 = WebConsole(node, host="127.0.0.1", port=0, use_tls=False,
-                            state_dir=d, password="second-pass")
-            assert c2._check_password("second-pass")
-            assert not c2._check_password("first-pass")
+            assert c1._check_password("first-password")
+            assert not start().launch_password_ignored
+            c1.set_password("chosen-in-the-console")
+            c2 = start()
+            assert c2._check_password("chosen-in-the-console")
+            assert not c2._check_password("first-password")
+            assert c2.launch_password_ignored
         await node.stop()
 
 

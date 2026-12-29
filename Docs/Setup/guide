@@ -198,7 +198,12 @@ Two settings are deliberately **not** editable from the console:
 
 The console password is not in there either: that would be a credential in the
 clear in a file meant to be read and edited. It stays in
-`$NMESH_CONSOLE_PASSWORD`, or is generated on the first start.
+`$NMESH_CONSOLE_PASSWORD`, or is generated on the first start. The variable (and
+`--console-password`) only **seeds** a first start: once a credential is stored,
+the console and `--reset-password` are what change it, and a restart no longer
+undoes a change made in the console. When the two differ the node says so at
+startup. The variable is taken out of the environment as soon as it is read, so
+nothing the node launches inherits it.
 
 A generated password is written to `console.first-password` in the state
 directory (`0600`, like the credential beside it), printed only when the node
@@ -240,8 +245,48 @@ expose cannot be invented from the browser. Most settings apply to the running
 node as soon as they are saved (`config.LIVE`: addressing, multi-link and
 keepalive bounds, the update sweep, the name, abuse gossip…); the ones read only
 at startup — listeners, ports, the console, the apps — wait for a restart, and
-the page lists them apart. Above the form, a ten-step *Energy and performance*
+the page lists them apart. A changed console address or UDP port is **tried
+before it is saved**, and refused with the reason when this machine cannot open
+it (a port this very node holds is no obstacle). Above the form, a ten-step *Energy and performance*
 bar sets the live ones a battery cares about in one move.
+
+`fleet` and `no_chat` act when **the setting itself changes**, in both
+directions: what is chosen afterwards on the Apps page is kept across restarts
+until the setting moves again. `stun = false` means no packet to a STUN server
+at all, the keepalive of a punched mapping (`punch_keepalive`) included.
+
+#### What does not stop the node
+
+The console and the extra listeners are not the mesh. When one cannot be opened
+the node starts without it, says so at startup and on the alert board, and keeps
+trying (after 5 s, then twice as long each time, at most every 5 minutes):
+
+| What | Meanwhile |
+|---|---|
+| `console_host`/`console_port` cannot be opened | the console answers at the address that last held, else on `127.0.0.1` at the same port, else on `127.0.0.1` at any port — never at an address reaching further than the one configured. It moves to the configured one when that opens, sessions kept |
+| `console.cred` is damaged | the console is **locked**: no password is accepted and the file is left as it is. Reset it (below) and restart |
+| the console's TLS pair is damaged | it is set aside (`*.damaged-…`) and a new one is made; the fingerprint changes |
+| `udp`, `listen`, `veil` or `spool` cannot be opened | the node runs on the others |
+| `connector_port` is taken | the built-in apps use another port until the next start |
+| a `launch` command cannot be started | the others are |
+
+While the console holds `127.0.0.1` at the configured port, a configured
+`0.0.0.0` at that same port has to wait for the next start.
+
+The address that last held and the switches last applied are kept in
+`launch.state`, in the state directory; deleting it is harmless.
+
+#### Stopping, and running once
+
+SIGTERM and Ctrl-C (and a restart asked from the console or needed by an update)
+all run the same stop: console, apps, launched programs, connector, then the
+node, whose state is written before its links are closed. It takes **8 seconds at
+most**; a second signal ends the process at once.
+
+A node holds a lock (`.nmesh-instance.lock`) on its `--data` directory for as
+long as it runs. A second one on the same directory exits with status **75** and
+says which directory is taken, before reading the identity. The kernel frees the
+lock with the process, however it ends: there is never a stale one to delete.
 
 #### Transport settings (`scheme.option`)
 

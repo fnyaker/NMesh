@@ -23,6 +23,8 @@ otherwise.
 from __future__ import annotations
 
 import inspect
+import os
+import socket
 
 from ... import config as node_config
 from ... import power
@@ -163,6 +165,61 @@ def write_settings(path: str, updates: dict):
     return True, ""
 
 
+def _refuses_to_open(kind, host: str, port: int) -> OSError | ValueError | None:
+    """Why a socket could not be opened there, tried and closed at once."""
+    try:
+        with socket.socket(socket.AF_INET, kind) as probe:
+            if kind == socket.SOCK_STREAM and os.name == "posix":
+                # As the console's own server does: a port a closed connection
+                # still lingers on is free to it. (Elsewhere it means "steal".)
+                probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            probe.bind((host, port))
+    except (OSError, ValueError) as exc:        # ValueError: no such host name
+        return exc
+    return None
+
+
+def address_problems(node, held, before: dict, merged: dict) -> list:
+    """The changed addresses this machine cannot open, phrased for the form.
+
+    ``held`` is where the console answers now. A port this very node holds is
+    no obstacle — it lets go of it on the way to the new setting — so only the
+    address is tried then. Blocking (a name may have to be resolved): called
+    from a server thread, like every operation."""
+    def moved(*names) -> bool:
+        return any(merged.get(name) != before.get(name) for name in names)
+
+    def reason(exc) -> str:
+        return getattr(exc, "strerror", None) or "not a usable address"
+
+    problems = []
+    host, port = merged["console_host"], merged["console_port"]
+    listen_host, _, listen_port = merged["listen"].rpartition(":")
+    if moved("console_host", "console_port", "listen") and port == int(listen_port) \
+            and (host == listen_host or "0.0.0.0" in (host, listen_host)):
+        problems.append(f"console_port: {port} is the port the node listens on")
+    elif moved("console_host", "console_port"):
+        given_up = {held[1]} if held else set()
+        if moved("listen"):
+            given_up.add(int(before["listen"].rpartition(":")[2]))
+        exc = _refuses_to_open(socket.SOCK_STREAM, host, 0)
+        if exc is not None:
+            problems.append(f"console_host: {host} cannot be opened on this "
+                            f"machine ({reason(exc)})")
+        elif port not in given_up:
+            exc = _refuses_to_open(socket.SOCK_STREAM, host, port)
+            if exc is not None:
+                problems.append(f"console_port: {port} cannot be opened "
+                                f"({reason(exc)})")
+    udp = merged["udp"]
+    if (moved("udp", "no_udp") and not merged["no_udp"]
+            and udp != node.udp_port()):
+        exc = _refuses_to_open(socket.SOCK_DGRAM, "0.0.0.0", udp)
+        if exc is not None:
+            problems.append(f"udp: {udp} cannot be opened ({reason(exc)})")
+    return problems
+
+
 class ConfigModule:
     """The node's configuration file, as the settings page edits it."""
 
@@ -212,6 +269,9 @@ class ConfigModule:
                 "conflict", "this node was not started from a configuration file")
         before, _problems = load_merged(path)
         merged, rejected = node_config.apply_edits(before, settings)
+        web = self._context.provided("web")
+        rejected += address_problems(self._context.node, web and web.bound(),
+                                     before, merged)
         if rejected:
             # The sentence *and* the list: a form has to mark the two fields
             # that were wrong and leave the rest of what was typed alone.

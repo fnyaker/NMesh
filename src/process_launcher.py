@@ -21,6 +21,9 @@ import os
 
 _MAX_PROCS = 64
 _TERM_GRACE = 5.0   # seconds to wait after SIGTERM before SIGKILL
+# Never handed down: whoever holds the console password drives the whole node,
+# whatever permissions the app was granted.
+_WITHHELD = ("NMESH_CONSOLE_PASSWORD",)
 
 
 class LaunchedProcess:
@@ -73,7 +76,8 @@ class ProcessLauncher:
             raise ValueError("command arguments must be strings")
         if len(self._procs) >= _MAX_PROCS:
             raise RuntimeError("process launcher at capacity")
-        child_env = dict(os.environ)
+        child_env = {name: value for name, value in os.environ.items()
+                     if name not in _WITHHELD}
         child_env.update(self.app_env(app_id) if app_id else self.connection_env())
         if env:
             child_env.update(env)
@@ -86,7 +90,7 @@ class ProcessLauncher:
     def processes(self) -> list[LaunchedProcess]:
         return list(self._procs)
 
-    async def _terminate(self, lp: LaunchedProcess) -> None:
+    async def _terminate(self, lp: LaunchedProcess, grace: float) -> None:
         if lp.process.returncode is not None:
             return
         try:
@@ -94,7 +98,7 @@ class ProcessLauncher:
         except ProcessLookupError:
             return
         try:
-            await asyncio.wait_for(lp.process.wait(), _TERM_GRACE)
+            await asyncio.wait_for(lp.process.wait(), grace)
         except asyncio.TimeoutError:
             try:
                 lp.process.kill()
@@ -105,7 +109,17 @@ class ProcessLauncher:
             except Exception:
                 pass
 
-    async def stop_all(self) -> None:
-        await asyncio.gather(*(self._terminate(lp) for lp in list(self._procs)),
+    async def stop_all(self, grace: float = _TERM_GRACE) -> None:
+        await asyncio.gather(*(self._terminate(lp, grace) for lp in list(self._procs)),
                              return_exceptions=True)
-        self._procs.clear()
+        self._procs = [lp for lp in self._procs if lp.returncode is None]
+
+    def kill_now(self) -> None:
+        """Whatever is still there, without waiting and from any thread: the
+        process that would start these again is about to replace this one."""
+        for lp in list(self._procs):
+            if lp.returncode is None:
+                try:
+                    lp.process.kill()
+                except (ProcessLookupError, OSError):
+                    pass

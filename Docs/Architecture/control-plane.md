@@ -91,7 +91,9 @@ reply     {"v": 1, "id": "7f3a", "ok": true,  "result": {…}}
   holds the translation to HTTP, once, at the door.
 * `detail` is the refusal that has a shape as well as a sentence. The settings
   form is the case that matters: "some settings were refused" is not actionable,
-  `{"rejected": ["console_port: …"]}` is.
+  `{"rejected": ["console_port: …"]}` is. `config.save` also refuses there an
+  address it just failed to open (`settings.address_problems`): it blocks, so it
+  runs in the caller's thread, never on the loop.
 * Decoding is hostile-input first: a size cap **on the bytes** before parsing, a
   type check on every field, a bound on every string, and no recursion of our
   own — the *parser* recurses, so a frame of nothing but brackets is refused by

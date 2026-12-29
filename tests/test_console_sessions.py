@@ -13,6 +13,8 @@ import stat
 import tempfile
 import time
 
+import pytest
+
 from src import console_sessions as cs
 from src.node import MeshNode
 from src.webconsole import WebConsole
@@ -79,6 +81,34 @@ class TestLastingSessions:
             with open(path, "wb") as handle:
                 handle.write(content)
             assert cs.LastingSessions(path).overview() == []
+
+    @pytest.mark.parametrize("made", ["yesterday", [], True, 10 ** 400,
+                                      float("nan"), None])
+    def test_an_unreadable_date_costs_the_date_only(self, tmp_path, made):
+        """`float()` on it used to raise out of the constructor, and the node
+        with it."""
+        path = str(tmp_path / cs.FILENAME)
+        token, _ = cs.LastingSessions(path).issue(3600)
+        rows = json.load(open(path))
+        rows[0]["made"] = made
+        json.dump(rows, open(path, "w"))
+        held = cs.LastingSessions(path)
+        assert held.valid(token) and held.overview()[0]["made"] > 0
+
+    @pytest.mark.parametrize("until", [float("nan"), float("inf"), 10 ** 400, True])
+    def test_a_deadline_that_is_no_instant_is_no_session(self, tmp_path, until):
+        """NaN is neither past nor future: it passed both bounds, for ever."""
+        path = str(tmp_path / cs.FILENAME)
+        token, _ = cs.LastingSessions(path).issue(3600)
+        rows = json.load(open(path))
+        rows[0]["until"] = until
+        json.dump(rows, open(path, "w"))
+        assert not cs.LastingSessions(path).valid(token)
+
+    def test_a_file_nested_past_the_parser_is_read_as_nothing(self, tmp_path):
+        path = tmp_path / cs.FILENAME
+        path.write_text("[" * 60000)
+        assert cs.LastingSessions(str(path)).overview() == []
 
     def test_a_deadline_no_login_could_have_asked_for_is_not_believed(self, tmp_path):
         """A file edited to keep somebody signed in for a year: the bound is
