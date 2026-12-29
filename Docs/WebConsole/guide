@@ -1153,18 +1153,18 @@ retried once and then abandoned, and the log on the page says so.
 
 ### A node's packages (the node card, and `/node`)
 
-The details window for any node carries a **Packages** section, and it is the
+In expert mode, the details window for any node carries a **Packages** section, and it is the
 only place in the console where a package is tied to a machine. What it lists is
 what that node signed about itself — *I hold this release and I serve it* — in
 four groups:
 
 ```
-Node software it publishes     Node software it serves
-Apps it publishes              Apps it serves
+NMesh versions it publishes    NMesh versions it passes on
+Apps it publishes              Apps it passes on
 ```
 
 "Publishes" is the same sentence plus a proof that the node also holds the key
-which signed the release; "serves" is a node that has the bytes and will hand
+which signed the release; "passes on" is a node that has the bytes and will hand
 them over. Both mean the package can be had from there. Neither is authority:
 what may be installed is decided by the keys this console has pinned, never by
 which list a row landed in — and only a published row carries a key to pin,

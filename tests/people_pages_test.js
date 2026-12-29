@@ -274,9 +274,11 @@ scenarios.asking_to_manage_is_three_levels = async (browser, server) => {
   const ask = async (act) => {
     await page.click('[data-nv-act="enrol"]');
     await act();
+    const before = server.sent("fleet.enrol").length;
     await page.click("#confirm-ok");
-    await pause(100);
-    return (server.sent("fleet.enrol").pop() || {}).caps;
+    const sent = await until("the request", async () => server.sent("fleet.enrol"),
+                             (rows) => rows.length > before);
+    return sent.pop().caps;
   };
   check(JSON.stringify(await ask(async () => {})) === '["status","logs","links"]', "see is the default");
   const maintain = await ask(() => page.check('#confirm-body [value="maintain"]'));

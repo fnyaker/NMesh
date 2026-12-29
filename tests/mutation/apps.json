@@ -310,5 +310,66 @@
     "tests": [
       "tests/test_alerts.py::TestAnAppFillsOnlyItsOwnPlaces"
     ]
+  },
+  {
+    "id": "TC3-jump",
+    "what": "A member's edit may carry any counter, and is then the last word for ever.",
+    "file": "src/apps/contacts_state.py",
+    "old": "                elif entry[\"id\"] in rows or entry[\"v\"][0] > MAX_JUMP + (current[\"v\"][0] if current else 0):",
+    "new": "                elif entry[\"id\"] in rows:",
+    "tests": [
+      "tests/test_contacts_state.py::TestMerge::test_a_member_cannot_jump_the_counter"
+    ]
+  },
+  {
+    "id": "TC3-owner",
+    "what": "The owner's later word loses to a counter nobody can pass.",
+    "file": "src/apps/contacts_state.py",
+    "old": "    return newer(candidate, current) or candidate[\"seq\"] > current[\"seq\"]",
+    "new": "    return newer(candidate, current)",
+    "tests": [
+      "tests/test_contacts_state.py::TestMerge::test_the_owners_later_word_wins_over_a_version_nobody_can_pass",
+      "tests/test_contacts_sync.py::TestWhatTheOwnerCouldNotTake::test_a_frozen_contact_is_freed_by_its_owner_for_everyone"
+    ]
+  },
+  {
+    "id": "M21-ack",
+    "what": "An owner acknowledges a contact it refused, so the member believes it was received.",
+    "file": "src/apps/contacts.py",
+    "old": " and e[\"id\"] not in refused]",
+    "new": "]",
+    "tests": [
+      "tests/test_contacts_sync.py::TestWhatTheOwnerCouldNotTake::test_a_contact_refused_is_not_acknowledged_and_goes_in_later"
+    ]
+  },
+  {
+    "id": "B23-node",
+    "what": "An imported file puts a node under a contact already trusted.",
+    "file": "src/apps/contacts_state.py",
+    "old": "                    fill = {k: draft[k] for k in (\"name\", \"note\") if draft[k] and not held[k]}",
+    "new": "                    fill = {k: draft[k] for k in (\"name\", \"note\", \"nodes\") if draft[k] and (k == \"nodes\" or not held[k])}",
+    "tests": [
+      "tests/test_contacts_state.py::TestTakingInAFile::test_a_file_never_puts_a_node_under_a_name_already_trusted"
+    ]
+  },
+  {
+    "id": "M18-detach",
+    "what": "A copy its owner let go keeps the shared id, so the book can never be shared with it again.",
+    "file": "src/apps/contacts_state.py",
+    "old": "            return self._rename_id(book_id)\n\n    def _rename_id",
+    "new": "            return book_id\n\n    def _rename_id",
+    "tests": [
+      "tests/test_contacts_state.py::TestOffers::test_detach_makes_the_copy_mine"
+    ]
+  },
+  {
+    "id": "S70-people",
+    "what": "A stranger wearing a contact's name is not marked in a search.",
+    "file": "src/apps/contacts_web.py",
+    "old": "        return self._saved_memo[2].get(pseudo_mod.fold(pseudo), \"\")",
+    "new": "        return \"\"",
+    "tests": [
+      "tests/test_console_contacts.py::TestNamesThatAreNotProof::test_a_stranger_wearing_a_contacts_name_is_marked_in_a_search"
+    ]
   }
 ]
