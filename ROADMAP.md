@@ -47,9 +47,6 @@ two that have been fixed and measured; use them as the pattern.
   persistent send queue per peer, and resuming after a cut.
 - **Live audio and video** on the real-time stream: a device backend
   (`AudioSource`/`AudioSink`) on the app side, video over the same frames.
-- **A trust score per node**, fed by what each app judges abusive — already
-  bounded and decaying; the open part is turning app reports into a score the
-  node can act on without letting one app decide.
 
 ### Releases
 

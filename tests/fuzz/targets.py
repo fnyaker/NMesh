@@ -701,7 +701,8 @@ TARGETS = [
     # The edges: the control plane, a file a provisioner left, a STUN
     # server's answer, a call.
     Target("control_frame", _frame_decode, (), _seeds(_frame_seeds)),
-    Target("preauth", _preauth, (), _seeds(_preauth_seeds)),
+    # `OldPreauth` is what a file of version 1 is answered, and its reader says it.
+    Target("preauth", _preauth, (fleet_provision.OldPreauth,), _seeds(_preauth_seeds)),
     Target("fleet_report", _fleet_report, (), _seeds(_fleet_report_seeds),
            max_len=8192),
     Target("app_permissions", _app_perms, (app_perms.ManifestError,),
