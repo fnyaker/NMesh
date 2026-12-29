@@ -370,6 +370,15 @@ class TestAnAddressIsTriedBeforeItIsSaved:
         (why,) = await saving(console_port=9000)
         assert "the node listens on" in why
 
+    async def test_a_listener_turned_off_leaves_its_port(self, saving):
+        with socket.socket() as own:        # still held until the restart
+            own.bind(("0.0.0.0", 0)); own.listen()
+            port = own.getsockname()[1]
+            assert await saving(listen=f"0.0.0.0:{port}") == []
+            assert await saving(no_listen=True, console_port=port) == []
+            (why,) = await saving(no_listen=False)
+            assert "the node listens on" in why
+
     async def test_a_setting_nobody_moved_is_not_tried(self, saving):
         """A node whose configured port is taken today can still save the rest."""
         with socket.socket() as taken:

@@ -221,12 +221,13 @@ def address_problems(node, held, before: dict, merged: dict) -> list:
     problems = []
     host, port = merged["console_host"], merged["console_port"]
     listen_host, _, listen_port = merged["listen"].rpartition(":")
-    if moved("console_host", "console_port", "listen") and port == int(listen_port) \
+    if moved("console_host", "console_port", "listen", "no_listen") \
+            and not merged["no_listen"] and port == int(listen_port) \
             and (host == listen_host or "0.0.0.0" in (host, listen_host)):
         problems.append(f"console_port: {port} is the port the node listens on")
     elif moved("console_host", "console_port"):
         given_up = {held[1]} if held else set()
-        if moved("listen"):
+        if moved("listen", "no_listen"):
             given_up.add(int(before["listen"].rpartition(":")[2]))
         exc = _refuses_to_open(socket.SOCK_STREAM, host, 0)
         if exc is not None:
