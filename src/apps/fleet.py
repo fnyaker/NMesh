@@ -67,7 +67,8 @@ from ..app_guard import AppGuard, Limit
 from ..app_channel import builtin_id
 from ..node_id import NodeID
 from . import (fleet_console, fleet_docker, fleet_files, fleet_host,
-               fleet_portainer, fleet_provision, fleet_ssh, fleet_stacks)
+               fleet_outbox, fleet_portainer, fleet_provision, fleet_ssh,
+               fleet_stacks)
 from .fleet_state import (CAPABILITIES, FleetState, _is_node_hex, clean_caps,
                           clean_label, clean_stack_names, effective_caps,
                           exact_caps)
@@ -141,6 +142,10 @@ PROVISION_REQUEST = 0x42
 PROVISION_PROGRESS = 0x43
 PROVISION_RESULT = 0x44
 
+# Answers that go on by themselves, and the right each is given under: read
+# again as every one of them leaves, so none is sent after the right has gone.
+_CAP_OF_STANDING_ANSWER = {LOGS_REPLY: "logs", LINKS_REPLY: "links"}
+
 # Purposes an assertion may carry. One per capability, plus enrolment, so a
 # signature obtained for one action is useless for another.
 PURPOSE_ENROL = "fleet.enrol"
@@ -182,6 +187,7 @@ SHELL_INPUT_MAX = 8192
 # terminal path that can grow — and therefore the one that needs a ceiling.
 SHELL_OUT_MAX = 512 * 1024
 MAX_INFLIGHT = 64                 # requests we track as an operator
+MAX_JOBS = 64                     # pieces of work this app runs at once
 UPDATE_TIMEOUT = 1800.0
 UPDATE_CHUNK = 4096
 SCAN_TIMEOUT = 300.0
@@ -198,8 +204,7 @@ MAX_DOCKER_CALLS = 4              # docker operations we host at once, per peer
 MAX_DOCKER_SLOW = 2               # of which pulls, updates and deploys
 _DOCKER_SLOW_OPS = ("pull", "deploy", "deploy_stack", "check", "recreate")
 # Lines of a stack's own output forwarded while an update runs. A `compose pull`
-# is a wall of progress bars; what an operator needs is that it is moving, and
-# every frame past that is a task queued against `MAX_INFLIGHT` for nothing.
+# is a wall of progress bars; what an operator needs is that it is moving.
 _STACK_OUTPUT_LINES = 200
 _PORTAINER_KEY = "portainer"      # drawer key holding this node's Portainer
 KEYSCAN_TIMEOUT = 60.0            # whole fingerprint pass, not per host
@@ -554,6 +559,11 @@ class FleetApp:
         self._stacks_busy: set[str] = set()             # stacks being changed
         self._inflight: dict[str, tuple[NodeID, str, float]] = {}
         self._jobs: set[asyncio.Task] = set()
+        # What we have to say, one ordered queue per peer. Apart from the jobs:
+        # an answer is owed whatever else is running.
+        self._outbox = fleet_outbox.Outboxes(self._send, self.state.allows)
+        # rid -> pieces of a command's output that gave way on a slow link.
+        self._skipped: dict[str, int] = {}
         # Remote console. Agent side: the loopback client that replays a call
         # against our own console. Operator side: the answers being reassembled.
         self._local_console = local_console
@@ -629,6 +639,7 @@ class FleetApp:
         for job in list(self._jobs):
             job.cancel()
         self._jobs.clear()
+        self._outbox.stop()
         for shell in list(self._shells.values()):
             shell.close()
         self._shells.clear()
@@ -693,15 +704,26 @@ class FleetApp:
     async def next_event(self):
         return await self._events.get()
 
-    def _spawn(self, coro) -> None:
+    def _spawn(self, coro, release=None) -> bool:
         """Run a long job off the receive loop. Bounded, and every job is
-        cancelled at stop() — nothing outlives the app."""
-        if len(self._jobs) >= MAX_INFLIGHT:
+        cancelled at stop() — nothing outlives the app.
+
+        False when there was no room and nothing ran. Work somebody is waiting
+        on asks :meth:`_admit` first, so that they are told. ``release`` gives
+        back whatever was counted for this job, and is called exactly once
+        however it ends — refused, finished, failed, or cancelled before its
+        first line ran, which is the case a ``finally`` inside it cannot see."""
+        if len(self._jobs) >= MAX_JOBS:
             coro.close()
-            return
+            if release is not None:
+                release()
+            return False
         task = asyncio.create_task(coro)
         self._jobs.add(task)
         task.add_done_callback(self._jobs.discard)
+        if release is not None:
+            task.add_done_callback(lambda _task: release())
+        return True
 
     # -- receive loop -----------------------------------------------------
 
@@ -810,12 +832,26 @@ class FleetApp:
             pass          # a dead peer must not break a handler
 
     def _reply(self, target: NodeID, kind: int, document: dict,
-               *trim_keys: str) -> None:
-        self._spawn(self._send(target,
-                               bytes([kind]) + _dump_json(document, *trim_keys)))
+               *trim_keys: str, stream: bool = False, dropped=None) -> None:
+        """Queue one frame for ``target``, after everything already said to it.
+
+        ``stream`` marks a piece of something that keeps coming: the only kind
+        that gives way on a slow link, calling ``dropped`` when it does."""
+        self._outbox.post(
+            target, bytes([kind]) + _dump_json(document, *trim_keys),
+            kind=fleet_outbox.STREAM if stream else fleet_outbox.KEPT,
+            need=_CAP_OF_STANDING_ANSWER.get(kind, ""), dropped=dropped)
 
     def _fail(self, target: NodeID, rid: str, error: str) -> None:
         self._reply(target, ERROR, {"rid": rid, "error": error[:256]})
+
+    def _refuse(self, target: NodeID, rid: str, error: str) -> None:
+        """Say no to something nothing was done for. Apart from :meth:`_fail`
+        because anybody may cause one: a stranger's refusals must not pile up
+        like the answers this node owes."""
+        self._outbox.post(
+            target, bytes([ERROR]) + _dump_json({"rid": rid, "error": error[:256]}),
+            kind=fleet_outbox.REFUSAL)
 
     # -- authorisation ----------------------------------------------------
 
@@ -846,8 +882,22 @@ class FleetApp:
         operator must be able to tell "denied" from "unreachable"."""
         if self.state.allows(src.raw.hex(), capability):
             return True
-        self._fail(src, rid, f"not authorised for {capability}")
+        self._refuse(src, rid, f"not authorised for {capability}")
         return False
+
+    def _admit(self, src: NodeID, capability: str, rid: str, *,
+               job: bool = True) -> bool:
+        """The ledger, then whether there is room to do it and to answer.
+
+        Asked before anything is counted or started. Work taken on with no room
+        for it used to vanish: the operator waited on an answer nobody was going
+        to send, and the slot it had been counted against never came back."""
+        if not self._authorised(src, capability, rid):
+            return False
+        if self._outbox.congested(src) or (job and len(self._jobs) >= MAX_JOBS):
+            self._refuse(src, rid, "that node is busy — ask again in a moment")
+            return False
+        return True
 
     # ======================================================================
     # Enrolment
@@ -1329,7 +1379,7 @@ class FleetApp:
         could only be spent somewhere else is a secret handed out for no
         reason."""
         rid = _rid(document)
-        if not self._authorised(src, "passwordless", rid):
+        if not self._admit(src, "passwordless", rid, job=False):
             return
         if not self._authorised(src, "manage", rid):
             return
@@ -1378,7 +1428,7 @@ class FleetApp:
     def _on_console_request(self, src: NodeID, principal, document: dict) -> None:
         """Agent side: replay one call against our own console."""
         rid = _rid(document)
-        if not self._authorised(src, "manage", rid):
+        if not self._admit(src, "manage", rid):
             return
         console = self._local_console
         if console is None or not console.available:
@@ -1431,15 +1481,14 @@ class FleetApp:
         if self._console_hosted.get(key, 0) >= MAX_CONSOLE_CALLS:
             self._fail(src, rid, "too many calls in flight")
             return
-        self._console_hosted[key] = self._console_hosted.get(key, 0) + 1
         self._spawn(self._run_console_call(src, rid, method, path, body, token,
-                                           grants, then))
+                                           grants, then),
+                    _hold(self._console_hosted, key))
 
     async def _run_console_call(self, src: NodeID, rid: str, method: str,
                                 path: str, body: bytes | None,
                                 token: str | None, grants=None,
                                 then: str | None = None) -> None:
-        key = src.raw.hex()
         grants = grants or {}
         try:
             status, ctype, payload = await fleet_console.bounded(
@@ -1455,12 +1504,6 @@ class FleetApp:
         except Exception:                       # noqa: BLE001 — never crash a handler
             status, ctype = 502, "application/json"
             payload = fleet_console.error_body("console call failed")
-        finally:
-            remaining = self._console_hosted.get(key, 1) - 1
-            if remaining > 0:
-                self._console_hosted[key] = remaining
-            else:
-                self._console_hosted.pop(key, None)
         # Truncating would hand back half a JSON document and no explanation;
         # say what happened instead.
         if len(payload) > CONSOLE_RESP_MAX:
@@ -1523,7 +1566,7 @@ class FleetApp:
 
     def _on_status_request(self, src: NodeID, principal, document: dict) -> None:
         rid = _rid(document)
-        if not self._authorised(src, "status", rid):
+        if not self._admit(src, "status", rid, job=False):
             return
         self._reply(src, STATUS_REPORT,
                     {"rid": rid, "status": fleet_host.collect_status(self.facts)})
@@ -1605,9 +1648,13 @@ class FleetApp:
 
     def _on_logs_request(self, src: NodeID, principal, document: dict) -> None:
         rid = _rid(document)
-        if not self._authorised(src, "logs", rid):
-            return
         op = str(document.get("op") or "query")
+        if op == "follow" and not document.get("on"):
+            # Before the door, not after: being too busy to answer is no reason
+            # to go on sending what they just asked us to stop sending.
+            self._log_followers.pop(src.raw.hex(), None)
+        if not self._admit(src, "logs", rid):
+            return
         if op == "follow":
             self._spawn(self._set_log_follower(src, rid, document))
             return
@@ -1779,11 +1826,18 @@ class FleetApp:
             wanted = [line for line in batch
                       if logbook.rank(line.get("level")) >= floor]
             if wanted:
-                self._reply(entry["id"], LOGS_REPLY,
-                            {"rid": entry["rid"], "op": "push", "ok": True,
-                             "run": _log_run(getattr(self._client, "log_run",
-                                                     "")),
-                             "lines": wanted}, "lines")
+                document = {"rid": entry["rid"], "op": "push", "ok": True,
+                            "run": _log_run(getattr(self._client, "log_run",
+                                                    "")),
+                            "lines": wanted}
+                # Pushes that gave way on a slow link are owned up to in the
+                # next one: the page then shows a gap where there is a gap.
+                lost = entry.pop("lost", 0)
+                if lost:
+                    document["lost"] = lost
+                self._reply(entry["id"], LOGS_REPLY, document, "lines",
+                            stream=True,
+                            dropped=_lost_from(entry, len(wanted) + lost))
 
     # -- the operator reading ---------------------------------------------
 
@@ -1853,7 +1907,9 @@ class FleetApp:
 
     def _on_links_request(self, src: NodeID, principal, document: dict) -> None:
         rid = _rid(document)
-        if not self._authorised(src, "links", rid):
+        if (document.get("op") == "follow") and not document.get("on"):
+            self._link_followers.pop(src.raw.hex(), None)
+        if not self._admit(src, "links", rid):
             return
         if str(document.get("op") or "get") == "follow":
             self._spawn(self._set_link_follower(src, rid, document))
@@ -1947,7 +2003,7 @@ class FleetApp:
                         continue
                     self._reply(entry["id"], LINKS_REPLY,
                                 {"rid": entry["rid"], "op": "push", "ok": True,
-                                 "links": links}, "links")
+                                 "links": links}, "links", stream=True)
         except asyncio.CancelledError:
             raise
         finally:
@@ -1994,7 +2050,7 @@ class FleetApp:
 
     def _on_invite_request(self, src: NodeID, principal, document: dict) -> None:
         rid = _rid(document)
-        if not self._authorised(src, "invite", rid):
+        if not self._admit(src, "invite", rid):
             return
         if self._mesh_invite is None:
             self._fail(src, rid, "this node cannot issue invitations")
@@ -2069,7 +2125,7 @@ class FleetApp:
 
     def _on_update_request(self, src: NodeID, principal, document: dict) -> None:
         rid = _rid(document)
-        if not self._authorised(src, "update", rid):
+        if not self._admit(src, "update", rid):
             return
         # The second grant, checked separately. An `update` signature carries
         # the stack list in its own bytes, so it cannot be redirected — but the
@@ -2103,6 +2159,7 @@ class FleetApp:
         total = len(commands) + len(stacks)
         done: list[str] = []
         failed = ""
+        self._skipped[rid] = 0
         for index, command in enumerate(commands, start=1):
             # Announced before it runs, not after: an update is minutes long and
             # a progress line that only appears once a step is over is not
@@ -2138,6 +2195,12 @@ class FleetApp:
                     ok, status = False, -1
                     failed = f"{name}: that failed ({type(exc).__name__})"
                     break
+        skipped = self._skipped.pop(rid, 0)
+        if skipped:
+            self._reply(src, UPDATE_OUTPUT, {
+                "rid": rid, "kind": "update",
+                "text": f"[{skipped} pieces of output skipped: this link is "
+                        f"slower than the update talks]"})
         self._reply(src, UPDATE_RESULT, {
             "rid": rid, "ok": ok, "status": status,
             "stacks": done, "stack_error": failed,
@@ -2156,6 +2219,10 @@ class FleetApp:
                         {"rid": rid, "kind": kind, "text": f"cannot run: {exc}"[:256]})
             return -1
 
+        def skipped() -> None:
+            if rid in self._skipped:
+                self._skipped[rid] += 1
+
         async def pump() -> None:
             while True:
                 chunk = await proc.stdout.read(UPDATE_CHUNK)
@@ -2169,7 +2236,8 @@ class FleetApp:
                 if step is not None:
                     document["step"] = step
                 if text or step is not None:
-                    self._reply(src, out_type, document)
+                    self._reply(src, out_type, document, stream=True,
+                                dropped=skipped)
 
         pump_task = asyncio.create_task(pump())
         try:
@@ -2234,7 +2302,7 @@ class FleetApp:
 
     def _on_docker_request(self, src: NodeID, principal, document: dict) -> None:
         rid = _rid(document)
-        if not self._authorised(src, "docker", rid):
+        if not self._admit(src, "docker", rid):
             return
         op = document.get("op")
         if not isinstance(op, str) or op not in _DOCKER_OPS:
@@ -2249,10 +2317,19 @@ class FleetApp:
             self._fail(src, rid, "too many docker operations already running")
             return
         self._docker_calls[src.raw] = (held + 1, held_slow + int(slow))
-        self._spawn(self._run_docker(src, rid, op, document, slow))
+
+        def release() -> None:
+            held, held_slow = self._docker_calls.get(src.raw, (1, int(slow)))
+            held, held_slow = held - 1, held_slow - int(slow)
+            if held > 0:
+                self._docker_calls[src.raw] = (held, max(held_slow, 0))
+            else:
+                self._docker_calls.pop(src.raw, None)
+
+        self._spawn(self._run_docker(src, rid, op, document), release)
 
     async def _run_docker(self, src: NodeID, rid: str, op: str,
-                          document: dict, slow: bool = False) -> None:
+                          document: dict) -> None:
         try:
             data = await _DOCKER_OPS[op](self, src, rid, document)
         except fleet_docker.DockerError as exc:
@@ -2263,13 +2340,6 @@ class FleetApp:
         except Exception as exc:            # noqa: BLE001 — never crash a handler
             self._fail(src, rid, f"that failed ({type(exc).__name__})")
             return
-        finally:
-            held, held_slow = self._docker_calls.get(src.raw, (1, int(slow)))
-            held, held_slow = held - 1, held_slow - int(slow)
-            if held > 0:
-                self._docker_calls[src.raw] = (held, max(held_slow, 0))
-            else:
-                self._docker_calls.pop(src.raw, None)
         if data is None:
             return                          # the handler answered for itself
         reply = {"rid": rid, "op": op}
@@ -2604,7 +2674,8 @@ class FleetApp:
                 return
             sent[0] += 1
             self._reply(src, UPDATE_OUTPUT,
-                        {"rid": rid, "kind": "update", "text": line[:UPDATE_CHUNK]})
+                        {"rid": rid, "kind": "update", "text": line[:UPDATE_CHUNK]},
+                        stream=True)
 
         return await self._stack_do(name, "update", say)
 
@@ -2622,7 +2693,7 @@ class FleetApp:
 
     def _on_shell_open(self, src: NodeID, principal, document: dict) -> None:
         rid = _rid(document)
-        if not self._authorised(src, "shell", rid):
+        if not self._admit(src, "shell", rid):
             return
         if len(self._shells) >= MAX_SHELLS:
             self._fail(src, rid, "too many open shells")
@@ -2655,8 +2726,13 @@ class FleetApp:
             shell.close()       # taken back while the shell was starting
             return
         self._shells[sid] = shell
-        self._reply(src, SHELL_OPENED, {"rid": rid, "sid": sid.hex()})
-        self._pump_shell(shell)
+        # Sent here and waited for, not queued: what the shell prints goes out
+        # on its own path, and output naming a session the operator has not been
+        # told about is output they drop — which would be the first prompt.
+        await self._send(src, bytes([SHELL_OPENED])
+                         + _dump_json({"rid": rid, "sid": sid.hex()}))
+        if self._shells.get(sid) is shell:
+            self._pump_shell(shell)
 
     def _pump_shell(self, shell: _Shell) -> None:
         """Stream the pty back to its operator until it closes.
@@ -2701,8 +2777,8 @@ class FleetApp:
         owner = shell.owner
         shell.close()
         if notify:
-            self._spawn(self._send(owner, bytes([SHELL_CLOSE]) + sid
-                                   + struct.pack("!h", max(-1, min(status, 255)))))
+            self._outbox.post(owner, bytes([SHELL_CLOSE]) + sid
+                              + struct.pack("!h", max(-1, min(status, 255))))
 
     def _dispatch_shell_stream(self, src: NodeID, kind: int, body: bytes) -> None:
         if len(body) < SID_LEN:
@@ -2844,20 +2920,19 @@ class FleetApp:
     def _on_file_request(self, src: NodeID, principal, document: dict) -> None:
         """Agent side: one file operation, for an operator granted ``shell``."""
         rid = _rid(document)
-        if not self._authorised(src, "shell", rid):
+        if not self._admit(src, "shell", rid):
             return
         key = src.raw.hex()
         if self._file_hosted.get(key, 0) >= MAX_FILE_CALLS:
             self._fail(src, rid, "too many file operations in flight")
             return
-        self._file_hosted[key] = self._file_hosted.get(key, 0) + 1
         # Off the receive loop like every other job: a directory on a mount that
         # has gone away can take a long time to answer, and a link that stops
         # processing while it does is a node that looks dead (gotchas §10).
-        self._spawn(self._run_file_op(src, rid, document))
+        self._spawn(self._run_file_op(src, rid, document),
+                    _hold(self._file_hosted, key))
 
     async def _run_file_op(self, src: NodeID, rid: str, document: dict) -> None:
-        key = src.raw.hex()
         try:
             op = str(document.get("op", ""))[:16]
             if op == "list":
@@ -2874,12 +2949,6 @@ class FleetApp:
             self._fail(src, rid, str(exc))
         except Exception:                       # noqa: BLE001 — never crash a handler
             self._fail(src, rid, "that operation failed on this machine")
-        finally:
-            remaining = self._file_hosted.get(key, 1) - 1
-            if remaining > 0:
-                self._file_hosted[key] = remaining
-            else:
-                self._file_hosted.pop(key, None)
 
     def _file_list(self, src: NodeID, rid: str, document: dict) -> None:
         listed = fleet_files.listing(fleet_files.clean_path(document.get("path")))
@@ -2993,7 +3062,7 @@ class FleetApp:
 
     def _on_scan_request(self, src: NodeID, principal, document: dict) -> None:
         rid = _rid(document)
-        if not self._authorised(src, "scan", rid):
+        if not self._admit(src, "scan", rid):
             return
         entries = document.get("targets")
         entries = [t for t in entries if isinstance(t, str)][:64] \
@@ -3114,7 +3183,7 @@ class FleetApp:
 
     def _on_provision_request(self, src: NodeID, principal, document: dict) -> None:
         rid = _rid(document)
-        if not self._authorised(src, "provision", rid):
+        if not self._admit(src, "provision", rid):
             return
         if self._repo_root is None:
             self._fail(src, rid, "no NMesh tree to push from this node")
@@ -3210,7 +3279,8 @@ class FleetApp:
 
         def on_progress(hostname: str, step: str) -> None:
             self._reply(src, PROVISION_PROGRESS,
-                        {"rid": rid, "host": hostname, "step": step[:256]})
+                        {"rid": rid, "host": hostname, "step": step[:256]},
+                        stream=True)
 
         result = await fleet_provision.provision_host(
             host, creds, payload=payload, preauth=preauth,
@@ -3486,6 +3556,26 @@ def console_path_refusal(path: str, *, apps: bool = False,
 # ---------------------------------------------------------------------------
 # Helpers — all hostile-input safe
 # ---------------------------------------------------------------------------
+
+def _hold(table: dict, key: str):
+    """Count one piece of work against ``key``; returns what gives it back."""
+    table[key] = table.get(key, 0) + 1
+
+    def release() -> None:
+        remaining = table.get(key, 1) - 1
+        if remaining > 0:
+            table[key] = remaining
+        else:
+            table.pop(key, None)
+    return release
+
+
+def _lost_from(follower: dict, lines: int):
+    """What to do when a push gives way: remember it for the next one."""
+    def dropped() -> None:
+        follower["lost"] = follower.get("lost", 0) + lines
+    return dropped
+
 
 def _provision_caps(caps) -> list[str]:
     """What a machine about to be installed will grant whoever asked for it.

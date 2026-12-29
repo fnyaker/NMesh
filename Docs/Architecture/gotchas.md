@@ -2864,6 +2864,22 @@ and the same guard file refuses a random port pick anywhere under `tests/`.
   them all first and judges afterwards. The same shape is why the other two
   call sites pass `exclude=peer`.
 
+## Fleet: a bounded task table is not a queue
+
+- **A reply that shares its slots with the work is the reply that goes.** Every
+  frame fleet sent was a task among sixty-four and `_spawn` closed the
+  sixty-fifth in silence: a talkative update on a slow link lost its own result
+  and showed "in progress" for ever. What is owed to a peer waits in an ordered
+  queue of its own (`fleet_outbox`), and the bound sits where the work *begins*.
+- **Count after the refusal, and release from outside.** Slots were counted
+  before the spawn that dropped the work, and given back in a `finally` inside
+  it: a coroutine closed or cancelled before its first line never runs one.
+  After eight, a node answered "too many file operations" until it restarted.
+  The release is a done callback of the task (`_spawn(…, release)`).
+- **`if caps` is not `if caps is not None`.** An empty rights list was read as
+  "no choice made" and granted everything asked for — `full` when installing a
+  machine. The test helper made the same conversion, so no test could say it.
+
 ## Docker: who owns a stack, and what an update must keep
 
 The fleet app's Docker panel (`src/apps/fleet_stacks.py`, `fleet_portainer.py`;

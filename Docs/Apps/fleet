@@ -6,7 +6,8 @@ A built-in app, served at `/fleet` in the console. Modules:
 [`fleet_host.py`](../../src/apps/fleet_host.py) (machine facts + the update
 plan), [`fleet_ssh.py`](../../src/apps/fleet_ssh.py) (LAN scan + SSH),
 [`fleet_provision.py`](../../src/apps/fleet_provision.py) (bootstrap),
-[`fleet_web.py`](../../src/apps/fleet_web.py) (the console bridge).
+[`fleet_outbox.py`](../../src/apps/fleet_outbox.py) (what is waiting to be sent
+to each peer), [`fleet_web.py`](../../src/apps/fleet_web.py) (the console bridge).
 
 > **Off by default.** It can open a shell: we do not enable it just because it
 > shipped. `--fleet` at launch, or the **Enable** button in the console's Apps
@@ -1427,6 +1428,31 @@ Replies are not signed: they take the already authenticated E2E channel, and are
 accepted only if they answer a `rid` **we** issued, for that kind of action,
 **from the node** we sent it to. An unsolicited reply is dropped.
 
+### What leaves, and what gives way on a slow link
+
+Everything this node answers goes through one queue per peer
+(`fleet_outbox.Outboxes`), drained by one task: frames leave in the order they
+were said, and a slow peer holds up nobody else. Only terminal output has a path
+of its own (`_drain_shell`). Three kinds of frame:
+
+| Kind | What | When there are too many |
+|---|---|---|
+| kept | answers, results, the steps of an update, a shell closing | never dropped |
+| stream | a command's output, a pushed log line, the current links | the **oldest** gives way: an update then says how many pieces were skipped before it says it finished, and the next log push counts the lines in `lost` |
+| refusal | "not authorised", "busy" | the newest is dropped — anybody can cause one |
+
+An answer is never dropped because the bound sits where the work begins.
+`_admit` reads the ledger, then refuses in words — *that node is busy — ask again
+in a moment* — when `MAX_WAITING` answers are already waiting for that peer or
+`MAX_JOBS` pieces of work are running. Nothing has been counted at that point,
+and what is counted afterwards (console calls, file and docker operations, per
+peer) is given back when the job ends however it ends (`_spawn(…, release)`).
+
+Every reply used to be a task among sixty-four, and the sixty-fifth was thrown
+away in silence: a talkative update on a slow link lost its own result and showed
+"in progress" for ever, and eight file requests dropped that way left "too many
+file operations in flight" until the node restarted.
+
 ## Bounds
 
 | Constant | Value |
@@ -1436,6 +1462,9 @@ accepted only if they answer a `rid` **we** issued, for that kind of action,
 | `SHELL_IDLE_TIMEOUT` | 900 s |
 | `SHELL_INPUT_MAX` | 8192 B per input frame |
 | `MAX_INFLIGHT` | 64 requests tracked on the operator side |
+| `MAX_JOBS` | 64 pieces of work running at once; past that a request is refused, in words |
+| `fleet_outbox.MAX_WAITING` / `MAX_STREAM` / `MAX_REFUSALS` | 64 / 64 / 32 frames waiting per peer: answers (new requests are refused past it), output (the oldest gives way), refusals |
+| `fleet_outbox.MAX_PEERS` | 320 peers a refusal may open a queue for |
 | `MAX_REQUESTS` / `REQUEST_WINDOW` | 64 signed requests per 10 s from a sender this node granted nothing; a breach is reported to the node at weight 2 |
 | `MAX_OPERATOR_REQUESTS` | 1024 per 10 s from a node a human here granted a capability to (`FleetState.is_operator`), reported at weight 1 — see below |
 | `MAX_OPERATORS` / `MAX_MANAGED` | 64 / 4096 |
@@ -1579,6 +1608,9 @@ says about it arrives in `jobs` (see "Tracking operations").
   count held per operator is bounded; and the files: refused without `shell`,
   slices in and out, an upload that lands only when it is whole, and transfers
   dropped when the right goes.
+- [`tests/test_fleet_outbox.py`](../../tests/test_fleet_outbox.py) — a link held
+  shut: an update's end still arrives, output that gave way is counted, a full
+  node refuses in words, and no slot stays taken.
 - [`tests/test_fleet_state.py`](../../tests/test_fleet_state.py) — the ledger
   (failing closed, bounds, `narrow_only` that can only take away) and machine
   facts.
