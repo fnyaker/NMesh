@@ -422,10 +422,9 @@ class TestWhereThisNodeStands:
             await node.stop()
 
     async def test_an_anchor_we_trust_with_no_chain_to_it_means_it_lapsed(self):
-        """What an expired membership leaves behind. The certificate itself is
-        gone — `add` refuses to read an expired one back and `prune_expired`
-        deletes it — but the root we were admitted under is persisted, and that
-        is what says we were once in."""
+        """What an expired membership leaves behind. No live certificate, but
+        the root we were admitted under is persisted, and that is what says we
+        were once in."""
         node, _fake = await make_node()
         root, root_id = _identity_and_id()
         node._cert_store.add(root.self_signed_cert())

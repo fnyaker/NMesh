@@ -153,9 +153,9 @@ def write_settings(path: str, updates: dict):
     if not path:
         return False, "not stored — this node has no configuration file"
     try:
-        merged, _problems = load_merged(path)
-        merged.update(updates)
-        node_config.save(path, merged)
+        # Only these, under the file's lock: what another tab or a hand has
+        # changed since is not this caller's to put back.
+        node_config.update(path, updates)
     except OSError as exc:
         return False, f"could not write the configuration: {exc.strerror or 'error'}"
     except Exception as exc:
@@ -259,19 +259,22 @@ class ConfigModule:
 
     def _commit(self, path: str, before: dict, merged: dict) -> dict:
         """Applied first, stored second — the rule every other setting here
-        follows — and the restart list is only what actually changed."""
+        follows — and only what actually changed is listed, or written: the
+        file may have moved on while the node was applying."""
         changed = {name for name in node_config.SETTINGS
                    if merged.get(name) != before.get(name)}
         live = sorted(changed & node_config.LIVE)
+        remember = {name: merged[name] for name in changed}
         waiting = sorted(changed - node_config.LIVE)
         problems: list = []
         if live:
             adjusted, problems = self._apply(merged, live)
             merged.update(adjusted)
+            remember.update(adjusted)
             if "language" in live:
                 self._tell_apps(merged.get("language", ""))
         try:
-            node_config.save(path, merged)
+            node_config.update(path, remember)
         except OSError as exc:
             raise ControlError(
                 "failed",
@@ -343,6 +346,16 @@ class TransportsModule:
         if not path:
             return False, "not stored — this node has no configuration file"
         try:
+            with node_config.locked(path):
+                return self._store_locked(path)
+        except OSError as exc:
+            return False, ("could not write the configuration: "
+                           f"{exc.strerror or 'error'}")
+
+    def _store_locked(self, path: str):
+        """Read the live settings and write them as one step: of two saves
+        crossing, the last to write must not be the first to have looked."""
+        try:
             manager = self._manager
             rendered = {
                 scheme: {name: transport_option.as_text(
@@ -351,4 +364,11 @@ class TransportsModule:
                 for scheme, fields in manager.settings().items()}
         except Exception as exc:
             return False, f"could not read the settings back: {type(exc).__name__}"
+        # What this build has no transport or no field for is not ours to drop.
+        declared = manager.options()
+        for scheme, fields in (load_merged(path)[0].get("transports") or {}).items():
+            known = {entry["name"] for entry in declared.get(scheme, [])}
+            for name, raw in fields.items():
+                if name not in known:
+                    rendered.setdefault(scheme, {}).setdefault(name, raw)
         return write_settings(path, {"transports": rendered})

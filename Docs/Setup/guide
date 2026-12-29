@@ -184,6 +184,9 @@ console (Settings → Identity), which writes it back to this file.
   parser, one validator.
 - Reinstalling does not overwrite it: only the options actually given again
   change.
+- A change made in the console is a change to that line: your comments, and
+  settings this version does not know, stay. A file that cannot be read is left
+  alone and the console says so. `nmesh.conf.lock` beside it is normal.
 - It survives updates (the updater replaces only code and documentation) and a
   reinstallation (`copy_tree` erases nothing).
 - The location can be overridden: `--config path` or `NMESH_CONFIG`.

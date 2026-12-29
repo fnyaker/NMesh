@@ -22,9 +22,10 @@ stops on its own, and is only ever written to disk when an operator asks.
 from __future__ import annotations
 
 import json
-import os
 import time
 from collections import OrderedDict, deque
+
+from . import safe_file
 
 # A trace is read by a human, or summarised. Both stop being useful long before
 # these bounds — they are here so a node under load cannot be made to spend
@@ -253,19 +254,7 @@ class Trace:
         A trace names who this node talks to and when. It goes to disk only
         because an operator asked, and never wider than 0600."""
         text = json.dumps(self.export(), indent=1)
-        tmp = path + ".tmp"
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                handle.write(text)
-        except BaseException:
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
-            raise
-        os.chmod(tmp, 0o600)
-        os.replace(tmp, path)
+        safe_file.write_atomic(path, text)
         return path
 
 

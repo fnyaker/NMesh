@@ -195,8 +195,8 @@ ever form and looks in a trace like proof that everything works.
 (we have issued memberships, so our root is a root out there), `expired` (we
 still trust an anchor we did not sign, so we were let in once), `none`. Told
 apart by the anchors we trust and the certificates we have issued — both
-persisted — never by the expired certificate, which `add` refuses to read back
-and `prune_expired` deletes.
+persisted — never by the expired certificate, which is kept only in case the
+clock was wrong.
 
 ### The address that answers as somebody else
 Routing entries come from gossip and an entry can name the wrong machine —
@@ -2599,6 +2599,30 @@ bounds them now); these were the others.
 - **The limit itself.** The soft limit a service manager hands out is a number
   chosen for a shell. `fd_limit.raise_soft_limit()` raises it to the hard limit
   (capped at 65 536) at start.
+
+## Losing data without an error
+
+All fixed; the mechanics are in [`state-on-disk.md`](state-on-disk.md).
+
+- **"Cannot read" taken for "nothing there".** Out of descriptors for a moment,
+  an app's drawer loaded as empty and the next `put` wrote that over the
+  contacts. The same `except OSError: return {}` was in the app registry, the
+  permission book, the sessions, the subscriptions and `nmesh.conf`. And
+  `os.path.exists` answers `False` for a directory we may not enter, which made
+  a **new identity**.
+- **`os.write` may write less than it was given**, on a disk that is nearly
+  full, without raising. The truncated file then replaced the good one.
+- **A file bounded when read and not when written** is a file that works until
+  the day it is all lost: sessions over 16 MiB, a permission book over 512 KiB,
+  a drawer whose key names escape to more than its ceiling.
+- **Deleting on a date deletes on a clock.** A board that starts years ahead
+  pruned its own membership and saved. Setting the clock right was not enough
+  even with the certificate kept: the chain cached meanwhile was our self-signed
+  one, "good until never".
+- **An exception swallowed around a write is a write that did not happen.** The
+  writer thread walked tables the loop was changing.
+- **A page that saves a whole file saves what it did not know had changed.**
+  Send and write the difference, under a lock that covers the read.
 
 ## Miscellaneous
 

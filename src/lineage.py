@@ -65,9 +65,12 @@ class Lineage:
     def forget(self, subject: bytes) -> None:
         self._by_subject.pop(subject, None)
 
+    def items(self) -> list[tuple[bytes, tuple[bytes, ...]]]:
+        return list(self._by_subject.items())
+
     def to_json(self) -> dict:
         return {subject.hex(): [a.hex() for a in chain]
-                for subject, chain in self._by_subject.items()}
+                for subject, chain in self.items()}
 
     @classmethod
     def from_json(cls, data, max_entries: int = MAX_ENTRIES) -> 'Lineage':

@@ -54,6 +54,9 @@ import time
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
 
+from . import faults, safe_file
+from .state_file import StateFile
+
 MAGIC = b"NMPK"
 VERSION = 1
 
@@ -121,18 +124,11 @@ def save(path: str, public_key: bytes, secret_key: bytes, passphrase: str, *,
     # it back to be opened cheaply.
     sealed = AESGCM(key).encrypt(nonce, bytes(secret_key), header + public_key)
     blob = header + bytes(public_key) + sealed
-    tmp = f"{path}.tmp.{os.getpid()}"
-    handle = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     try:
-        with os.fdopen(handle, "wb") as stream:
-            stream.write(blob)
-    except BaseException:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
-    os.replace(tmp, path)
+        safe_file.write_atomic(path, blob)
+    except OSError as exc:
+        raise PublisherKeyError(
+            f"the key could not be written ({exc.strerror or exc})") from None
 
 
 def public_of(path: str) -> bytes:
@@ -234,31 +230,21 @@ class KeyStore:
 
     def _index(self) -> dict:
         path = self._index_path()
-        if not path:
-            return {}
-        try:
-            with open(path) as handle:
-                doc = json.load(handle)
-        except (FileNotFoundError, OSError, ValueError):
-            return {}
-        return doc if isinstance(doc, dict) else {}
+        return (StateFile(path, _MAX_FILE).read_json() if path else None) or {}
 
-    def _write_index(self, index: dict) -> None:
+    def _edit_index(self, change) -> None:
+        """Apply ``change`` to the index. The keys are the truth, so an index
+        that cannot be read or written costs a label and never a key."""
         path = self._index_path()
         if not path:
             return
-        tmp = f"{path}.tmp.{os.getpid()}"
-        handle = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        file = StateFile(path, _MAX_FILE)
+        index = file.read_json() or {}
+        change(index)
         try:
-            with os.fdopen(handle, "w") as stream:
-                json.dump(index, stream)
-        except BaseException:
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
-            raise
-        os.replace(tmp, path)
+            file.write(json.dumps(index))
+        except OSError as exc:
+            faults.note("publisher key index", exc)
 
     # -- mutation ---------------------------------------------------------
 
@@ -274,17 +260,20 @@ class KeyStore:
         if path is None:
             raise PublisherKeyError("this node has nowhere to keep a key")
         save(path, public_key, secret_key, passphrase, **costs)
-        index = self._index()
-        existing = index.get(key_id) or {}
-        index[key_id] = {
-            "label": str(label or existing.get("label", ""))[:_MAX_LABEL],
-            "added": existing.get("added") or int(time.time()),
-            "received_from": str(received_from
-                                 or existing.get("received_from", ""))[:40],
-        }
-        while len(index) > _MAX_KEYS:
-            index.pop(next(iter(index)))
-        self._write_index(index)
+
+        def record(index: dict) -> None:
+            existing = index.get(key_id)
+            existing = existing if isinstance(existing, dict) else {}
+            index[key_id] = {
+                "label": str(label or existing.get("label", ""))[:_MAX_LABEL],
+                "added": existing.get("added") or int(time.time()),
+                "received_from": str(received_from
+                                     or existing.get("received_from", ""))[:40],
+            }
+            while len(index) > _MAX_KEYS:
+                index.pop(next(iter(index)))
+
+        self._edit_index(record)
         return self.get(key_id) or {}
 
     def forget(self, key_id_hex: str) -> bool:
@@ -297,9 +286,8 @@ class KeyStore:
             os.unlink(path)
         except OSError:
             return False
-        index = self._index()
-        if index.pop(key_id_hex, None) is not None:
-            self._write_index(index)
+        if key_id_hex in self._index():
+            self._edit_index(lambda index: index.pop(key_id_hex, None))
         return True
 
     # -- reading ----------------------------------------------------------
@@ -329,7 +317,8 @@ class KeyStore:
             return None
         if publisher_id(public).hex() != key_id_hex:
             return None
-        meta = self._index().get(key_id_hex) or {}
+        meta = self._index().get(key_id_hex)
+        meta = meta if isinstance(meta, dict) else {}
         return {
             "id": key_id_hex,
             "key": public.hex(),

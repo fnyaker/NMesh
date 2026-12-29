@@ -71,6 +71,9 @@ propagates through certificate chains.
     refuses an expired certificate outright — it proves nothing and never will
     again, but it still costs a slot in a bounded list, so replaying old ones
     could crowd out the live certificate for a subject an attacker picked.
+    **Our own memberships are the exception**: pruning on the date alone let a
+    clock that was ahead delete them for good. They are kept, and still verify
+    for nobody ([`state-on-disk.md`](state-on-disk.md#the-certificate-store)).
   - `verify_chain(chain)`: continuous issuance links + a self-signed last cert +
     the last `subject_id ∈ roots` + nothing expired → returns the anchor,
     otherwise None.
@@ -147,7 +150,7 @@ a neighbour a year on) close it:
   indistinguishable in every other field, while one of them works everywhere and
   two work nowhere. They are told apart by the anchors we trust and the
   certificates we have issued — both persisted — never by the expired
-  certificate, which `add` refuses to read back and `prune_expired` deletes.
+  certificate itself, which is kept only in case the clock was wrong.
   A node whose standing is `expired` or `none` is refused in silence by every
   peer, which from the inside looks exactly like a broken network, so the
   console says it across the top of every page and not only on that card.

@@ -22,8 +22,12 @@ It stays in the environment or is generated (see ``scripts/nmesh_node.py``).
 """
 from __future__ import annotations
 
+import contextlib
+import errno
 import os
 import re
+import threading
+import time
 
 FILENAME = "nmesh.conf"
 
@@ -39,6 +43,8 @@ MAX_LIST = 32
 _HOST_RE = re.compile(r"\A[A-Za-z0-9._:\[\]-]{1,255}\Z")
 _SCHEME_KEY = re.compile(r"\A[a-z0-9_]{1,32}\Z")
 _ADDR_RE = re.compile(r"\A[A-Za-z0-9._:\[\]-]{1,255}:\d{1,5}\Z")
+_LAUNCH_EXAMPLE = "# launch = /path/to/app --flag"
+_UNSET_RE = re.compile(r"\A# ([a-z0-9_]{1,64}) =\Z")
 _BRANCH_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._/-]{0,99}\Z")
 
 
@@ -658,7 +664,7 @@ def render(values: dict) -> str:
         if name == "launch":
             entries = value if isinstance(value, list) else []
             if not entries:
-                out.append("# launch = /path/to/app --flag")
+                out.append(_LAUNCH_EXAMPLE)
             for entry in entries[:MAX_LIST]:
                 out.append(f"launch = {entry}")
             continue
@@ -679,26 +685,189 @@ def render(values: dict) -> str:
     return "\n".join(out) + "\n"
 
 
-def save(path: str, values: dict) -> None:
-    """Write the file atomically, readable only by the node's own account.
+# -- changing the file -------------------------------------------------------
+# One lock for a whole read-change-write, held against the other threads of
+# this process and against other processes (install.sh, a second node by
+# mistake). Without it two tabs saving at once each wrote back what the other
+# had just changed.
+LOCK_SECONDS = 5.0
+_thread_lock = threading.RLock()
+_locks_held: dict = {}
 
-    Same discipline as the identity key: created 0600 from the start rather than
-    tightened afterwards. It holds no secret today, and that is exactly why it
-    must not become the file where one first appears unnoticed."""
-    text = render(values)
-    tmp = path + ".tmp"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+
+def _safe_file():
+    """:mod:`src.safe_file`, also when this file is loaded on its own by
+    ``scripts/nmesh_config.py`` — see :func:`_pseudo_module`."""
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(text)
-    except BaseException:
+        from . import safe_file as module
+    except ImportError:
+        import importlib.util
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                            "safe_file.py")
+        spec = importlib.util.spec_from_file_location("nmesh_safe_file", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    return module
+
+
+def _like_its_owner(path: str, reference) -> None:
+    """Hand a file we wrote as root to whoever owns the configuration: the
+    node, running as its own account, has to read and lock it."""
+    if reference is None or not hasattr(os, "geteuid") or os.geteuid() != 0:
+        return
+    try:
+        os.chown(path, reference.st_uid, reference.st_gid)
+    except OSError:
+        pass
+
+
+def _owner(path: str):
+    """The stat of the file, or of its directory before there is a file."""
+    for candidate in (path, os.path.dirname(path) or "."):
         try:
-            os.unlink(tmp)
+            return os.stat(candidate)
         except OSError:
-            pass
-        raise
-    os.chmod(tmp, 0o600)
-    os.replace(tmp, path)
+            continue
+    return None
+
+
+@contextlib.contextmanager
+def locked(path: str):
+    """Hold the configuration file for a read-change-write. Re-entrant."""
+    path = os.path.realpath(path)
+    with _thread_lock:
+        if path in _locks_held:
+            yield
+            return
+        safe_file = _safe_file()
+        lock = safe_file.FileLock(path + ".lock")
+        deadline = time.monotonic() + LOCK_SECONDS
+        while True:
+            try:
+                lock.acquire()
+                _like_its_owner(lock.path, _owner(path))
+                break
+            except safe_file.AlreadyLocked:
+                if time.monotonic() >= deadline:
+                    raise OSError(errno.EBUSY, "another program is changing "
+                                  "the configuration", path) from None
+                time.sleep(0.02)
+            except OSError:
+                break       # no lock file possible here: the write will say
+        _locks_held[path] = lock
+        try:
+            yield
+        finally:
+            del _locks_held[path]
+            lock.release()
+
+
+def _line(name: str, value) -> str:
+    """One setting as the file spells it; commented out when it has no value."""
+    if value is None:
+        return f"# {name} ="
+    if isinstance(value, bool):
+        value = "true" if value else "false"
+    text = f"{name} = {value}"
+    if len(text.splitlines()) != 1:
+        raise OSError(errno.EINVAL, f"{name}: a value cannot span two lines")
+    return text
+
+
+def _spelled(line: str) -> str:
+    """The setting a line is about, as :func:`parse` would name it."""
+    key, separator, _value = line.partition("=")
+    return key.strip().lower().replace("-", "_") if separator else ""
+
+
+def _unset(line: str) -> str:
+    """The setting this line shows as having no value, the way :func:`render`
+    writes one. Any other comment is somebody's own, and answers nothing."""
+    if line == _LAUNCH_EXAMPLE:
+        return "launch"
+    found = _UNSET_RE.match(line)
+    return found.group(1) if found else ""
+
+
+def _patch(text: str, updates: dict) -> str:
+    """``text`` with only ``updates`` changed. Comments, settings this version
+    does not know and lines it cannot read stay exactly as they were typed."""
+    wanted: dict = {}                     # name -> the lines that now say it
+    for name, value in updates.items():
+        if name == "launch":
+            wanted[name] = [_line(name, entry) for entry in value[:MAX_LIST]]
+        elif name == "transports":
+            for scheme, fields in value.items():
+                for field, raw in (fields or {}).items():
+                    wanted[f"{scheme}.{field}"] = [_line(f"{scheme}.{field}", raw)]
+        elif name in SETTINGS:
+            wanted[name] = [_line(name, value)]
+    lines = text.splitlines()
+    spelled = [_spelled(line) for line in lines]
+    if "transports" in updates:           # the whole table: the rest is gone
+        for name in spelled:
+            scheme, dot, field = name.partition(".")
+            if dot and _SCHEME_KEY.match(scheme) and _SCHEME_KEY.match(field):
+                wanted.setdefault(name, [])
+    place: dict = {}                      # name -> where its lines go
+    for number, line in enumerate(lines):
+        if _unset(line) in wanted:
+            place[_unset(line)] = number
+    for number, name in enumerate(spelled):
+        if name in wanted:
+            place[name] = number          # the last one is the one that counts
+    taken = {number: name for name, number in place.items()}
+    out: list = []
+    for number, line in enumerate(lines):
+        if number in taken:
+            out.extend(wanted[taken[number]])
+        elif spelled[number] not in wanted:
+            out.append(line)
+    for name, said in wanted.items():
+        if name not in place and said:
+            if name in SETTINGS:
+                out.append(f"\n# {SETTINGS[name][3]}")
+            out.extend(said)
+    return "\n".join(out) + "\n"
+
+
+def update(path: str, updates: dict) -> None:
+    """Change these settings in the file and nothing else in it.
+
+    ``OSError`` when it cannot be done, and the file is then as it was — a
+    file that is there and cannot be read above all: writing the defaults over
+    it would answer a passing disk error by losing every setting."""
+    safe_file = _safe_file()
+    with locked(path):
+        owner = _owner(path)
+        try:
+            data = safe_file.read(path, MAX_BYTES)
+        except ValueError as exc:
+            raise OSError(errno.EFBIG, str(exc), path) from None
+        # `surrogateescape`: bytes that are not text go back as they came.
+        text = (data or b"").decode("utf-8", "surrogateescape")
+        if text.strip():
+            text = _patch(text, updates)
+        else:
+            text = render({**defaults(), **updates})
+        data = text.encode("utf-8", "surrogateescape")
+        if len(data) > MAX_BYTES or len(text.splitlines()) > MAX_LINES:
+            raise OSError(errno.EFBIG, "the configuration file would be too "
+                          "large to be read back", path)
+        safe_file.write_atomic(path, data)
+        _like_its_owner(path, owner)
+
+
+def save(path: str, values: dict) -> None:
+    """Make the file say ``values``, readable only by the node's own account.
+
+    Only what differs from the file is changed in it (:func:`update`); a file
+    that does not exist yet is written whole by :func:`render`."""
+    with locked(path):
+        stored, _problems = load(path)
+        said = {**defaults(), **stored}
+        update(path, {name: value for name, value in values.items()
+                      if value != said.get(name)})
 
 
 def validate(name: str, raw):
