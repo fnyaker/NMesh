@@ -381,7 +381,7 @@ const SCENARIOS = {
     const refused = (reply) => page.evaluate((said) => refusalText(said), reply);
     check('a refusal', await refused({error: 'x', detail: {cause: 'no_restart',
       with: {why: {cause: 'restart_no_program', with: {}}}}}) ===
-      "Rien ne relancerait le programme de cette machine : Le Python qui l'exécute est introuvable.",
+      "Rien ne relancerait le programme de cette machine\u00a0: Le Python qui l'exécute est introuvable.",
       await refused({error: 'x', detail: {cause: 'no_restart',
         with: {why: {cause: 'restart_no_program', with: {}}}}}));
     check('one nobody named', await refused({error: 'as it came', detail: {cause: 'nope'}}) === 'as it came');
@@ -399,7 +399,7 @@ const SCENARIOS = {
           !form.includes('in English'), form);
     check('one to come', form.includes('from later') && form.includes('a setting to come'), form);
     check('what is wrong with it',
-          form.includes('Adresse où accepter les connexions : 4 au minimum') &&
+          form.includes('Adresse où accepter les connexions\u00a0: 4 au minimum') &&
           form.includes('odd'), form);
   },
 
