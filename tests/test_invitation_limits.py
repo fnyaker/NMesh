@@ -66,6 +66,26 @@ class TestNobodyCanShutTheDoorOnSomebodyElse:
         assert (await _present(node, "198.51.100.4", code))[0] == _ACK_ACCEPTED
         await node.stop()
 
+    async def test_the_answer_waits_and_a_link_gone_meanwhile_gets_none(
+            self, monkeypatch):
+        node, _ = await make_node()
+        node._invite.work_delay = lambda: 0.01
+        waited = []
+
+        async def sleep(delay):
+            waited.append(delay)
+            node._peers.clear()
+        monkeypatch.setattr("src.node.asyncio.sleep", sleep)
+        link = _From("198.51.100.4")
+        peer = node._new_peer(link, is_client_side=False)
+        node._peers.append(peer)
+        peer.pending_challenge = b"c" * 32
+        await node._handle_invite(peer, Packet.create(
+            INVITE, b"\x01" * 20, node.id.raw,
+            compute_response(node.generate_invite(), peer.pending_challenge)))
+        assert waited == [0.01]
+        assert not link.sent and not peer.invite_accepted
+
     async def test_reconnecting_does_not_buy_a_fresh_budget(self):
         node, _ = await make_node()
         code = node.generate_invite()

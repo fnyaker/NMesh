@@ -24,7 +24,7 @@ from src.node import (
     CERT_RENEW, CERT_RENEWED, CERT_REVOKE, E2E_HANDSHAKE, PUNCH_RELAY,
     PUNCH_REQUEST, _BROADCAST_ID, _COMPACT_MAGIC, _E2E_RATE_PER_SENDER,
     _MAX_UNAUTH_PEERS, _MAX_UNAUTH_PER_SOURCE, _PUNCH_DGRAM_MAX,
-    _PUNCH_DGRAM_TOTAL, _PUNCH_REQ_MAX, _PunchState,
+    _PUNCH_DGRAM_TOTAL, _PUNCH_REQ_MAX, MeshNode, _PunchState,
 )
 from src.node_id import NodeID
 from src.packet import Packet, PacketError
@@ -51,6 +51,10 @@ class Addressed(FakeTransport):
 
     def remote_ip(self) -> str:
         return self.remote[0]
+
+
+async def _done(into) -> None:
+    into.append(1)
 
 
 class TestARevocationIsOnlyWorthWhatItTakesBack:
@@ -272,6 +276,49 @@ class TestTheDoor:
         here = [p.transport for p in node._peers]
         assert newcomer in here and quiet in here
         assert len(here) <= _MAX_UNAUTH_PEERS
+        await node.stop()
+
+    async def test_every_newcomer_gets_the_place_that_was_made(self):
+        node, _fake = await make_node()
+        node._peers.clear()
+        await self._fill(node, _MAX_UNAUTH_PER_SOURCE, "198.51.100.7")
+        for port in (1, 2):
+            newcomer, oldest = Addressed("198.51.100.7", port), node._peers[0]
+            ended = []
+            oldest.stop = lambda *a, **k: _done(ended)
+            await node._on_new_transport(newcomer)
+            assert any(p.transport is newcomer for p in node._peers)
+            assert oldest not in node._peers
+            await settle(node)
+            assert ended, "taken off the list, and closed"
+        await node.stop()
+
+    async def test_links_that_ran_out_go_before_anybody_young(self):
+        node, _fake = await make_node()
+        node._peers.clear()
+        await self._fill(node, 2, "192.0.2.1")
+        for peer in node._peers:
+            peer.connected_at -= node_module._HANDSHAKE_DEADLINE + 1
+        young = [link for n in (1, 2) for link in await self._fill(
+            node, _MAX_UNAUTH_PEERS // 2 - 1, f"198.51.100.{n}")]
+        await self._fill(node, 1, "203.0.113.9")
+        here = [p.transport for p in node._peers]
+        assert len(here) == len(young) + 1
+        assert all(link in here for link in young)
+        await node.stop()
+
+    async def test_dials_of_our_own_are_not_sacrificed(self):
+        node, _fake = await make_node()
+        node._peers.clear()
+        await self._fill(node, _MAX_UNAUTH_PEERS, "198.51.100.7")
+        for n in range(_MAX_UNAUTH_PEERS):
+            peer = node._new_peer(Addressed("192.0.2.5", n), is_client_side=True)
+            node._peers.append(peer)
+        node._peers = [p for p in node._peers if p.is_client_side]
+        newcomer = Addressed("203.0.113.9")
+        await node._on_new_transport(newcomer)
+        assert len(node._peers) == _MAX_UNAUTH_PEERS
+        assert not any(p.transport is newcomer for p in node._peers)
         await node.stop()
 
     async def test_the_silent_ones_go_before_one_that_is_talking(self):
@@ -521,3 +568,69 @@ class TestWhatTheStoreMakesOfARevocation:
         monkeypatch.setattr(cert_store_module, "MAX_STRANGER_REVOCATIONS", 2)
         again = CertStore.load(str(tmp_path / "certs"), NodeID.generate())
         assert len(again.revocations()) == 2
+
+
+class TestTakingBackWhatWeShortened:
+    """A chain this node shortened hangs from it directly, so a revocation above
+    it has to be passed on by hand."""
+
+    async def _shortened(self):
+        node, fake = await make_node()
+        middle, member = Person(), Person()
+        node._cert_store.add(node._identity.issue_cert(middle.id, middle.pub))
+        node._cert_store.add(node._identity.issue_cert(member.id, member.pub))
+        node._cert_store.lineage.record(member.id.raw, (middle.id.raw,))
+        link_as(node._peers[0], member)
+        return node, middle, member
+
+    async def test_the_member_goes_with_whoever_invited_it(self):
+        node, middle, member = await self._shortened()
+        said, dirty = [], []
+        node._announce_revocation = said.append
+        node._note_cert_change = lambda: dirty.append(1)
+        assert node._take_back(member.id) is True
+        await settle(node)
+        assert node._cert_store.is_disowned(member.id)
+        assert said and dirty
+        assert not node._cert_store.lineage.ancestors(member.id.raw)
+        assert not any(p.authenticated_id == member.id for p in node._peers)
+        await node.stop()
+
+    async def test_nobody_takes_back_themselves(self):
+        node, _middle, _member = await self._shortened()
+        assert node._take_back(node.id) is False
+        assert node._cert_store.get_chain_to_root(node.id) is not None
+        await node.stop()
+
+    async def test_one_admitted_by_another_hand_keeps_those_below(self):
+        """The issuer we lost is still a member by somebody else."""
+        node, middle, member = await self._shortened()
+        other = Person()
+        node._cert_store.add_root(other.id)
+        node._cert_store.add_all([other.own_cert(), other.admits(middle)])
+        assert node.console_revoke_member(middle.id.raw.hex())
+        assert not node._cert_store.is_disowned(member.id)
+        await node.stop()
+
+
+async def test_an_address_the_network_named_is_dialled_if_its_medium_allows():
+    manager = TransportManager()
+    manager.register("tcp", FakeTransport, FakeUDPServer)
+    manager.register("spool", SpoolTransport, SpoolServer)
+    node = MeshNode(manager)
+    assert node._may_dial(None, "tcp://192.0.2.4:9000")
+    assert not node._may_dial(None, "spool:///tmp/x")
+
+
+@pytest.mark.parametrize("ptype, charged", [
+    (node_module.CERT_REVOKE, True),            # re-sent in its own name
+    (node_module.DIR_STORE, False),             # carried for somebody
+])
+async def test_only_what_a_link_answers_for_is_charged_to_it(world, ptype, charged):
+    node, _fake = await world.node_behind_relay()
+    counted = []
+    node._charge_abuse = counted.append
+    node._charge_author(node._peers[0], Packet.create(
+        ptype, world.relay.id.raw, node.id.raw, b"x"))
+    assert bool(counted) is charged
+    await node.stop()

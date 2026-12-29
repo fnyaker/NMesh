@@ -214,6 +214,57 @@ class TestTheNeighbourIsNotTheInternet:
         assert OUR_URI not in node.public_endpoints()
 
 
+class TestAnAnswerToOurQuestion:
+    """`REACH_PROBE_ACK`, spoiled one way at a time. The first case is the whole
+    one, or the others would prove nothing."""
+
+    ASKED = 9000
+
+    @pytest.mark.parametrize("spoil, believed", [
+        ("nothing", True), ("another port", False), ("too late", False),
+        ("nobody asked", False), ("a medium we lack", False),
+        ("cut short", False), ("not authenticated", False),
+    ])
+    async def test_only_the_answer_to_it_is_believed(self, spoil, believed):
+        node = _node()
+        node._inbound_schemes.clear()
+        peer = _link(node, "93.184.216.44")
+        scheme = b"ble" if spoil == "a medium we lack" else b"tcp"
+        key = (peer.authenticated_id.raw, scheme.decode())
+        node._note_reach_probe(peer.authenticated_id, scheme.decode())
+        expiry, _port, at = node._reach_pending[key]
+        node._reach_pending[key] = (0.0 if spoil == "too late" else expiry,
+                                    self.ASKED, at)
+        if spoil == "nobody asked":
+            node._reach_pending.clear()
+        payload = struct.pack("!BB", 3, 1) + scheme + _tail(
+            9001 if spoil == "another port" else self.ASKED, OURS)
+        packet = Packet.create(REACH_PROBE_ACK, peer.authenticated_id.raw,
+                               node.id.raw,
+                               payload[:1] if spoil == "cut short" else payload)
+        if spoil == "not authenticated":
+            peer.authenticated_id = None
+        await node._handle_reach_probe_ack(peer, packet)
+        assert bool(node._inbound_schemes) is believed
+
+    @pytest.mark.parametrize("named", [True, False])
+    async def test_the_address_it_dialled_is_learnt_as_its_word(self, named):
+        node = _node()
+        peer = _link(node, "93.184.216.44")
+        node._note_reach_probe(peer.authenticated_id, "tcp")
+        node._inbound_at["tcp"] = (float("inf"),) * 2
+        await node._handle_reach_probe_ack(peer, Packet.create(
+            REACH_PROBE_ACK, peer.authenticated_id.raw, node.id.raw,
+            struct.pack("!BB", 3, 1) + b"tcp"
+            + (_tail(9000, OURS) if named else b"")))
+        assert (OURS in node._own.external()) is named
+
+    async def test_an_address_of_our_own_machine_is_no_news(self):
+        node = _node(local=["192.168.1.20", OURS])
+        await _observed(node, _link(node, "93.184.216.44"), OURS)
+        assert not node._own.knows(OURS)
+
+
 class TestWhoAnswersTheDialBack:
     """I3: two nodes behind one router share an address."""
 
