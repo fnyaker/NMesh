@@ -437,6 +437,28 @@ class TestCapabilityChanges:
         await agent.app.set_operator_capabilities(operator.id.raw.hex(), ["status"])
         assert agent.app._shells == {}
 
+    async def test_a_shell_that_starts_after_the_right_went_does_not_open(
+            self, operator, agent, monkeypatch):
+        await enrol(operator, agent, caps=["status", "shell"])
+        real, started = asyncio.create_subprocess_exec, []
+
+        async def slowly(*argv, **kwargs):
+            started.append(await real(*argv, **kwargs))
+            await agent.app.set_operator_capabilities(
+                operator.id.raw.hex(), ["status"])
+            return started[-1]
+
+        monkeypatch.setattr(asyncio, "create_subprocess_exec", slowly)
+        await operator.app.open_shell(agent.id, cols=80, rows=24)
+        await deliver(operator, agent)
+        for _ in range(100):
+            if started and fleet.ERROR in [p[0] for _t, p in agent.client.sent]:
+                break
+            await asyncio.sleep(0.02)
+        assert agent.app._shells == {}
+        assert fleet.SHELL_OPENED not in [p[0] for _t, p in agent.take_sent()]
+        await asyncio.wait_for(started[0].wait(), 5)      # and it was put down
+
     async def test_a_still_managed_node_may_restate_its_grant(self, operator, agent):
         """How a human on the far side reaches our list — and only for their own
         entry: it is their own signed frame that carries it."""

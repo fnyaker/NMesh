@@ -233,6 +233,103 @@ class TestFollowing:
         assert _received(operator) == []
 
 
+# Every way a right is lost while something it opened is still running.
+async def _revoked_here(operator, agent, right):
+    await agent.app.revoke(operator.id.raw.hex())
+
+
+async def _revoked_by_them(operator, agent, right):
+    await operator.app.revoke(agent.id.raw.hex())
+    await deliver(operator, agent)
+
+
+async def _handed_back(operator, agent, right):
+    await operator.app.drop_capabilities(agent.id.raw.hex(), [right])
+    await deliver(operator, agent)
+
+
+async def _narrowed_here(operator, agent, right):
+    await agent.app.set_operator_capabilities(operator.id.raw.hex(), ["status"])
+
+
+async def _left_out_of_an_approval(operator, agent, right):
+    await operator.app.request_capabilities(agent.id, ["update"])
+    await deliver(operator, agent)
+    await agent.app.approve_enrolment(operator.id.raw.hex(), ["status", "update"])
+
+
+LOSSES = [_revoked_here, _revoked_by_them, _handed_back, _narrowed_here,
+          _left_out_of_an_approval]
+
+
+def _kinds(peer):
+    return [payload[0] for _target, payload in peer.take_sent()]
+
+
+class TestTheRightEndsTheFollow:
+    @pytest.mark.parametrize("lose", LOSSES)
+    async def test_no_line_leaves_once_the_right_is_gone(self, operator, agent,
+                                                         lose):
+        await enrol(operator, agent, caps=["status", "logs"])
+        source = _logs(agent)
+        await operator.app.follow_logs(agent.id, True)
+        await deliver(operator, agent)
+        assert agent.app._log_followers
+        await lose(operator, agent, "logs")
+        assert agent.app._log_followers == {}
+        agent.take_sent()
+        source.book.record("node", "said after the right was taken back")
+        await _pump_once(agent.app)
+        assert fleet.LOGS_REPLY not in _kinds(agent)
+
+    async def test_every_push_reads_the_ledger_again(self, operator, agent):
+        """Whatever changed the ledger, and even if nothing told the follow."""
+        await enrol(operator, agent, caps=["status", "logs"])
+        source = _logs(agent)
+        await operator.app.follow_logs(agent.id, True)
+        await deliver(operator, agent)
+        agent.take_sent()
+        agent.app.state.set_operator_caps(operator.id.raw.hex(), ["status"])
+        source.book.record("node", "a line")
+        await _pump_once(agent.app)
+        assert agent.take_sent() == [] and agent.app._log_followers == {}
+
+    async def test_keeping_the_right_keeps_the_follow(self, operator, agent):
+        """`full` stands for `logs` as well, here as everywhere."""
+        await enrol(operator, agent, caps=["status", "logs", "shell"])
+        _logs(agent)
+        await operator.app.follow_logs(agent.id, True)
+        await deliver(operator, agent)
+        for caps in (["logs"], ["full"]):
+            await agent.app.set_operator_capabilities(operator.id.raw.hex(), caps)
+            assert agent.app._log_followers, caps
+
+    @pytest.mark.parametrize("method", ["logs_query", "logs_since", "logs_watch"])
+    async def test_a_right_lost_while_the_ring_was_read_answers_nothing(
+            self, operator, agent, method):
+        """The read waits on the node, and the ledger can move under it."""
+        await enrol(operator, agent, caps=["status", "logs"])
+        source = _logs(agent)
+        source.book.record("node", "a secret line")
+        original = getattr(agent.client, method)
+
+        async def slowly(*args, **kwargs):
+            answer = await original(*args, **kwargs)
+            agent.app.state.set_operator_caps(operator.id.raw.hex(), ["status"])
+            return answer
+
+        setattr(agent.client, method, slowly)
+        if method == "logs_query":
+            await operator.app.request_logs(agent.id)
+        else:
+            await operator.app.follow_logs(agent.id, True)
+        await deliver(operator, agent)
+        assert not any(b"a secret line" in payload
+                       for _target, payload in agent.take_sent())
+        if method == "logs_watch":
+            assert agent.app._log_followers == {}
+
+
 async def _pump_once(app):
     """One turn of the agent's push loop, without waiting out its interval.
 

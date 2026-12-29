@@ -920,6 +920,9 @@ class FleetApp:
                                    label=pending.get("label", ""),
                                    proof=proof) is None:
             return False
+        # An operator asking for more may come out of it with less: what they
+        # had open under a right this answer left out ends with it.
+        self._drop_grants_to(target, granted)
         await self._send(target, self._signed_frame(
             ENROL_GRANT, target, PURPOSE_GRANT,
             {"caps": granted, "label": self.facts.hostname or ""}))
@@ -1057,6 +1060,11 @@ class FleetApp:
             self._drop_uploads_of(src)
         if "passwordless" not in held or "manage" not in held:
             self._drop_granted_sessions_of(src)
+        node_hex = src.raw.hex()
+        if "logs" not in held:
+            self._log_followers.pop(node_hex, None)
+        if "links" not in held:
+            self._link_followers.pop(node_hex, None)
 
     def _drop_reach_into(self, src: NodeID) -> None:
         """Forget what *we* had open on a node that is no longer ours to manage.
@@ -1632,6 +1640,8 @@ class FleetApp:
         except Exception:
             self._fail(src, rid, "this node's log is unavailable")
             return
+        if not self._authorised(src, "logs", rid):
+            return          # taken back while the ring was being read
         if not isinstance(answer, dict) or answer.get("refused"):
             self._fail(src, rid, "this node has not granted its fleet app the "
                                  "right to read its log")
@@ -1661,6 +1671,8 @@ class FleetApp:
             self._fail(src, rid, "this node has not granted its fleet app the "
                                  "right to read its log")
             return
+        if not self._authorised(src, "logs", rid):
+            return          # taken back while the subscription was being opened
         self._log_followers[node_hex] = {
             "id": src, "rid": rid,
             "level": str(document.get("level") or "info")[:8],
@@ -1692,6 +1704,8 @@ class FleetApp:
         except asyncio.CancelledError:
             raise
         except Exception:
+            return
+        if not self.state.allows(src.raw.hex(), "logs"):
             return
         lines = answer.get("lines") if isinstance(answer, dict) else None
         if not lines and not (isinstance(answer, dict) and answer.get("lost")):
@@ -1750,10 +1764,13 @@ class FleetApp:
         return batch
 
     def _push_to_followers(self, batch) -> None:
-        """One turn: drop the follows that have run out, push to the rest."""
+        """One turn: drop the follows that have run out, push to the rest.
+
+        The grant is read again for every push. Taking a right back already ends
+        its follow; this is what makes that true whatever path took it."""
         now = time.monotonic()
         for node_hex, entry in list(self._log_followers.items()):
-            if entry["until"] <= now:
+            if entry["until"] <= now or not self.state.allows(node_hex, "logs"):
                 self._log_followers.pop(node_hex, None)
                 continue
             if not batch:
@@ -1855,6 +1872,8 @@ class FleetApp:
         except Exception:
             self._fail(src, rid, "this node's links are unavailable")
             return None
+        if not self._authorised(src, "links", rid):
+            return None     # taken back while they were being read
         if not isinstance(answer, dict) or answer.get("refused"):
             self._fail(src, rid, "this node has not granted its fleet app the "
                                  "right to read its links")
@@ -1920,7 +1939,12 @@ class FleetApp:
                     continue
                 self._link_said = links
                 self._link_said_at = now
-                for entry in list(self._link_followers.values()):
+                for node_hex, entry in list(self._link_followers.items()):
+                    # Read again after the wait above, for the reason the log
+                    # does: a right taken back stops the very next push.
+                    if not self.state.allows(node_hex, "links"):
+                        self._link_followers.pop(node_hex, None)
+                        continue
                     self._reply(entry["id"], LINKS_REPLY,
                                 {"rid": entry["rid"], "op": "push", "ok": True,
                                  "links": links}, "links")
@@ -2627,6 +2651,9 @@ class FleetApp:
         os.close(slave_fd)
         sid = secrets.token_bytes(SID_LEN)
         shell = _Shell(sid, src, proc, master_fd)
+        if not self._authorised(src, "shell", rid):
+            shell.close()       # taken back while the shell was starting
+            return
         self._shells[sid] = shell
         self._reply(src, SHELL_OPENED, {"rid": rid, "sid": sid.hex()})
         self._pump_shell(shell)

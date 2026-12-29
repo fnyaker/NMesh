@@ -338,8 +338,15 @@ On the target side, this frame is the only one accepted with no human, and it is
 because it is **intersected** with what the sender already holds: at worst, a
 forged or replayed frame removes rights from its own sender. Handing back the
 last right is an `ENROL_NARROW` with an empty list: it ends that half, and
-whatever the other node may do *here* is left alone. Losing `shell` closes the shells already open
-— otherwise revoking would only stop the *next* one.
+whatever the other node may do *here* is left alone.
+
+**A right that goes takes what it opened with it**, whichever way it goes — a
+revocation from either side, a right handed back, a narrower list applied here,
+or an approval that left it out: shells and half-finished uploads with `shell`,
+sessions with `manage` or `passwordless`, a log follow with `logs`, a link follow
+with `links`. Otherwise revoking would only stop the *next* one. The two follows
+also read the ledger again for every push, and anything that waited on the node
+(a log read, a shell starting) reads it again after the wait.
 
 An unknown capability name is **not** read as "no rights": the request is
 refused. Otherwise a typo would become a cut-off.
