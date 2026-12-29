@@ -32,7 +32,7 @@ from .wire import ID_LEN, Reader, Refused, node_id, random, same, u64
 HANDSHAKE, DATA = "handshake", "data"
 
 # The first byte of what a session carries.
-(APPLICATION, ECHO_REQUEST, ECHO_REPLY, CLOSE, GOV, INVITATION) = range(6)
+(APPLICATION, ECHO_REQUEST, ECHO_REPLY, CLOSE, GOV, INVITATION, MEETING) = range(7)
 
 # A v1 node reads three lengths past the end in it, and drops it uncharged.
 ENVELOPE = b"NMESH2E2" + bytes(24) + b"\xff" * 6
@@ -473,7 +473,7 @@ class SessionTable:
         session.window.mark(seq)
         session.rx_bytes += len(ciphertext)
         self._heard(session, now)
-        if not plain or plain[0] > INVITATION:
+        if not plain or plain[0] > MEETING:
             raise Refused("unknown content")
         return session, plain[0], plain[1:]
 

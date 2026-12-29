@@ -304,67 +304,94 @@
     ]
   },
   {
-    "id": "punch-probe-signature",
-    "what": "A hole-punch probe's signature is no longer verified.",
-    "file": "src/node.py",
-    "old": "        if not any(self._identity.verify(\n                _punch_signed_blob(_PUNCH_PROBE_MAGIC, node_id_raw,\n                                   self._id.raw, nonce, minute),\n                signature, entry.dsa_pub)\n                for minute in _punch_minutes()):",
+    "id": "meet-tag",
+    "what": "A meeting datagram's tag is no longer checked.",
+    "file": "src/proto2/meeting.py",
+    "old": "        if not wire.same(self._tag(data[:-16]), data[-16:]):",
     "new": "        if False:",
     "tests": [
-      "tests/test_refusals_network.py::TestPunchDatagrams::test_one_thing_wrong_is_refused",
-      "tests/test_refusals_network.py::TestPunchDatagrams::test_one_meant_for_another_node_is_refused",
-      "tests/test_refusals_network.py::TestPunchDatagrams::test_one_kind_is_not_the_other"
+      "tests/test_proto2_meeting.py"
     ]
   },
   {
-    "id": "punch-ack-signature",
-    "what": "A hole-punch ack's signature is no longer verified.",
-    "file": "src/node.py",
-    "old": "        if not any(self._identity.verify(\n                _punch_signed_blob(_PUNCH_ACK_MAGIC, node_id_raw,\n                                   self._id.raw, nonce, minute),\n                signature, entry.dsa_pub)\n                for minute in _punch_minutes()):",
-    "new": "        if False:",
+    "id": "meet-role",
+    "what": "A side takes its own datagram, sent back, for the other's.",
+    "file": "src/proto2/meeting.py",
+    "old": "        if role != 3 - self._role or seen > 1:",
+    "new": "        if seen > 1:",
     "tests": [
-      "tests/test_refusals_network.py::TestPunchDatagrams::test_one_thing_wrong_is_refused",
-      "tests/test_refusals_network.py::TestPunchDatagrams::test_one_meant_for_another_node_is_refused",
-      "tests/test_refusals_network.py::TestPunchDatagrams::test_one_kind_is_not_the_other"
+      "tests/test_proto2_meeting.py"
     ]
   },
   {
-    "id": "punch-blob-recipient",
-    "what": "A punch signature no longer names its recipient.",
-    "file": "src/mesh/codecs.py",
-    "old": "    return magic + src + dst + nonce + struct.pack(\"!Q\", minute)",
-    "new": "    return magic + src + nonce + struct.pack(\"!Q\", minute)",
+    "id": "meet-round-trip",
+    "what": "A way counts wherever its answer came from.",
+    "file": "src/proto2/meeting.py",
+    "old": "            if self._numbers.get(number) == source and self.way is None:",
+    "new": "            if number in self._numbers and self.way is None:",
     "tests": [
-      "tests/test_refusals_network.py::TestPunchDatagrams::test_one_meant_for_another_node_is_refused"
+      "tests/test_proto2_meeting.py"
     ]
   },
   {
-    "id": "punch-freshness",
-    "what": "A punch signature is accepted ten minutes late.",
-    "file": "src/mesh/codecs.py",
-    "old": "    return (minute, minute - 1)",
-    "new": "    return tuple(minute - n for n in range(10))",
-    "tests": [
-      "tests/test_refusals_network.py::TestPunchDatagrams::test_one_thing_wrong_is_refused"
-    ]
-  },
-  {
-    "id": "punch-datagram-ceiling",
-    "what": "Raw punch datagrams are no longer metered per source.",
-    "file": "src/node.py",
-    "old": "        if not self._punch_datagram_allowed(addr):\n            return\n",
+    "id": "meet-answers-bound",
+    "what": "Answers to meeting datagrams are no longer counted.",
+    "file": "src/proto2/meeting.py",
+    "old": "        if self._answers >= V2_MEET_ANSWERS:\n            return None\n",
     "new": "",
     "tests": [
-      "tests/test_refusals_network.py::TestPunchDatagrams::test_a_flood_buys_a_bounded_number_of_verifications"
+      "tests/test_proto2_meeting.py"
     ]
   },
   {
-    "id": "punch-switch-datagrams",
-    "what": "Raw punch datagrams are answered with punching switched off.",
-    "file": "src/node.py",
-    "old": "        if not self._punch_enabled:\n            return  # punching disabled",
-    "new": "        if False:\n            return  # punching disabled",
+    "id": "meet-private",
+    "what": "Private addresses of any network are tried.",
+    "file": "src/proto2/meeting.py",
+    "old": "            if (is_global(c.ip) or one_box or is_near(c.ip))\n            and",
+    "new": "            if",
     "tests": [
-      "tests/test_hole_punch.py::TestTheSwitch::test_off_a_datagram_is_not_answered"
+      "tests/test_proto2_meeting.py",
+      "tests/test_v2_traversal.py::test_private_addresses_are_refused_from_somebody_elsewhere"
+    ]
+  },
+  {
+    "id": "meet-rate",
+    "what": "One member may have us send towards others without end.",
+    "file": "src/mesh/traversal.py",
+    "old": "                or self._meet_rate.full(src.raw, now)\n",
+    "new": "",
+    "tests": [
+      "tests/test_v2_traversal.py::test_a_member_buys_few_datagrams_towards_somebody_else"
+    ]
+  },
+  {
+    "id": "meet-switch",
+    "what": "Questions about an address are answered with meetings switched off.",
+    "file": "src/mesh/traversal.py",
+    "old": "        if (not self._punch_enabled or told >= V2_OUTSIDE_PER_SOURCE",
+    "new": "        if (told >= V2_OUTSIDE_PER_SOURCE",
+    "tests": [
+      "tests/test_v2_traversal.py::test_the_switch_and_the_listener_decide"
+    ]
+  },
+  {
+    "id": "outside-per-port",
+    "what": "Questions about an address are counted per port.",
+    "file": "src/mesh/traversal.py",
+    "old": "        source = source_key(addr[0]) or b\"\"",
+    "new": "        source = repr(addr).encode()",
+    "tests": [
+      "tests/test_v2_traversal.py::test_a_node_says_where_it_sees_somebody_and_never_more_than_it_is_asked"
+    ]
+  },
+  {
+    "id": "outside-place",
+    "what": "An answer about our address is believed from anywhere.",
+    "file": "src/mesh/traversal.py",
+    "old": " or addr != asked.place\n",
+    "new": "\n",
+    "tests": [
+      "tests/test_v2_traversal.py::test_only_the_place_asked_is_believed"
     ]
   },
   {
@@ -475,16 +502,6 @@
     "new": "        if False:",
     "tests": [
       "tests/test_node_breaches.py::TestAnAddressTheNetworkNames::test_a_spool_makes_nothing_on_this_disk"
-    ]
-  },
-  {
-    "id": "punch-per-port",
-    "what": "Raw punch datagrams are counted per port.",
-    "file": "src/node.py",
-    "old": "        key = (source_key(addr[0])\n               or str(addr[0])",
-    "new": "        key = (None\n               or str(addr)",
-    "tests": [
-      "tests/test_node_breaches.py::TestPunching::test_changing_port_buys_nothing"
     ]
   },
   {

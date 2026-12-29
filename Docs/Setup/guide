@@ -317,7 +317,8 @@ bar sets the live ones a battery cares about in one move.
 `fleet` and `no_chat` act when **the setting itself changes**, in both
 directions: what is chosen afterwards on the Apps page is kept across restarts
 until the setting moves again. `stun = false` means no packet to a STUN server
-at all, the keepalive of a punched mapping (`punch_keepalive`) included.
+at all: two nodes behind boxes then find each other only with the help of members
+that have a public UDP address.
 
 **When this machine cannot find its network any more.** It remembers the addresses of
 the members it met. If all of them may change (home connections), name some that do
@@ -332,11 +333,10 @@ restart (`--entry-points` on the command line). They are only places to look: wh
 answers must prove it is a member. **Not working yet on a node with no neighbour at
 all** ([`BUGSVULNS.MD`](../../BUGSVULNS.MD), 171).
 
-`lan_discovery` and `dynamic_address` are gone. In an old file they are reported and
+`lan_discovery`, `dynamic_address` and `punch_keepalive` are gone. In an old file they are reported and
 dropped at the next change.
 
-**Network → Reachability** writes the same file: hole punching (`no_punch`), the
-NAT keepalive, UDP (`udp`, `no_udp`), and the addresses listened
+**Network → Reachability** writes the same file: hole punching (`no_punch`), UDP (`udp`, `no_udp`), and the addresses listened
 on. The first TCP address is `listen`; removing it sets `no_listen` rather than
 losing it. Every other address goes in `also_listen`, URIs separated by spaces:
 
@@ -722,7 +722,7 @@ docker compose -f docker/docker-compose.yml up -d
 | Port | What | Published |
 |---|---|---|
 | `9000/tcp` | mesh | everywhere |
-| `9001/udp` | mesh: direct links, hole punching | everywhere |
+| `9001/udp` | mesh: direct links; also between two machines behind boxes, with no port to open | everywhere |
 | `8787/tcp` | console | the host's loopback; `ssh -L 8787:127.0.0.1:8787 you@server` from elsewhere |
 
 The settings file is `/data/nmesh.conf` (`NMESH_CONFIG`), in the volume beside

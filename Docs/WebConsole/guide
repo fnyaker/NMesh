@@ -556,7 +556,7 @@ logic is unchanged and still node-wide, and measuring relay capability per
 medium is backend work that has not been done.
 
 - The **udp** block therefore carries the port, starting and stopping the
-  socket, hole punching and NAT keepalive: all of that rides on that one socket. These settings used to sit in a neutrally named "Listeners &
+  socket, and hole punching: all of that rides on that one socket. These settings used to sit in a neutrally named "Listeners &
   addressing" card, when they are TCP/IP.
 - **`retry interval`** (tcp and udp): how often to redial a known node we hold
   no link to, on each of its addresses. `0` — the default — turns it off:

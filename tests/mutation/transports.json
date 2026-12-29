@@ -1,0 +1,174 @@
+[
+  {
+    "id": "udp-queue-bytes",
+    "what": "The send queue is bounded in packets only: a small one waits behind megabytes.",
+    "file": "src/transports/udp.py",
+    "old": "return super().full() or self._bytes >= _MAX_SEND_QUEUE_BYTES",
+    "new": "return super().full()",
+    "tests": [
+      "tests/test_udp_bottleneck.py::TestTheSendQueueIsBoundedInBytes::test_large_packets_fill_it_long_before_the_count"
+    ]
+  },
+  {
+    "id": "udp-standing-queue",
+    "what": "The window grows into the line's buffer until something is dropped.",
+    "file": "src/transports/udp.py",
+    "old": "        if shortest <= limit:\n",
+    "new": "        if True:\n",
+    "tests": [
+      "tests/test_udp_bottleneck.py::TestASmallPacketDoesNotWaitBehindATransfer::test_the_line_stays_full_and_the_queue_short"
+    ]
+  },
+  {
+    "id": "udp-one-stall",
+    "what": "One stall of the path is taken for a standing queue.",
+    "file": "src/transports/udp.py",
+    "old": "        if self._standing < 2:\n",
+    "new": "        if self._standing < 1:\n",
+    "tests": [
+      "tests/test_udp_bottleneck.py::TestWhatTheDelayBoundDoesNotMistake::test_one_stall_leaves_the_window_alone"
+    ]
+  },
+  {
+    "id": "udp-longer-path",
+    "what": "A path that got longer is taken for a queue of ours until the memory of the shorter one runs out.",
+    "file": "src/transports/udp.py",
+    "old": "        if shortest > unmoved:\n",
+    "new": "        if False:\n",
+    "tests": [
+      "tests/test_udp_bottleneck.py::TestWhatTheDelayBoundDoesNotMistake::test_a_path_that_got_longer_is_learnt"
+    ]
+  },
+  {
+    "id": "udp-timer-restarts",
+    "what": "A frame waiting behind others that are being acknowledged is resent as lost.",
+    "file": "src/transports/udp.py",
+    "old": "        if now < self._advanced_at + self._rto:\n",
+    "new": "        if False:\n",
+    "tests": [
+      "tests/test_udp_bottleneck.py::TestASmallPacketDoesNotWaitBehindATransfer::test_a_line_slower_than_the_timer_is_not_filled_with_copies"
+    ]
+  },
+  {
+    "id": "udp-not-its-own",
+    "what": "A frame that is not the link's counts as a sign of life.",
+    "file": "src/transports/udp.py",
+    "old": "        if not self._link.owns(seq):\n",
+    "new": "        if False:\n",
+    "tests": [
+      "tests/test_udp_return.py::TestSomebodySpoofingTheAddress::test_cannot_keep_a_dead_link_alive"
+    ]
+  },
+  {
+    "id": "udp-successor-while-alive",
+    "what": "A spoofed frame opens a second link beside one in use.",
+    "file": "src/transports/udp.py",
+    "old": "        if old._link.silent_for() < _LINK_SILENT:\n            return None\n        waiting",
+    "new": "        waiting",
+    "tests": [
+      "tests/test_udp_return.py::TestSomebodySpoofingTheAddress::test_cannot_open_a_second_link_beside_one_in_use"
+    ]
+  },
+  {
+    "id": "udp-move-while-alive",
+    "what": "A copied frame moves a link that is still heard where it was.",
+    "file": "src/transports/udp.py",
+    "old": "                or transport._link.silent_for() < _LINK_SILENT):\n",
+    "new": "                or False):\n",
+    "tests": [
+      "tests/test_udp_return.py::TestAFarEndThatChangedPort::test_not_while_it_is_heard_where_it_was"
+    ]
+  },
+  {
+    "id": "udp-move-unproven",
+    "what": "A link moves to whoever guesses its sequence, without an acknowledgement.",
+    "file": "src/transports/udp.py",
+    "old": "                 and transport._link.answers(ack)\n",
+    "new": "",
+    "tests": [
+      "tests/test_udp_return.py::TestAFarEndThatChangedPort::test_nor_on_half_the_evidence"
+    ]
+  },
+  {
+    "id": "veil-confirm",
+    "what": "A listener takes a copied hello for a link.",
+    "file": "src/transports/veil.py",
+    "old": "                if not hmac.compare_digest(await incoming.readexactly(TAG),\n                                           _mark(key, b\"heard\", salts)):\n                    return None\n",
+    "new": "",
+    "tests": [
+      "tests/test_veil.py::TestAProber::test_a_hello_played_to_another_listener_opens_no_link"
+    ]
+  },
+  {
+    "id": "spool-links",
+    "what": "A spool is read and written through a link.",
+    "file": "src/transports/spool.py",
+    "old": "getattr(os, \"O_NOFOLLOW\", 0)",
+    "new": "0",
+    "tests": [
+      "tests/test_spool.py::TestWhatElseMaySitInTheDirectory::test_nothing_is_written_through_it",
+      "tests/test_spool.py::TestWhatElseMaySitInTheDirectory::test_nothing_is_read_through_it"
+    ]
+  },
+  {
+    "id": "spool-plain-files",
+    "what": "A pipe, or a second name of another file, is taken for a spool.",
+    "file": "src/transports/spool.py",
+    "old": "    if not stat.S_ISREG(found.st_mode) or found.st_nlink > 1:\n",
+    "new": "    if False:\n",
+    "tests": [
+      "tests/test_spool.py::TestWhatElseMaySitInTheDirectory::test_nothing_is_written_through_it",
+      "tests/test_spool.py::TestWhatElseMaySitInTheDirectory::test_nothing_is_read_through_it"
+    ]
+  },
+  {
+    "id": "medium-close-bound",
+    "what": "A medium that never closes blocks the node's stop.",
+    "file": "src/transports/medium.py",
+    "old": "asyncio.wait({closing}, timeout=CLOSE_TIMEOUT)",
+    "new": "asyncio.wait({closing}, timeout=30.0)",
+    "tests": [
+      "tests/test_transport_manager.py::TestCloseAll::test_a_medium_that_never_closes_costs_its_bound_once"
+    ]
+  },
+  {
+    "id": "routing-met-not-evicted",
+    "what": "A named id takes the place of a node we once met.",
+    "file": "src/routing.py",
+    "old": "if dead(entry) and (met or entry.last_sign() is None)]",
+    "new": "if dead(entry)]",
+    "tests": [
+      "tests/test_routing.py::TestAFullBucket::test_hearsay_takes_nothing_from_a_node_we_met"
+    ]
+  },
+  {
+    "id": "routing-dead-stay",
+    "what": "Twenty ids that no longer exist hold a bucket.",
+    "file": "src/routing.py",
+    "old": "            self._make_room(bucket, entry)\n",
+    "new": "            pass\n",
+    "tests": [
+      "tests/test_routing.py::TestAFullBucket::test_of_dead_nodes_gives_the_place_of_the_longest_silent"
+    ]
+  },
+  {
+    "id": "gossip-private",
+    "what": "A peer names an address inside our network and we dial it.",
+    "file": "src/ip_utils.py",
+    "old": "    return (ip.is_global and not getattr(ip, \"is_site_local\", False)\n",
+    "new": "    return (True\n",
+    "tests": [
+      "tests/test_ip_utils.py::TestAnAddressAPeerNamed::test_that_cannot_be_one_does_not"
+    ]
+  },
+  {
+    "id": "gossip-name-twice",
+    "what": "A name is judged by its first address and dialled by itself.",
+    "file": "src/transports/resolve.py",
+    "old": "        if gossip_address_ok(there, our_networks):\n            return there\n",
+    "new": "        if gossip_address_ok(there, our_networks):\n            return uri\n",
+    "tests": [
+      "tests/test_ip_utils.py::TestAnAddressAPeerNamed::test_a_name_is_judged_by_where_it_leads_and_pinned_to_it"
+    ]
+  }
+]

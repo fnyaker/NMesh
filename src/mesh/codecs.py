@@ -2,7 +2,7 @@
 The wire: encode and decode every payload the core understands.
 
 Handshake, certificate chain, addresses, FOUND_NODE entries, ping
-trailers, E2E handshakes and punch signalling. Every decoder here is a parsing surface reachable
+trailers and E2E handshakes. Every decoder here is a parsing surface reachable
 from the network, so each one bounds what it will read before it
 reads it — this is the module `tests/test_fuzz.py` exists for.
 """
@@ -287,113 +287,6 @@ def _decode_e2e_handshake_ack(data: bytes) -> tuple[bytes, bytes, bytes, list[Ce
 
 
 # ---------------------------------------------------------------------------
-# Hole-punching codecs
-# ---------------------------------------------------------------------------
-
-def _encode_punch_request(target_id: bytes, my_udp_port: int) -> bytes:
-    return _PUNCH_REQ.pack(target_id, my_udp_port)
-
-
-def _decode_punch_request(data: bytes) -> tuple[bytes, int] | None:
-    if len(data) < _PUNCH_REQ.size:
-        return None
-    target_id, port = _PUNCH_REQ.unpack_from(data, 0)
-    return target_id, port
-
-
-def _encode_punch_relay(peer_id: bytes, peer_addr: str,
-                        observed_addr: str) -> bytes:
-    pa = peer_addr.encode('utf-8')
-    oa = observed_addr.encode('utf-8')
-    return (peer_id + _ADDR_LEN.pack(len(pa)) + pa
-            + _ADDR_LEN.pack(len(oa)) + oa)
-
-
-def _decode_punch_relay(data: bytes) -> tuple[bytes, str, str] | None:
-    if len(data) < 20 + 2:
-        return None
-    peer_id = data[:20]
-    offset = 20
-    if offset + 2 > len(data):
-        return None
-    pa_len = _ADDR_LEN.unpack_from(data, offset)[0]
-    offset += 2
-    if offset + pa_len > len(data):
-        return None
-    try:
-        peer_addr = data[offset:offset + pa_len].decode('utf-8')
-    except UnicodeDecodeError:
-        return None
-    offset += pa_len
-    if offset + 2 > len(data):
-        return None
-    oa_len = _ADDR_LEN.unpack_from(data, offset)[0]
-    offset += 2
-    if offset + oa_len > len(data):
-        return None
-    try:
-        observed_addr = data[offset:offset + oa_len].decode('utf-8')
-    except UnicodeDecodeError:
-        return None
-    return peer_id, peer_addr, observed_addr
-
-
-def _punch_signed_blob(magic: bytes, src: bytes, dst: bytes, nonce: bytes,
-                       minute: int) -> bytes:
-    """What a punch probe or ack actually signs.
-
-    It names the **recipient** and the minute it was made. Signing only
-    ``magic ‖ src ‖ nonce`` made every probe a token valid anywhere, for ever:
-    one captured datagram could be replayed at any node that knew the sender,
-    and each replay bought a signature and a ~3.4 kB answer sent to whatever
-    source address the replayer forged."""
-    return magic + src + dst + nonce + struct.pack("!Q", minute)
-
-
-def _punch_minutes(now: float | None = None) -> tuple[int, ...]:
-    """The minute stamps a fresh probe may carry: this one and the last.
-
-    Two, not one, because a probe crossing a minute boundary is not a replay —
-    and not more, because the window is the whole freshness guarantee."""
-    minute = int((now if now is not None else time.time()) // 60)
-    return (minute, minute - 1)
-
-
-def _build_punch_probe(node_id: bytes, nonce: bytes, signature: bytes) -> bytes:
-    """Build a raw UDP probe datagram (not a mesh Packet)."""
-    return _PUNCH_PROBE.pack(_PUNCH_PROBE_MAGIC, node_id, nonce) + signature
-
-
-def _parse_punch_probe(data: bytes) -> tuple[bytes, bytes, bytes] | None:
-    """Parse a raw UDP probe datagram. Returns (node_id, nonce, signature) or None."""
-    return _parse_punch_frame(data, _PUNCH_PROBE_MAGIC)
-
-
-def _parse_punch_frame(data: bytes, expect_magic: bytes
-                       ) -> tuple[bytes, bytes, bytes] | None:
-    """Shared probe/ack parse. The signature is the variable-length tail after
-    the fixed header (ML-DSA-65 = 3309 bytes), bounded by _PUNCH_SIG_MAX."""
-    sig_len = len(data) - _PUNCH_PROBE.size
-    if sig_len <= 0 or sig_len > _PUNCH_SIG_MAX:
-        return None
-    magic, node_id, nonce = _PUNCH_PROBE.unpack_from(data, 0)
-    if magic != expect_magic:
-        return None
-    signature = data[_PUNCH_PROBE.size:]
-    return node_id, nonce, signature
-
-
-def _build_punch_ack(node_id: bytes, nonce: bytes, signature: bytes) -> bytes:
-    """Build a raw UDP punch-ack datagram."""
-    return _PUNCH_PROBE.pack(_PUNCH_ACK_MAGIC, node_id, nonce) + signature
-
-
-def _parse_punch_ack(data: bytes) -> tuple[bytes, bytes, bytes] | None:
-    """Parse a raw UDP punch-ack datagram. Returns (node_id, nonce, signature) or None."""
-    return _parse_punch_frame(data, _PUNCH_ACK_MAGIC)
-
-
-# ---------------------------------------------------------------------------
 # FOUND_NODE entry codec
 # pool_count(H) | [cert_len(H) | cert_bytes]*pool_count
 #   | entry_count(B)
@@ -599,8 +492,6 @@ __all__ = [
     "_KA_TOKEN",
     "_KA_WANTED",
     "_NO_ADDRESSES",
-    "_build_punch_ack",
-    "_build_punch_probe",
     "_decode_addresses",
     "_decode_addresses_at",
     "_decode_cert_hints",
@@ -611,8 +502,6 @@ __all__ = [
     "_decode_handshake",
     "_decode_handshake_ack",
     "_decode_ping_tail",
-    "_decode_punch_relay",
-    "_decode_punch_request",
     "_encode_addresses",
     "_encode_cert_hints",
     "_encode_chain",
@@ -622,14 +511,7 @@ __all__ = [
     "_encode_handshake",
     "_encode_handshake_ack",
     "_encode_ping_tail",
-    "_encode_punch_relay",
-    "_encode_punch_request",
     "_order_by_preference",
-    "_parse_punch_ack",
-    "_parse_punch_frame",
-    "_parse_punch_probe",
-    "_punch_minutes",
-    "_punch_signed_blob",
     "_split_e2e",
     "_split_handshake",
     "_uri_preference",

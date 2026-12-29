@@ -91,17 +91,19 @@ and each node's real HTTPS console.
 ```python
 def test_a_laptop_joins(lab):
     nodes = lab.network(4)                     # four public nodes, linked
-    home = lab.box("home")                     # symmetric=True: a mobile network
+    home = lab.box("home")                     # symmetric=True, lenient=True: other boxes
     laptop = lab.laptop("laptop", home).start()
-    laptop.join(nodes[2].ticket())             # or .code(), or browse("join", …)
+    laptop.join(nodes[0].ticket())             # the long one; .code() is the short
     laptop.move(lab.box("cafe"))               # another Wi-Fi
     assert laptop.reaches(nodes[0])            # asked through the mesh, answered
 ```
 
 Also there: `stop("SIGKILL")`, `restart(tree=live_tree)` for the version the live
 network runs (`tests/lab/LIVE_VERSION`), `unplug`, `block("-p udp")`, `occupy`,
-`home.forward(laptop)`, `lab.slow_names()`, and `ask(method, path, body)` for any
-console route. The whole interface is `tests/lab/world.py`.
+`home.forward(laptop)`, `lab.slow_names()`, `media(other)` for the kinds of direct
+link between two machines, `control("members.authority", designate=[…])` for any
+operation of the control plane, and `ask(method, path, body)` for a console route.
+Only the first node invites until it designates another. The whole interface is `tests/lab/world.py`.
 
 - It needs no root: everything is in one user namespace with no way out, so no
   packet can reach a real machine, labs never share a port, and nothing is left

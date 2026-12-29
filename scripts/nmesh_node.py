@@ -560,11 +560,11 @@ def _apply_app_switches(registry, args, memory) -> None:
 
 def _forbid_stun(node) -> None:
     """`stun = false`: no packet to a STUN server, whoever asks — the network
-    monitor's probe and the keepalive of a punched mapping alike."""
+    monitor's probe and a meeting with a node behind a NAT alike."""
     async def nothing(*_args, **_kwargs):
         return None
     node.discover_public_udp_addr = nothing
-    node._send_nat_keepalive = nothing
+    node._stun_servers = ()
 
 
 # ---------------------------------------------------------------------------
@@ -911,9 +911,6 @@ async def main() -> None:
                     help="never open a path through a NAT by hole punching")
     ap.add_argument("--stun", action="store_true", default=None,
                     help="use STUN to discover public UDP address (fallback)")
-    ap.add_argument("--punch-keepalive", action="store_true", default=None,
-                    help="keep the UDP NAT mapping open continuously (stay "
-                         "reachable / relay behind NAT)")
     ap.add_argument("--transport-balance", type=int, default=None,
                     help="how addresses are chosen: 0 weighs measured latency "
                          "alone, 100 the transport priority alone (default 50)")
@@ -1082,10 +1079,6 @@ async def _run(args, settled, shutdown) -> None:
     pub_ip = await node.discover_public_ip()
     if args.udp is not None and not args.no_udp:
         await _start_udp(node, args.udp)
-    # Outside the test above: with UDP off it is kept, and holds from the moment
-    # somebody starts the listener.
-    if args.punch_keepalive:
-        node.console_set_punch_keepalive(True)
     if args.transport_balance is not None:
         try:
             node.set_transport_balance(args.transport_balance)

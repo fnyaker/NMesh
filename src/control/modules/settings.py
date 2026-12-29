@@ -47,7 +47,7 @@ _LIVE = 15.0            # applying a whole form to the running node
 # tomorrow and not named here needs `govern` until somebody decides otherwise.
 MANAGED = frozenset({
     "listen", "no_listen", "also_listen", "udp", "no_udp", "stun", "no_punch",
-    "punch_keepalive", "entry_points", "transport_balance",
+    "entry_points", "transport_balance",
     "route_hold_minutes", "leaf_size", "finger_links", "link_idle_minutes",
     "mlo_always", "mlo_skew_ms", "mlo_drop_percent",
     "keepalive_fast_min_ms", "keepalive_fast_max_ms",
@@ -82,7 +82,7 @@ _UPDATES = {"update_check_minutes": "check_minutes",
 # writing the file is the whole of applying it.
 _FROM_FILE = ("update_branch", "language")
 LIVE_GROUPS = (_KEEPALIVE, _MLO, tuple(_UPDATES), _FROM_FILE,
-               ("no_punch",), ("punch_keepalive",), ("entry_points",),
+               ("no_punch",), ("entry_points",),
                ("transport_balance",),
                ("mlo_always",), ("pseudo",), ("no_abuse_gossip",),
                ("route_hold_minutes",), ("leaf_size", "finger_links", "link_idle_minutes"))
@@ -143,9 +143,6 @@ async def apply_live(node, values: dict, changed) -> tuple[dict, list]:
     if "no_punch" in changed:
         await attempt("no_punch",
                       lambda: node.console_set_punch_enabled(not values["no_punch"]))
-    if "punch_keepalive" in changed:
-        await attempt("punch_keepalive",
-                      lambda: node.console_set_punch_keepalive(values["punch_keepalive"]))
     if "entry_points" in changed:
         await attempt("entry_points", lambda: node.set_entry_points(
             values["entry_points"].split()))

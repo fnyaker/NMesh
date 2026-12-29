@@ -548,6 +548,43 @@ seals whole frames, header included (`src/proto2/sealed.py`).
 
 ---
 
+## 174 — medium — A link under a minute old is kept against the one that replaces it
+
+> **Status — open.**
+
+**What happens** — a machine links to node A, then changes network within a minute.
+It dials A again and proves who it is; A still holds the first link, sees two of one
+medium, and closes the **new** one (`_all_but_the_agreed`: only a keeper older than
+`_HANDSHAKE_DEADLINE`, 60 s, counts as a ghost). The machine dials about twice a
+second for nothing until the minute is over: 54 s without a network, against 2 s once
+the link was older.
+
+**Reproducing it** — take the 61 s wait out of
+`test_a_laptop_that_changes_wifi_is_back_within_ten_seconds` (`tests/lab/test_moving.py`).
+It fails nearly always; a UDP link, which is another medium, now and then gets through.
+
+**Fixing it** — when both links were dialled by the same end, that end chose: it
+dialled again because the first is gone. Keep the newer, or probe the older one
+before closing the one that just proved itself.
+
+---
+
+## 175 — low — Two machines behind the hardest boxes stay relayed
+
+> **Status — open, by nature.**
+
+**What happens** — a box that draws a new random port for each conversation (many
+mobile networks) and one that lets in only the exact address and port written to:
+neither end can know the port in time. The meeting fails after 6 s and traffic goes
+through a relay, end-to-end encrypted as always. Guessing would take thousands of
+datagrams, sent at whatever address a member names.
+
+**Living with it** — a node with a public address, a port opened on either box, or
+IPv6 on both sides **with a UDP listener on `[::]`**: the launcher's listens on
+`0.0.0.0` and offers no IPv6 address to a meeting.
+
+---
+
 ## P20 — 128 MiB of DHT and 16 MiB of session store are large defaults
 
 **Status — partly fixed.** The DHT default is 32 MiB and settable (`dht_max_mb`, 1–4096). The session store and the drawer ceilings are unchanged.
@@ -694,7 +731,7 @@ Open. None of them costs a node its identity or its membership.
 | 25 | low | `_note_release_source` bounds the outer table with the inner constant | fixed |
 | 26 | low | `PseudoBook.offer` drains a bucket with an unbounded `while` | fixed |
 | 27 | critical | A chat file transfer can buffer gigabytes per peer | fixed |
-| 28 | high | Raw UDP punch probes buy an ML-DSA verify *and* a signature, unmetered | fixed |
+| 28 | high | Raw UDP punch probes buy an ML-DSA verify *and* a signature, unmetered | fixed; gone since: a meeting checks a MAC, never a signature (`proto2/meeting.py`) |
 | 29 | high | Any datagram with the STUN magic cookie rewrites our public address | fixed |
 | 30 | high | Argument injection into `ssh` from a fleet provisioning request | fixed |
 | 31 | medium | Scan results choose where the operator's SSH password goes | fixed |
@@ -710,7 +747,7 @@ Open. None of them costs a node its identity or its membership.
 | 41 | high | The app-store catalogue can be filled and held for ever | fixed |
 | 42 | medium | Enrolment requests are unmetered and can fill the pending table | fixed |
 | 43 | medium | `RelayedTransport`'s inbox is unbounded and its `receive` uses `wait_for` | fixed |
-| 44 | low | `PUNCH_REQUEST` is unmetered and sends two packets per request | fixed |
+| 44 | low | `PUNCH_REQUEST` is unmetered and sends two packets per request | fixed; gone since, with the message |
 | 45 | low | Fire-and-forget tasks that are neither tracked nor bounded | fixed |
 | 46 | high | `DataConnector.stop()` deadlocks on Python 3.12+ while an app is attached | fixed |
 | 47 | medium | liboqs contexts are never freed, and one of them is per handshake | fixed |
@@ -762,7 +799,7 @@ Open. None of them costs a node its identity or its membership.
 | 93 | medium | A liboqs built before the lock, or left in a cache, is reused unproven | open |
 | 94 | high | The published image shipped 260 fixable HIGH/CRITICAL vulnerabilities | fixed |
 | 95 | low | A core release descriptor without `notes` raised `KeyError` before its signature was checked | fixed |
-| 96 | low | `PUNCH_RELAY` with an address that is not UTF-8 raised instead of being refused | fixed |
+| 96 | low | `PUNCH_RELAY` with an address that is not UTF-8 raised instead of being refused | fixed; gone since, with the message |
 | 97 | medium | An authenticated flooder was told it had been detected | fixed |
 | 98 | low | The console told every visitor its exact Python version | fixed |
 | 99 | low | Dependabot moved one image to Python 3.14 and not the other | fixed |
@@ -809,7 +846,7 @@ Open. None of them costs a node its identity or its membership.
 | 152 | high | Any member could cut any node off with a revocation of its own | fixed: `reaches` / `known` (`tests/test_node_breaches.py`) |
 | 153 | high | Three wrong codes a minute from anybody shut every invitation | fixed: limits on whoever presents (`tests/test_refusals_handshake.py`) |
 | 154 | high | A code was spent before the join completed | fixed: reserved, then spent on the first packet |
-| 155 | high | A hole punch taught a node its neighbour's address as its own, and one peer could fill the whole list | fixed: `own_addresses.py` |
+| 155 | high | A hole punch taught a node its neighbour's address as its own, and one peer could fill the whole list | fixed: `own_addresses.py`; gone since, with the message |
 | 156 | high | The first message to a node reachable only through a relay could be lost for good | fixed: a path nobody answered on is not ranked (`tests/test_unproven_path.py`) |
 | 157 | high | A membership was lost by stopping the node within two seconds of joining | fixed: `_keep_membership` (`tests/test_membership_on_disk.py`, and the lab) |
 | 158 | medium | liboqs-python pads short inputs, so two different ciphertexts could be one | fixed: exact lengths in `crypto.py` |
@@ -828,6 +865,9 @@ Open. None of them costs a node its identity or its membership.
 | 171 | high | A node with no neighbour never dials its `entry_points` | open |
 | 172 | medium | Closing version 1 from the command line does not say which machines it cuts off | open |
 | 173 | medium | A version-1 link does not encrypt its frames | fixed between upgraded nodes; open on every version-1 link |
+| 174 | medium | A link under a minute old is kept against the one that replaces it | open |
+| 175 | low | Two machines behind the hardest boxes stay relayed | open, by nature |
+| 176 | high | Hole punching never worked between two ordinary boxes: each end was told an address its relay saw on another connection | fixed: `mesh/traversal.py` (`tests/test_v2_traversal.py`, `tests/lab/test_boxes.py`) |
 | P1 | perf | The packet dispatch table is rebuilt for every packet | fixed |
 | P2 | perf | `NodeID.distance` is a Python loop over 20 bytes | fixed |
 | P3 | perf | `get_closest` materialises and sorts the whole routing table | fixed |

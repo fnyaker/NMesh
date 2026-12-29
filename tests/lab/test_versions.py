@@ -34,12 +34,9 @@ def test_a_node_can_go_back_to_the_live_version(lab, live_tree):
     _all_reach_each_other(nodes)
 
 
-def test_old_and_new_admit_each_other(lab, live_tree):
-    old, home = lab.public("old").start(tree=live_tree), lab.box("home")
-    new = lab.laptop("new", home).start()
-    new.join(old.code())
-    fresh = lab.public("fresh").start()
-    older = lab.laptop("older", home).start(tree=live_tree)
-    older.join(fresh.code())
-    new.linked()
-    older.linked()
+def test_an_invitation_of_the_live_version_is_refused_by_name(lab, live_tree):
+    """The two versions share a network; an invitation is for one of them."""
+    old = lab.public("old").start(tree=live_tree)
+    new = lab.laptop("new", lab.box("home")).start()
+    answer = new.try_to_join(old.code()["code"])
+    assert not answer["ok"] and answer["why"], answer

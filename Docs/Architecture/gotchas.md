@@ -507,8 +507,8 @@ skip the merge. It returned the same answer for a fraction of the cost, and it
 quietly dropped something `add` was also doing: **re-appending the entry to its
 k-bucket.**
 
-Bucket position *is* the eviction order (`oldest` is `_entries[0]`, and that is
-what `evict_oldest` takes). So being heard from is what has always kept a node
+Bucket position *is* the eviction order (among the entries that may go,
+`RoutingTable._make_room` takes the front one). So being heard from is what has always kept a node
 out of the firing line. After the change, the peer we probe ten times a
 second — the one we have the most evidence is alive — sat first in the queue
 while an id a stranger merely *mentioned* was promoted past it. In a table
@@ -1473,16 +1473,19 @@ Two things that did not work, kept because each looked right:
 
 ## Hole punching (see also `transports.md`)
 
-- **Do not delete `_punch_pending` when the peer's UDP address is unknown** (a
-  relay that only knows the TCP link → an empty address). The initiator (the
-  larger NodeID) must keep its state to complete the punch from the incoming
-  PROBE. Deleting it blocked the punch deterministically (especially on 3.12).
-- **De-duplicate initiator transports**: both peers often punch at the same time
-  → a risk of two `UDPTransport`s to the same address racing each other (neither
-  authenticates).
-- **Kick in a burst**: opening the punched link with ONE keepalive was fragile
-  (one lost UDP datagram = a lost punch). `_kick_punched_link` sends a bounded
-  burst.
+- **A relay cannot say where to look.** It sees one TCP connection of ours, whose
+  port says nothing of our UDP one. The first version sent each node the other's
+  address *as its relay saw it* and never worked between two ordinary boxes; on
+  loopback, where every port is reachable, its tests passed. Test this with boxes:
+  `tests/boxes.py`, `tests/lab/test_boxes.py`.
+- **Ask from the socket that will be used.** A box maps sockets, not machines.
+- **An answer must repeat what was sent to that address.** Otherwise a copy sent on
+  from elsewhere names a way that leads nowhere.
+- **One side opens.** Both opening gives two transports to one address, and neither
+  authenticates.
+- **Knock more than once**: one lost datagram must not be a lost link.
+- **A task cancelled before its first step runs no `finally`.** Clean up in a done
+  callback (`_meeting_over`).
 
 ## A test that corrupts something must corrupt it whatever was there
 
@@ -2952,8 +2955,8 @@ something else from outside.
 
 **Addresses**
 
-- **Somebody answered is not we answered.** A punch names the *other* node's
-  address; both ends used to keep it as their own.
+- **Somebody answered is not we answered.** The first hole punch named the *other*
+  node's address; both ends used to keep it as their own.
 - **Global is not outside.** Every IPv6 address of a home network is global, and
   a neighbour on the same prefix dialling one proves nothing about the internet.
 - **Noise is not a move.** A container bridge appearing, or STUN answering from

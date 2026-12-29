@@ -20,14 +20,13 @@ import pytest
 
 from src import config
 from src.net_monitor import NetMonitor
-from src.node import (CHALLENGE, OBSERVED_ADDR, PUNCH_RELAY, REACH_PROBE,
+from src.node import (CHALLENGE, OBSERVED_ADDR, REACH_PROBE,
                       REACH_PROBE_ACK, MeshNode, NodeID, _Peer)
 from src.own_addresses import (HTTP, PEER, STUN, OwnAddresses,
                                decode_reach_answer, encode_reach_answer,
                                family_of, network_of, on_our_site,
                                parse_configured, plain_ip)
 from src.packet import Packet
-from src.mesh.codecs import _encode_punch_relay
 from src.mesh.constants import (_CONFIGURED_ADDRS_MAX, _MAX_EXTRA_ADDRS,
                                 _OWN_ADDR_NEWS_GAP, _OWN_ADDR_TTL, _PROOF_TTL,
                                 _PROOFS_MAX)
@@ -408,18 +407,6 @@ async def _answer_no(node, peer) -> None:
 
 class TestAPeersWordIsOnePeersWord:
     """S30, K1, F1, TB3, V2."""
-
-    async def test_after_a_punch_the_other_nodes_address_is_not_ours(self):
-        node = _node()
-        node._udp_server = FakeUDPServer()
-        peer = _link(node, "93.184.216.44")
-        await node._handle_punch_relay(peer, Packet.create(
-            PUNCH_RELAY, peer.authenticated_id.raw, node.id.raw,
-            _encode_punch_relay(b"\x66" * 20, "", "93.184.216.77")))
-        assert node._punch_pending                      # the punch did start
-        node._note_public_scheme("tcp")
-        assert not any("93.184.216.77" in u for u in node.advertised_uris())
-        assert "93.184.216.77" not in node._own.external()
 
     async def test_eight_invented_addresses_do_not_push_ours_out(self):
         node = _node()

@@ -441,8 +441,6 @@ SETTINGS = {
                         "Discover the public UDP address through STUN"),
     "no_punch":        (_as_bool, False, True,
                         "Never open a path through a NAT by hole punching"),
-    "punch_keepalive": (_as_bool, False, True,
-                        "Keep the NAT mapping open so the node stays reachable"),
     "entry_points":    (_as_entry_points, "", True,
                         "Addresses where some member of the network can always "
                         "be found (tcp://host:port), separated by spaces or "
@@ -616,7 +614,7 @@ SETTINGS = {
 # appliers live with the node they act on (`control/modules/settings.py`), and
 # `tests/test_config_live.py` holds the two lists in step.
 LIVE = frozenset({
-    "no_punch", "punch_keepalive", "entry_points", "transport_balance",
+    "no_punch", "entry_points", "transport_balance",
     "mlo_always", "mlo_skew_ms", "mlo_drop_percent", "route_hold_minutes",
     "leaf_size", "finger_links", "link_idle_minutes",
     "keepalive_fast_min_ms", "keepalive_fast_max_ms",
@@ -634,6 +632,7 @@ REMOVED = {
     "lan_discovery": "Answer LAN relay-discovery beacons",
     "dynamic_address": "Move a live link onto a lower-latency address of the "
                        "same node when one measures better",
+    "punch_keepalive": "Keep the NAT mapping open so the node stays reachable",
 }
 
 # Keys the launcher takes on the command line, spelled as CLI flags.

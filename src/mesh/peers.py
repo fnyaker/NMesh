@@ -2,8 +2,7 @@
 A link to one peer, and the pieces that describe one.
 
 ``_Peer`` is a *link*, not a node — a node may hold several at once,
-which is why every counter it keeps is named for the link. Beside it:
-``_PunchState``, one hole-punch in flight.
+which is why every counter it keeps is named for the link.
 """
 
 import asyncio
@@ -134,6 +133,9 @@ class _Peer:
         # The node this link was dialled to reach, when the dialler knew. An
         # answer from anybody else ends at the handshake, before the link counts.
         self.expected_id: NodeID | None = None
+        # Made by a meeting (`traversal.py`): the address it runs to is a mapping
+        # in somebody's box, and nobody's address tomorrow.
+        self.met: bool = False
         # The challenge on this link named our own id. Not proof of anything —
         # nothing has authenticated yet — so it names the dial outcome for an
         # operator and never strikes an address off. See `_handle_challenge`.
@@ -455,28 +457,6 @@ class _Peer:
         await self.transport.close()
 
 
-# ---------------------------------------------------------------------------
-# Hole-punching state
-# ---------------------------------------------------------------------------
-
-class _PunchState:
-    """Tracks an in-progress NAT hole-punch attempt."""
-
-    def __init__(self, target: NodeID, remote_udp_addr: str,
-                 my_udp_addr: str) -> None:
-        self.target = target
-        self.remote_udp_addr = remote_udp_addr   # peer's public UDP addr (from relay)
-        self.my_udp_addr = my_udp_addr           # our public UDP addr (observed by relay)
-        self.probes_sent: int = 0
-        self.probes_received: int = 0
-        self.ack_received: bool = False
-        self.deadline: float = 0.0
-        self.completed: bool = False   # hole open, mesh handshake handed off
-        self.nonce: bytes = os.urandom(16)
-        self.peer_nonce: bytes | None = None
-
-
 __all__ = [
     "_Peer",
-    "_PunchState",
 ]

@@ -343,7 +343,8 @@ class TCPTransport(BaseTransport):
             if not info:
                 return None
             host = str(info[0]).split("%", 1)[0]
-            return f"tcp://[{host}]:{info[1]}" if ":" in host else f"tcp://{host}:{info[1]}"
+            return (f"{self.SCHEME}://[{host}]:{info[1]}" if ":" in host
+                    else f"{self.SCHEME}://{host}:{info[1]}")
 
         return {"local": name("sockname"), "remote": name("peername")}
 

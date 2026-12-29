@@ -379,7 +379,7 @@ def test_paths_that_differ(mesh):
 
 
 def test_unknown_content_is_refused(mesh):
-    for content in (6, 255):
+    for content in (7, 255):
         sealed = mesh["alice"].encrypt(ident("bob"), content, b"", mesh.now)
         with pytest.raises(Refused, match="unknown content"):
             mesh["bob"].on_data(ident("alice"), *sealed, mesh.now)

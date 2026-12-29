@@ -571,6 +571,7 @@ def _seq_of(frame: bytes) -> int:
 
 
 def _expire_all(link: _ReliableLink) -> None:
+    link._advanced_at = float("-inf")
     for entry in link._unacked.values():
         entry.deadline = 0.0
 

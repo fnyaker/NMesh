@@ -23,10 +23,7 @@ CHALLENGE         = 0x0C
 E2E_HANDSHAKE     = 0x0D
 E2E_HANDSHAKE_ACK = 0x0E
 OBSERVED_ADDR     = 0x0F
-PUNCH_REQUEST     = 0x10
-PUNCH_RELAY       = 0x11
-PUNCH_PROBE       = 0x12
-PUNCH_ACK         = 0x13
+# 0x10 to 0x13 were the hole punching of version 1: never reused.
 REACH_PROBE       = 0x16   # ask a peer to dial us back and confirm we're reachable
 REACH_PROBE_ACK   = 0x17   # reply: did the dial-back succeed?
 CATALOG_ANNOUNCE  = 0x18   # gossip a signed app-store release descriptor
@@ -109,10 +106,6 @@ __all__ = [
     "PKG_STORE",
     "PONG",
     "PSEUDO_ANNOUNCE",
-    "PUNCH_ACK",
-    "PUNCH_PROBE",
-    "PUNCH_RELAY",
-    "PUNCH_REQUEST",
     "REACH_PROBE",
     "REACH_PROBE_ACK",
     "RELEASE_ANNOUNCE",

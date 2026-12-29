@@ -123,6 +123,7 @@ from .mesh import messages as _messages
 from .mesh import peers as _peers
 from .mesh import traffic as _traffic
 from .mesh.invites import InvitesMixin
+from .mesh.traversal import TraversalMixin
 from .mesh.network import NetworkMixin
 from .mesh.sealing import SealingMixin
 from .mesh.sessions import SessionsMixin
@@ -179,7 +180,8 @@ def _newest_release_first(left: dict, right: dict) -> int:
 # MeshNode
 # ---------------------------------------------------------------------------
 
-class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin):
+class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
+               TraversalMixin):
 
     def __init__(self,
                  transport_manager: TransportManager,
@@ -532,6 +534,7 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin):
         self._init_sessions()
         self._init_sealing()
         self._init_invites()
+        self._init_traversal()
         # Names, kept apart from the session blob (see PseudoStore). Restored
         # before anything can rename this node, so `set_pseudo` below sees the
         # timestamp of the claim we published last time and moves past it.
@@ -544,17 +547,9 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin):
             self._restore_pseudos(self._pseudo_store.load())
         transport_manager.on_new_connection = self._on_new_transport
         transport_manager.on_settings_changed = self._wake_address_retry
-        # UDP hole-punching state
+        # The one UDP listener, which `mesh/traversal.py` also meets through.
         self._udp_server: 'UDPServer | None' = None
         self._udp_listen_uri: str | None = None
-        self._punch_pending: dict[NodeID, _PunchState] = {}
-        self._punch_stats = {"attempted": 0, "completed": 0,
-                             "failed": 0, "keepalives": 0}
-        self._punch_enabled: bool = True   # hole punching on by default
-        # Continuous mode: keep the UDP listener's NAT mapping open so the node
-        # stays reachable (and can relay for others) even behind NAT. Opt-in.
-        self._punch_keepalive: bool = False
-        self._punch_keepalive_task: asyncio.Task | None = None
         # Periodic PING that keeps idle authenticated links from timing out.
         self._keepalive_task: asyncio.Task | None = None
         self._neighbor_task: asyncio.Task | None = None
@@ -665,12 +660,6 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin):
         self._deferred_routes: set = set()
         self._query_rate: OrderedDict[bytes, tuple] = OrderedDict()  # _rate_key(peer)->(n,win)
         self._store_rate: OrderedDict[bytes, tuple] = OrderedDict()
-        self._punch_req_rate: OrderedDict[bytes, tuple] = OrderedDict()
-        self._punch_relay_rate: OrderedDict[bytes, tuple] = OrderedDict()
-        self._punch_dgram_total: tuple = (0, 0.0)
-        # Raw UDP punch datagrams, keyed by source address: they arrive with no
-        # link, no session and no handshake, so there is no peer to key on.
-        self._punch_dgram_rate: OrderedDict[bytes, tuple] = OrderedDict()
         self._last_announced: tuple[str, ...] | None = None
         # `advertised_uris` memoised on the three lists it derives from. See
         # there for why the key is the whole of the input and not a flag.
@@ -678,11 +667,6 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin):
         self._advertised: list[str] = []
         self._announced: dict = {}
         self._announce_tasks: set = set()
-        self._observed_udp_addr: tuple[str, int] | None = None  # from keepalive STUN
-        # STUN transaction id -> (server ip, expiry). Requests we sent and are
-        # still willing to believe an answer to. See _note_stun_request.
-        self._stun_pending: OrderedDict[bytes, tuple] = OrderedDict()
-        self._stun_enabled: bool = False
         # Per-target cooldown for relayed→direct path upgrade attempts
         self._upgrade_last: OrderedDict[NodeID, float] = OrderedDict()
         # Stop-relay (`stop_relay.py`). As a relay: (blocked src, destination)
@@ -842,14 +826,11 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin):
         if uri not in self._addresses:
             self._addresses.append(uri)
         self._poke_net("udp-listener-added")
-        # Resume continuous keepalive if it was requested while UDP was down.
-        if self._punch_keepalive:
-            self._start_punch_keepalive()
+        self._traversal_moved()         # what failed without it is worth a try
 
     async def stop_udp(self) -> None:
         """Stop the UDP listener."""
-        await self._stop_punch_keepalive()
-        self._observed_udp_addr = None
+        await self._stop_traversal()
         for uri in [u for u in self._listen_failures if uri_scheme(u) == "udp"]:
             self._forget_listen_failure(uri)
         if self._udp_server is None:
@@ -940,93 +921,6 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin):
                     self._note_listen_failure(uri, exc)
         return came_up
 
-    # -- continuous hole-punch keepalive ------------------------------------
-
-    def console_set_punch_keepalive(self, enabled: bool) -> bool:
-        """Continuous mode: keep the UDP NAT mapping open so this node stays
-        reachable behind NAT and can act as a relay. Requires a UDP listener
-        and hole punching enabled to actually emit traffic."""
-        self._punch_keepalive = bool(enabled)
-        if self._punch_keepalive:
-            self._start_punch_keepalive()
-        else:
-            asyncio.ensure_future(self._stop_punch_keepalive())
-        return self._punch_keepalive
-
-    def _start_punch_keepalive(self) -> None:
-        if (self._punch_keepalive_task is None
-                or self._punch_keepalive_task.done()):
-            self._punch_keepalive_task = asyncio.create_task(
-                self._punch_keepalive_loop())
-
-    async def _stop_punch_keepalive(self) -> None:
-        task = self._punch_keepalive_task
-        self._punch_keepalive_task = None
-        if task is not None:
-            task.cancel()
-            try:
-                await task
-            except (asyncio.CancelledError, Exception):
-                pass
-
-    async def _punch_keepalive_loop(self) -> None:
-        """Refresh the listener's NAT mapping on a timer while continuous mode
-        is on. Never raises out — a broken probe must not kill the loop."""
-        job = self._activity.register(
-            "punch-keepalive",
-            "refreshes the NAT mapping on the UDP listener so a punched path stays open",
-            "a 20 s timer")
-        while self._punch_keepalive and self._running:
-            try:
-                await self._send_nat_keepalive()
-            except Exception:
-                pass
-            job.ran()
-            await asyncio.sleep(_PUNCH_KEEPALIVE_INTERVAL)
-
-    async def _send_nat_keepalive(self) -> None:
-        """Send a STUN Binding Request from the *listener* socket. The outbound
-        packet keeps the NAT mapping alive; the response (dispatched back to
-        handle_udp_datagram) tells us the listener's public reflexive address.
-
-        Uses the listener socket itself — not a fresh socket like the net
-        monitor — because only that socket's mapping is the one peers reach."""
-        if not self._punch_enabled or self._udp_server is None:
-            return
-        from .stun import _build_binding_request, DEFAULT_STUN_SERVERS
-        from .ip_utils import bounded_getaddrinfo
-        for host, port in DEFAULT_STUN_SERVERS:
-            try:
-                # Not `loop.getaddrinfo`: that runs on asyncio's default
-                # executor, which is *joined* at shutdown, so a lookup that
-                # hangs on a restricted network wedges interpreter exit
-                # (gotchas §2). This was the one call site in the tree still
-                # doing it.
-                infos = await bounded_getaddrinfo(
-                    host, port, family=socket.AF_INET, type=socket.SOCK_DGRAM)
-            except (OSError, socket.gaierror, asyncio.TimeoutError):
-                continue
-            if not infos:
-                continue
-            request = _build_binding_request()
-            if not self._udp_server.send_raw(request, infos[0][4]):
-                continue
-            self._punch_stats["keepalives"] += 1
-            # Remember what we asked, and who we asked. Without this the
-            # response check compares the datagram's transaction id against
-            # itself, so any datagram carrying the STUN magic cookie set our
-            # believed public address — which we then advertise to the mesh.
-            self._note_stun_request(request[8:20], infos[0][4][0])
-            return  # one server is enough per interval
-
-    def _note_stun_request(self, txn_id: bytes, server_ip: str) -> None:
-        now = time.monotonic()
-        for key in [k for k, (_, exp) in self._stun_pending.items() if exp <= now]:
-            del self._stun_pending[key]
-        while len(self._stun_pending) >= _STUN_PENDING_MAX:
-            self._stun_pending.popitem(last=False)
-        self._stun_pending[bytes(txn_id)] = (server_ip, now + _STUN_PENDING_TTL)
-
     def udp_port(self) -> int | None:
         """The port our UDP server is listening on, if any."""
         if self._udp_server is None:
@@ -1116,28 +1010,6 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin):
             except Exception:
                 continue
         return None
-
-    async def request_hole_punch(self, relay_peer: '_Peer',
-                                  target: NodeID) -> None:
-        """Request a relay to coordinate a UDP hole punch to *target*.
-
-        Sends PUNCH_REQUEST to the relay peer (over the existing TCP link).
-        The relay will respond with PUNCH_RELAY to both us and the target,
-        after which both sides send UDP probes simultaneously.
-        """
-        if not self._punch_enabled:
-            return
-        if relay_peer.authenticated_id is None or relay_peer.session is None:
-            return
-        if len(self._punch_pending) >= _PUNCH_MAX_PENDING:
-            return
-        udp_port = self.udp_port()
-        if udp_port is None:
-            return  # no UDP listener — can't punch
-        payload = _encode_punch_request(target.raw, udp_port)
-        pkt = Packet.create(PUNCH_REQUEST, self._id.raw,
-                            relay_peer.authenticated_id.raw, payload)
-        await relay_peer.send(pkt)
 
     def _is_own_address(self, uri: str) -> bool:
         """Is this one of the addresses we answer on?
@@ -1264,11 +1136,10 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin):
                              return_exceptions=True)
         self._peers.clear()
         await self._transport_manager.close_all()
-        await self._stop_punch_keepalive()
+        await self._stop_traversal()
         if self._udp_server is not None:
             await self._udp_server.close()
             self._udp_server = None
-        self._punch_pending.clear()
         if self._net_monitor is not None:
             await self._net_monitor.stop()
             self._net_monitor = None
@@ -3260,8 +3131,8 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin):
     # Which of the two survives cannot be decided locally: if each end drops
     # the other's, the pair is left with none. So it is decided from the two
     # identities, which both ends already know — **the canonical link is the
-    # one dialled by the larger id**. Same rule as the hole punch's initiator
-    # (`_complete_punch`), for the same reason: one number, one answer, no
+    # one dialled by the larger id**. Same rule as in a meeting
+    # (`traversal.py`, `_find_way`), for the same reason: one number, one answer, no
     # exchange.
     #
     # Only same-scheme duplicates are collapsed. A node reached over both tcp
@@ -3925,6 +3796,7 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin):
         last network taught us about private addresses is dropped, and every node
         we are missing is dialled now, not when its back-off says so."""
         self._moved_at = time.monotonic()
+        self._traversal_moved()
         for peer in list(self._peers):
             if link_stranded(peer.local_source, medium.endpoints(peer.transport)):
                 self._end_link(peer, "the address this link ran from is gone")
@@ -4051,47 +3923,13 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin):
             peer = await self._connect_routing(target, deadline)
             if peer is not None:
                 return peer
-            # Use only the remaining whole-operation budget for NAT traversal.
+            # Waited for within what is left of the budget, and begun even when
+            # nothing is: the dials before it may have spent all of it.
             remaining = deadline - asyncio.get_event_loop().time()
-            if remaining <= 0:
-                return None
-            return await self._punch_route_to(target, min(remaining, _PUNCH_WAIT))
+            return await self._meet(target, min(remaining, _PUNCH_WAIT))
         finally:
             event.set()
             self._pending_connections.pop(target, None)
-
-    async def _punch_route_to(self, target: NodeID,
-                              timeout: float = _ON_DEMAND_TIMEOUT) -> _Peer | None:
-        """NAT traversal fallback: ask shared relays to coordinate a UDP hole
-        punch to *target*, then wait for the punched link to authenticate.
-
-        Requires an active UDP listener and punching enabled. Relays tried are
-        bounded; a hostile or ignorant relay just wastes one wait slot."""
-        if not self._punch_enabled or self._udp_server is None:
-            return None
-        if self.udp_port() is None:
-            return None
-        relays = [p for p in self._peers
-                  if p.session is not None and p.authenticated_id is not None
-                  and p.authenticated_id != target]
-        sent = 0
-        for relay in relays[:_PUNCH_MAX_RELAYS]:
-            try:
-                await self.request_hole_punch(relay, target)
-                sent += 1
-            except Exception:
-                pass
-        if sent == 0:
-            return None
-        # All requests are in flight; concurrent PUNCH_RELAY answers dedupe
-        # on _punch_pending. One bounded wait covers them all.
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            peer = self._link_to(target)
-            if peer is not None:
-                return peer
-            await asyncio.sleep(_AUTH_POLL_INTERVAL)
-        return None
 
     def _maybe_upgrade_path(self, target: NodeID, conversation: bool = True) -> None:
         """Fire-and-forget attempt to turn a relayed path into a direct link
@@ -5115,11 +4953,11 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin):
         """Is this where a member of the network is known to be? Read only near
         the ceiling: a stranger costs a walk of the table, and no more."""
         source = source_key(medium.remote_ip(transport))
-        return source is not None and any(
+        return source is not None and (source in self._meeting_sources() or any(
             source_key(_uri_host(uri)) == source
             for entry in self._routing.all_entries()
             if self._may_be_v2_member(entry.node_id.raw)
-            for uri in entry.addresses)
+            for uri in entry.addresses))
 
     def _make_room_for_stranger(self, transport: BaseTransport) -> bool:
         """Room for one more link that has proved nothing, at the expense of
@@ -6038,7 +5876,6 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin):
             "transport_preference": section("transport_preference", lambda: self.transport_preference(),
                                None),
             "punch_enabled": self._punch_enabled,
-            "punch_keepalive": self._punch_keepalive,
             "join_status": self.join_status(),
             # Empty on a healthy node, which is the only state it should ever
             # be seen in. A name here means a section of this page is missing
@@ -7043,7 +6880,6 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin):
             if scheme is not None:
                 links_by_scheme[scheme] = links_by_scheme.get(scheme, 0) + 1
 
-        self._prune_punch_pending()
         details: list[dict] = []
         schemes = set(self._transport_manager.schemes()) | set(by_scheme)
         if self._udp_server is not None:
@@ -7065,63 +6901,9 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin):
                 "links": links_by_scheme.get(scheme, 0),
             }
             if scheme == "udp":
-                now = time.monotonic()
-                ready, reason = self._punch_readiness()
-                entry["hole_punch"] = {
-                    "udp_port": self.udp_port(),
-                    "keepalive": self._punch_keepalive,
-                    "public_udp": (f"{self._observed_udp_addr[0]}:"
-                                   f"{self._observed_udp_addr[1]}"
-                                   if self._observed_udp_addr else None),
-                    "ready": ready,
-                    "reason": reason,
-                    "relay_nodes": self._relay_node_count(),
-                    "stats": dict(self._punch_stats),
-                    "pending": [{
-                        "target": s.target.raw.hex(),
-                        "remote_addr": s.remote_udp_addr,
-                        "probes_sent": s.probes_sent,
-                        "probes_received": s.probes_received,
-                        "ack_received": s.ack_received,
-                        "expires_in": max(0.0, s.deadline - now),
-                    } for s in self._punch_pending.values()],
-                }
+                entry["hole_punch"] = self._traversal_status()
             details.append(entry)
         return details
-
-    def _relay_node_count(self) -> int:
-        """How many *nodes* could coordinate a punch (or be relayed between).
-        Hole punching is impossible without at least one.
-
-        Nodes, not links: two links to the same node are still one coordinator,
-        and counting links here would have told the operator they had two ways
-        through when they had one."""
-        return len(self._authenticated_peers())
-
-    def _punch_readiness(self) -> tuple[bool, str]:
-        """Explain, for the console, whether a punch can happen right now.
-
-        Punching is on-demand: it only fires when this node tries to reach a
-        peer it can't connect to directly AND shares a relay with. This tells
-        the operator why nothing is punching — the top question behind NAT."""
-        if not self._punch_enabled:
-            return False, "hole punching is off"
-        if self._udp_server is None:
-            return False, "no UDP listener — start UDP first"
-        relays = self._relay_node_count()
-        if relays == 0:
-            return False, ("no connected node to coordinate through — join a "
-                           "reachable node (a public rendezvous) first")
-        return True, (f"ready — {relays} node(s) can coordinate a punch; it "
-                      "fires on demand when you reach an unreachable node")
-
-    def console_set_punch_enabled(self, enabled: bool) -> bool:
-        """Enable/disable UDP hole punching at runtime (default: enabled).
-        Disabling also drops in-flight punch attempts."""
-        self._punch_enabled = bool(enabled)
-        if not self._punch_enabled:
-            self._punch_pending.clear()
-        return self._punch_enabled
 
     async def console_start_udp(self, port: int) -> None:
         if not isinstance(port, int) or not (0 < port < 65536):
@@ -12161,13 +11943,13 @@ Hints come first (the ``have`` byte on an announce, from an
         """What an authenticated link means to the rest of the node, whichever
         side and whichever version of the protocol proved it."""
         node_id = peer.authenticated_id
-        self._note_punch_link_up(peer)
+        self._note_meeting_link_up(peer)
         self._activity.note("link", "link up with " + node_id.raw.hex()[:16])
         self._log_link_up(peer, how)
         # The address we dialled makes this peer reconnectable after a restart.
-        # It is proof of that address too, when it is one we dialled: a punched
-        # link runs to a mapping in a NAT, which is nobody's address tomorrow.
-        dialled = (peer.is_client_side and peer.remote_addr
+        # Except a link made by a meeting: it runs to a mapping in a NAT, which
+        # is nobody's address tomorrow.
+        dialled = (peer.is_client_side and not peer.met and peer.remote_addr
                    and _validate_uri(peer.remote_addr))
         self._routing.add(
             node_id, [peer.remote_addr] if dialled else [], peer.dsa_pub,
@@ -13244,471 +13026,6 @@ Hints come first (the ``have`` byte on an announce, from an
             "revoked": len(self._cert_store.revocations()),
         }
 
-    # -----------------------------------------------------------------------
-    # Hole-punching handlers
-    # -----------------------------------------------------------------------
-
-    async def _handle_punch_request(self, peer: '_Peer', packet: Packet) -> None:
-        """Relay role: a peer asks us to coordinate a hole punch to *target*.
-
-        We look up the target among our authenticated peers and send
-        PUNCH_RELAY to both sides, telling each the other's public UDP
-        address (as we observed it) and the UDP port they're listening on.
-        """
-        if not self._punch_enabled:
-            return
-        # Every request makes us emit two packets, one of them over a *different*
-        # link than the one that paid for it. Every other plane that spends our
-        # bandwidth on a peer's say-so has a valve; this one had none.
-        if not self._punch_request_allowed(peer):
-            return
-        decoded = _decode_punch_request(packet.payload)
-        if decoded is None:
-            return
-        target_id_raw, requester_udp_port = decoded
-        if not requester_udp_port:
-            return          # no such port: nothing could be sent to it
-        target_id = NodeID(target_id_raw)
-
-        # Find the target among our authenticated peers
-        target_peer = self._link_to(target_id)
-        if target_peer is None:
-            return  # can't relay if we don't have a link to the target
-
-        # The last field of a PUNCH_RELAY is where we see its **receiver**.
-        # Filled with the other node's address, it made every receiver of an
-        # older build take that address for its own.
-        # Observe the requester's source IP
-        requester_ip = medium.remote_ip(peer.transport)
-        if requester_ip is None or not _is_ip_address(requester_ip):
-            return
-        requester_udp_addr = f"{requester_ip}:{requester_udp_port}"
-
-        # Observe the target's source IP (from its TCP connection to us)
-        target_ip = medium.remote_ip(target_peer.transport)
-        if target_ip is None or not _is_ip_address(target_ip):
-            return
-        # We don't know the target's UDP port yet — ask it by sending a
-        # PUNCH_RELAY with the requester's info. The target will respond
-        # with its own PUNCH_REQUEST if it wants to punch back.
-        # For now, send the target the requester's UDP address.
-        target_payload = _encode_punch_relay(
-            packet.src_id, requester_udp_addr, target_ip,
-        )
-        target_pkt = Packet.create(PUNCH_RELAY, self._id.raw,
-                                   target_id.raw, target_payload)
-        await target_peer.send(target_pkt)
-
-        # Send the requester the target's known TCP address as a starting
-        # point. The target will send its own probes once it receives the
-        # relay. We include the target's observed IP.
-        target_tcp_addr = target_peer.remote_addr or ""
-        requester_payload = _encode_punch_relay(
-            target_id.raw, target_tcp_addr, requester_ip,
-        )
-        requester_pkt = Packet.create(PUNCH_RELAY, self._id.raw,
-                                      packet.src_id, requester_payload)
-        await peer.send(requester_pkt)
-
-    def _punch_request_allowed(self, peer: '_Peer') -> bool:
-        return self._gossip_allowed(self._punch_req_rate, peer,
-                                    _PUNCH_REQ_WINDOW, _PUNCH_REQ_MAX,
-                                    plane="punch_req")
-
-    async def _handle_punch_relay(self, peer: '_Peer', packet: Packet) -> None:
-        """We received relay info about a peer we want to punch to.
-
-        Start sending UDP probes to the peer's address. The peer will be
-        doing the same simultaneously, creating NAT mappings on both sides.
-        """
-        if not self._punch_enabled:
-            return
-        # Nobody has to have asked for this one, and each buys a burst of
-        # datagrams towards an address of the sender's choosing.
-        if not self._gossip_allowed(self._punch_relay_rate, peer,
-                                    _PUNCH_REQ_WINDOW, _PUNCH_REQ_MAX,
-                                    plane="punch_relay"):
-            return
-        decoded = _decode_punch_relay(packet.payload)
-        if decoded is None:
-            return
-        peer_id_raw, peer_addr_str, _observed = decoded
-        peer_id = NodeID(peer_id_raw)
-
-        if peer_id == self._id:
-            return
-        self._prune_punch_pending()
-        if len(self._punch_pending) >= _PUNCH_MAX_PENDING:
-            return
-        if peer_id in self._punch_pending:
-            return  # already punching to this target
-
-        # We need a UDP listener to punch
-        if self._udp_server is None:
-            return
-
-        # The relay told us the peer's address. If it's a TCP address, we
-        # can't punch to it directly — we need the peer's UDP address.
-        # The peer will send us its UDP probes, and we'll learn its UDP
-        # address from the datagram source. For now, parse what we can.
-        # If the peer_addr is host:port format, use it as the UDP target.
-        udp_addr = peer_addr_str
-        if "://" in udp_addr:
-            # It's a URI like tcp://host:port — extract host:port
-            result = _validate_uri(udp_addr)
-            if result is None:
-                return
-            _, opaque = result
-            udp_addr = opaque
-
-        # The last field is never kept: an older relay fills it with where it
-        # sees *the other node*, and one peer's word is not our address anyway.
-        state = _PunchState(peer_id, udp_addr, _observed)
-        state.deadline = time.monotonic() + _PUNCH_TIMEOUT
-        self._punch_pending[peer_id] = state
-        self._punch_stats["attempted"] += 1
-
-        # Start sending probes
-        # Bounded and tracked, like every other detached task — but the punch
-        # state stays whatever happens: `gotchas.md` warns that deleting
-        # `_punch_pending` early blocks the punch deterministically, and a task
-        # the ceiling refuses must not take that state with it.
-        self._spawn_bounded(self._send_punch_probes(state))
-
-    def _prune_punch_pending(self) -> None:
-        """Drop hole-punch attempts past their deadline (counted as failed)."""
-        now = time.monotonic()
-        for target in [t for t, s in self._punch_pending.items()
-                       if not s.completed and now > s.deadline]:
-            del self._punch_pending[target]
-            self._punch_stats["failed"] += 1
-
-    async def _send_punch_probes(self, state: '_PunchState') -> None:
-        """Send a burst of UDP probe datagrams to punch the NAT hole."""
-        # No UDP listener → we can't punch at all.
-        if self._udp_server is None:
-            self._punch_pending.pop(state.target, None)
-            return
-
-        # Without the peer's DSA key we can neither sign our probes nor verify
-        # theirs — the punch can never complete, so drop it now.
-        entry = self._routing.get(state.target)
-        if entry is None or not entry.dsa_pub:
-            self._punch_pending.pop(state.target, None)
-            return
-
-        # The relay often can't tell us the peer's UDP address: it only sees the
-        # peer's TCP link, whose server-side remote_addr is None, so the address
-        # relayed to us is empty. We then can't probe proactively — but the peer
-        # DID get our address (the relay knows our UDP port from the request) and
-        # is probing us. Keep the pending state so an incoming probe completes
-        # the punch from its source address; dropping it here strands the punch
-        # exactly on the side (larger NodeID) that must drive the handshake.
-        # `split_host_port` returns None rather than raising, and `int(port)`
-        # can still reject a non-numeric one; both mean "no usable address",
-        # which is the same situation as the empty case handled above.
-        hp = split_host_port(state.remote_udp_addr) if state.remote_udp_addr else None
-        if hp is None:
-            return
-        try:
-            host, port = hp[0], int(hp[1])
-        except (TypeError, ValueError):
-            return
-        if not host:
-            return
-
-        target_addr = (host, port)
-
-        for i in range(_PUNCH_PROBE_COUNT):
-            if time.monotonic() > state.deadline:
-                break
-            nonce = os.urandom(16)
-            signature = self._identity.sign(_punch_signed_blob(
-                _PUNCH_PROBE_MAGIC, self._id.raw, state.target.raw, nonce,
-                _punch_minutes()[0]))
-            probe = _build_punch_probe(self._id.raw, nonce, signature)
-            if not self._udp_server.send_raw(probe, target_addr):
-                break
-            state.probes_sent += 1
-            if i < _PUNCH_PROBE_COUNT - 1:
-                await asyncio.sleep(_PUNCH_PROBE_INTERVAL)
-
-    def handle_udp_datagram(self, data: bytes, addr: tuple[str, int]) -> None:
-        """Called by the UDP server when a raw datagram arrives that is not
-        a reliable transport frame (i.e. a punch probe or punch ack).
-
-        This runs on the event loop via the datagram protocol callback.
-        """
-        # STUN binding response to our keepalive (magic cookie at bytes 4:8) —
-        # handled regardless of punch state so continuous mode keeps learning
-        # our public UDP mapping.
-        if len(data) >= 20 and data[4:8] == b"\x21\x12\xa4\x42":
-            self._handle_stun_keepalive_response(data, addr)
-            return
-        if not self._punch_enabled:
-            return  # punching disabled — ignore probes and acks entirely
-        # Before any crypto. These datagrams arrive with no link, no session and
-        # no handshake — the cheapest thing an attacker can send — and each one
-        # that names a node we know buys a full ML-DSA verification, plus a
-        # *signature* if it verifies. Every other expensive plane in this file
-        # has a valve; this was the only one reachable with no link at all.
-        if not self._punch_datagram_allowed(addr):
-            return
-        # Try to parse as a punch probe
-        probe = _parse_punch_probe(data)
-        if probe is not None:
-            node_id_raw, nonce, signature = probe
-            self._handle_punch_probe_datagram(node_id_raw, nonce, signature, addr)
-            return
-
-        # Try to parse as a punch ack
-        ack = _parse_punch_ack(data)
-        if ack is not None:
-            node_id_raw, nonce, signature = ack
-            self._handle_punch_ack_datagram(node_id_raw, nonce, signature, addr)
-            return
-
-        # Not a probe or ack — could be a reliable transport frame or garbage.
-        # The UDPTransport handles reliable frames via its own feed_datagram.
-        # This method is only called for datagrams that don't match any
-        # known transport in the server's dispatch table.
-
-    def _punch_datagram_allowed(self, addr: tuple[str, int]) -> bool:
-        """Per-source-address ceiling on raw punch datagrams.
-
-        Keyed on the address because there is nothing else: no peer, no
-        identity, nothing authenticated. A spoofed source therefore only spends
-        the budget of the address it forged, which is the honest bound — and the
-        table itself is bounded and pruned, so spraying addresses costs memory
-        that is capped rather than memory that grows."""
-        now = time.monotonic()
-        table = self._punch_dgram_rate
-        for k in [k for k, (_, ws) in table.items()
-                  if now - ws > _PUNCH_DGRAM_WINDOW]:
-            del table[k]
-        while len(table) > _PUNCH_DGRAM_TRACKED:
-            table.popitem(last=False)
-        # The address without its port: a port is free to change, and keyed on
-        # both, one machine had as many allowances as it had ports.
-        key = (source_key(addr[0])
-               or str(addr[0]).encode("utf-8", "replace")[:64])
-        cnt, ws = table.get(key, (0, now))
-        if now - ws > _PUNCH_DGRAM_WINDOW:
-            cnt, ws = 0, now
-        if cnt >= _PUNCH_DGRAM_MAX:
-            table[key] = (cnt, ws)
-            return False
-        # An address is forged for nothing, so there is a ceiling over all of
-        # them — and it must not become the way to stop a punch under way.
-        total, since = self._punch_dgram_total
-        if now - since > _PUNCH_DGRAM_WINDOW:
-            total, since = 0, now
-        if total >= _PUNCH_DGRAM_TOTAL and not self._punching_towards(addr[0]):
-            return False
-        self._punch_dgram_total = (total + 1, since)
-        table[key] = (cnt + 1, ws)
-        return True
-
-    def _punching_towards(self, host: str) -> bool:
-        for state in self._punch_pending.values():
-            named = split_host_port(state.remote_udp_addr or "")
-            if named is not None and named[0] == host:
-                return True
-        return False
-
-    def _handle_stun_keepalive_response(self, data: bytes,
-                                        addr: tuple[str, int] | None = None) -> None:
-        """Parse a STUN Binding Response received on the listener socket and
-        record the public UDP address peers actually reach us at.
-
-        Only for a request we actually sent. `_parse_binding_response` does
-        compare the transaction id — but it was handed `data[8:20]`, the id out
-        of the datagram being checked, which makes the comparison a tautology.
-        The listener socket is unconnected, so that left any host able to set
-        the address this node believes it has, and then advertises to the mesh."""
-        from .stun import _parse_binding_response
-        if len(data) < 20:
-            return
-        txn_id = bytes(data[8:20])
-        pending = self._stun_pending.pop(txn_id, None)
-        if pending is None:
-            return
-        server_ip, expiry = pending
-        if expiry <= time.monotonic():
-            return
-        if addr is not None and addr[0] != server_ip:
-            return          # answered by somebody we did not ask
-        result = _parse_binding_response(data, txn_id)
-        if result is None:
-            return
-        ip, port = result
-        self._observed_udp_addr = (ip, port)
-        if self._own.learn(ip, own_addresses.STUN):
-            self._poke_net("stun-keepalive")
-
-    def _handle_punch_probe_datagram(self, node_id_raw: bytes, nonce: bytes,
-                                      signature: bytes,
-                                      addr: tuple[str, int]) -> None:
-        """Handle a raw UDP punch probe from a peer."""
-        src_id = NodeID(node_id_raw)
-        if src_id == self._id:
-            return
-
-        # Look up the peer's DSA key to verify the signature
-        entry = self._routing.get(src_id)
-        if entry is None or not entry.dsa_pub:
-            return
-
-        # Verify the probe signature. It has to name *us* and a recent minute,
-        # or a probe captured once is a token good at every node for ever.
-        if not any(self._identity.verify(
-                _punch_signed_blob(_PUNCH_PROBE_MAGIC, node_id_raw,
-                                   self._id.raw, nonce, minute),
-                signature, entry.dsa_pub)
-                for minute in _punch_minutes()):
-            return  # invalid, stale, or addressed elsewhere — ignore
-
-        # Send a punch ACK back via UDP to confirm the hole is punched
-        ack_nonce = os.urandom(16)
-        ack_sig = self._identity.sign(_punch_signed_blob(
-            _PUNCH_ACK_MAGIC, self._id.raw, node_id_raw, ack_nonce,
-            _punch_minutes()[0]))
-        ack = _build_punch_ack(self._id.raw, ack_nonce, ack_sig)
-        if self._udp_server is not None:
-            self._udp_server.send_raw(ack, addr)
-
-        # If we have a pending punch to this peer, complete it
-        state = self._punch_pending.get(src_id)
-        if state is not None:
-            state.probes_received += 1
-            state.peer_nonce = nonce
-            # The hole is punched — we can now create a UDP transport
-            # to this peer. We'll do this once we also receive a PUNCH_ACK
-            # (or after enough probes, optimistically).
-            if not state.ack_received:
-                # Optimistically create the transport after receiving a probe
-                self._complete_punch(state, addr)
-
-    def _handle_punch_ack_datagram(self, node_id_raw: bytes, nonce: bytes,
-                                    signature: bytes,
-                                    addr: tuple[str, int]) -> None:
-        """Handle a raw UDP punch ack from a peer."""
-        src_id = NodeID(node_id_raw)
-        if src_id == self._id:
-            return
-
-        entry = self._routing.get(src_id)
-        if entry is None or not entry.dsa_pub:
-            return
-
-        if not any(self._identity.verify(
-                _punch_signed_blob(_PUNCH_ACK_MAGIC, node_id_raw,
-                                   self._id.raw, nonce, minute),
-                signature, entry.dsa_pub)
-                for minute in _punch_minutes()):
-            return
-
-        state = self._punch_pending.get(src_id)
-        if state is not None:
-            state.ack_received = True
-            self._complete_punch(state, addr)
-
-    def _note_punch_link_up(self, peer: '_Peer') -> None:
-        """A newly authenticated peer just came up over UDP. If we had a
-        hole-punch attempt pending toward it, the authenticated link is proof
-        the hole is open — count the completion here.
-
-        The responder side (smaller NodeID) never drives _complete_punch: its
-        link is created by the UDP accept path when the initiator's frames
-        arrive. Its probe/ack exchange can also race ahead of the pending state
-        set up from PUNCH_RELAY. Anchoring the completion to the handshake makes
-        the counter reflect reality on both sides regardless of that race."""
-        target = peer.authenticated_id
-        if target is None:
-            return
-        # Only a link on the UDP medium can settle a punch; a link that arrived
-        # over TCP or a spool file says nothing about this attempt. Asked of the
-        # link itself: the initiator's dialled link has no listener behind it,
-        # so asking the server which links it owns answers "no" for half the
-        # punches and loses the completion entirely.
-        ask = getattr(peer.transport, "scheme", None)
-        if ask is None or ask() != "udp":
-            return
-        state = self._punch_pending.get(target)
-        if state is None or state.completed:
-            return  # no attempt, or _complete_punch already counted it
-        state.completed = True
-        self._punch_pending.pop(target, None)
-        self._punch_stats["completed"] += 1
-
-    def _complete_punch(self, state: '_PunchState',
-                        addr: tuple[str, int]) -> None:
-        """Finish a punched attempt once the hole is open.
-
-        Both sides reach here (each got the other's probe), so the roles must
-        be deterministic and only ONE side may drive the mesh handshake — else
-        each side's UDP server would also auto-accept the other's frames and a
-        duplicate peer would race the handshake to a dead link.
-
-        The node with the larger NodeID is the *initiator*: it opens the UDP
-        transport, registers it, and sends the first frame (acting like a
-        client connecting). The other side does nothing here — its UDP server
-        accept loop creates the peer and challenges when the initiator's frames
-        arrive, exactly as for any inbound UDP connection."""
-        if state.completed:
-            return  # already handled (probe and ack both landed)
-        if self._udp_server is None:
-            return
-
-        state.completed = True  # guards re-entry from probe+ack
-        self._punch_pending.pop(state.target, None)
-        self._punch_stats["completed"] += 1
-
-        if self._id.raw <= state.target.raw:
-            # Responder: let the standard UDP accept path handle it.
-            return
-        if len(self._peers) >= _MAX_PEERS:
-            return
-
-        # Both peers may punch at once (each upgrades its own relayed traffic),
-        # so several attempts can complete toward the same endpoint. There is
-        # one link per source address: if one is already live — a prior attempt,
-        # or the accept path — a second peer here would race the first to a
-        # dead, never-authenticated link. `holds` is that question, and this is
-        # the only caller that must *stop* rather than reuse.
-        if self._udp_server.holds(addr):
-            return
-        transport = self._udp_server.adopt(addr)
-        if transport is None:
-            return
-        peer = self._new_peer(transport, is_client_side=True)
-        host, port = addr
-        peer.remote_addr = (f"udp://[{host}]:{port}" if ":" in host
-                            else f"udp://{host}:{port}")
-        self._peers.append(peer)
-        existing = self._routing.get(state.target)
-        # Not the node's own word: whoever answered the probes is unproven.
-        self._routing.add(state.target, [peer.remote_addr],
-                          existing.dsa_pub if existing else b"", source=b"")
-        self._spawn_bounded(peer.start(self._handle_packet))
-        self._spawn_bounded(self._kick_punched_link(peer, transport))
-
-    async def _kick_punched_link(self, peer: '_Peer',
-                                 transport: 'UDPTransport') -> None:
-        """Open the punched link with a bounded burst of keepalive kicks.
-
-        The responder challenges only once it sees a frame from us; a single
-        lost datagram would otherwise strand the punch. Stop as soon as the
-        link authenticates (further kicks are harmless dedup'd keepalives) or
-        the transport dies — bounded so a dead peer can't loop us forever."""
-        for i in range(_PUNCH_KICK_COUNT):
-            if peer.authenticated_id is not None or transport.is_closed():
-                return
-            if not transport.keepalive():
-                return
-            if i < _PUNCH_KICK_COUNT - 1:
-                await asyncio.sleep(_PUNCH_KICK_INTERVAL)
-
 
 # ---------------------------------------------------------------------------
 # Packet dispatch
@@ -13735,8 +13052,6 @@ _HANDLERS = {
     CHALLENGE:         MeshNode._handle_challenge,
     E2E_HANDSHAKE:     MeshNode._handle_e2e_handshake,
     E2E_HANDSHAKE_ACK: MeshNode._handle_e2e_handshake_ack,
-    PUNCH_REQUEST:     MeshNode._handle_punch_request,
-    PUNCH_RELAY:       MeshNode._handle_punch_relay,
     REACH_PROBE:       MeshNode._handle_reach_probe,
     REACH_PROBE_ACK:   MeshNode._handle_reach_probe_ack,
     CATALOG_ANNOUNCE:  MeshNode._handle_catalog_announce,
@@ -13788,7 +13103,6 @@ _MESSAGE_PLANE = {
     CATALOG_ANNOUNCE: features.CATALOG,
     RELEASE_ANNOUNCE: features.RELEASE, RELEASE_FETCH: features.RELEASE,
     RELEASE_DATA: features.RELEASE,
-    PUNCH_REQUEST: features.PUNCH, PUNCH_RELAY: features.PUNCH,
     REACH_PROBE: features.REACH, REACH_PROBE_ACK: features.REACH,
     CERT_RENEW: features.RENEW, CERT_RENEWED: features.RENEW,
     CERT_REVOKE: features.REVOKE,

@@ -198,6 +198,8 @@ class SessionsMixin:
             await self._handle_session_gov(src, done.data)
         elif done.content == table.INVITATION:
             await self._handle_invitation_message(src, done.data)
+        elif done.content == table.MEETING:
+            self._on_meeting(src, self._session_key_hash(src), done.data)
         return True
 
     async def _repair_session(self, peer, src: NodeID) -> None:

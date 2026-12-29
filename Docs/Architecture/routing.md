@@ -9,9 +9,17 @@ Source: `routing.py`, `dht.py`, and inside `node.py`: `_ensure_route_to`,
 Kademlia with 160 buckets. `NodeEntry` = `node_id`, `addresses`, `dsa_pub`,
 `cert_chain`, **`last_seen`** (monotonic, set on every `add`).
 
-- `KBucket.K = 20`. A full bucket returns its oldest entry (an eviction
-  candidate). A node that is `add`ed again moves to the end of the bucket (LRU →
-  we keep the active ones).
+- `KBucket.K = 20`. A node that is `add`ed or `touch`ed again moves to the end of
+  the bucket. **A full bucket makes room by what each side rests on**
+  (`_make_room`); it used to refuse every newcomer, so twenty ids that no longer
+  existed held it for ever:
+  - an entry with `SILENT_AFTER` lookups unanswered and no sign of its own
+    (`last_sign`: it answered, spoke to us, or proved itself at an address) for
+    `SILENT_RETRY` goes, the one silent the longest first;
+  - failing that, a newcomer that spoke to us itself replaces an entry we were
+    only told about and that never answered;
+  - a newcomer we were only told about never replaces a node we once met, dead or
+    not. Naming ids costs nothing, and must not empty a bucket.
 - `RoutingTable.add(id, addresses, dsa_pub)`: **merges** the addresses
   and the DSA key; creates a fresh `NodeEntry` → `last_seen` refreshed. Ignores
   adding ourselves.
@@ -73,8 +81,11 @@ Kademlia with 160 buckets. `NodeEntry` = `node_id`, `addresses`, `dsa_pub`,
   anyone who can still reach it goes on naming it.
 - `all_entries()`, `get_closest(target, k)` (sorted by XOR distance, silent
   entries omitted),
-  `export_entries`/`import_entries` (persistence; only entries with a DSA key
-  are exportable — without a key we cannot re-authenticate).
+  `export_entries`/`import_entries` (persistence). An entry with no key — a
+  version-2 member somebody told us of; the link proves the key — is written with
+  an empty `dsa_pub`, which older builds skip, and restored as hearsay whatever the
+  file says of its addresses: nothing ties the id to a node. A key we hold is never
+  lost to an entry that comes without one.
 - `last_seen` feeds the console ("Known nodes", the N most recent) and **must**
   feed targeted address propagation (see below).
 
@@ -91,8 +102,8 @@ demand** rather than a blind XOR hop:
 - `_ensure_route_to(target)`: returns an authenticated peer towards `target`,
   establishing one if needed. Order: an existing peer → if absent from the
   table, `_kademlia_lookup` → `_connect_routing` (tries the known addresses,
-  IPv6 first) → if no address is reachable, `_punch_route_to` (a NAT hole punch
-  coordinated by a relay, see `transports.md`).
+  IPv6 first) → if no address is reachable, `_meet` (both ends look for a way
+  through their boxes, see `transports.md`).
 - `_kademlia_lookup(target)`: a bounded iterative `FIND_NODE`
   (`_KAD_LOOKUP_TIMEOUT`, `_KAD_LOOKUP_MAX_ROUNDS` = 10), aggregating
   `FOUND_NODE`. `kad_lookup` ends on **Kademlia's own rule**: the target
@@ -127,7 +138,7 @@ neighbour") up to the recipient, over **any medium**. Routable: `DATA`,
 `E2E_HANDSHAKE`/`_ACK`, `ECHO_REQUEST`/`_REPLY`, **and the whole Kademlia/DHT
 control plane** — `FIND_NODE`/`FOUND_NODE`, `STORE`/`FIND_VALUE`/`FOUND_VALUE`,
 `DIR_STORE`/`DIR_FIND`/`DIR_FOUND`. Still **direct** (one authenticated hop):
-`PING`/`PONG` (per-link keepalive), the punch signalling, and catalogue gossip
+`PING`/`PONG` (per-link keepalive), and catalogue gossip
 (re-stamped at every hop).
 
 ### A copy that comes back round a cycle is sent another way (`_reroute_looped`)

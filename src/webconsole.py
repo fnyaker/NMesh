@@ -1863,11 +1863,6 @@ def _make_handler(console: WebConsole):
                 self._from_plane("network.punch",
                                  {"enabled": data.get("enabled")})
                 return
-            if path == "/api/punch/keepalive":
-                data = _parse_json(body) or {}
-                self._from_plane("network.punch_keepalive",
-                                 {"enabled": data.get("enabled")})
-                return
             if path == "/api/udp":
                 data = _parse_json(body) or {}
                 params = {"action": data.get("action") or ""}

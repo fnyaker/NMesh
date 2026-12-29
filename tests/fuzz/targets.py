@@ -12,7 +12,10 @@ inside the format rather than at its first length check.
 """
 from __future__ import annotations
 
+import asyncio
 import functools
+import hmac
+import ipaddress
 import json
 import socket
 import struct
@@ -26,12 +29,13 @@ from src.apps import (call, chat, fleet, fleet_host, fleet_provision,
 from src.cert import Certificate
 from src.control import frame
 from src.crypto import CryptoIdentity
+from src.ip_utils import gossip_address_ok
 from src.mesh import codecs
 from src.node_id import NodeID
 from src.packet import Packet, PacketError
-from src.transports import bundle, resolve, spool
+from src.transports import bundle, resolve, spool, udp, veil
 
-from . import v2_documents, v2_exchange, v2_invitations, v2_node
+from . import v2_documents, v2_exchange, v2_invitations, v2_meeting, v2_node
 from .engine import Target
 
 
@@ -97,20 +101,6 @@ def _addresses_seeds():
                                               "udp://[2001:db8::1]:9001"])]
 
 
-def _punch_seeds():
-    return [lambda: codecs._encode_punch_request(b"\x03" * 20, 9001),
-            lambda: codecs._encode_punch_relay(b"\x03" * 20, "192.0.2.1:9001", "x"),
-            lambda: codecs._build_punch_probe(b"\x03" * 20, b"n" * 16, b"s" * 32),
-            lambda: codecs._build_punch_ack(b"\x03" * 20, b"n" * 16, b"s" * 32)]
-
-
-def _decode_punch(data: bytes):
-    codecs._decode_punch_request(data)
-    codecs._decode_punch_relay(data)
-    codecs._parse_punch_probe(data)
-    codecs._parse_punch_ack(data)
-
-
 def _entries_seeds():
     return [lambda: codecs._encode_entries([])]
 
@@ -140,7 +130,8 @@ def _bundle_seeds():
 
 
 def _bundle_unpack(data: bytes):
-    bundle.Bundle.unpack(data)
+    """What it takes is exactly what `pack` writes, and nothing else is."""
+    assert bundle.Bundle.pack(bundle.Bundle.unpack(data)) == data
 
 
 def _spool_seeds():
@@ -150,7 +141,137 @@ def _spool_seeds():
 
 
 def _spool_parse(data: bytes):
-    spool._parse_records(data)
+    """Only a record whose checksum holds comes out, in order, and what is left
+    unread is less than one."""
+    records, consumed = spool._parse_records(data)
+    assert 0 <= consumed <= len(data)
+    at = 0
+    for record in records:
+        framed = spool._REC.pack(spool._REC_MAGIC, len(record),
+                                 zlib.crc32(record)) + record
+        at = data.index(framed, at) + len(framed)
+    assert at <= consumed
+    assert len(data) - consumed < spool._REC.size + spool._MAX_REC
+
+
+class _NoWire:
+    sent = 0
+
+    def sendto(self, *_a) -> None:
+        self.sent += 1
+
+    def get_extra_info(self, *_a):
+        return None
+
+    def close(self) -> None: ...
+
+
+_CURSOR, _PEER, _BESIDE = 1000, ("192.0.2.7", 9001), ("192.0.2.7", 9002)
+
+
+def _udp_seeds():
+    def frame(seq, flags, payload=b"", ack=0xFFFFFFFF, sack=0):
+        return udp._MAGIC + udp._FRAME.pack(seq, ack, sack, flags, len(payload)) + payload
+    packet = Packet.create(1, bytes(20), bytes(20), b"x").pack()
+    return [lambda: frame(_CURSOR, udp.FLAG_DATA, packet),
+            lambda: frame(_CURSOR + 1, udp.FLAG_DATA | udp.FLAG_MORE, packet),
+            lambda: frame(_CURSOR, udp.FLAG_FIN),
+            lambda: frame(_CURSOR, udp.FLAG_ACK_ONLY, ack=4, sack=6),
+            lambda: frame(1 << 31, udp.FLAG_KEEPALIVE, ack=4)]
+
+
+def _udp_frame(data: bytes):
+    """A datagram to a listener holding one link gone quiet: from its address,
+    from another port of it, and from a stranger. What is not a frame does
+    nothing at all; and nothing whose sequence is not the link's ends it, unless
+    it answers what the link sent."""
+    server, wire = udp.UDPServer(), _NoWire()
+    server._sock = wire
+    link = udp.UDPTransport._from_server(wire, _PEER, server)
+    server._transports[_PEER] = link
+    link._link._send_seq = 0
+    link._take_frame(_CURSOR, 0xFFFFFFFF, 0, udp.FLAG_KEEPALIVE, b"")
+    for _ in range(5):
+        link._link.build_segment(b"payload", more=False)
+    link._link.opened = True
+    quiet = link._link._last_recv_time = link._link._last_recv_time - 10
+    opened = []
+
+    def accept(addr, table):            # what `_accept` does, without a loop
+        opened.append(addr)
+        table[addr] = udp.UDPTransport._from_server(wire, addr, server)
+        return table[addr]
+    server._accept = accept
+    frame = udp._parse_frame(data)
+    for source in (_PEER, _BESIDE, ("198.51.100.9", 1)):
+        server._dispatch_datagram(data, source)
+    if frame is None:
+        assert not (opened or wire.sent or link._closed or link._decoded)
+        assert link._link._last_recv_time == quiet
+        return
+    seq, ack, _sack, flags, _payload = frame
+    ours = udp._near(seq, _CURSOR, udp._WINDOW)
+    if not ours and not link._link.answers(ack):
+        assert not link._closed and not link._decoded
+        assert link._link._last_recv_time == quiet
+        assert server._transports[_PEER] is link
+    if flags & udp.FLAG_FIN:
+        assert not opened
+    assert len(server._successors) <= 1
+
+
+_VEIL_KEY = b"a phrase the fuzzer does not know"
+
+
+def _veil_seeds():
+    def hello(marked):
+        salt = veil._new_salt(_VEIL_KEY) if marked else bytes(range(veil.SALT))
+        return (salt + veil._tag(_VEIL_KEY, salt, veil._minute())
+                + veil._stream(_VEIL_KEY, salt, b"c2s").update(veil._padding())
+                + bytes(40))
+    return [lambda: hello(False), lambda: hello(True), lambda: b"GET / HTTP/1.1"]
+
+
+class _VeilWriter:
+    transport = None
+
+    def __init__(self) -> None:
+        self.said = b""
+
+    def write(self, data) -> None:
+        self.said += data
+
+    async def drain(self) -> None: ...
+
+
+@functools.lru_cache(maxsize=1)
+def _loop():
+    return asyncio.new_event_loop()
+
+
+def _veil_hello(data: bytes):
+    """A listener says nothing to who has not proved the key, and hands over
+    nothing on a hello that asks for its salt and does not answer it."""
+    async def hear():
+        reader = asyncio.StreamReader()
+        reader.feed_data(data)
+        reader.feed_eof()
+        return await veil.VeilServer()._hello(reader, writer)
+
+    writer, before = _VeilWriter(), veil.VeilTransport.SETTINGS
+    veil.VeilTransport.SETTINGS = {"key": _VEIL_KEY.decode()}
+    try:
+        link = _loop().run_until_complete(hear())
+    finally:
+        veil.VeilTransport.SETTINGS = before
+    salt, tag = data[:veil.SALT], data[veil.SALT:veil.SALT + veil.TAG]
+    now = veil._minute()
+    if not any(hmac.compare_digest(tag, veil._tag(_VEIL_KEY, salt, now + off))
+               for off in range(-veil.CLOCK_WINDOW - 1, veil.CLOCK_WINDOW + 1)):
+        assert link is None and not writer.said
+        return
+    if veil._expects_answer(_VEIL_KEY, salt):
+        assert link is None
 
 
 # -- the signed planes ------------------------------------------------------
@@ -379,6 +500,10 @@ def _address_seeds():
             lambda: b"node.example:443"]
 
 
+_DOCUMENTATION = [ipaddress.ip_network(net) for net in (
+    "192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24", "2001:db8::/32")]
+
+
 def _address(data: bytes):
     """An address a peer names, up to the point where a datagram is sent to it:
     whatever `numeric` lets through, the socket call must be able to encode."""
@@ -392,6 +517,12 @@ def _address(data: bytes):
         struct.pack("!H", sockaddr[1])
         resolve.source_key(resolve.canonical(sockaddr)[0])
     resolve.host_port(text)
+    if gossip_address_ok("tcp://" + text, ()):
+        # Dialled on a peer's word: never this machine nor a private network.
+        if known is not None:
+            there = ipaddress.ip_address(sockaddr[0])
+            assert there.is_global or any(there in net for net in _DOCUMENTATION)
+            assert not there.is_multicast and sockaddr[1] not in range(1, 80)
 
 
 TARGETS = [
@@ -407,12 +538,13 @@ TARGETS = [
     Target("addresses", codecs._decode_addresses, (ValueError,), _seeds(_addresses_seeds)),
     Target("transport_address", _address, (ValueError,), _seeds(_address_seeds)),
     Target("entries", _decode_entries, (ValueError,), _seeds(_entries_seeds)),
-    Target("punch", _decode_punch, (), _seeds(_punch_seeds)),
     Target("cert_hints", _decode_hints, (), _seeds(_hints_seeds)),
     Target("ping_tail", _decode_ping_tail, (ValueError,), _seeds(_ping_tail_seeds)),
     Target("features", features.decode, (), _seeds(_features_seeds)),
     Target("bundle", _bundle_unpack, (bundle.BundleError,), _seeds(_bundle_seeds)),
     Target("spool", _spool_parse, (), _seeds(_spool_seeds), max_len=8192),
+    Target("veil_hello", _veil_hello, (), _seeds(_veil_seeds)),
+    Target("udp_frame", _udp_frame, (), _seeds(_udp_seeds)),
     # The signed planes, past their signature: what a peer that signs can send.
     Target("pseudo_claim", _parse_claim, (), _seeds(_claim_seeds)),
     Target("accusation", lambda d: accusation.parse(d, _trust_all), (),
@@ -445,7 +577,7 @@ TARGETS = [
     Target("console_have", _console_have, (), _seeds(_have_seeds)),
     # Protocol v2 (`src/proto2`): each part keeps its targets beside its seeds.
     *v2_documents.TARGETS, *v2_exchange.TARGETS, *v2_invitations.TARGETS,
-    *v2_node.TARGETS,
+    *v2_meeting.TARGETS, *v2_node.TARGETS,
 ]
 
 BY_NAME = {target.name: target for target in TARGETS}

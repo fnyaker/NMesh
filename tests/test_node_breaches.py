@@ -17,14 +17,12 @@ from src import cert_store as cert_store_module
 from src import node as node_module
 from src.cert_store import CertStore
 from src.crypto import verify_signature
-from src.mesh.codecs import (_decode_punch_relay, _encode_chain,
-                             _encode_e2e_handshake, _encode_punch_relay,
-                             _encode_punch_request)
+from src.mesh.codecs import _encode_chain, _encode_e2e_handshake
+from src.mesh.constants import V2_OUTSIDE_TOTAL, V2_OUTSIDE_WINDOW
+from src.proto2.meeting import ask_outside
 from src.node import (
-    CERT_RENEW, CERT_RENEWED, CERT_REVOKE, E2E_HANDSHAKE, PUNCH_RELAY,
-    PUNCH_REQUEST, _BROADCAST_ID, _E2E_RATE_PER_SENDER,
-    _MAX_UNAUTH_PEERS, _MAX_UNAUTH_PER_SOURCE, _UNAUTH_FOR_MEMBERS, _PUNCH_DGRAM_MAX,
-    _PUNCH_DGRAM_TOTAL, _PUNCH_REQ_MAX, MeshNode, _PunchState,
+    CERT_RENEW, CERT_RENEWED, CERT_REVOKE, E2E_HANDSHAKE, _BROADCAST_ID, _E2E_RATE_PER_SENDER,
+    _MAX_UNAUTH_PEERS, _MAX_UNAUTH_PER_SOURCE, _UNAUTH_FOR_MEMBERS, MeshNode,
 )
 from src.node_id import NodeID
 from src.packet import Packet, PacketError
@@ -420,83 +418,6 @@ class TestAnAddressTheNetworkNames:
         await node.stop()
 
 
-class TestPunching:
-    async def _relay(self, world):
-        node, _fake = await make_node()
-        node._peers.clear()
-        for who, ip in ((world.member, "198.51.100.7"),
-                        (world.third, "203.0.113.9")):
-            peer = await node._inject_peer(Addressed(ip))
-            link_as(peer, who)
-        return node, *node._peers
-
-    async def test_each_side_is_told_its_own_address(self, world):
-        """The last field. Older builds keep it as an address of their own, and
-        it held the other node's."""
-        node, asker, target = await self._relay(world)
-        await node._handle_packet(asker, Packet.create(
-            PUNCH_REQUEST, world.member.id.raw, node.id.raw,
-            _encode_punch_request(world.third.id.raw, 9001)))
-        told = {}
-        for name, peer in (("asker", asker), ("target", target)):
-            sent, = [p for p in peer.transport.sent if p.type == PUNCH_RELAY]
-            told[name] = _decode_punch_relay(sent.payload)
-        assert told["asker"][2] == "198.51.100.7"
-        assert told["target"][1:] == ("198.51.100.7:9001", "203.0.113.9")
-        await node.stop()
-
-    async def test_no_port_is_not_a_port(self, world):
-        node, asker, target = await self._relay(world)
-        await node._handle_packet(asker, Packet.create(
-            PUNCH_REQUEST, world.member.id.raw, node.id.raw,
-            _encode_punch_request(world.third.id.raw, 0)))
-        assert not [p for p in target.transport.sent if p.type == PUNCH_RELAY]
-        await node.stop()
-
-    async def test_a_peer_cannot_aim_our_probes_for_ever(self, world, monkeypatch):
-        node, asker, _target = await self._relay(world)
-        node._udp_server = FakeUDPServer()
-        aimed = []
-
-        async def probes(state):
-            aimed.append(state)
-        monkeypatch.setattr(node, "_send_punch_probes", probes)
-        for _ in range(_PUNCH_REQ_MAX * 2):
-            node._punch_pending.clear()
-            await node._handle_packet(asker, Packet.create(
-                PUNCH_RELAY, world.member.id.raw, node.id.raw,
-                _encode_punch_relay(os.urandom(20), "198.51.100.9:1", "")))
-        await settle(node)
-        assert len(aimed) == _PUNCH_REQ_MAX
-        await node.stop()
-
-    async def test_changing_port_buys_nothing(self):
-        node, _fake = await make_node()
-        allowed = sum(node._punch_datagram_allowed(("198.51.100.7", port))
-                      for port in range(1, _PUNCH_DGRAM_MAX * 3))
-        assert allowed == _PUNCH_DGRAM_MAX
-        assert node._punch_datagram_allowed(("203.0.113.9", 1))
-        await node.stop()
-
-    async def test_nor_does_an_ipv6_customer_s_own_block(self):
-        node, _fake = await make_node()
-        allowed = sum(node._punch_datagram_allowed((f"2001:db8::{n:x}", 9001))
-                      for n in range(1, _PUNCH_DGRAM_MAX * 3))
-        assert allowed == _PUNCH_DGRAM_MAX
-        await node.stop()
-
-    async def test_forged_addresses_meet_a_ceiling_a_real_punch_does_not(self, world):
-        node, _fake = await make_node()
-        state = _PunchState(world.member.id, "203.0.113.9:40000", "")
-        state.deadline = time.monotonic() + 60
-        node._punch_pending[world.member.id] = state
-        allowed = sum(node._punch_datagram_allowed((f"10.{n >> 8}.{n & 255}.1", 1))
-                      for n in range(_PUNCH_DGRAM_TOTAL * 2))
-        assert allowed == _PUNCH_DGRAM_TOTAL
-        assert node._punch_datagram_allowed(("203.0.113.9", 40000))
-        await node.stop()
-
-
 class TestTheVersionByte:
     @pytest.mark.parametrize("version", [0, 2, 255])
     def test_another_protocol_s_frame_is_not_read_as_ours(self, version):
@@ -645,14 +566,17 @@ class TestAnAllowanceComesBack:
         monkeypatch.setattr(node_module.time, "monotonic", lambda: now[0])
         return now
 
-    async def test_for_datagrams_from_anywhere(self, monkeypatch):
+    async def test_for_questions_about_an_address(self, monkeypatch):
         node, _fake = await make_node()
-        now = self._clock(monkeypatch)
-        spray = [(f"10.{n >> 8}.{n & 255}.1", 1)
-                 for n in range(_PUNCH_DGRAM_TOTAL + 1)]
-        assert [node._punch_datagram_allowed(a) for a in spray][-1] is False
-        now[0] += node_module._PUNCH_DGRAM_WINDOW + 1
-        assert node._punch_datagram_allowed(("203.0.113.9", 1))
+        node._udp_server = FakeUDPServer()
+        now, sent = self._clock(monkeypatch), node._udp_server.sent
+        spray = [(f"10.{n >> 8}.{n & 255}.1", 1) for n in range(V2_OUTSIDE_TOTAL * 2)]
+        for number, address in enumerate(spray):
+            node.handle_udp_datagram(ask_outside(number.to_bytes(12, "big")), address)
+        assert len(sent) == V2_OUTSIDE_TOTAL
+        now[0] += V2_OUTSIDE_WINDOW + 1
+        node.handle_udp_datagram(ask_outside(b"n" * 12), ("203.0.113.9", 1))
+        assert sent[-1][1] == ("203.0.113.9", 1)
         await node.stop()
 
     async def test_for_end_to_end_handshakes_in_a_table_that_stays_small(

@@ -337,7 +337,7 @@ class TestAnAbsentNodeHoldsNobodyUp:
         async def _punch(target, timeout):
             asked.append(timeout)
 
-        node._punch_route_to = _punch
+        node._meet = _punch
         await node._ensure_route_to(TARGET, node_module._RECOVERY_TIMEOUT)
         assert asked and asked[0] <= 10.0
 

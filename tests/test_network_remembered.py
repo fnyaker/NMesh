@@ -46,14 +46,12 @@ async def net(tmp_path):
 
 
 class TestItIsWritten:
-    @pytest.mark.parametrize("op,setting,on", [
-        ("punch", "no_punch", False), ("punch_keepalive", "punch_keepalive", True)])
-    async def test_a_switch(self, op, setting, on, net):
+    async def test_a_switch(self, net):
         for enabled in (True, False):
-            reply = await net(op, enabled=enabled)
+            reply = await net("punch", enabled=enabled)
             assert reply.ok, reply.error
             assert reply.result["persisted"] is True and reply.result["note"] == ""
-            assert net.stored()[setting] is (enabled if on else not enabled)
+            assert net.stored()["no_punch"] is not enabled
 
     async def test_a_number_and_the_bundle(self, net):
         assert (await net("balance", value=70)).result["persisted"] is True
@@ -165,7 +163,6 @@ class TestTheLauncherReadsIt:
         good, busy = _free_port(), _free_port()
         path = tmp_path / "nmesh.conf"
         path.write_text("no_listen = true\nno_punch = true\nno_udp = true\n"
-                        "punch_keepalive = true\n"
                         f"also_listen = tcp://127.0.0.1:{busy} nope://x "
                         f"tcp://127.0.0.1:{good}\n")
         seen = {}
@@ -183,7 +180,6 @@ class TestTheLauncherReadsIt:
         monkeypatch.setattr(MeshNode, "discover_public_ip", halt)
 
         def stop(node, _value):
-            seen["keepalive"] = node._punch_keepalive
             raise Stop
 
         monkeypatch.setattr(MeshNode, "set_transport_balance", stop)
@@ -196,7 +192,7 @@ class TestTheLauncherReadsIt:
                 with pytest.raises(Stop):
                     await launcher.main()
                 assert seen["uris"] == [f"tcp://127.0.0.1:{good}"]
-                assert seen["punch"] is False and seen["keepalive"] is True
+                assert seen["punch"] is False
                 said = "\n".join(launcher._listener_lines(seen["node"]))
                 assert f"NOT LISTENING : tcp://127.0.0.1:{busy}" in said
                 assert "NOT LISTENING : nope://x" in said

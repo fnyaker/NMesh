@@ -77,26 +77,13 @@ _ADDR_LEN    = struct.Struct('!H')
 # E2E handshake: nonce(32) || var1_len(H) || var2_len(H) || chain_bytes_len(H)
 _E2E_HEADER  = struct.Struct('!32sHHH')
 
-# PUNCH_REQUEST payload: target_id(20) | my_udp_port(H)
-_PUNCH_REQ = struct.Struct('!20sH')
-# PUNCH_RELAY payload: peer_id(20) | peer_addr_len(H) | peer_addr | my_observed_addr_len(H) | my_observed_addr
-# PUNCH_PROBE (raw UDP datagram, not a mesh Packet): magic(4) | node_id(20) | nonce(16) | signature(64)
-_PUNCH_PROBE_MAGIC = b"NPPB"
-_PUNCH_PROBE = struct.Struct('!4s20s16s')
-# ML-DSA-65 signatures are 3309 bytes; keep a generous upper bound so a
-# malformed/oversized datagram is rejected before we hand it to verify().
-_PUNCH_SIG_MAX = 5000
-# PUNCH_ACK (raw UDP datagram): magic(4) | node_id(20) | nonce(16) | signature(64)
-_PUNCH_ACK_MAGIC = b"NPAK"
-
 # Direct types travel one authenticated hop (src must be the immediate peer):
-# per-link liveness, NAT punch signalling, and the catalog gossip (re-stamped
+# per-link liveness and the catalog gossip (re-stamped
 # each hop). Everything else that addresses a *node id* is routable — forwarded
 # multi-hop across any transport toward its dst — so the DHT, the pseudo
 # directory and Kademlia discovery all work when the target is only reachable
 # through relays (A→…→X), not just a direct peer.
-_DIRECT_TYPES    = {GOV, PING, PONG, OBSERVED_ADDR, PUNCH_REQUEST, PUNCH_RELAY,
-                    REACH_PROBE, REACH_PROBE_ACK, CATALOG_ANNOUNCE,
+_DIRECT_TYPES    = {GOV, PING, PONG, OBSERVED_ADDR, REACH_PROBE, REACH_PROBE_ACK, CATALOG_ANNOUNCE,
                     RELEASE_ANNOUNCE, PSEUDO_ANNOUNCE, PKG_ANNOUNCE,
                     CERT_REVOKE, ABUSE_REPORT,
                     # The keepalive accord is about *this link* and nothing
@@ -821,20 +808,6 @@ _QUERY_RATE_MAX           = 512
 # legitimate publish (`dht_put_many` sends `_PUBLISH_CONCURRENCY` at a time).
 _STORE_RATE_WINDOW        = 10.0
 _STORE_RATE_MAX           = 256
-# One PUNCH_REQUEST costs us two packets, one of them on a link the requester
-# does not pay for. A punch is a handful of requests, never a stream.
-_PUNCH_REQ_WINDOW         = 10.0
-_PUNCH_REQ_MAX            = 32
-# Raw punch datagrams, per source address. A punch is `_PUNCH_PROBE_COUNT`
-# probes and an ack, repeated at most `_PUNCH_MAX_RETRIES` times, so this is far
-# above anything legitimate and still far below what an unmetered verification
-# flood would cost.
-_PUNCH_DGRAM_WINDOW       = 10.0
-_PUNCH_DGRAM_MAX          = 64
-_PUNCH_DGRAM_TRACKED      = 256
-# …and over every address together, since an address costs nothing to forge.
-# An address we are punching towards is outside it.
-_PUNCH_DGRAM_TOTAL        = 512
 
 # Invite blocks (base64 join bundles: advertised URIs + invite code)
 _JOIN_BLOCK_MAX_LEN  = 8192   # base64 length cap before decode
@@ -873,29 +846,14 @@ _JOIN_ANSWER_WITHIN = 12.0
 # Invitation codes (`invite.py`). Every limit is on whoever is presenting them.
 _INVITE_MAX_TTL    = 3 * 3600  # a provisioned machine installs before it joins
 
-# Hole punching
-_PUNCH_PROBE_COUNT     = 5     # probes sent in rapid succession
-_PUNCH_PROBE_INTERVAL  = 0.1   # seconds between probes
-_PUNCH_TIMEOUT         = 10.0  # overall hole-punch attempt timeout
-_PUNCH_MAX_PENDING     = 16    # max concurrent hole-punch attempts
-_PUNCH_MAX_RETRIES     = 3     # max retries per target
-_PUNCH_MAX_RELAYS      = 3     # relays asked per punch attempt
-# How long a dial waits for a punched link. The probes are over long before; the
-# rest of a recovery budget spent waiting is a slot no other node can use.
+# How long a dial waits for a link made by a meeting (`mesh/traversal.py`). The
+# meeting goes on without it: a link that comes later is as good.
 _PUNCH_WAIT            = 10.0
-# The initiator opens the punched link by sending a keepalive frame the
-# responder's accept path turns into a challenge. UDP can drop that datagram
-# (a loaded receiver's buffer overflows), and a single loss strands the whole
-# punch — the responder never challenges and the initiator's link self-closes
-# on its keepalive timeout. Kick in a bounded, spaced burst instead so a few
-# consecutive drops can't sink the handshake (AGENTS.md: retry, self-repair).
-_PUNCH_KICK_COUNT      = 8     # keepalive kicks to open the punched link
+# The node that opens the link sends a keepalive frame, which the other end's
+# accept path turns into a challenge. UDP can drop that datagram, and one loss
+# would strand the link: a bounded, spaced burst instead.
+_PUNCH_KICK_COUNT      = 8     # keepalive kicks to open the link
 _PUNCH_KICK_INTERVAL   = 0.3   # seconds between kicks (burst spans ~2.4s)
-_PUNCH_KEEPALIVE_INTERVAL = 20.0  # NAT mapping refresh for the UDP listener
-# STUN requests we remember having sent. A binding response arrives in
-# milliseconds; anything much later is not an answer to our question.
-_STUN_PENDING_TTL         = 15.0
-_STUN_PENDING_MAX         = 8
 # Names looked up by the transports (`transports/resolve.py`). A lookup cannot
 # be cancelled, only walked away from, so what a few dead names can hold is
 # bounded by how many run at once. An answer is cut too: a name may come from a
@@ -1055,7 +1013,6 @@ __all__ = [
     "_E2E_RATE_WINDOW",
     "_E2E_RATE_MAX",
     "_E2E_RATE_PER_SENDER",
-    "_PUNCH_DGRAM_TOTAL",
     "_MLO_AWAKE_TTL",
     "_MLO_DIAL_FLOOR",
     "_MLO_DIAL_IDLE_MAX",
@@ -1117,25 +1074,8 @@ __all__ = [
     "_PSEUDO_SYNC_MAX",
     "_PUBLIC_IP_TIMEOUT",
     "_PUBLISH_CONCURRENCY",
-    "_PUNCH_ACK_MAGIC",
-    "_PUNCH_DGRAM_MAX",
-    "_PUNCH_DGRAM_TRACKED",
-    "_PUNCH_DGRAM_WINDOW",
-    "_PUNCH_KEEPALIVE_INTERVAL",
     "_PUNCH_KICK_COUNT",
     "_PUNCH_KICK_INTERVAL",
-    "_PUNCH_MAX_PENDING",
-    "_PUNCH_MAX_RELAYS",
-    "_PUNCH_MAX_RETRIES",
-    "_PUNCH_PROBE",
-    "_PUNCH_PROBE_COUNT",
-    "_PUNCH_PROBE_INTERVAL",
-    "_PUNCH_PROBE_MAGIC",
-    "_PUNCH_REQ",
-    "_PUNCH_REQ_MAX",
-    "_PUNCH_REQ_WINDOW",
-    "_PUNCH_SIG_MAX",
-    "_PUNCH_TIMEOUT",
     "_QID_LEN",
     "_QUERY_RATE_MAX",
     "_QUERY_RATE_WINDOW",
@@ -1219,8 +1159,6 @@ __all__ = [
     "_STOP_RELAY_MAX",
     "_STOP_RELAY_REFUSAL_WEIGHT",
     "_STORE_RATE_WINDOW",
-    "_STUN_PENDING_MAX",
-    "_STUN_PENDING_TTL",
     "_TARPIT_MAX",
     "_TARPIT_MIN",
     "_UPGRADE_COOLDOWN",
@@ -1289,3 +1227,27 @@ V2_LONG_SECONDS_MAX = 30 * 86400
 V2_CLOCK_TOLERANCE = 600          # a host's clock against a GRANT's
 V2_PROBES_PER_MINUTE = 10         # addresses a witness dials for one inviter
 V2_INVITE_TEXT_MAX = 8192         # characters between "nmesh2:" and ";"
+
+# Meetings (src/proto2/meeting.py, src/mesh/traversal.py). Together they say what
+# another member can make this node send to addresses it names: per meeting,
+# (V2_MEET_CANDIDATES + V2_MEET_LEARNED) * len(V2_MEET_ROUNDS) datagrams of 38
+# bytes; V2_MEET_PER_PEER meetings a minute for one member, V2_MEET_TOTAL for all.
+V2_MEET_CANDIDATES = 8
+V2_MEET_LEARNED = 4               # addresses an authentic probe came from
+V2_MEET_PREDICTED = 4             # next ports of a box that counts them
+V2_MEET_PREDICT_STEP = 16         # further apart than this, the box does not count
+V2_MEET_ROUNDS = (0.0, 0.1, 0.25, 0.5, 0.9, 1.5, 2.3, 3.4, 5.0)   # seconds
+V2_MEET_SECONDS = 6.0             # looking for a way, from the first probe
+V2_MEET_ANSWERS = 64              # to authentic probes, per meeting
+V2_MEET_ASKS = 4                  # copies of one MEET, a second apart
+V2_MEETINGS = 16                  # under way at once
+V2_MEETINGS_ANSWERED = 8          # of which somebody else asked for
+V2_MEET_PER_PEER = 4              # a minute
+V2_MEET_TOTAL = 30                # a minute
+V2_MEET_AGAIN = 60.0              # after one that failed, doubled each time
+V2_MEET_AGAIN_MAX = 900.0
+V2_OUTSIDE_SECONDS = 30.0         # an outside address is believed; a box may
+                                  # forget a silent socket after as little
+V2_OUTSIDE_WINDOW = 10.0          # answers to "where do you see me?"
+V2_OUTSIDE_PER_SOURCE = 16        # per window
+V2_OUTSIDE_TOTAL = 256            # per window

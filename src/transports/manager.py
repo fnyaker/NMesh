@@ -1,3 +1,4 @@
+import asyncio
 from collections.abc import Callable, Awaitable
 from . import medium
 from .contract import BaseTransport, BaseServer
@@ -117,12 +118,12 @@ class TransportManager:
         try:
             await transport.connect(opaque)
         except Exception as exc:
-            await transport.close()
+            await medium.close(transport)
             raise TransportError(f"connect failed: {exc}") from exc
         except BaseException:
             # A dial given up on is cancelled, and nobody else holds what it
             # had already opened.
-            await transport.close()
+            await medium.close(transport)
             raise
         return transport
 
@@ -147,7 +148,7 @@ class TransportManager:
 
     async def _dispatch_incoming(self, transport: BaseTransport) -> None:
         if self.on_new_connection is None:
-            await transport.close()
+            await medium.close(transport)
             return
         await self.on_new_connection(transport)
 
@@ -157,9 +158,11 @@ class TransportManager:
 
     def scheme_of(self, transport: BaseTransport) -> str | None:
         """Registered scheme a transport instance belongs to, if any."""
-        for scheme, (transport_cls, _) in self._registry.items():
-            if isinstance(transport, transport_cls):
-                return scheme
+        # Its own class before the one it is built on: veil is a kind of tcp.
+        for cls in type(transport).__mro__:
+            for scheme, (transport_cls, _) in self._registry.items():
+                if transport_cls is cls:
+                    return scheme
         return None
 
     def listening_uris(self) -> list[str]:
@@ -181,16 +184,11 @@ class TransportManager:
         server = self._servers.pop(uri, None)
         if server is None:
             return False
-        try:
-            await server.close()
-        except Exception:
-            pass
+        await medium.close(server)
         return True
 
     async def close_all(self) -> None:
-        for server in list(self._servers.values()):
-            try:
-                await server.close()
-            except Exception:
-                pass
+        servers = list(self._servers.values())
         self._servers.clear()
+        # Together: one that will not close costs its bound, not everybody's.
+        await asyncio.gather(*(medium.close(server) for server in servers))

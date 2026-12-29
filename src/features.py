@@ -76,7 +76,7 @@ DIRECTORY = "dir"          # the pseudo directory (DIR_STORE / FIND / FOUND)
 PSEUDO = "pseudo"          # gossip of signed name claims
 CATALOG = "catalog"        # app-store catalogue gossip
 RELEASE = "release"        # the node's own code: gossip and transfer
-PUNCH = "punch"            # UDP hole punching
+# "punch" was the hole punching of version 1: never reused.
 REACH = "reach"            # reachability probes
 RENEW = "certren"          # membership renewal
 REVOKE = "revoke"          # membership revocation gossip
@@ -118,7 +118,7 @@ STOP_RELAY = "stoprelay"
 LINK_RELEASE = "linkrelease"
 
 SPOKEN = frozenset({CORE, KADEMLIA, E2E, DIRECTORY, PSEUDO, CATALOG, RELEASE,
-                    PUNCH, REACH, RENEW, REVOKE, ABUSE, KEEPALIVE, MLO, PACKAGES, HANDOVER, SPEEDTEST,
+                    REACH, RENEW, REVOKE, ABUSE, KEEPALIVE, MLO, PACKAGES, HANDOVER, SPEEDTEST,
                     BLAKE2B_IDS, STOP_RELAY, LINK_RELEASE})
 
 # Planes added *after* this negotiation existed. Silence about one of these is

@@ -57,6 +57,14 @@ class NodeEntry:
     # so, mapped to who. Neither: the node said it of itself.
     verified: tuple = ()
     heard: dict = field(default_factory=dict)
+    # When this node itself was last behind something we learnt: it spoke to us,
+    # or proved itself at an address. Never, for one we were only told about.
+    met_at: float | None = None
+
+    def last_sign(self) -> float | None:
+        """When it last answered or spoke, or None if it never did."""
+        return max((at for at in (self.met_at, self.answered_at)
+                    if at is not None), default=None)
 
 
 def _fair_share(heard: dict, slots: int) -> list[str]:
@@ -80,9 +88,9 @@ def _fair_share(heard: dict, slots: int) -> list[str]:
 class KBucket:
     """One Kademlia bucket: at most `K` entries, oldest-contact first.
 
-    **Order is the eviction policy**, not presentation. `oldest` is what
-    `evict_oldest` takes, and being heard from moves an entry to the back — so
-    a node we are in touch with is the last thing to be dropped for a stranger.
+    **Order is part of the eviction policy**, not presentation: among entries
+    that may go (`RoutingTable._make_room`) the front one does, and being heard
+    from moves an entry to the back.
 
     Kept as an insertion-ordered map keyed by the raw id rather than as a list.
     A list looks like the obvious shape for twenty things and made every
@@ -120,10 +128,6 @@ class KBucket:
             return False
         self._entries.move_to_end(key)
         return True
-
-    def evict_oldest(self, replacement: NodeEntry) -> None:
-        self._entries.popitem(last=False)
-        self._entries[replacement.node_id.raw] = replacement
 
     def remove(self, node_id: NodeID) -> None:
         self._entries.pop(node_id.raw, None)
@@ -220,11 +224,17 @@ class RoutingTable:
         entry = NodeEntry(node_id, proven + own + kept, merged_pub,
                           verified=tuple(proven),
                           heard={a: heard[a] for a in kept})
+        if source is None or verified:
+            entry.met_at = entry.last_seen
         if existing is not None:
+            entry.met_at = entry.met_at or existing.met_at
             entry.answered_at = existing.answered_at
             entry.unanswered = existing.unanswered
             entry.asked_at = existing.asked_at
-        refused = self._buckets[self._bucket_index(node_id)].add(entry)
+        bucket = self._buckets[self._bucket_index(node_id)]
+        if existing is None and len(bucket) >= KBucket.K:
+            self._make_room(bucket, entry)
+        refused = bucket.add(entry)
         if refused is None and (
                 existing is None
                 or set(existing.addresses) != set(entry.addresses)
@@ -232,6 +242,36 @@ class RoutingTable:
                 or existing.dsa_pub != entry.dsa_pub):
             self.address_version += 1
         return refused
+
+    def _make_room(self, bucket: KBucket, newcomer: NodeEntry) -> None:
+        """Let one entry of a full bucket go for ``newcomer``, if one may.
+
+        Refusing every newcomer let twenty ids that no longer exist hold a
+        bucket for ever; taking the oldest would hand it to whoever mints ids.
+        So what may go depends on what each side rests on:
+
+        - an entry that left `SILENT_AFTER` lookups unanswered, and has given no
+          sign for `SILENT_RETRY`: the one silent the longest;
+        - for a newcomer that spoke to us itself, failing that, one we were only
+          ever told about.
+
+        A newcomer we were only told about takes nothing from a node we once
+        met, dead or not: naming ids costs nothing."""
+        now = time.monotonic()
+        met = newcomer.met_at is not None
+
+        def dead(entry: NodeEntry) -> bool:
+            sign = entry.last_sign()
+            return (entry.unanswered >= SILENT_AFTER
+                    and (sign is None or now - sign >= SILENT_RETRY))
+
+        gone = [entry for entry in bucket.entries
+                if dead(entry) and (met or entry.last_sign() is None)]
+        if not gone and met:
+            gone = [entry for entry in bucket.entries if entry.last_sign() is None]
+        if gone:
+            # `min` keeps the first of equals, and the bucket is oldest first.
+            bucket.remove(min(gone, key=lambda e: e.last_sign() or 0.0).node_id)
 
     def touch(self, node_id: NodeID) -> bool:
         """This node is alive; it told us nothing new about where it is.
@@ -262,7 +302,7 @@ class RoutingTable:
         entry = bucket.get(node_id)
         if entry is None:
             return False
-        entry.last_seen = time.monotonic()
+        entry.last_seen = entry.met_at = time.monotonic()
         bucket.touch(node_id)
         return True
 
@@ -365,12 +405,6 @@ class RoutingTable:
         for key in [k for k, row in self._wrong.items() if now >= row[3]]:
             self._wrong.pop(key, None)
 
-    def evict_and_add(self, node_id: NodeID, addresses: list[str], dsa_pub: bytes = b"") -> None:
-        index = self._bucket_index(node_id)
-        if index < 0:
-            return
-        self._buckets[index].evict_oldest(NodeEntry(node_id, addresses, dsa_pub))
-
     def remove(self, node_id: NodeID) -> None:
         index = self._bucket_index(node_id)
         if index >= 0:
@@ -452,11 +486,13 @@ class RoutingTable:
 
         ``verified`` and ``heard`` mark addresses that are also in
         ``addresses``: a build that knows neither key reads the file as it
-        always did, and a file without them restores as before."""
+        always did, and a file without them restores as before. A node whose key
+        we do not hold (a version-2 member somebody told us of; the link proves
+        it) has an empty ``dsa_pub``, which such a build skips."""
         out: list[dict] = []
         for e in self.all_entries():
-            if not e.dsa_pub:
-                continue  # can't re-authenticate without the peer's key
+            if not e.dsa_pub and not e.addresses:
+                continue
             row = {
                 "id": e.node_id.raw.hex(),
                 "addresses": list(e.addresses),
@@ -481,10 +517,10 @@ class RoutingTable:
                 dsa_pub = bytes.fromhex(e["dsa_pub"])
             except (KeyError, TypeError, ValueError):
                 continue
-            if len(raw) != 20 or not dsa_pub:
+            if len(raw) != 20:
                 continue
             node_id = NodeID(raw)
-            if NodeID.from_public_key(dsa_pub) != node_id:
+            if dsa_pub and NodeID.from_public_key(dsa_pub) != node_id:
                 continue
             raw_addresses = e.get("addresses", [])
             if not isinstance(raw_addresses, list):
@@ -498,8 +534,14 @@ class RoutingTable:
                                if isinstance(a, str) and a in addresses] \
                     if isinstance(raw_mark, list) else []
             proven, heard = marks["verified"], marks["heard"]
-            self.add(node_id, [a for a in addresses
-                               if a not in proven and a not in heard], dsa_pub)
+            if not dsa_pub:
+                # Nothing ties this id to a node, so it is a rumour, whatever
+                # the file says of its addresses.
+                proven, heard = [], addresses
+            own = [a for a in addresses if a not in proven and a not in heard]
+            if own or not (proven or heard):
+                self.add(node_id, own, dsa_pub,
+                         source=None if dsa_pub else b"")
             if proven:
                 self.add(node_id, proven, dsa_pub, verified=True)
             if heard:

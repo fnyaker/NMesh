@@ -492,7 +492,8 @@ those of the default.
 header nonce = sid of the receiver(4) ‖ u64 seq        header tag = GCM tag
 plaintext    = u8 content ‖ data
 keys as in §6; AEAD nonce = iv xor (0⁴ ‖ u64 seq); AAD = u8 1 ‖ u8 0 ‖ source(20) ‖ destination(20) ‖ header nonce(12), as in v1
-content: 0 application, 1 echo request, 2 echo reply, 3 close, 4 GOV, 5 invitation (§8.4)
+content: 0 application, 1 echo request, 2 echo reply, 3 close, 4 GOV, 5 invitation (§8.4), 6 meeting
+         (NAT traversal: Docs/Architecture/transports.md)
 ```
 
 It costs one byte more than v1. The receiver looks up (source, sid); without a

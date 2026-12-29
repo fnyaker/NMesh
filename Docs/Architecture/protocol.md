@@ -28,9 +28,8 @@ payload.
 Answering costs more than asking, everywhere: a `FIND_NODE` buys a chain-building
 sweep, a `DIR_FIND` buys up to 56 kB of signed claims, a `RELEASE_FETCH` buys a
 48 kB slice, a `STORE` buys a slot in a store whose eviction is one global LRU,
-a `PUNCH_REQUEST` buys two packets — one of them on a link the requester does not
-pay for — and a raw punch datagram buys an ML-DSA verification with no link at
-all. So each of them is metered per ingress link, through one implementation
+and a `MEET` buys a hundred small datagrams. So each of them is metered: a `MEET` per
+member (`_on_meeting`), the others per ingress link, through one implementation
 (`_gossip_allowed`), with the constants stated next to what they protect.
 
 Two rules about those meters:
@@ -117,8 +116,7 @@ and gone once they update.
 | CHALLENGE | 0x0C | 32 bytes a server sends first. The last eight say `NMESH2` and a version number when it speaks version 2; its sender id is zero once version 1 is closed ([`links-and-sessions.md`](links-and-sessions.md#which-version-a-link-speaks)) |
 | E2E_HANDSHAKE / _ACK | 0x0D / 0x0E | end-to-end session. Version 2 carries every step of its exchange in `E2E_HANDSHAKE`, told apart by its first bytes; version 1 uses both types (re-keying with a live session: the candidate is probed by DATA, see `security.md`) |
 | OBSERVED_ADDR | 0x0F | "here is the IP I see you from" (public address discovery) |
-| PUNCH_REQUEST / _RELAY | 0x10 / 0x11 | coordinating a NAT hole punch through a relay. `PUNCH_RELAY` = `peer_id(20) ‖ len(2) ‖ peer_addr ‖ len(2) ‖ receiver_addr`: the other node's address, then **the receiver's own** as the relay sees it. Older relays put the other node's in both, so nothing is learnt from the last field. A port of 0 is refused |
-| PUNCH_PROBE / _ACK | 0x12 / 0x13 | **raw UDP datagrams** (not mesh Packets), ML-DSA signed |
+| — | 0x10 to 0x13 | version 1's hole punching. Ignored, never reused: nodes meet inside a session ([`transports.md`](transports.md#nat-traversal-meetings-meshtraversalpy-proto2meetingpy)) |
 | REACH_PROBE / _ACK | 0x16 / 0x17 | AutoNAT: "call me back to confirm I am reachable". The answer may end with the port and address dialled; an older node ignores them (see [`transports.md`](transports.md)) |
 | CATALOG_ANNOUNCE | 0x18 | gossip of a **signed release** for the app store catalogue |
 | DIR_STORE / _FIND / _FOUND | 0x19 / 0x1A / 0x1B | pseudo directory: store/seek/answer a **signed claim** pseudo→node_id. A claim is filed under the whole folded name **and each word's prefixes**, so a lookup answers a partial name too (see [`routing.md`](routing.md)) |
@@ -148,8 +146,7 @@ They are never given to another message.
 Groupings (constants):
 - `_DIRECT_TYPES`: a single authenticated hop → **they require an authenticated
   peer and `src_id == the authenticated peer`**. Only what is intrinsically
-  per-link: `PING`/`PONG` (keepalive), `OBSERVED_ADDR`, the punch signalling
-  (`PUNCH_*`, `REACH_PROBE*`), the keepalive accord (`KA_PROPOSE`,
+  per-link: `PING`/`PONG` (keepalive), `OBSERVED_ADDR`, `REACH_PROBE*`, the keepalive accord (`KA_PROPOSE`,
   `KA_REQUEST` — a cadence is a property of the pair, so it can only ever be
   stated by the peer at the other end of it), `GOV`, and the six gossip planes
   `CATALOG_ANNOUNCE` / `RELEASE_ANNOUNCE` / `PSEUDO_ANNOUNCE` / `PKG_ANNOUNCE` /

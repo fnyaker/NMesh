@@ -440,22 +440,23 @@ class TestNoStun:
         node = MeshNode(transport_manager=make_manager())
 
         class Udp:
-            def send_raw(self, *_args):
-                asked.append("keepalive")
+            def send_raw(self, _data, place):
+                if place[0] == "192.0.2.1":
+                    asked.append("meeting")
                 return True
         node._udp_server = Udp()
 
         async def resolve(*_args, **_kwargs):
             return [(0, 0, 0, "", ("192.0.2.1", 3478))]
-        monkeypatch.setattr("src.ip_utils.bounded_getaddrinfo", resolve)
-        node._punch_enabled = True
+        monkeypatch.setattr("src.mesh.traversal.bounded_getaddrinfo", resolve)
+        monkeypatch.setattr("src.mesh.traversal._STUN_SECONDS", 0.05)
         await node.discover_public_udp_addr()
-        await node._send_nat_keepalive()
-        assert asked == ["probe", "keepalive"]        # what it does by default
+        await node._outside()
+        assert asked == ["probe", "meeting"]        # what it does by default
         del asked[:]
         launcher._forbid_stun(node)
         await node.discover_public_udp_addr()
-        await node._send_nat_keepalive()
+        await node._outside()
         assert asked == []
 
 

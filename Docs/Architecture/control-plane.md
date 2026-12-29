@@ -463,7 +463,7 @@ keeps working, with one implementation behind it.
 |---|---|---|
 | `node` | `state` `list` `ping` `ping_node` `speedtest`~ `forget` `rootcert` `restart` `retry`~ | `/api/state`, `/api/nodes`, `/api/ping`, `/api/ping/node`, `/api/nodes/forget`, `/api/rootcert`, `/api/restart`, `/api/peers/retry` |
 | `trust` | `add`\* `untrust`\* `revoke`\* `forgive`\* `accept_change`\* `witness`\* | `/api/trust`, `/api/trust/*` |
-| `network` | `probe` `recheck` `balance` `mlo` `punch` `punch_keepalive` `udp` `listen` `unlisten` | `/api/reachability/probe`, `/api/net/recheck`, `/api/addressing/*`, `/api/mlo`, `/api/punch*`, `/api/udp`, `/api/listen`, `/api/unlisten` |
+| `network` | `probe` `recheck` `balance` `mlo` `punch` `udp` `listen` `unlisten` | `/api/reachability/probe`, `/api/net/recheck`, `/api/addressing/*`, `/api/mlo`, `/api/punch`, `/api/udp`, `/api/listen`, `/api/unlisten` |
 | `config` | `get` `save` `profile` | `/api/config` |
 | `transports` | `options` `save` | `/api/transports` |
 | `trace` | `status` `set` `export` | `/api/trace`, `/api/trace/export` |

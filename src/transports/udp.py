@@ -31,6 +31,7 @@ crashing the receive loop.
 from __future__ import annotations
 
 import asyncio
+import math
 import os
 import socket
 import struct
@@ -87,6 +88,10 @@ _MAX_REORDER = 256          # max out-of-order frames buffered
 _MAX_REORDER_BYTES = 2 * 1024 * 1024    # out-of-order frames held, in bytes
 _MAX_DECODED_BYTES = 2 * 1024 * 1024    # decoded packets waiting for receive()
 _MAX_SEND_QUEUE = 128       # max packets waiting to be framed and sent
+# …and in bytes: the queue is first in, first out, so what sits in it is what the
+# next packet waits behind — 128 packets of 60 kB are eight seconds of a 1 MB/s
+# line. Closed at this much, so it holds at most one packet more.
+_MAX_SEND_QUEUE_BYTES = 128 * 1024
 # How long send() waits for room in that queue before refusing the packet.
 # Waiting, not failing: a full queue is a link that is busy, and refusing the
 # packet outright turned every burst into an error at the caller. What it
@@ -113,6 +118,15 @@ _CWND_INITIAL = 64 * 1024
 _CWND_MIN = 32 * 1024
 _CWND_MAX = 8 * 1024 * 1024
 _CWND_STEP = 16 * 1024      # congestion-avoidance growth per round trip
+# The window is held by delay too. A router that queues megabytes before it drops
+# anything gives loss-based control nothing to react to until every packet waits
+# seconds in it. So the shortest round trip of the last minutes is the path, and
+# what a whole round takes above that is a queue of ours: past `_DELAY_TARGET`,
+# twice running, the window is cut in proportion. The round's *shortest* trip,
+# and twice, because a wifi path that stalls once delays every frame it holds.
+_DELAY_TARGET = 0.150
+_DELAY_ROUND_MIN = 0.050
+_BASE_BUCKET = 300.0        # the shortest trip is kept over two of these
 # Selectively acknowledged frames above a hole that make the hole a loss rather
 # than a reordering (TCP's three duplicate ACKs).
 _DUP_THRESHOLD = 3
@@ -139,10 +153,33 @@ _RECV_WAKE = 0.5
 _CLOSED_MEMORY = 30.0
 _CLOSED_TRACKED = 256
 _FIN_REPLY_GAP = 1.0
+# How far from the expected sequence a frame of the link can be: resends of what
+# we already have on one side, a full window and its reordering on the other.
+_WINDOW = _MAX_UNACKED + _MAX_REORDER
+# A link is doubted once nothing of its own has arrived for this long: only then
+# may a frame that does not belong to it open another from the same address, or
+# one that does belong, from another port, move it there. A link in use never is.
+_LINK_SILENT = 2.0
+_SUCCESSOR_GAP = 5.0        # between two successors, or two moves, of one link
+_MOVE_GAP = 5.0
 # How often one link may report a retransmit timeout or a refused send. Under
 # real loss these happen many times a second, and a log that says so many times
 # a second says nothing the count beside it does not.
 _NOTE_GAP = 5.0
+
+
+def _parse_frame(data: bytes) -> tuple | None:
+    """``(seq, ack, sack, flags, payload)``, or None for what is not a frame."""
+    if len(data) < len(_MAGIC) + _FRAME_SIZE or data[:len(_MAGIC)] != _MAGIC:
+        return None
+    seq, ack, sack, flags, length = _FRAME.unpack_from(data, len(_MAGIC))
+    payload = data[len(_MAGIC) + _FRAME_SIZE:]
+    return (seq, ack, sack, flags, payload) if len(payload) == length else None
+
+
+def _near(seq: int, cursor: int, reach: int) -> bool:
+    """Is ``seq`` less than ``reach`` ahead of ``cursor``, or no more behind?"""
+    return ((seq - cursor + reach) & 0xFFFFFFFF) < 2 * reach
 
 
 def _fmt_addr(host: str, port: int) -> str:
@@ -234,6 +271,25 @@ def _grow_buffers(transport) -> None:
         pass
 
 
+class _SendQueue(asyncio.Queue):
+    """Packets waiting to be framed, bounded in entries and in bytes. An empty
+    one takes any packet."""
+
+    _bytes = 0
+
+    def _put(self, packet) -> None:
+        super()._put((packet, packet.wire_len))
+        self._bytes += packet.wire_len
+
+    def _get(self):
+        packet, size = super()._get()
+        self._bytes -= size
+        return packet
+
+    def full(self) -> bool:
+        return super().full() or self._bytes >= _MAX_SEND_QUEUE_BYTES
+
+
 class _ReliableLink:
     """
     Reliability state for one direction of a UDP transport.
@@ -257,8 +313,7 @@ class _ReliableLink:
         self.opened: bool = False
         self._unacked: dict[int, _Sent] = {}   # seq → frame in flight, in order
         self._inflight: int = 0                # bytes of those frames
-        self._send_queue: asyncio.Queue[Packet | None] = asyncio.Queue(_MAX_SEND_QUEUE)
-        self._send_event: asyncio.Event = asyncio.Event()
+        self._send_queue: _SendQueue = _SendQueue(_MAX_SEND_QUEUE)
         # Set when an ACK frees room in the window, so a send loop parked on a
         # full window wakes the moment it can go rather than on a timer.
         self._room: asyncio.Event = asyncio.Event()
@@ -276,12 +331,30 @@ class _ReliableLink:
         self._rto_floor: float = _RTO_FLOOR
         self._backoff: int = 1
         self._rto: float = _RTO_INITIAL
+        # When the far end's cursor last moved: every timer runs from then at
+        # the earliest (RFC 6298, 5.3).
+        self._advanced_at: float = -math.inf
         # Congestion control. `_recover` is the first sequence sent after the
         # last reduction: a loss among frames sent before it belongs to the
         # same event and does not halve the window a second time.
         self._cwnd: float = float(_CWND_INITIAL)
         self._ssthresh: float = float(_CWND_MAX)
         self._recover: int = self._send_seq
+        # The path's own round trip: the shortest of this bucket and of the one
+        # before (`_BASE_BUCKET`), and when the bucket ends.
+        self._base: list[float] = [math.inf, math.inf]
+        self._base_until: float = 0.0
+        # The round being watched (`_watch_delay`): its start, its shortest
+        # trip, the most in flight during it, and how many rounds running have
+        # stood above the target.
+        self._round_start: float = 0.0
+        self._round_min: float = math.inf
+        self._round_peak: int = 0
+        self._standing: int = 0
+        # A trip longer than this in the round after a cut: it changed nothing.
+        self._unmoved: float = math.inf
+        self._no_growth_before: float = 0.0
+        self._over_window: bool = False
         # F-RTO (RFC 5682). A timeout resends the oldest frame alone, then the
         # next two ACKs say whether anything was lost: 1 waits for the first
         # one that moves the cursor, 2 for the second. `_undo` holds what the
@@ -333,7 +406,6 @@ class _ReliableLink:
         """Queue a packet for sending. Returns False if the queue is full."""
         try:
             self._send_queue.put_nowait(packet)
-            self._send_event.set()
             return True
         except asyncio.QueueFull:
             return False
@@ -378,6 +450,7 @@ class _ReliableLink:
         now = time.monotonic()
         self._unacked[seq] = _Sent(frame, now + self._rto, now)
         self._inflight += len(frame)
+        self._round_peak = max(self._round_peak, self._inflight)
         return frame
 
     def opening_clear(self) -> bool:
@@ -474,6 +547,8 @@ class _ReliableLink:
         for s in cleared:
             acked += self._acknowledge(self._unacked.pop(s), now)
         advanced = len(cleared)
+        if advanced:
+            self._advanced_at = now
 
         # Selective ACK: bits indicate seqs received above the cumulative ack
         base = (ack + 1) & 0xFFFFFFFF
@@ -490,7 +565,7 @@ class _ReliableLink:
         elif self._frto:
             self._frto_step(advanced, sack, now)
         if acked:
-            self._grow(acked)
+            self._grow(acked, now)
         if acked:
             self.opened = True
         if acked or not self._unacked:
@@ -566,6 +641,7 @@ class _ReliableLink:
         self._inflight -= len(entry.frame)
         if not entry.resent:
             self._sample(now - entry.sent_at)
+            self._watch_delay(entry.sent_at, now)
         elif (self._min_rtt is not None
                 and now - entry.resent_at < self._min_rtt / 2):
             self._sample(now - entry.sent_at)
@@ -602,7 +678,67 @@ class _ReliableLink:
         if self._srtt is not None:
             self._set_timer()
 
-    def _grow(self, acked: int) -> None:
+    def _watch_delay(self, sent_at: float, now: float) -> None:
+        """One clean round trip, for the delay bound (`_DELAY_TARGET`).
+
+        Only frames sent inside a round are counted in it, so a round begun
+        after a cut, or after a stall, sees none of the queue that came before.
+
+        A wait that stands with no more in flight than the smallest window, or
+        that a cut did not shorten, is not our queue: the path got longer, or
+        somebody else fills it. It is then the path, or this link would crawl
+        until the memory of a faster one ran out."""
+        rtt = max(0.0, now - sent_at)
+        if now >= self._base_until:
+            self._base = [math.inf, self._base[0]]
+            drain = self._base_until and self._round_peak > _CWND_MIN
+            self._base_until = now + _BASE_BUCKET
+            if drain:
+                # Let our own queue out, or the next bucket takes it for the
+                # path. The threshold is kept, so the window comes back at once.
+                self._cwnd = max(float(_CWND_MIN),
+                                 min(self._cwnd, self._round_peak) / 4)
+                self._no_growth_before = now + 2 * self._srtt
+        self._base[0] = min(self._base[0], rtt)
+        if sent_at <= self._round_start:
+            return
+        self._round_min = min(self._round_min, rtt)
+        if now - self._round_start < max(_DELAY_ROUND_MIN, self._srtt):
+            return
+        shortest, peak = self._round_min, self._round_peak
+        self._round_start, self._round_min = now, math.inf
+        self._round_peak = self._inflight
+        limit = min(self._base) + _DELAY_TARGET
+        unmoved, self._unmoved = self._unmoved, math.inf
+        if shortest <= limit:
+            self._standing = 0
+            return
+        if shortest > unmoved:
+            self._base = [shortest, math.inf]
+            return
+        self._standing += 1
+        if self._standing < 2:
+            return
+        self._standing = 0
+        if peak <= _CWND_MIN:
+            self._base = [shortest, math.inf]
+            return
+        used = min(self._cwnd, peak)
+        self._cwnd = self._ssthresh = max(float(_CWND_MIN), used * limit / shortest)
+        self._over_window = True
+        kept = self._cwnd / used
+        if kept < 0.8:                      # enough of a cut to tell by
+            self._unmoved = shortest * (1 + kept) / 2
+
+    def _grow(self, acked: int, now: float) -> None:
+        if now < self._no_growth_before:
+            return
+        # After a cut for delay, what is acknowledged first was sent before it,
+        # and growing on that would undo it.
+        if self._over_window:
+            if self._inflight > self._cwnd:
+                return
+            self._over_window = False
         if self._cwnd < self._ssthresh:
             self._cwnd += acked                              # slow start
         else:
@@ -665,6 +801,12 @@ class _ReliableLink:
         if not self._unacked:
             return []
         now = time.monotonic()
+        # What waits behind frames being acknowledged one by one is in a queue,
+        # not lost. Judged on its own age alone, a line slower than the last
+        # estimate had whole windows resent into it, none of which could be
+        # timed, so the estimate never learnt and the line carried copies.
+        if now < self._advanced_at + self._rto:
+            return []
         oldest = next(iter(self._unacked))
         expired = [(seq, entry) for seq, entry in self._unacked.items()
                    if now >= entry.deadline]
@@ -827,6 +969,20 @@ class _ReliableLink:
             return False
         return ((seq - self._recv_next) & 0xFFFFFFFF) < _MAX_UNACKED
 
+    def owns(self, seq: int) -> bool:
+        """Could the far end of this link have sent ``seq``? Before its first
+        frame any sequence could be it."""
+        return not self._recv_started or _near(seq, self._recv_next, _WINDOW)
+
+    def answers(self, ack: int) -> bool:
+        """Does ``ack`` answer what this link sent last? Whoever does not see our
+        frames is guessing one number in 2^24."""
+        return (self.opened
+                and ((self._send_seq - 1 - ack) & 0xFFFFFFFF) <= _MAX_UNACKED)
+
+    def silent_for(self) -> float:
+        return time.monotonic() - self._last_recv_time
+
     def note_arrival(self) -> None:
         """A frame arrived that will not be processed (the reader is behind).
         The link is still alive; only the data waits for a retransmit."""
@@ -844,7 +1000,7 @@ class _ReliableLink:
 
     def is_alive(self) -> bool:
         """Check if the link is still alive based on keepalive timing."""
-        return ((time.monotonic() - self._last_recv_time)
+        return (self.silent_for()
                 < UDPTransport.setting("keepalive_timeout"))
 
     def pending_packets(self) -> int:
@@ -943,8 +1099,9 @@ class UDPTransport(BaseTransport):
         # The server whose dispatch table holds us, so closing can say so
         # rather than leaving a dead entry to be swept later.
         self._server: "UDPServer | None" = None
-        # Callback set by the server to feed raw datagrams into this transport
-        self._on_datagram = None
+        # Not before these may another successor, or another move, happen.
+        self._successor_after: float = 0.0
+        self._move_after: float = 0.0
         # Delivered payloads that were not decodable packets. See _process_frame.
         self.undecodable: int = 0
         # What the traffic on this link asks of it (`set_profile`).
@@ -1106,18 +1263,19 @@ class UDPTransport(BaseTransport):
         self._process_frame(data)
 
     def _process_frame(self, data: bytes) -> None:
-        """Parse and process a raw datagram frame."""
-        # Validate magic
-        if len(data) < len(_MAGIC) + _FRAME_SIZE or data[:len(_MAGIC)] != _MAGIC:
-            return  # not our frame — could be a probe or garbage
-        header = data[len(_MAGIC):len(_MAGIC) + _FRAME_SIZE]
-        try:
-            seq, ack, sack, flags, payload_len = _FRAME.unpack(header)
-        except struct.error:
+        """Parse and process a raw datagram; what is not a frame is ignored."""
+        frame = _parse_frame(data)
+        if frame is not None:
+            self._take_frame(*frame)
+
+    def _take_frame(self, seq: int, ack: int, sack: int, flags: int,
+                    payload: bytes) -> None:
+        if not self._link.owns(seq):
+            # Not this link's, whoever sent it, and it earns nothing: not even
+            # liveness, which let anybody hold up a link that was dead.
+            if self._link.silent_for() >= _LINK_SILENT and self._link.answers(ack):
+                self._far_end_restarted(seq)
             return
-        payload = data[len(_MAGIC) + _FRAME_SIZE:]
-        if len(payload) != payload_len:
-            return  # truncated or mismatched
 
         # Process ACK info, and resend at once what it shows was lost.
         for frame in self._link.process_ack(ack, sack):
@@ -1197,10 +1355,21 @@ class UDPTransport(BaseTransport):
         self._closed = True
         self._arrived.set()            # a parked receive() must not wait it out
         if self._server is not None and self._remote is not None:
-            self._server.remove_transport(self._remote)
+            self._server.remove_transport(self._remote, self)
             self._server.remember_closed(self._remote, self._link)
         self.note("the peer closed the link", "info", **self._link_figures())
         self._release()
+
+    def _far_end_restarted(self, seq: int) -> None:
+        """A sequence that is not this link's, answering what this link sent, and
+        nothing else for a while: the far end lost its state and took our frames
+        for a new link. Neither side of that can work, so it ends on both, at
+        once: the FIN is inside the window the far end took from our frames. A
+        dial then finds nothing in its way."""
+        self._link._recv_next = seq     # its next frames get a FIN too
+        self._end_reason = "the far end restarted and lost this link"
+        self.note("the far end restarted", "info", **self._link_figures())
+        self._finish()
 
     def _evicted(self) -> None:
         """Ended by the server to make room. Nothing is said to the far end: it
@@ -1276,8 +1445,6 @@ class UDPTransport(BaseTransport):
                 )
             except asyncio.TimeoutError:
                 continue
-            if packet is None:
-                break
             pieces = self._link.segments(packet.pack())
             for index, piece in enumerate(pieces):
                 if not await self._wait_for_room(len(_MAGIC) + _FRAME_SIZE + len(piece)):
@@ -1322,7 +1489,7 @@ class UDPTransport(BaseTransport):
                 break
             self._send_raw(self._link.build_keepalive())
             if not self._link.is_alive():
-                silent = time.monotonic() - self._link._last_recv_time
+                silent = self._link.silent_for()
                 self._end_reason = (f"no frame from the peer for {silent:.0f} s "
                                     f"(udp keepalive timeout)")
                 self.note("the peer went silent", "warn",
@@ -1330,7 +1497,7 @@ class UDPTransport(BaseTransport):
                 self._closed = True
                 self._arrived.set()    # a parked receive() must not wait it out
                 if self._server is not None and self._remote is not None:
-                    self._server.remove_transport(self._remote)
+                    self._server.remove_transport(self._remote, self)
                 self._release()
                 break
 
@@ -1394,28 +1561,29 @@ class UDPTransport(BaseTransport):
         if self._closed:
             self._release()        # already over; nothing left to say
             return
-        self._closed = True
         self._end_reason = self._end_reason or "closed by this node"
+        for task in self._finish():
+            try:
+                await task
+            except (asyncio.CancelledError, Exception):
+                pass
+
+    def _finish(self) -> list[asyncio.Task]:
+        """End the link and tell the far end; the tasks this cancelled."""
+        self._closed = True
         self._arrived.set()        # wake a parked receive() so it can raise
         if self._server is not None and self._remote is not None:
-            self._server.remove_transport(self._remote)
+            self._server.remove_transport(self._remote, self)
             self._server.remember_closed(self._remote, self._link)
         # Send FIN to signal graceful close. Twice: it is one unacknowledged
         # datagram, and losing it costs the far end a link that answers nothing
         # for as long as it takes its probes to give up. A third copy is sent
         # by the server if the far end keeps talking (`_answer_closed`).
         if self._sock is not None and self._remote is not None:
-            try:
-                fin = self._link.build_fin()
-                self._send_raw(fin)
-                self._send_raw(fin)
-            except Exception:
-                pass
-        for task in self._release():
-            try:
-                await task
-            except (asyncio.CancelledError, Exception):
-                pass
+            fin = self._link.build_fin()
+            self._send_raw(fin)
+            self._send_raw(fin)
+        return self._release()
 
 
 class _DatagramProtocol(asyncio.DatagramProtocol):
@@ -1459,6 +1627,10 @@ class UDPServer(BaseServer):
         # Keyed by `canonical` address, never by a name or by whatever tuple
         # the socket's family happens to hand over.
         self._transports: dict[tuple[str, int], UDPTransport] = {}
+        # A second link from an address whose first has gone silent: the far end
+        # restarted, or somebody says so (`_successor`). One per address; it
+        # takes the first one's place when that one ends.
+        self._successors: dict[tuple[str, int], UDPTransport] = {}
         # Where the socket is bound, to bind there again if it is taken away.
         self._bound: tuple | None = None
         self._reopen_task: asyncio.Task | None = None
@@ -1492,7 +1664,7 @@ class UDPServer(BaseServer):
         if exc is not None:
             faults.note("udp listener socket", exc)
         self._sock = None
-        for link in self._transports.values():
+        for _addr, link in self._links():
             link._sock = None       # what it sends meanwhile is simply lost
         if self._reopen_task is None:
             self._reopen_task = asyncio.create_task(self._reopen())
@@ -1511,7 +1683,7 @@ class UDPServer(BaseServer):
                 continue
             self._reopen_task = None
             self._adopt_socket(transport)
-            for link in self._transports.values():
+            for _addr, link in self._links():
                 link._sock = transport
             return
 
@@ -1597,34 +1769,120 @@ class UDPServer(BaseServer):
                     pass
             return
 
-        # Check for our reliable transport magic
-        if len(data) < len(_MAGIC) or data[:len(_MAGIC)] != _MAGIC:
+        frame = _parse_frame(data)
+        if frame is None:
             return  # garbage — silently drop
 
+        transport = self._live(addr)
+        if transport is None:
+            transport, known = self._moved(addr, frame)
+            if transport is None:
+                if known or self._answer_closed(frame, addr):
+                    return
+                transport = self._accept(addr, self._transports)
+        elif not transport._link.owns(frame[0]):
+            transport = self._successor(transport, addr, frame)
+        if transport is not None:
+            transport._take_frame(*frame)
+
+    def _live(self, addr: tuple[str, int]) -> UDPTransport | None:
         transport = self._transports.get(addr)
-        if transport is None or transport._closed:
-            if self._answer_closed(data, addr):
-                return
-            # New peer — create a transport and notify
-            if self._closed or self.on_new_connection is None:
-                return
-            wire = self._wire(addr)
-            if wire is None:
-                return          # nothing could be answered there
-            # Count the *live* ones. A closed transport left in the table is not
-            # a peer, and counting it meant 128 datagrams from 128 source ports
-            # disabled UDP for the life of the process — including for a known
-            # peer whose link had simply died and wanted to come back.
-            self._reap_closed()
-            if len(self._transports) >= _MAX_PEERS_UDP and not self._make_room():
-                return  # bounded — reject new peers when full
-            transport = UDPTransport._from_server(self._sock, addr, self)
-            transport._sendto = wire
-            transport._accepted = True
-            self._transports[addr] = transport
-            transport._start_tasks()
-            asyncio.create_task(self._safe_on_new_connection(transport))
-        transport.feed_datagram(data, addr)
+        while transport is not None and transport._closed:
+            self.remove_transport(addr, transport)
+            transport = self._transports.get(addr)
+        return transport
+
+    def _links(self) -> list[tuple[tuple[str, int], UDPTransport]]:
+        return [*self._transports.items(), *self._successors.items()]
+
+    def _accept(self, addr: tuple[str, int], table: dict) -> UDPTransport | None:
+        """A link the far end opened, entered in ``table`` and announced."""
+        if self._closed or self.on_new_connection is None:
+            return None
+        wire = self._wire(addr)
+        if wire is None or not self._has_room():
+            return None         # nothing could be answered there, or it is full
+        transport = UDPTransport._from_server(self._sock, addr, self)
+        transport._sendto = wire
+        transport._accepted = True
+        table[addr] = transport
+        transport._start_tasks()
+        asyncio.create_task(self._safe_on_new_connection(transport))
+        return transport
+
+    def _successor(self, old: UDPTransport, addr: tuple[str, int],
+                   frame: tuple) -> UDPTransport | None:
+        """Who takes a frame from the address of ``old`` that is not one of its.
+
+        A far end that restarted and dials from the same port has a new cursor,
+        and its frames were dropped until the keepalive gave up on the old link.
+        It gets a link beside the old one, which goes on: a source address
+        proves nothing, so nobody loses a link to a datagram. The node ends the
+        old one when the new one has authenticated; one that never does is let
+        go like any other."""
+        seq, ack, _sack, flags, _payload = frame
+        now = time.monotonic()
+        if old._link.silent_for() < _LINK_SILENT:
+            return None
+        waiting = self._successors.get(addr)
+        if old._link.answers(ack):
+            if waiting is not None:
+                waiting._finish()       # opened to the same far end, as lost
+            return old                  # which reads the same evidence, and ends
+        if waiting is not None and not waiting._closed:
+            if waiting._link.owns(seq):
+                return waiting
+            if waiting._link.opened or now < old._successor_after:
+                return None
+            self.remove_transport(addr, waiting)
+            waiting._evicted()
+        if (now < old._successor_after or flags & FLAG_FIN
+                or self._answer_closed(frame, addr)):
+            return None
+        old._successor_after = now + _SUCCESSOR_GAP
+        return self._accept(addr, self._successors)
+
+    def _moved(self, addr: tuple[str, int],
+               frame: tuple) -> tuple[UDPTransport | None, bool]:
+        """The link a frame from an unknown port belongs to, moved there, and
+        whether the frame is known to be of a link we hold.
+
+        A NAT that forgot its mapping gives the far end another port. What says
+        it is the same far end is the header: a sequence inside our window *and*
+        an acknowledgement of what we sent last, one chance in 2^46 for somebody
+        who sees neither. Whoever does see them can copy a frame, so a link
+        still heard from where it was does not move, and one that moved stays a
+        while. A frame that may not move the link yet is dropped, never taken
+        for a new link: that one would acknowledge the old one's data."""
+        seq, ack = frame[:2]
+        found = [(old, transport) for old, transport in self._transports.items()
+                 if old[0] == addr[0] and not transport._closed
+                 and transport._link.answers(ack)
+                 and _near(seq, transport._link._recv_next, _MAX_UNACKED)]
+        if not found:
+            return None, False
+        old, transport = found[0]
+        now = time.monotonic()
+        wire = self._wire(addr)
+        if (len(found) > 1 or wire is None or now < transport._move_after
+                or transport._link.silent_for() < _LINK_SILENT):
+            return None, True
+        transport._move_after = now + _MOVE_GAP
+        self.remove_transport(old, transport)
+        transport._remote, transport._sendto = addr, wire
+        self._transports[addr] = transport
+        transport.note("the far end moved to another port", "info",
+                       old=_fmt_addr(*old), new=_fmt_addr(*addr))
+        return transport, True
+
+    def _has_room(self) -> bool:
+        """Count the *live* links. A closed one left in the table is not a peer,
+        and counting it meant 128 datagrams from 128 source ports disabled UDP
+        for the life of the process, including for a known peer whose link had
+        simply died and wanted to come back."""
+        self._reap_closed()
+        return (len(self._transports) + len(self._successors) < _MAX_PEERS_UDP
+                or self._make_room())
 
     def _make_room(self) -> bool:
         """Let go of one link the far end opened and then never answered on.
@@ -1635,12 +1893,14 @@ class UDPServer(BaseServer):
         never it, nor one this node opened; whether a link that answers may stay
         is the node's judgement, not this table's."""
         held: dict[str, list] = {}
-        for addr, transport in self._transports.items():
+        for addr, transport in self._links():
             if transport._accepted and not transport._link.opened:
-                held.setdefault(source_key(addr[0]), []).append(addr)
+                held.setdefault(source_key(addr[0]), []).append((addr, transport))
         if not held:
             return False
-        self._transports.pop(max(held.values(), key=len)[0])._evicted()
+        addr, transport = max(held.values(), key=len)[0]
+        self.remove_transport(addr, transport)
+        transport._evicted()
         return True
 
     def remember_closed(self, addr: tuple[str, int], link: _ReliableLink) -> None:
@@ -1657,7 +1917,7 @@ class UDPServer(BaseServer):
                                     (link._recv_next - 1) & 0xFFFFFFFF,
                                     link._recv_next, -_FIN_REPLY_GAP)
 
-    def _answer_closed(self, data: bytes, addr: tuple[str, int]) -> bool:
+    def _answer_closed(self, frame: tuple, addr: tuple[str, int]) -> bool:
         """A frame for a link we closed: answer it with a FIN, and say whether
         it was one.
 
@@ -1671,12 +1931,7 @@ class UDPServer(BaseServer):
         end continues from where we stopped receiving, and a genuinely new dial
         starts from a fresh random cursor, so it is taken as new as before. A
         FIN is never a new connection, whoever sends it."""
-        if len(data) < len(_MAGIC) + _FRAME_SIZE:
-            return False
-        try:
-            seq, _ack, _sack, flags, _length = _FRAME.unpack_from(data, len(_MAGIC))
-        except struct.error:
-            return False
+        seq, _ack, _sack, flags, _payload = frame
         entry = self._closed_links.get(addr)
         now = time.monotonic()
         if entry is not None and entry[0] <= now:
@@ -1687,9 +1942,7 @@ class UDPServer(BaseServer):
         until, send_seq, ack, recv_next, answered_at = entry
         # Either side of the cursor: a far end that never saw our last ACKs
         # resends frames we had already delivered.
-        window = _MAX_UNACKED + _MAX_REORDER
-        if (((seq - recv_next) & 0xFFFFFFFF) >= window
-                and ((recv_next - seq) & 0xFFFFFFFF) > window):
+        if not _near(seq, recv_next, _WINDOW):
             del self._closed_links[addr]      # a new dial from the same port
             return bool(flags & FLAG_FIN)
         if not flags & FLAG_FIN and now - answered_at >= _FIN_REPLY_GAP:
@@ -1710,19 +1963,23 @@ class UDPServer(BaseServer):
         except Exception:
             pass
 
-    def remove_transport(self, addr: tuple[str, int]) -> None:
-        """Remove a transport from the dispatch table (called on close)."""
-        self._transports.pop(addr, None)
+    def remove_transport(self, addr: tuple[str, int],
+                         transport: UDPTransport) -> None:
+        """``transport`` is over: out of the table (called when a link ends). A
+        successor waiting at its address takes its place."""
+        if self._successors.get(addr) is transport:
+            del self._successors[addr]
+        elif self._transports.get(addr) is transport:
+            del self._transports[addr]
+            if addr in self._successors:
+                self._transports[addr] = self._successors.pop(addr)
 
     def _reap_closed(self) -> None:
-        """Drop entries whose transport has gone.
-
-        A transport closes for three reasons — `close()`, the keepalive's death
-        verdict, and the node reaping the peer — and only the first of them can
-        reasonably call `remove_transport`. So the table is swept where it is
-        read, which covers all three."""
-        for addr in [a for a, t in self._transports.items() if t._closed]:
-            del self._transports[addr]
+        """Drop entries whose transport has gone: a link may end where nothing
+        calls `remove_transport`, so the table is swept where it is read."""
+        for addr, transport in self._links():
+            if transport._closed:
+                self.remove_transport(addr, transport)
 
     # -- the datagram capabilities the punch path asks for ------------------
     # See `BaseServer` for what each is for and why the core asks rather than
@@ -1753,8 +2010,7 @@ class UDPServer(BaseServer):
         wire = self._wire(remote)
         if wire is None:
             return False
-        transport = self._transports.get(canonical(wire))
-        return transport is not None and not transport._closed
+        return self._live(canonical(wire)) is not None
 
     def adopt(self, remote: tuple[str, int]) -> UDPTransport | None:
         """A transport to ``remote`` over this listener's socket, or None.
@@ -1770,11 +2026,10 @@ class UDPServer(BaseServer):
         if wire is None:
             return None
         remote = canonical(wire)
-        existing = self._transports.get(remote)
-        if existing is not None and not existing._closed:
+        existing = self._live(remote)
+        if existing is not None:
             return existing
-        self._reap_closed()
-        if len(self._transports) >= _MAX_PEERS_UDP and not self._make_room():
+        if not self._has_room():
             return None        # bounded: the table is full, as on the accept path
         transport = UDPTransport._from_server(self._sock, remote, self)
         transport._sendto = wire
@@ -1803,12 +2058,13 @@ class UDPServer(BaseServer):
         reopening, self._reopen_task = self._reopen_task, None
         if reopening is not None:
             reopening.cancel()
-        for transport in list(self._transports.values()):
+        for _addr, transport in self._links():
             try:
                 await transport.close()
             except Exception:
                 pass
         self._transports.clear()
+        self._successors.clear()
         transport, self._sock, self._bound = self._sock, None, None
         if transport is None:
             return

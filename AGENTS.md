@@ -108,7 +108,8 @@ design wish: it is the map a change has to agree with.
   scheme (`tcp://`, `ble://`, `lora://`, `usb://`…). The goal is to run over
   any medium that can carry bytes.
 - **The core is medium-agnostic, with one exception, bounded and named: UDP, for
-  NAT traversal**, known to `src/node.py` alone. A hole is punched through a
+  NAT traversal**, known to `src/node.py` and used by
+  `src/mesh/traversal.py`. A hole is punched through a
   stateful datagram NAT by sending from the very socket the listener owns; there
   is no medium-agnostic spelling of that. What it needs from a medium is declared
   on the contract ([`src/transports/contract.py`](src/transports/contract.py)),

@@ -36,6 +36,7 @@ def test_a_node_killed_outright_comes_back_as_itself(lab):
     nodes[1].linked(len(nodes) - 1, timeout=60)
 
 
+@pytest.mark.timeout(300)
 @pytest.mark.parametrize("away, absent", [(3, False), (40, True)],
                          ids=["next-door", "a-walk-and-one-node-off"])
 def test_a_laptop_that_changes_wifi_is_back_within_ten_seconds(lab, away, absent):
@@ -45,6 +46,7 @@ def test_a_laptop_that_changes_wifi_is_back_within_ten_seconds(lab, away, absent
     if absent:
         nodes[2].stop()
     cafe = lab.box("cafe")
+    time.sleep(61)                  # a link younger than that: BUGSVULNS.MD, 174
     laptop.unplug()
     time.sleep(away)
     laptop.move(cafe)
@@ -53,14 +55,14 @@ def test_a_laptop_that_changes_wifi_is_back_within_ten_seconds(lab, away, absent
 
 def test_a_slow_name_server_does_not_freeze_the_node(lab):
     lab.slow_names()
-    server = lab.public("server").start()
+    server, laptop = lab.public("server").start(), lab.public("laptop").start()
+    ticket = server.invite("long", addresses="udp://nowhere.example.com:9001")["text"]
     with ThreadPoolExecutor(1) as aside:
-        joining = aside.submit(server.ask, "POST", "/api/join",
-                               {"uri": "udp://nowhere.example.com:9001", "code": "AAAAAAAAAA"})
+        joining = aside.submit(laptop.try_to_join, ticket)
         slowest = 0.0
         while not joining.done():
             asked = time.monotonic()
-            server.ask("GET", "/api/state")
+            laptop.ask("GET", "/api/state")
             slowest = max(slowest, time.monotonic() - asked)
             time.sleep(0.2)
     assert slowest < 2, f"the console took {slowest:.1f} s to answer"

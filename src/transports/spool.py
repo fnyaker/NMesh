@@ -15,6 +15,8 @@ machine is the delay-tolerant case (see also ``spool.Bundle``).
 Robustness (see AGENTS.md): each record is length-prefixed and CRC-checked, and
 the reader resynchronises on corruption instead of derailing — the medium is
 untrusted. Writes are fsync'd so packets survive power loss or a yanked key.
+The names are untrusted too: whoever writes to the directory may put a link to
+one of this machine's files where a spool file should be (``_open``).
 """
 from __future__ import annotations
 
@@ -22,6 +24,7 @@ import asyncio
 import os
 import re
 import secrets
+import stat
 import struct
 import threading
 import zlib
@@ -42,7 +45,60 @@ _S2C = "s2c.spool"               # server → client
 # exactly what `connect` writes is not a session at all.
 _MAX_SESSIONS = 32               # concurrent spool links one server accepts
 _MAX_SEEN = 4096                 # session names remembered as already accepted
-_SESSION_RE = re.compile(r"^sess-[0-9a-f]{16}$")
+_SESSION_RE = re.compile(r"^sess-[0-9a-f]{16}\Z")
+_MAX_READ = 256 * 1024           # taken from a spool file at once
+
+# What some systems do not have costs nothing there.
+_SAFELY = (getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+           | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_BINARY", 0))
+_BY_DIRECTORY = os.open in os.supports_dir_fd and hasattr(os, "O_DIRECTORY")
+
+
+class NotASpool(ConnectionError):
+    """Something else sits where a session or a spool file should be."""
+
+
+def _open(session_dir: str, name: str, flags: int) -> int:
+    """Open a spool file of a session: a plain file, with no other name, in a
+    directory that is one. FileNotFoundError if it is not there yet, and
+    :class:`NotASpool` for a link, a pipe, a device or anything else.
+
+    Only the part others write to is suspected. What leads to the spool
+    directory is the operator's, links included."""
+    try:
+        if _BY_DIRECTORY:
+            directory = os.open(session_dir, os.O_RDONLY | os.O_DIRECTORY | _SAFELY)
+            try:
+                fd = os.open(name, flags | _SAFELY, 0o600, dir_fd=directory)
+            finally:
+                os.close(directory)
+        else:
+            path = os.path.join(session_dir, name)
+            if os.path.islink(session_dir) or os.path.islink(path):
+                raise NotASpool("a link where a spool should be")
+            fd = os.open(path, flags | _SAFELY, 0o600)
+    except (FileNotFoundError, NotASpool):
+        raise
+    except OSError as exc:
+        raise NotASpool(f"cannot use {name} as a spool: "
+                        f"{exc.strerror or type(exc).__name__}") from exc
+    found = os.fstat(fd)
+    # A second name is a link that `O_NOFOLLOW` does not see.
+    if not stat.S_ISREG(found.st_mode) or found.st_nlink > 1:
+        os.close(fd)
+        raise NotASpool(f"{name} is not a plain file")
+    return fd
+
+
+def _announced(session_dir: str) -> bool:
+    """Has a client opened this session, with a file we would read?"""
+    if not _SESSION_RE.match(os.path.basename(session_dir)):
+        return False
+    try:
+        os.close(_open(session_dir, _C2S, os.O_RDONLY))
+    except OSError:
+        return False
+    return True
 
 
 def _parse_records(data: bytes) -> tuple[list[bytes], int]:
@@ -104,8 +160,8 @@ class SpoolTransport(BaseTransport):
 
     def __init__(self) -> None:
         super().__init__()
-        self._out_path: str | None = None
-        self._in_path: str | None = None
+        self._session: str | None = None    # its directory
+        self._out_name = self._in_name = ""
         self._out_fd: int | None = None
         # One record at a time, in the order they were sent. Each write runs in
         # its own thread, and an answer overtaken by the message it unlocks is
@@ -119,18 +175,15 @@ class SpoolTransport(BaseTransport):
     # -- role binding -----------------------------------------------------
 
     def _bind_client(self, session_dir: str) -> None:
-        self._out_path = os.path.join(session_dir, _C2S)
-        self._in_path = os.path.join(session_dir, _S2C)
+        self._session, self._out_name, self._in_name = session_dir, _C2S, _S2C
 
     def _bind_server(self, session_dir: str) -> None:
-        self._out_path = os.path.join(session_dir, _S2C)
-        self._in_path = os.path.join(session_dir, _C2S)
+        self._session, self._out_name, self._in_name = session_dir, _S2C, _C2S
 
     async def connect(self, address: str) -> None:
         os.makedirs(address, exist_ok=True)
-        session = "sess-" + secrets.token_hex(8)
-        session_dir = os.path.join(address, session)
-        os.makedirs(session_dir, exist_ok=True)
+        session_dir = os.path.join(address, "sess-" + secrets.token_hex(8))
+        os.mkdir(session_dir)
         self._bind_client(session_dir)
         self._ensure_out()  # create c2s so the server accepts this session
 
@@ -140,8 +193,7 @@ class SpoolTransport(BaseTransport):
         while not self._closed:
             for name in sorted(os.listdir(address)):
                 sd = os.path.join(address, name)
-                if name.startswith("sess-") and os.path.isdir(sd) \
-                        and os.path.exists(os.path.join(sd, _C2S)):
+                if _announced(sd):
                     self._bind_server(sd)
                     self._ensure_out()
                     return
@@ -150,13 +202,12 @@ class SpoolTransport(BaseTransport):
     # -- io ---------------------------------------------------------------
 
     def _ensure_out(self) -> None:
-        if self._out_fd is None and self._out_path is not None:
-            self._out_fd = os.open(
-                self._out_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600
-            )
+        if self._out_fd is None and self._session is not None:
+            self._out_fd = _open(self._session, self._out_name,
+                                 os.O_WRONLY | os.O_CREAT | os.O_APPEND)
 
     async def send(self, packet: Packet) -> None:
-        if self._closed or self._out_path is None:
+        if self._closed or self._session is None:
             raise ConnectionError("spool transport not connected")
         self._ensure_out()
         # Off the loop thread. The medium is a removable device or a shared
@@ -190,15 +241,19 @@ class SpoolTransport(BaseTransport):
                 except OSError:
                     pass
 
-    def _read_new(self) -> bytes:
-        if self._in_path is None:
-            return b""
+    def _read_new(self) -> tuple[list[bytes], int]:
+        """The records that have arrived, and the bytes they took. Bounded: a
+        file is as long as whoever writes it likes. Parsed here, off the loop,
+        since bytes made to look like records cost a checksum each."""
+        if self._session is None:
+            return [], 0
         try:
-            with open(self._in_path, "rb") as f:
-                f.seek(self._offset)
-                return f.read()
+            fd = _open(self._session, self._in_name, os.O_RDONLY)
         except FileNotFoundError:
-            return b""
+            return [], 0
+        with open(fd, "rb") as file:
+            file.seek(self._offset)
+            return _parse_records(file.read(_MAX_READ))
 
     async def receive(self) -> Packet | SealedFrame:
         while True:
@@ -206,15 +261,13 @@ class SpoolTransport(BaseTransport):
                 return self._decoded.popleft()
             if self._closed:
                 raise ConnectionError("spool transport closed")
-            data = await asyncio.to_thread(self._read_new)
-            if data:
-                payloads, consumed = _parse_records(data)
-                self._offset += consumed
-                for raw in payloads:
-                    try:
-                        self._decoded.append(read_frame(raw))
-                    except Exception:
-                        pass  # medium noise — skip, keep the link alive
+            payloads, consumed = await asyncio.to_thread(self._read_new)
+            self._offset += consumed
+            for raw in payloads:
+                try:
+                    self._decoded.append(read_frame(raw))
+                except Exception:
+                    pass  # medium noise — skip, keep the link alive
             if not self._decoded:
                 await asyncio.sleep(SpoolTransport.setting("poll_interval"))
 
@@ -254,13 +307,10 @@ class SpoolServer(BaseServer):
                 names = []
             self._live = [t for t in self._live if not t._closed]
             for name in sorted(names):
-                if name in self._seen or not _SESSION_RE.match(name):
-                    continue
                 sd = os.path.join(self._dir, name)
-                if not os.path.isdir(sd):
+                if name in self._seen or not await asyncio.to_thread(
+                        _announced, sd):
                     continue
-                if not os.path.exists(os.path.join(sd, _C2S)):
-                    continue  # client hasn't announced yet
                 if len(self._live) >= _MAX_SESSIONS:
                     break     # full — come back when a link has gone
                 self._seen[name] = None
@@ -268,7 +318,10 @@ class SpoolServer(BaseServer):
                     self._seen.popitem(last=False)
                 transport = SpoolTransport()
                 transport._bind_server(sd)
-                transport._ensure_out()
+                try:
+                    transport._ensure_out()
+                except OSError:
+                    continue
                 self._live.append(transport)
                 if self.on_new_connection is not None:
                     try:

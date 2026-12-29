@@ -71,10 +71,7 @@ class NetworkModule:
                    _optional("keepalive_slow_min", "count"),
                    _optional("keepalive_slow_max", "count")],
                   changes=True, remote=True, timeout=_SET),
-        operation("punch", "Try to open a path through a NAT",
-                  [param("enabled", "flag")],
-                  changes=True, remote=True, timeout=_SET),
-        operation("punch_keepalive", "Keep an opened path from closing again",
+        operation("punch", "Meet a node nobody can dial through both NATs",
                   [param("enabled", "flag")],
                   changes=True, remote=True, timeout=_SET),
         operation("udp", "Start or stop the UDP listener",
@@ -174,11 +171,6 @@ class NetworkModule:
         applied = self._apply(self._node.console_set_punch_enabled, enabled)
         return {"ok": True, "enabled": applied,
                 **self._remember(no_punch=not applied)}
-
-    def op_punch_keepalive(self, enabled: bool) -> dict:
-        applied = self._apply(self._node.console_set_punch_keepalive, enabled)
-        return {"ok": True, "keepalive": applied,
-                **self._remember(punch_keepalive=applied)}
 
     # -- what is listened to ----------------------------------------------
 

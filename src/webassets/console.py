@@ -3162,10 +3162,7 @@ $("transport-blocks").addEventListener("click", async (event) => {
   }
   const flag = event.target.closest("[data-flag]");
   if(flag && STATE){
-    const ops = {punch:"network.punch", keepalive:"network.punch_keepalive"};
-    const fields = {punch:"punch_enabled", keepalive:"punch_keepalive"};
-    const name = flag.dataset.flag;
-    run(ops[name], {enabled:!STATE[fields[name]]}, "Setting updated");
+    run("network.punch", {enabled:!STATE.punch_enabled}, "Setting updated");
     return;
   }
   if(event.target.closest("[data-apply]")) await applyTransport(scheme, event.target);
@@ -3242,10 +3239,9 @@ const SCHEME_EXTRAS = {
     '<label class="field"><span data-i18n="console.udp_port">UDP port</span>' +
     '<input type="number" min="1" max="65535" value="9001" data-udp-port aria-label="UDP port" data-i18n-attr="aria-label:console.udp_port"></label>' +
     "<button data-udp-toggle></button>" +
-    '<button data-flag="punch"></button>' +
-    '<button data-flag="keepalive"></button></div>' +
-    '<p class="hint">Hole punching and the NAT keepalive are what make this node ' +
-    "reachable from behind a router. Both ride on this socket.</p>",
+    '<button data-flag="punch"></button></div>' +
+    '<p class="hint">Hole punching gives this node a direct link to another one ' +
+    "when both are behind a router. It rides on this socket.</p>",
 };
 
 // Opening a transport answers "how is this medium doing" before it answers
@@ -3400,8 +3396,7 @@ function paintTransportLive(state){
     // The port that is bound while there is one; a field to fill in otherwise,
     // and then it is the operator's.
     if(on) port.value = bound;
-    const labels = {punch:["Hole punching", state.punch_enabled],
-                    keepalive:["NAT keepalive", state.punch_keepalive]};
+    const labels = {punch:["Hole punching", state.punch_enabled]};
     $$("[data-flag]", block).forEach((button) => {
       const [name, value] = labels[button.dataset.flag] || ["", false];
       button.textContent = name + ": " + (value ? "on" : "off");
