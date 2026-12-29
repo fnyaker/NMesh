@@ -2,8 +2,7 @@
 Console tests for the fleet page and the built-in app toggles.
 
 Two boundaries are checked here. First, the usual console one: nothing under
-``/api/fleet/*`` or ``/api/apps/*`` is reachable without a session, and a
-disabled app is a 404 rather than a half-wired surface. Second, the toggle
+``/api/fleet/*`` is reachable without a session, and a disabled app is a 404 rather than a half-wired surface. Second, the toggle
 itself — enabling an app must actually start it, disabling must stop it and take
 its page away, and uninstalling must purge its drawer.
 
@@ -33,7 +32,7 @@ from src.proto2 import codes
 from src import webconsole
 from src.webconsole import WebConsole
 from tests.conftest import make_manager
-from tests.test_webconsole import _request, _login, PW
+from tests.test_webconsole import _login, _op as ask_operation, _request, PW
 
 
 class StubClient:
@@ -100,6 +99,10 @@ async def _make(enabled=False, state_dir=None):
 async def _post(console, path, token, body, headers=None):
     return await asyncio.to_thread(_request, console, "POST", path, token, body,
                                    None, False, None, headers)
+
+
+async def _op(console, name, params, token):
+    return await asyncio.to_thread(ask_operation, console, name, params, token)
 
 
 async def _get(console, path, token=None, headers=None):
@@ -280,8 +283,8 @@ class TestAppToggles:
         node, console, host, built = await _make(enabled=False)
         try:
             _status, token = await _login(console)
-            status, _, _, body = await _post(console, "/api/apps/enable", token,
-                                             {"id": "fleet"})
+            status, _, _, body = await _op(
+                console, "apps.set", {"app": "fleet", "action": "enable"}, token)
             assert status == 200
             entry = next(a for a in body["apps"] if a["id"] == "fleet")
             assert entry["enabled"] is True and entry["running"] is True
@@ -299,8 +302,8 @@ class TestAppToggles:
         try:
             _status, token = await _login(console)
             assert (await _get(console, "/api/fleet/state", token))[0] == 200
-            status, _, _, body = await _post(console, "/api/apps/disable", token,
-                                             {"id": "fleet"})
+            status, _, _, body = await _op(
+                console, "apps.set", {"app": "fleet", "action": "disable"}, token)
             assert status == 200
             entry = next(a for a in body["apps"] if a["id"] == "fleet")
             assert entry["running"] is False
@@ -316,7 +319,8 @@ class TestAppToggles:
             node, console, host, _ = await _make(enabled=False, state_dir=data)
             try:
                 _status, token = await _login(console)
-                await _post(console, "/api/apps/enable", token, {"id": "fleet"})
+                await _op(
+                console, "apps.set", {"app": "fleet", "action": "enable"}, token)
             finally:
                 console.stop()
                 await host.stop_all()
@@ -329,8 +333,8 @@ class TestAppToggles:
             node.app_store_put(FLEET_APP_ID, "fleet-state", b"a ledger")
             assert node.app_store_get(FLEET_APP_ID, "fleet-state") is not None
             _status, token = await _login(console)
-            status, _, _, _ = await _post(console, "/api/apps/uninstall", token,
-                                          {"id": "fleet"})
+            status, _, _, _ = await _op(
+                console, "apps.set", {"app": "fleet", "action": "uninstall"}, token)
             assert status == 200
             # Uninstall means the state is gone, not just the wiring.
             assert node.app_store_get(FLEET_APP_ID, "fleet-state") is None
@@ -344,9 +348,9 @@ class TestAppToggles:
         node, console, host, _ = await _make()
         try:
             _status, token = await _login(console)
-            for body in ({"id": "../etc"}, {"id": ""}, {"id": 5}, {}):
-                status, _, _, _ = await _post(console, "/api/apps/enable", token,
-                                              body)
+            for app in ("../etc", "", 5):
+                status, _, _, _ = await _op(
+                    console, "apps.set", {"app": app, "action": "enable"}, token)
                 assert status == 400
         finally:
             console.stop()

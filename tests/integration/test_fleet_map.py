@@ -22,7 +22,7 @@ import os
 
 import pytest
 
-from src import MeshNode
+from src import MeshNode, app_perms
 from src.app_registry import FLEET_APP_ID
 from src.apps.fleet import Failure, FleetApp, LinksReceived
 from src.apps.fleet_state import FleetState
@@ -73,12 +73,22 @@ class Party:
                     return event
 
 
+class _Grants:
+    """The permission book, for an operator who said yes or no to everything."""
+
+    def __init__(self, granted):
+        self._granted = granted
+
+    def allows(self, _app, permission, *, identified):
+        return self._granted or app_perms.level(permission) == app_perms.NORMAL
+
+
 async def _party(node, *, grants=True, bridge=False) -> Party:
     # The grant the *node* gives its own fleet app, which is the second of the
     # two and the one an operator ticks in the Apps page.
     connector = DataConnector(
         node, host="127.0.0.1", port=0,
-        grants=(lambda app_id, capability: bool(grants)) if grants else None)
+        perms=_Grants(grants))
     await connector.start()
     client = ConnectorClient(connector.host, connector.port, connector.token,
                              FLEET_APP_ID)

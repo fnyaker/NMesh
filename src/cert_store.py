@@ -248,12 +248,6 @@ class CertStore:
         return (self.revocation_for(subject) is not None
                 and self.get_chain_to_root(subject) is None)
 
-    def took_back(self, issuer: NodeID, cert: Certificate) -> bool:
-        """Has ``issuer`` disowned this certificate's subject since it was
-        signed, whoever signed it?"""
-        held = self._revoked.get((issuer.raw, cert.subject_id.raw))
-        return held is not None and cert.issued_at <= held["issued_at"]
-
     def revocations(self) -> list[bytes]:
         """Every record we hold, verbatim."""
         return [held["record"] for held in self._revoked.values()]
@@ -470,11 +464,6 @@ class CertStore:
             if victim is None:
                 return          # everything left is load-bearing
             del self._certs[victim]
-
-    def add_all(self, certs) -> None:
-        """Absorb a chain in one go — one bound check, one cache clear."""
-        for cert in certs:
-            self.add(cert)
 
     def get_chain_to_root(self, target: NodeID,
                           now: int | None = None) -> list[Certificate] | None:

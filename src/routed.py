@@ -190,13 +190,6 @@ class PathBook:
             out.append(NodeID(raw))
         return out
 
-    def is_warm(self, target: NodeID, *, now: float | None = None) -> bool:
-        at = self._interest.get(target.raw)
-        if at is None:
-            return False
-        stamp = time.monotonic() if now is None else now
-        return stamp - at <= self._interest_ttl
-
     # -- the paths themselves ----------------------------------------------
 
     def ensure(self, target: NodeID, via: NodeID) -> Path:

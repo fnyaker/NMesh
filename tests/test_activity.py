@@ -123,9 +123,9 @@ class TestTheNodeDeclaresItsLoops:
             # describes it in words rather than by attribute name.
             said = " ".join(job["wakes_on"] for job in node._activity.jobs())
             assert events, "the node holds no wake events at all any more"
-            assert len(node._activity.wake_sources()) >= len(events), (
-                f"{len(events)} wake events but only "
-                f"{len(node._activity.wake_sources())} distinct descriptions: "
+            described = {job["wakes_on"] for job in node._activity.jobs()}
+            assert len(described) >= len(events), (
+                f"{len(events)} wake events but only {len(described)} distinct descriptions: "
                 "a loop is describing somebody else's wake")
             assert "timer" in said        # the ones that must stay periodic
         finally:

@@ -113,7 +113,7 @@ class TestPlurals:
     @pytest.mark.parametrize("language", i18n.LANGUAGES)
     def test_every_catalogue_sentence_with_a_count_reads_right(self, language):
         for count in (0, 1, 2, 5, 11, 21, 22, 100):
-            text = i18n.t("count.node", language, count=count)
+            text = i18n.t("count.machine", language, count=count)
             assert str(count) in text and "{" not in text
 
     @needs_node
@@ -153,13 +153,13 @@ class TestAsking:
             assert "hunter2" not in i18n._fill(template, {"x": Secret()})
 
     def test_a_plural_chosen_by_count(self):
-        assert i18n.t("count.node", "ru", count=1) == "1 узел"
-        assert i18n.t("count.node", "ru", count=3) == "3 узла"
-        assert i18n.t("count.node", "ru", count=7) == "7 узлов"
-        assert i18n.t("count.node", "zh", count=7) == "7 个节点"
+        assert i18n.t("count.machine", "ru", count=1) == "1 компьютер"
+        assert i18n.t("count.machine", "ru", count=3) == "3 компьютера"
+        assert i18n.t("count.machine", "ru", count=7) == "7 компьютеров"
+        assert i18n.t("count.machine", "zh", count=7) == "7 台机器"
 
     def test_a_plural_without_a_count_is_other(self):
-        assert i18n.t("count.node", "en") == "{count} nodes"
+        assert i18n.t("count.machine", "en") == "{count} machines"
 
 
 class TestACatalogueThatIsWrong:
@@ -322,9 +322,9 @@ class TestThePageScript:
 
     def test_it_speaks_the_catalogue(self):
         bundle = i18n.bundle("ru")
-        out = self._run("ru", bundle, 'console.log(t("count.node", {count: 3}) + "|" '
+        out = self._run("ru", bundle, 'console.log(t("count.machine", {count: 3}) + "|" '
                         '+ t("common.save") + "|" + document.documentElement.lang)')
-        assert out == "3 узла|Сохранить|ru"
+        assert out == "3 компьютера|Сохранить|ru"
 
     def test_a_key_nobody_defined_shows_as_itself(self):
         assert self._run("en", {}, 'console.log(t("a.b"))') == "a.b"
@@ -459,7 +459,8 @@ def _norm(text):
 
 _QUOTED = re.compile(
     r'"((?:chat|console|contacts|fleet|node|net|invite|join|pkg|term|ui|common|state|count|language|config)(?:\.[a-z0-9_]+)+)"')
-_PLURALS = re.compile(r'plural\([^"]*"([a-z ]+)"')
+# `plural(n, "link")`, and the durations of an invitation, `[300, "minute", 5]`.
+_PLURALS = re.compile(r'(?:plural\([^"]*|\[\d+, )"([a-z ]+)"')
 
 
 def _asked_keys():
@@ -540,12 +541,11 @@ class TestThePagesUseTheCatalogue:
 
     def test_no_key_is_left_unused(self):
         used = _used_keys()
-        shared = ("common.", "state.", "count.", "language.", "config.")
         # Families built from a code the node sends, and these from what
         # `tests/test_said.py` lists.
-        built = shared + ("contacts.err.", "contacts.color.", "invite.why.", "join.why.",
-                          "net.why.", "console.alert.",
-                          *(family + "." for family in SAID_FAMILIES))
+        built = ("contacts.err.", "contacts.color.", "invite.why.", "join.why.",
+                 "net.why.", "console.alert.", "language.name.",
+                 *(family + "." for family in SAID_FAMILIES))
         orphans = sorted(key for key in _raw("en")
                          if key not in used and not key.startswith(built))
         assert not orphans, orphans[:10]

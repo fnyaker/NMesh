@@ -1406,21 +1406,9 @@
     "one": "{count} Kontakt",
     "other": "{count} Kontakte"
   },
-  "count.container": {
-    "one": "{count} Container",
-    "other": "{count} Container"
-  },
   "count.day": {
     "one": "{count} Tag",
     "other": "{count} Tage"
-  },
-  "count.environment": {
-    "one": "{count} Umgebung",
-    "other": "{count} Umgebungen"
-  },
-  "count.file": {
-    "one": "{count} Datei",
-    "other": "{count} Dateien"
   },
   "count.hour": {
     "one": "{count} Stunde",
@@ -1442,33 +1430,13 @@
     "one": "{count} Rechner",
     "other": "{count} Rechner"
   },
-  "count.member": {
-    "one": "{count} Mitglied",
-    "other": "{count} Mitglieder"
-  },
-  "count.message": {
-    "one": "{count} Nachricht",
-    "other": "{count} Nachrichten"
-  },
   "count.minute": {
     "one": "{count} Minute",
     "other": "{count} Minuten"
   },
-  "count.node": {
-    "one": "{count} Knoten",
-    "other": "{count} Knoten"
-  },
   "count.older_line": {
     "one": "{count} ältere Zeile",
     "other": "{count} ältere Zeilen"
-  },
-  "count.permission": {
-    "one": "{count} Berechtigung",
-    "other": "{count} Berechtigungen"
-  },
-  "count.stack": {
-    "one": "{count} Stack",
-    "other": "{count} Stacks"
   },
   "count.unread_message": {
     "one": "{count} ungelesene Nachricht",
@@ -2694,7 +2662,6 @@
   "setting_help.updates": "Von selbst nur eine Version, die zwei verschiedene Personen signiert haben, deren Schlüssel dieser Rechner akzeptiert.",
   "setting_help.veil": "Nimmt dort auch Verbindungen an, die für Beobachter wie Zufallsdaten aussehen. Braucht den gemeinsamen Schlüssel des Mediums veil.",
   "state.connected": "Verbunden",
-  "state.disconnected": "Getrennt",
   "state.offline": "Offline",
   "state.online": "Online",
   "term.back_to_the_bottom": "zurück nach unten",

@@ -163,7 +163,8 @@ class TestTheRevocationTable:
                             strangers)
         store = CertStore(NodeID.generate(), max_revocations=most)
         store.add_root(world.root.id)
-        store.add_all([*world.member_chain, world.third_cert])
+        for cert in (*world.member_chain, world.third_cert):
+            store.add(cert)
         return store, world.root.identity.verify
 
     def test_strangers_have_a_small_share_and_spend_only_that(self, world,
@@ -455,16 +456,6 @@ class TestWhatTheStoreMakesOfARevocation:
         store.revoke(world.root.revokes(world.member.id), verify_signature)
         assert store.is_disowned(world.member.id)
 
-    def test_what_was_signed_after_is_not_taken_back(self, world):
-        store = self._store(world)
-        at = world.member_cert.issued_at
-        store.revoke(world.third.revokes(world.member.id, issued_at=at - 1),
-                     verify_signature)
-        assert not store.took_back(world.third.id, world.member_cert)
-        store.revoke(world.third.revokes(world.member.id, issued_at=at),
-                     verify_signature)
-        assert store.took_back(world.third.id, world.member_cert)
-
     def test_a_table_full_of_what_the_root_said_stays_whole(self, world):
         store = self._store(world, max_revocations=2)
         for _ in range(4):
@@ -528,7 +519,8 @@ class TestTakingBackWhatWeShortened:
         node, middle, member = await self._shortened()
         other = Person()
         node._cert_store.add_root(other.id)
-        node._cert_store.add_all([other.own_cert(), other.admits(middle)])
+        node._cert_store.add(other.own_cert())
+        node._cert_store.add(other.admits(middle))
         assert node.console_revoke_member(middle.id.raw.hex())
         assert not node._cert_store.is_disowned(member.id)
         await node.stop()

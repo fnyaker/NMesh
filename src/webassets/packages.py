@@ -49,8 +49,6 @@ from . import ui
 # ---------------------------------------------------------------------------
 
 CSS = """
-.pkg-search{display:flex;flex-direction:column;gap:var(--s-3)}
-.pkg-search .search{max-width:none;width:100%}
 .pkg-hits{display:flex;flex-direction:column;gap:var(--s-2)}
 .pkg-hit{display:flex;align-items:center;gap:var(--s-3);width:100%;text-align:left;
   padding:var(--s-3);border:1px solid var(--line);border-radius:var(--r-2);

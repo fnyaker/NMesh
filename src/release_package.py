@@ -618,8 +618,7 @@ def _order(text) -> tuple | None:
 
 
 def newer(a, b) -> bool:
-    """Is ``a`` strictly newer than ``b``? The rule of ``version.is_newer``,
-    held to it by a test; False when either cannot be read."""
+    """Is ``a`` strictly newer than ``b``? False when either cannot be read."""
     left, right = _order(a), _order(b)
     return left is not None and right is not None and left > right
 

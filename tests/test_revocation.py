@@ -273,7 +273,8 @@ class TestOnTheWire:
         chain = [root.issue_cert(member_id, member.dsa_public_key),
                  root.self_signed_cert()]
         node._cert_store.add_root(root_id)
-        node._cert_store.add_all(chain)
+        for cert in chain:
+            node._cert_store.add(cert)
         node._peers[0].authenticated_id = member_id
         node._peers[0].session = SessionKey(b"\x00" * 32)
         node._routing.add(member_id, [], member.dsa_public_key)
@@ -317,8 +318,8 @@ class TestOnTheWire:
         root, root_id = _identity_and_id()
         other, other_id = _identity_and_id()
         node._cert_store.add_root(root_id)
-        node._cert_store.add_all([root.issue_cert(other_id, other.dsa_public_key),
-                                  root.self_signed_cert()])
+        node._cert_store.add(root.issue_cert(other_id, other.dsa_public_key))
+        node._cert_store.add(root.self_signed_cert())
         neighbour = FakeTransport()
         await node._inject_peer(neighbour)
         node._peers[1].authenticated_id = NodeID.generate()

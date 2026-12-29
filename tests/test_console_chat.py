@@ -16,7 +16,7 @@ from src.apps.chat import ChatApp, TextMessage
 from src.apps.chat_web import ChatBridge
 from src.node_id import NodeID
 from tests.conftest import make_manager
-from tests.test_webconsole import _request, _login, PW
+from tests.test_webconsole import _op, _request, _login, PW
 import time
 
 PEER = NodeID(bytes(range(20)))
@@ -163,7 +163,7 @@ class TestConsoleSocial:
                 _post, console, token, "/api/chat/pseudo", {"pseudo": "alice"})
             assert st == 404
             st2, _, _, j2 = await asyncio.to_thread(
-                _post, console, token, "/api/pseudo", {"pseudo": "alice"})
+                _op, console, "pseudo.save", {"pseudo": "alice"}, token)
             assert st2 == 200 and j2["pseudo"] == "alice"
             assert node.pseudo == "alice"
         finally:
@@ -211,7 +211,7 @@ class TestConsoleSocial:
         try:
             _, token = await _login(console)
             app.state.add_contact(CONTACT.raw.hex())
-            app.state.learn_pseudo(CONTACT.raw.hex(), "Alice")
+            app.state.learn_pseudos({CONTACT.raw.hex(): "Alice"})
             st, _, _, j = await asyncio.to_thread(
                 _post, console, token, "/api/chat/search", {"pseudo": "ali"})
             assert st == 200

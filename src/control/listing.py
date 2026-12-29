@@ -14,8 +14,8 @@ wherever a table is asked for:
 * **the bounds** — how long a query may be, how many rows a page may carry.
 
 The bounds live here because two callers already share them: the operation that
-answers the table and the HTTP door that still parses a query string for the
-routes which have not moved yet.
+answers the table and the HTTP door that parses a query string for the installed
+apps (`webconsole._parse_list_query`).
 """
 from __future__ import annotations
 

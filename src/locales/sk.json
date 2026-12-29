@@ -1456,29 +1456,11 @@
     "many": "{count} kontaktu",
     "other": "{count} kontaktov"
   },
-  "count.container": {
-    "one": "{count} kontajner",
-    "few": "{count} kontajnery",
-    "other": "{count} kontajnerov",
-    "many": "{count} kontajnera"
-  },
   "count.day": {
     "one": "{count} deň",
     "few": "{count} dni",
     "many": "{count} dňa",
     "other": "{count} dní"
-  },
-  "count.environment": {
-    "one": "{count} prostredie",
-    "few": "{count} prostredia",
-    "other": "{count} prostredí",
-    "many": "{count} prostredia"
-  },
-  "count.file": {
-    "one": "{count} súbor",
-    "few": "{count} súbory",
-    "other": "{count} súborov",
-    "many": "{count} súboru"
   },
   "count.hour": {
     "one": "{count} hodina",
@@ -1510,47 +1492,17 @@
     "many": "{count} počítača",
     "other": "{count} počítačov"
   },
-  "count.member": {
-    "one": "{count} člen",
-    "few": "{count} členovia",
-    "other": "{count} členov",
-    "many": "{count} člena"
-  },
-  "count.message": {
-    "one": "{count} správa",
-    "few": "{count} správy",
-    "other": "{count} správ",
-    "many": "{count} správy"
-  },
   "count.minute": {
     "one": "{count} minúta",
     "few": "{count} minúty",
     "other": "{count} minút",
     "many": "{count} minúty"
   },
-  "count.node": {
-    "one": "{count} uzol",
-    "few": "{count} uzly",
-    "other": "{count} uzlov",
-    "many": "{count} uzla"
-  },
   "count.older_line": {
     "one": "{count} starší riadok",
     "few": "{count} staršie riadky",
     "other": "{count} starších riadkov",
     "many": "{count} staršieho riadka"
-  },
-  "count.permission": {
-    "one": "{count} oprávnenie",
-    "few": "{count} oprávnenia",
-    "other": "{count} oprávnení",
-    "many": "{count} oprávnenia"
-  },
-  "count.stack": {
-    "one": "{count} stack",
-    "few": "{count} stacky",
-    "other": "{count} stackov",
-    "many": "{count} stacku"
   },
   "count.unread_message": {
     "one": "{count} neprečítaná správa",
@@ -2818,7 +2770,6 @@
   "setting_help.updates": "Samostatne len verziu podpísanú dvoma rôznymi ľuďmi, ktorých kľúče tento počítač prijíma.",
   "setting_help.veil": "Prijíma tam aj spojenia, ktoré pozorovateľ vidí ako náhodné bajty. Vyžaduje spoločný kľúč média veil.",
   "state.connected": "Pripojené",
-  "state.disconnected": "Odpojené",
   "state.offline": "Offline",
   "state.online": "Online",
   "term.back_to_the_bottom": "späť na koniec",

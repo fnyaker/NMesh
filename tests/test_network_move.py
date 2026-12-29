@@ -388,8 +388,7 @@ class TestAPrivateAddressOnAnotherNetwork:
         table = RoutingTable(NodeID(b"\x01" * 20))
         for _ in range(3):
             table.note_wrong_address(TARGET, PRIVATE, OTHER)
-        [row] = table.wrong_addresses()
-        assert row["for_seconds"] > 2000
+        assert table._wrong[TARGET.raw, PRIVATE][1] - time.monotonic() > 2000
 
 
 class TestASlowNameServer:

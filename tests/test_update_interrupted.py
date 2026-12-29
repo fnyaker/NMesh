@@ -148,7 +148,7 @@ class TestAPowerCut:
 
     def test_a_cut_installation_says_so_and_is_not_a_bad_version(self, tmp_path):
         root = _installed(tmp_path)
-        guard.start_swap(str(root), "new", "good")
+        updater.start_swap(str(root), "new", "good")
         (root / guard.BACKUP_DIR).mkdir()
         os.replace(root / "src", root / guard.BACKUP_DIR / "src")
         assert _next_start(root) == guard.ROLLED_BACK
@@ -157,7 +157,7 @@ class TestAPowerCut:
 
     def test_still_so_when_the_way_back_is_cut_as_well(self, tmp_path):
         root = _installed(tmp_path)
-        guard.start_swap(str(root), "new", "good")
+        updater.start_swap(str(root), "new", "good")
         (root / guard.BACKUP_DIR).mkdir()
         os.replace(root / "src", root / guard.BACKUP_DIR / "src")
         (root / guard.BACKUP_DIR / "start.sh").write_text("good")
@@ -181,7 +181,7 @@ class TestAPowerCut:
         """The way back is there and nothing restarted: the half-moved tree must
         not be taken for the one to go back to."""
         root = _installed(tmp_path)
-        guard.start_swap(str(root), "half", "good")
+        updater.start_swap(str(root), "half", "good")
         (root / guard.BACKUP_DIR).mkdir()
         os.replace(root / "src", root / guard.BACKUP_DIR / "src")
         _install(root, "next")
@@ -221,7 +221,7 @@ class TestAPowerCut:
 
     def test_a_start_while_an_installation_runs_touches_nothing(self, tmp_path):
         root = _installed(tmp_path)
-        guard.start_swap(str(root), "new", "good")
+        updater.start_swap(str(root), "new", "good")
         (root / guard.BACKUP_DIR).mkdir()
         os.replace(root / "src", root / guard.BACKUP_DIR / "src")
         with safe_file.FileLock(str(root / guard.UPDATE_LOCK)):

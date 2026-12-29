@@ -25,6 +25,7 @@ from src.alerts import AlertBook
 from src.apps import fleet_provision
 from src.node import MeshNode
 from src.webconsole import WebConsole
+from tests import old_updater
 from tests.conftest import make_manager
 from tests.test_update_service import ADA, make
 
@@ -120,6 +121,13 @@ def _console(node, method, path, body=None, token=None):
         connection.close()
 
 
+def _ask(node, operation, params, token):
+    """One operation of the control plane: its result, or its refusal."""
+    status, frame = _console(node, "POST", "/api/control", {
+        "v": 1, "id": "t", "op": operation, "params": params}, token)
+    return status, frame["result"] if frame["ok"] else frame
+
+
 class TestWhatTheConsoleIsTold:
     def test_a_flag_is_a_setting_nobody_can_save(self, tmp_path):
         """Saved, it changed the file, and the next start read the flag again."""
@@ -128,17 +136,17 @@ class TestWhatTheConsoleIsTold:
             _status, answer = _console(node, "POST", "/api/login",
                                        {"password": PASSWORD})
             token = answer["token"]
-            _status, shown = _console(node, "GET", "/api/config", token=token)
+            _status, shown = _ask(node, "config.get", {}, token)
             assert shown["fixed_by_launch"] == ["console_port", "data", "listen",
                                                 "no_tls"]
             assert shown["restart_needed"] == []
             port = next(row for row in shown["settings"]
                         if row["name"] == "console_port")
             assert (port["value"], port["editable"]) == (node.console_port, False)
-            status, refused = _console(node, "POST", "/api/config", {
+            status, refused = _ask(node, "config.save", {
                 "settings": {"console_port": _free_port()}}, token)
             assert status == 409 and "command line" in refused["error"]
-            status, saved = _console(node, "POST", "/api/config", {
+            status, saved = _ask(node, "config.save", {
                 "settings": {"no_chat": True},
                 "revision": shown["revision"]}, token)
             assert status == 200, saved
@@ -651,7 +659,8 @@ class TestATrialOfTheLayoutBefore:
             monkeypatch.setattr(module, name, value)
         monkeypatch.setattr(launcher, "ROOT", str(tmp_path))
         if needs_link is not None:
-            boot_guard.start_trial(str(tmp_path), "2.0.0", "1.0.0", needs_link=needs_link)
+            old_updater.start_trial(str(tmp_path), "2.0.0", "1.0.0",
+                                    needs_link=needs_link)
             boot_guard.begin(str(tmp_path))
         node = types.SimpleNamespace(on=False)
         node.linked = lambda: node.on

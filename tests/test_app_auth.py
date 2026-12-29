@@ -13,8 +13,8 @@ import time
 import pytest
 
 from src.app_auth import (
-    ANY_AUDIENCE, AppAuth, AppAuthError, Assertion, CTX_LEN, MAX_ASSERTION_LEN,
-    MAX_PURPOSE_LEN, MAX_TTL, MAX_SKEW, NONCE_LEN, NonceCache, PURPOSE_LOGIN,
+    ANY_AUDIENCE, AppAuthError, Assertion, MAX_ASSERTION_LEN,
+    MAX_PURPOSE_LEN, MAX_TTL, MAX_SKEW, NONCE_LEN, NonceCache,
     ctx_hash, make_assertion, parse_assertion, verify_assertion,
 )
 from src.app_channel import builtin_id
@@ -294,107 +294,6 @@ class TestHostileParsing:
         b_id, b_node = bob
         for _ in range(200):
             assert _verify(os.urandom(64), b_id, audience=b_node) is None
-
-
-class TestMutualLogin:
-    """The three-message login: both sides prove liveness on a nonce the other
-    chose, and both end up on the same session id."""
-
-    def _pair(self, alice, bob):
-        a_id, a_node = alice
-        b_id, b_node = bob
-        return (AppAuth(a_id, APP, a_node), AppAuth(b_id, APP, b_node),
-                a_node, b_node)
-
-    def test_full_handshake(self, alice, bob):
-        a_auth, b_auth, a_node, b_node = self._pair(alice, bob)
-        hello = a_auth.start_login(b_node)
-        challenge = b_auth.answer_login(a_node, hello)
-        assert challenge is not None
-        prove, a_session = a_auth.complete_login(b_node, challenge)
-        b_session = b_auth.accept_login(a_node, prove)
-        assert b_session is not None
-        assert a_session.sid == b_session.sid       # same session, both ends
-        assert a_session.peer == b_node
-        assert b_session.peer == a_node
-        assert a_auth.session(a_session.sid) is not None
-
-    def test_replayed_challenge_fails(self, alice, bob):
-        a_auth, b_auth, a_node, b_node = self._pair(alice, bob)
-        hello = a_auth.start_login(b_node)
-        challenge = b_auth.answer_login(a_node, hello)
-        assert a_auth.complete_login(b_node, challenge) is not None
-        # The pending HELLO is consumed; the same challenge is now worthless.
-        assert a_auth.complete_login(b_node, challenge) is None
-
-    @staticmethod
-    def _mallory():
-        identity = CryptoIdentity()
-        return AppAuth(identity, APP, NodeID.from_public_key(identity.dsa_public_key))
-
-    def test_third_party_cannot_answer(self, alice, bob):
-        """A proof signed by C does not complete A's login to B. It is a genuine
-        proof in every other respect, addressed to A over the nonce A chose, so
-        whose key signed it is all there is to refuse."""
-        a_auth, b_auth, a_node, b_node = self._pair(alice, bob)
-        hello = a_auth.start_login(b_node)
-        forged = self._mallory().answer_login(a_node, hello)
-        assert a_auth.complete_login(b_node, forged) is None
-        assert len(a_auth) == 0
-        # The login it interfered with still completes, with the node it names.
-        _prove, session = a_auth.complete_login(
-            b_node, b_auth.answer_login(a_node, hello))
-        assert session.peer == b_node
-
-    def test_third_party_cannot_finish_a_login(self, alice, bob):
-        """The other end of the same rule: C saw both nonces go by and signs the
-        last message for B, over the right ones."""
-        a_auth, b_auth, a_node, b_node = self._pair(alice, bob)
-        hello = a_auth.start_login(b_node)
-        challenge = b_auth.answer_login(a_node, hello)
-        prove, _session = a_auth.complete_login(b_node, challenge)
-        forged = prove[:1] + self._mallory().assert_to(
-            b_node, PURPOSE_LOGIN,
-            ctx_hash(b"login", hello[1:], challenge[1:1 + NONCE_LEN]))
-        assert b_auth.accept_login(a_node, forged) is None
-        assert len(b_auth) == 0
-        assert b_auth.accept_login(a_node, prove).peer == a_node
-
-    def test_garbage_frames_rejected(self, alice, bob):
-        a_auth, b_auth, a_node, b_node = self._pair(alice, bob)
-        a_auth.start_login(b_node)
-        for _ in range(100):
-            assert b_auth.answer_login(a_node, os.urandom(20)) is None
-            assert a_auth.complete_login(b_node, os.urandom(40)) is None
-            assert b_auth.accept_login(a_node, os.urandom(40)) is None
-
-    def test_login_assertions_are_scoped_to_login(self, alice, bob):
-        """The login proof must not be reusable as an authorisation for some
-        other purpose in the same app."""
-        a_auth, b_auth, a_node, b_node = self._pair(alice, bob)
-        hello = a_auth.start_login(b_node)
-        challenge = b_auth.answer_login(a_node, hello)
-        proof = challenge[1 + NONCE_LEN:]
-        assert a_auth.verify(proof, purpose="fleet.shell") is None
-
-    def test_session_table_bounded(self, alice, bob):
-        a_id, a_node = alice
-        auth = AppAuth(a_id, APP, a_node, max_sessions=4)
-        for i in range(20):
-            auth._store_session(bytes([i]) * 16, _principal(a_node, a_id))
-        assert len(auth) <= 4
-
-    def test_expired_session_not_returned(self, alice):
-        a_id, a_node = alice
-        auth = AppAuth(a_id, APP, a_node, session_ttl=-1.0)
-        session = auth._store_session(b"\x01" * 16, _principal(a_node, a_id))
-        assert auth.session(session.sid) is None
-
-
-def _principal(node, identity):
-    from src.app_auth import Principal
-    return Principal(node, identity.dsa_public_key, APP, PURPOSE_LOGIN,
-                     b"\x00" * CTX_LEN, int(time.time()), int(time.time()) + 60)
 
 
 class TestNonceIsClaimedAfterTheSignature:

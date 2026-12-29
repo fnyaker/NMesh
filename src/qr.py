@@ -309,10 +309,6 @@ def _format_bits(level: str, mask: int) -> list:
     if key not in _FORMAT_BITS:
         indicator = {"L": 0b01, "M": 0b00}[level]
         value = (indicator << 3) | mask
-        remainder = value << 10
-        for _ in range(5):
-            if remainder >> (14 - _) & 1:
-                pass
         # Long division by the BCH generator 0x537.
         remainder = value << 10
         while remainder.bit_length() > 10:
