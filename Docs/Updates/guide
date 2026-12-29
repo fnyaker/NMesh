@@ -31,6 +31,8 @@ says where things stand.
 On another node, installing, going back and choosing keys need `govern` as well as
 `manage`.
 
+In the console the same thing is under **Settings → Updates**.
+
 A **container** is updated by replacing its image, and a **git checkout** with git;
 the node says so and installs nothing. `sudo ./install.sh` or `./install.sh` from a
 fresh copy also installs a version, with the same trial and the same way back.
@@ -65,9 +67,10 @@ and do not move.
 
 ## Pinning a signing key
 
-A node installs what somebody it accepts has signed. The project's keys come with
-the program (`scripts/release-keys.json`); you may add yours, for a fork or a fleet
-of your own:
+A node installs what somebody it accepts has signed. The keys the project publishes
+come with the program, in `scripts/release-keys.json`. **That file holds none yet**: until
+it does, a node accepts only the keys you add, and `nmeshctl keys list` answers `(none)`.
+Add yours for a fork or a fleet of your own:
 
 ```bash
 nmeshctl keys list
@@ -81,8 +84,9 @@ key can become every node that accepts it. Get it from its owner directly, and
 compare the id it prints.
 
 While **no key at all** is accepted, nothing can be checked. A person may then
-install with `--unsigned`, which trusts GitHub and the connection to it. It is
-refused where root owns the program, and as soon as one key is accepted.
+install with `nmeshctl update --unsigned`, which trusts GitHub and the connection to it. It
+is refused where root owns the program, and as soon as one key is accepted. There, update
+from a fresh copy instead: `git pull`, then `sudo ./install.sh`.
 
 ## Automatic updates
 

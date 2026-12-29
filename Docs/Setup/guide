@@ -1,5 +1,9 @@
 # Installation — `./install.sh` and `./start.sh`
 
+A first machine, step by step: [`../Start/guide`](../Start/guide). This page is the whole of
+it: where things land, what is granted, every setting, Docker, and what the scripts do on
+each system.
+
 Two scripts, one brain:
 
 | | What it does | When |
@@ -10,8 +14,8 @@ Two scripts, one brain:
 `install.sh` reimplements **nothing**: the packages and liboqs are `start.sh`'s
 work, versions are `src/boot.py`'s
 ([`../Architecture/updates.md`](../Architecture/updates.md)). It takes care of the
-account, the directories, the service and the grants. Docker is still possible
-([below](#docker)), but it is no longer the advised route for a dedicated machine.
+account, the directories, the service and the grants. [Docker](#docker) works too; for a
+machine of its own, `install.sh` is the better way.
 
 ```bash
 ./install.sh                        # installs, enables at boot, runs
@@ -60,9 +64,8 @@ where it is and the installer says why. `--data` given by hand is never moved.
 
 The state directory holds the node's **identity key**, its encrypted session
 store, its cache of the names it has learned (`node.names`) and the console
-password's hash. Running it under the account of whoever
-installed it hands all of that to every process of that account — the browser
-included.
+password's hash. Under the account of whoever installed it, every process of that account could
+read them, the browser included.
 
 A **root** installation therefore creates a system account `nmesh` (no login
 shell, no password, nothing else on the machine belongs to it) and gives it the
@@ -73,8 +76,7 @@ over cannot make itself permanent.
 - `--run-as root`: create no account, the node runs as root.
 - `--run-as someone`: use an existing account.
 - `NMESH_ACCOUNT=name`: change the name of the account created.
-- Account impossible to create (an exotic distro) → a warning, falling back on
-  the previous behaviour; the installation does not fail for it.
+- When the account cannot be created, the installer warns and goes on with yours.
 - A **non-root** installation: no account can be created, everything belongs to
   the current user, and the script says so plainly.
 - `--uninstall --purge` removes the account too, since nothing belongs to it any
@@ -83,30 +85,18 @@ over cannot make itself permanent.
 The generated systemd unit adds `NoNewPrivileges`, `PrivateTmp`,
 `PrivateDevices` and `ProtectSystem=full`.
 
-**The confinement follows the update right**, and that is not a preference:
-`NoNewPrivileges=yes` makes the kernel refuse **every setuid binary** for that
-process and its children — so `sudo`, so the update wrapper, with a message that
-talks about a kernel flag and suggests nothing to do about it. And
-`ProtectSystem=full` mounts `/usr` read-only, where a package manager can write
-nothing. A node holding the update grant therefore gets a unit relaxed on those
-three directives (`PrivateTmp` stays), with a comment in the unit explaining
-why.
-
-**The grant is the default**, so that is the unit a plain `./install.sh`
-writes. A node that cannot take a security update is a worse outcome than a
-node that can, and what is granted is one fixed script and nothing else (below).
-`--no-allow-update` is how to say no: it removes the sudoers rule **and**
-restores the hardened unit, because the two cannot be chosen separately or one
-would silently undo the other. The refusal is remembered, like `--no-docker`:
-running the installer again to upgrade does not grant it back.
-
-The symptom and the fix: [`FAQ.md`](../../FAQ.md).
+**Three of them go with the right to run system updates**
+([below](#letting-the-node-run-system-updates)), which is granted by default:
+`NoNewPrivileges=yes` refuses `sudo`, and `ProtectSystem=full` mounts `/usr` read-only,
+so a node that holds the right keeps `PrivateTmp` alone. `--no-allow-update` takes the right
+away **and** restores the hardened unit; the refusal is remembered. The symptom when they
+disagree: [`FAQ.md`](../../FAQ.md).
 
 ### Root never runs what the node can rewrite
 
 Before each start root takes one step (`boot.py step`): it installs the version the
 node asked for, once *it* has checked the signatures, or puts the last one back.
-systemd runs it as `ExecStartPre=+`, with an hour to finish because a small machine
+systemd runs it as `ExecStartPre=+`, with two hours to finish because a small machine
 may have liboqs to compile. OpenRC and launchd run `<prefix>/service`, which takes
 the step and then becomes the node's account. A step that fails never stops the node
 from starting.
@@ -153,9 +143,8 @@ file like any other); and the wrapper must actually **load** it with both
 required algorithms answering. After the copy, the check is run again **at the
 destination**.
 
-A library already in the prefix with no current stamp — every one built before
-the source was checked — is **rebuilt** at the next start: beside the old one,
-swapped in only once the new one loads, so a node that cannot rebuild (no
+A library in the prefix with no current stamp is **rebuilt** at the next start, beside the
+old one, and swapped in only once the new one loads: a node that cannot rebuild (no
 network, no compiler) keeps what it has, says so, and tries again next time.
 A library the system provides (a distribution's package, Homebrew) carries no
 stamp and needs none. A
@@ -176,162 +165,69 @@ A new version with the same `scripts/liboqs.lock` recompiles nothing.
 
 ### The configuration file
 
-Everything the launcher accepts as an option lives in **`<state>/nmesh.conf`**
-(by default `/var/lib/nmesh/nmesh.conf`; `<prefix>/nmesh.conf` is a link to
-it). That is the file `install.sh` writes and the console edits: the options of a node installed as a service are no longer
-buried in a unit nobody wants to open.
-
-Precedence: **command line > file > default**. An explicitly passed flag always
-wins, so an existing unit that passes arguments keeps behaving exactly as
-before.
+Everything the launcher accepts as an option can live in **`<state>/nmesh.conf`**
+(`/var/lib/nmesh/nmesh.conf` for a root install; `<prefix>/nmesh.conf` is a link to it).
+`install.sh` writes it, the console edits it (**Advanced → Configuration**), and
+[every setting is listed below](#the-settings).
 
 ```
-# Enable the fleet app (remote management, can open a shell)
-fleet = true
-console_port = 8787
-listen = 0.0.0.0:9000
-
-# Display name for this node, shown beside its id (at most 50 characters)
+# Display name for this node, shown beside its id
 pseudo = Alice Ada
+listen = 0.0.0.0:9000
+console_port = 8787
+fleet = true
 ```
 
-`pseudo` is validated exactly as the network validates it, so a name the mesh
-would reject is reported here instead of leaving a node running unnamed — see
-[`Docs/Pseudos/guide`](../Pseudos/guide). It is also editable live from the
-console (Settings → Name of this machine), which writes it back to this file.
+**Command line, then file, then default.** A flag always wins. At startup the node prints
+what is wrong with the file and what the command line overrides (`Config warn`), and the
+console shows the same.
 
-**When other nodes cannot reach this one.** A node finds its own addresses, and
-announces a public one once another node has dialled it back. In a container it
-sees only the container's address, and behind a router that forwards another port
-it cannot know that port. Say it:
+- `./install.sh --fleet --console-host 0.0.0.0` writes those settings into the file. What
+  the file cannot express stays on the command line. `--option=false` says no to a yes/no
+  option.
+- Reinstalling changes only the options given again. The file survives updates: it is with
+  the state. Another place: `--config path` or `NMESH_CONFIG`.
+- A change made in the console changes that line: your comments, and settings this version
+  does not know, stay. It is written 0600, atomically; `nmesh.conf.lock` beside it is normal.
+- **A file that makes no sense is reported and set aside, never fatal.** At most 64 KiB, 500
+  lines and 1024 characters for a value; each value is checked alone.
+- A changed console address or UDP port is tried before it is saved, and refused with the
+  reason when this machine cannot open it.
+
+**The console password is not in it.** `NMESH_CONSOLE_PASSWORD` (or `--console-password`) only
+**seeds** a first start; then the console and `--reset-password` change it. The variable is
+taken out of the environment as soon as it is read. Without it one is generated, written to
+`console.first-password` in the state directory (0600), printed only when the node runs on a
+terminal, and **deleted at the first sign-in**, at a password change and by
+`--reset-password`. A machine installed by Fleet also sends it to the operator who installed
+it ([`../Apps/fleet`](../Apps/fleet)).
+
+#### When other nodes cannot reach this one
+
+A node finds its own addresses, and announces a public one once another node has dialled it
+back. In a container, or behind a router that forwards another port, it cannot know. Say it:
 
 ```
 public_address = 203.0.113.10
 ```
 
-`host` or `host:port`, a name or an IP address, several separated by commas. A
-port is the one the outside sees for **TCP**; without one each listener keeps its
-own. In Docker the same thing is `NMESH_PUBLIC_ADDRESS`, and
-`docker/docker-compose.yml` publishes 9000/tcp and 9001/udp. It is read at
-startup. A long invitation uses it and says it is unverified until a node outside has
-reached it; a short code is only ever made of an address another node just reached. The default listener is IPv4 only, and so is what is announced for
-it.
+`host` or `host:port`, a name or an IP address, up to eight separated by commas. The port is
+the one the outside sees for **TCP**; without one each listener keeps its own. In Docker:
+`NMESH_PUBLIC_ADDRESS`. A long invitation uses it, and says it is unverified until a node
+outside has reached it; a short code is only made of an address another node just reached.
+The default listener is IPv4 only, and so is what is announced for it.
 
-If a port is already taken the node starts anyway, prints `NOT LISTENING` with
-the reason, and tries again for as long as it runs.
+#### When this machine cannot find its network any more
 
-- `./install.sh --fleet --console-host 0.0.0.0` writes those settings into the
-  file instead of putting them in `ExecStart`; what the file cannot express
-  stays on the command line, nothing is silently lost. The merge is done by the
-  node's own code (`scripts/nmesh_config.py`), not reimplemented in shell: one
-  parser, one validator.
-- `--option=false` says no to a yes/no option (`./install.sh --fleet=false`).
-- Reinstalling does not overwrite it: only the options actually given again
-  change.
-- A change made in the console is a change to that line: your comments, and
-  settings this version does not know, stay. A file that cannot be read is left
-  alone and the console says so. `nmesh.conf.lock` beside it is normal.
-- It survives updates and reinstallations: it is with the state.
-- The location can be overridden: `--config path` or `NMESH_CONFIG`.
-- Written **0600**, atomically, like the identity key.
-
-Two settings are deliberately **not** editable from the console:
-
-| | Why |
-|---|---|
-| `launch` | it chooses what the node **runs**; that belongs to whoever holds the file, not to a web form. The console displays it so nobody is surprised by what is running |
-| `data` | the installer decides where the state lives |
-
-The console password is not in there either: that would be a credential in the
-clear in a file meant to be read and edited. It stays in
-`$NMESH_CONSOLE_PASSWORD`, or is generated on the first start. The variable (and
-`--console-password`) only **seeds** a first start: once a credential is stored,
-the console and `--reset-password` are what change it, and a restart no longer
-undoes a change made in the console. When the two differ the node says so at
-startup. The variable is taken out of the environment as soon as it is read, so
-nothing the node launches inherits it.
-
-A generated password is written to `console.first-password` in the state
-directory (`0600`, like the credential beside it), printed only when the node
-runs on a terminal, and **deleted at the first successful login**, at a
-password change, and by `--reset-password`. Off a terminal — a systemd or
-runit service, a container — the banner prints the file's path instead: a
-service log keeps what it is given for as long as the journal does, and lets in
-everyone who may read the journal. A machine installed by Fleet also sends it
-to the operator who installed it (`Docs/Apps/fleet`, *Phase 3*).
-
-Two things the launcher no longer does:
-
-- `start.sh` no longer injects `--udp 9001 --stun` on every run. Since a flag
-  beats the file by construction, `udp`, `no_udp` and `stun` could be set in
-  `nmesh.conf` and were silently ignored — the file described a node that
-  behaved otherwise. Those defaults now live in `src/config.py`, in one place.
-  `NMESH_UDP_PORT` is still honoured: asking for a port through the environment
-  is an explicit request.
-- An accepted consequence: `stun` defaults to **`true`**, because that is what
-  every node launched by `start.sh` has always done. Running
-  `scripts/nmesh_node.py` directly therefore turns STUN on too, where it used to
-  be off — one default, visible and changeable, instead of two that contradicted
-  each other.
-
-At startup the node prints the file's problems **and** the settings overridden
-by the command line (`Config warn`). A silently ignored file is exactly the failure
-you want to see.
-
-Defensive reading, like every input to the process: size and line count bounded,
-values validated one by one, unknown keys reported and ignored. **An
-incomprehensible file is reported and then set aside, never fatal** — a node
-that refuses to start is a worse outcome than a node on its defaults. The
-problems appear at startup *and* in the console.
-
-Editing from the console: **Advanced → Configuration**. The form is built from
-what the node declares, never from a list hard-coded in the page — a setting
-added on the node side appears by itself, and a setting the node refuses to
-expose cannot be invented from the browser. Most settings apply to the running
-node as soon as they are saved (`config.LIVE`: addressing, multi-link and
-keepalive bounds, the update sweep, the name, abuse gossip…); the ones read only
-at startup — listeners, ports, the console, the apps — wait for a restart, and
-the page lists them apart. A value carrying a control character or any kind of
-line break is refused, on the way in and in a file edited by hand. A changed console address or UDP port is **tried
-before it is saved**, and refused with the reason when this machine cannot open
-it (a port this very node holds is no obstacle). Above the form, a ten-step *Energy and performance*
-bar sets the live ones a battery cares about in one move.
-
-`fleet` and `no_chat` act when **the setting itself changes**, in both
-directions: what is chosen afterwards on the Apps page is kept across restarts
-until the setting moves again. `stun = false` means no packet to a STUN server
-at all: two nodes behind boxes then find each other only with the help of members
-that have a public UDP address.
-
-**When this machine cannot find its network any more.** It remembers the addresses of
-the members it met. If all of them may change (home connections), name some that do
-not, best a public server of the network:
+It remembers the addresses of the members it met. If all of them may change (home
+connections), name some that do not, best a public server of the network:
 
 ```
 entry_points = tcp://203.0.113.10:9000 home.example.org:9000
 ```
 
-Up to 16, separated by spaces or commas; a bare `host:port` is TCP; applied without a
-restart (`--entry-points` on the command line). They are only places to look: whoever
-answers must prove it is a member.
-
-`lan_discovery`, `dynamic_address` and `punch_keepalive` are gone. In an old file they are reported and
-dropped at the next change.
-
-**Advanced → Network** writes the same file: hole punching (`no_punch`), UDP (`udp`, `no_udp`), and the addresses listened
-on. The first TCP address is `listen`; removing it sets `no_listen` rather than
-losing it. Every other address goes in `also_listen`, URIs separated by spaces:
-
-```
-no_listen = false
-also_listen = tcp://0.0.0.0:9100 veil://0.0.0.0:9443
-```
-
-One that cannot be opened at startup is reported and tried again, like the rest
-(below). Each of those
-operations answers `persisted`, and a `note` when it is false: a node without a
-file, a file that cannot be written, or an address that came from the command
-line and will be back with it.
+Up to 16, separated by spaces or commas; a bare `host:port` is TCP. They are only places to
+look: whoever answers must prove it is a member.
 
 #### What does not stop the node
 
@@ -368,7 +264,7 @@ lock with the process, however it ends: there is never a stale one to delete.
 
 #### Transport settings (`scheme.option`)
 
-The file also accepts **namespaced** keys, one section per medium:
+One section per medium:
 
 ```
 tcp.connect_timeout = 6
@@ -377,12 +273,89 @@ udp.keepalive_interval = 40
 spool.poll_interval = 0.5
 ```
 
-The file carries them **as text and does not validate them**: the medium is the
-only thing that knows what it takes. At startup they are distributed before
-anything listens or dials; a refused value or an unknown scheme comes out as
-`Config warn` and stays at its default. In the console: **Advanced → Network**,
-one panel per transport, rendered from what the transport declares. See
-[`Docs/Architecture/transports.md`](../Architecture/transports.md).
+The file carries them **as text**; the medium checks them at startup. A refused value or an
+unknown scheme is a `Config warn`, and stays at its default. In the console: **Advanced →
+Network**, one block per transport. What each takes:
+[`../Architecture/transports.md`](../Architecture/transports.md).
+
+### The settings
+
+**L**: applies as soon as it is saved. The others wait for a restart. Most
+are also options of the command line, with dashes: `--console-port`.
+
+| Setting | Default | |
+|---|---|---|
+| **Listening** | | |
+| `listen` | `0.0.0.0:9000` | the first TCP address |
+| `no_listen` | `false` | do not listen on it |
+| `also_listen` | | more addresses, as `scheme://host:port`, separated by spaces |
+| `public_address` | | [how others reach it](#when-other-nodes-cannot-reach-this-one) |
+| `udp` | `9001` | port of the direct links, and of the ones through routers |
+| `no_udp` | `false` | no UDP at all |
+| `stun` | `true` | ask public STUN servers what address the outside sees. Off, not one packet goes to them: two machines both behind routers then need a member with a public UDP address |
+| `no_punch` **L** | `false` | do not open direct links through routers |
+| `veil` | | listen for connections dressed as TLS; needs `veil.key` |
+| `spool` | | a directory carried by hand, a USB stick for instance |
+| **Finding and routing** | | |
+| `entry_points` **L** | | [where to look for the network](#when-this-machine-cannot-find-its-network-any-more) |
+| `transport_balance` **L** | `50` | between two addresses of one machine: 0 looks at the measured speed alone, 100 at the priority of the transport alone |
+| `route_hold_minutes` **L** | `10` | how long traffic keeps one healthy relay, 0 to 1440. It keeps any relay from seeing a whole conversation; 0 changes the route with every packet |
+| `leaf_size` **L** | `8` | neighbours kept, 2 to 32 |
+| `finger_links` **L** | `2` | far links kept, 1 to 4 |
+| `link_idle_minutes` **L** | `10` | an unused link that nothing needs is closed after this, up to 1440; 0 never |
+| **Two links at once** | | [below](#combined-links-and-keepalives) |
+| `mlo_always` **L** | `false` | combine links even when nobody uses the node |
+| `mlo_skew_ms` **L** | `30` | how far apart two links may measure and still be combined, 1 to 10000 |
+| `mlo_drop_percent` **L** | `10` | share of its last 50 probes a combined link may lose before it is set aside, 1 to 100. It comes back at half that |
+| `keepalive_fast_min_ms` **L** | `100` | the fastest this node accepts to be probed while in use |
+| `keepalive_fast_max_ms` **L** | `1000` | the slowest it still calls fast |
+| `keepalive_slow_min_ms` **L** | `15000` | the fastest when nothing happens |
+| `keepalive_slow_max_ms` **L** | `20000` | the slowest before it stops believing the link. For a deeper sleep raise `tcp.read_timeout` too |
+| **Console and apps** | | |
+| `console_host` | `127.0.0.1` | read [Security](../WebConsole/guide#security) before opening it |
+| `console_port` | `8787` | |
+| `no_tls` | `false` | plain HTTP, on the loopback only |
+| `connector_port` | | loopback port for apps that connect from outside |
+| `fleet` | `false` | the Fleet app: remote management, can open a shell |
+| `no_chat` | `false` | the Chat app off |
+| `launch` | | programs the node runs. File only, shown by the console and never changed there: it decides **what runs** |
+| **This machine** | | |
+| `pseudo` **L** | | the name others see, 50 characters at most ([`../Pseudos/guide`](../Pseudos/guide)) |
+| `language` **L** | | `en`, `fr`, `de`, `ru`, `zh`, `pl` or `sk`; empty follows the browser |
+| `dht_max_mb` | `32` | memory for what other nodes ask this one to keep, 1 to 4096. File only. A smaller store forgets sooner, nothing fails |
+| `data` | | the state directory, chosen by the installer |
+| **Updates** | | [`../Updates/guide`](../Updates/guide) |
+| `updates` **L** | `manual` | `auto` installs alone what two accepted keys signed |
+| `update_check_minutes` **L** | `5` | how often it looks for new versions, 1 to 10080; 0 never. GitHub is asked once an hour at most |
+| `update_when_active` **L** | `false` | look only while somebody uses the node; for a phone, with `update_check_minutes = 60` |
+| `update_branch` **L** | | [follow a branch](#following-a-branch-instead-of-the-releases) |
+
+The `abuse_*` settings and `no_abuse_gossip` are [further down](#abuse_--how-quick-this-node-is-to-stop-serving-a-peer).
+
+`fleet` and `no_chat` act when **the setting itself changes**: what is chosen afterwards in
+*Apps* is kept across restarts until the setting moves again. Removing the first TCP address
+under **Advanced → Network** sets `no_listen`, and the other addresses go to `also_listen`. That
+screen says so when a change cannot outlive a restart: a file that cannot be written, or an
+address given on the command line.
+
+`lan_discovery`, `dynamic_address`, `punch_keepalive`, `release_quorum`,
+`release_auto_publish` and `recommend_version` no longer exist: they are reported, then
+dropped at the next change.
+
+#### Combined links and keepalives
+
+A node often holds two links to the same machine: the local network and a UDP path, IPv4 and
+IPv6. Combining them uses both. The cost is a probe up to ten times a second on each,
+cheap on Ethernet and expensive on a battery, so it is **off until you allow a medium**:
+`tcp.mlo = true`, `udp.mlo = true`, or the box of that transport under **Advanced → Network**.
+The spool can never be combined.
+
+The four `keepalive_*` are a range for each mode, and two nodes take the slower of their two
+floors: raising one here is an opt-out no other machine can talk back down. A machine whose
+fast range does not reach this one's gets no combining.
+
+Packets spread over two links **arrive out of order**. The built-in apps cope; an outside app
+must too. The mechanics: [`../Architecture/transports.md`](../Architecture/transports.md).
 
 ### Letting the node manage this machine's docker
 
@@ -393,40 +366,25 @@ sudo ./install.sh                    # a root install: granted when docker is he
 ```
 
 **On by default for a root install** — `sudo ./install.sh`, or the system mode of
-a remote deploy — when the machine has a `docker` group; off for a user install,
-whose account cannot be put in a group without root and should not be. Whoever
-installs with sudo administers the machine, and a node that cannot manage the
-containers it was installed beside makes the fleet `docker` right a permission
-to ask for something it cannot do.
+a remote deploy — when the machine has a `docker` group; off for a user install.
 
-It is still **root**, and it is not the same kind of grant as the update one
-below: that is a single fixed command the node cannot rewrite, this is
-membership of a group whose socket starts containers — and a container can
-bind-mount `/`. So the installer, the systemd unit and the summary all say so
-where they grant it, and a refusal **outlives the run**: re-running the
-installer is how a node is upgraded, and an upgrade that quietly re-granted
-root to a node whose operator took it away would be a security regression with
-every release. The choice is written to `/etc/nmesh/<service>.choices` — root's
-file, outside the tree the node's account owns, because a node able to edit it
-could grant itself what was taken away. `--uninstall --purge` removes it with
-the node. A machine with no docker yet gets nothing; install docker, then
+**It is root**, and more than the update right below: that is one fixed command, this is
+membership of a group whose socket starts containers, and a container can mount `/`. A
+refusal **outlives the run**: it is written to `/etc/nmesh/<service>.choices`, a file of
+root's that the node cannot edit, and a later install does not grant it back.
+`--uninstall --purge` removes it with the node. A machine with no docker yet gets nothing; install docker, then
 re-run the installer.
 
 The fleet `docker` capability is a separate grant on top: being able to reach
 the socket lets the node manage docker, and a human on this machine still
 decides which operator may ask it to.
 
-Without it the fleet `docker` capability is permission to ask for something the
-account cannot do. A node in that state reports exactly that — docker is
-running, this account cannot reach its socket, here is the switch — rather than
-"no docker here", because the two are one group membership apart and only one is
-something an operator fixes in a minute.
+A node that has the capability and not the group says exactly that: docker is running,
+this account cannot reach its socket.
 
 The same choice is offered where a machine is **installed from another node**:
-*Fleet → Install on a new machine → Install options*, ticked by default like the local
-installer. A machine installed from there is one nobody will log into
-afterwards, so an untick reaches its installer as `--no-docker` and is
-remembered there.
+*Fleet → Install on a new machine → Install options*, ticked by default. Unticked, it is
+`--no-docker` there, remembered the same way.
 
 ### Letting the node run system updates
 
@@ -435,11 +393,8 @@ remembered there.
 ./install.sh --no-allow-update       # takes it back, and re-hardens the unit
 ```
 
-The right is granted unless refused. The reasoning is the one that applies to
-every other default in this project: the failure it prevents — a node that
-cannot take a security update and needs a human on the machine to get one — is
-more likely, and worse, than the one it risks. What it risks is bounded to a
-single script, which is the point of the next paragraph.
+The right is granted unless refused, and needs root or `sudo` at install time. A machine
+that cannot take a security update is the likelier harm.
 
 The fleet app's `update` capability needs root **with no human in front**. The
 right granted is not a general sudo rule — that would make any bug in the node a
@@ -471,14 +426,9 @@ account, restarts the service, and **prints the new password once**. It touches
 nothing else: not the tree, not the identity, not the certificates. It works on
 an already installed node, without reinstalling.
 
-The hashing is done by the node's own code (`scripts/nmesh_password.py`), never
-reimplemented in shell: a credential format that diverged between two writers
-would be a silent authentication bug. The script reads a chosen password from
-**stdin** (`--stdin`) rather than from an argument, where everyone would read it
-in `ps`.
-
-Access required: the state directory, that is root or the node's account —
-exactly the level of access taking back control should demand.
+It takes access to the state directory: root, or the node's account. To choose the password
+yourself, `scripts/nmesh_password.py --stdin` reads it from standard input, never from an
+argument that everyone could read in `ps`.
 
 From the console, with the current password: **Settings → Console password**
 (see [`../WebConsole/guide`](../WebConsole/guide)).
@@ -521,46 +471,15 @@ paths or a service name that a service definition could misread.
 
 ### Service managers handled
 
-systemd (system and user), OpenRC, launchd, and **runit** on Android — the
-installer offers to add `termux-services` when a phone has no supervisor at all,
-because a node that only runs while a terminal is open is the thing `install.sh`
-exists to avoid. None of them → the script says so and prints the command to run
-by hand; it does not fail for it, and the installation stays valid.
+systemd (system and user), OpenRC, launchd, and **runit** on Android, where the installer
+offers to add `termux-services`. With none of them the script prints the command to run by
+hand, and the installation stays valid. The same when a manager refuses the service, or when
+`systemctl` is there without a running systemd, as in many containers.
 
-A trap that is handled: `systemctl` present **without** systemd behind it (the
-case for many container images) would make every call fail with *"Failed to
-connect to bus"*. Detection therefore also requires `/run/systemd/system`, the
-real test of a running systemd. Likewise, a service manager that refuses the
-service does not fail the installation: it is a warning, and the installed tree
-stays runnable by hand.
-
-**Every** unit written exports `NMESH_SERVICE_MANAGED=1`, next to
-`Restart=always` (systemd), `KeepAlive` (launchd), `supervisor=supervise-daemon`
-with `respawn_max=0` (OpenRC) or `runsv`'s own restarting (runit): that pair is
-what lets a node install an update and then **exit to come back on the new
-code**. Replacing the tree does nothing to a process that already has the old
-code loaded, so leaving is the update.
-
-OpenRC is supervised (`supervise-daemon`), not backgrounded: `start-stop-daemon`
-starts a node and forgets it, so one that left to come back on an update stayed
-down.
-
-The runit service under Termux was the one that did not export it, and the
-consequence was invisible in the worst way: `runsv` would have restarted the
-node perfectly well, but the node could not tell, so it installed the update and
-refused to leave. A phone kept running yesterday's code until somebody reopened
-Termux by hand.
-
-Without a supervisor the node no longer gives up either: it **re-execs itself**
-(`os.execv`, a fresh interpreter on the same command line, keeping the pid and
-the terminal) rather than exiting into nothing. Only when even that is
-impossible does it stay up and say to restart it by hand. See
-[`../Updates/guide`](../Updates/guide).
-
-The tests source `install.sh` with `NMESH_INSTALL_LIB=1` and exercise init
-detection, privileges, paths, account creation and the generated units without
-installing anything (`tests/test_install_script.py`); `tests/test_install_lifecycle.py`
-runs it for real in a directory of its own, conversions of an older install included.
+Every service restarts the node when it leaves (`Restart=always`, `KeepAlive`,
+`supervise-daemon`, `runsv`) and tells it so with `NMESH_SERVICE_MANAGED=1`: leaving is how a
+node moves to a new version. Without a supervisor it starts itself again in place, and
+when even that is impossible it says to restart it by hand.
 
 ## Making a network
 
@@ -580,7 +499,7 @@ Installing gives a machine that belongs to no network.
    for the rest. At least one machine must be reachable: a public address, port 9000
    open, or the same local network as the newcomer.
 
-To put a machine out: *Ban* on the Members page, or `nmeshctl members ban NODE`, on any
+To put a machine out: *Ban* under **Machines → See this network**, or `nmeshctl members ban NODE`, on any
 machine that may invite. If the machine that was stolen could itself invite, the main
 one removes its authority: everything it signed falls with it, and the page shows first
 who it had let in, so that you keep those you recognise.
@@ -599,8 +518,8 @@ them in this order.
    invites is updated it makes version-2 invitations only, and an old machine cannot use
    one.
 1. **The main machine: back up its state directory, `node.key` first, then update
-   it.** It is the root of the version-1 network. On any machine, the Members page of
-   the new version names it. Create the network there and tick the machines that are
+   it.** It is the root of the version-1 network. On any machine, **Machines → See this
+   network** in the new version names it. Create the network there and tick the machines that are
    yours: they become members at once.
 2. **The public one next**, the machine others can reach. *Let it invite*: from here on
    invitations have a machine that can answer.
@@ -641,12 +560,8 @@ A node running from a container image or a git checkout installs nothing and say
 
 `update_branch` in `nmesh.conf` (empty by default; `NMESH_UPDATE_BRANCH`
 overrides it, as a flag would) changes **where the answer comes from**, not what
-happens next. With a branch set, "is there a newer version?" is answered by the
-`__version__` declared in `src/version.py` at that branch —
-`raw.githubusercontent.com/<repo>/<branch>/src/version.py`, read with a regular
-expression and never executed — and *Install* takes that branch's tree rather
-than a release. It is for a fleet that tracks development instead of waiting for a
-release to be published.
+happens next. The version is the one `src/version.py` declares at that branch, read and never executed,
+and *Install* takes that branch's tree. It is for machines that track development.
 
 Nobody signed what a branch holds. So only a person installs it, by saying so
 (`nmeshctl update --unsigned`), and only while this node accepts no signing key and root
@@ -656,11 +571,6 @@ branch is followed, GitHub's releases are not looked at.
 A branch **moves under its own name**, which a tag does not, so the version is read again
 from the `src/version.py` inside the downloaded tree: one that is not the version the
 operator confirmed is refused.
-
-The name is validated where it is stored (`src/config.py`), because it lands in
-a URL path: anything that could walk out of the repository's own namespace — a
-`..`, a leading slash, a space — is refused rather than escaped, and a value the
-file would refuse means "follow the releases" rather than a guess.
 
 The current version: `src/version.py` (a test binds that file to
 `pyproject.toml`, so the two cannot diverge).
@@ -689,7 +599,7 @@ on the first start, and afterwards only when a variable *changes* —
 `/data/nmesh.conf.env` remembers what they last said. So a setting saved in the
 console survives a restart and a new image, and editing the compose file still
 works; removing `NMESH_FLEET` turns Fleet off. If the volume cannot be written,
-the variables are passed as flags instead, as they used to be.
+the variables are passed as flags instead.
 
 **Coming from an image up to 0.4.123**, two things to know. Settings saved in
 the console were in `/app/nmesh.conf`, inside the container: copy them into the
@@ -723,9 +633,7 @@ the apps leave behind. `stop_grace_period` gives the node 30 seconds to close.
 
 `./start.sh` has to start a node on a **fresh** machine, asking for nothing.
 Distributions agree on nothing: not on `pip` being present, not on the right to
-install anything outside a venv, not on package names. This document lists the
-real cases the script handles — if you change one of these behaviours, update
-this file in the same commit.
+install anything outside a venv, not on package names. These are the cases it handles.
 
 ```bash
 ./start.sh                     # installs everything then runs the node
@@ -733,14 +641,10 @@ NMESH_SETUP_ONLY=1 ./start.sh  # installs and verifies, without running the node
 ```
 
 Before anything else — a definition, the system, Python — it counts this start
-against a tree an update of 0.4.x has just put **on trial** (`src/boot_guard.py`, run as a
-file with any Python already here — importing the package would import the very
-code on trial). A tree
+against a tree an update of 0.4.x has just put **on trial** (`src/boot_guard.py`). A tree
 started three times without staying up two minutes is replaced by the previous
 one and the script starts again on it; see
-[`../Updates/guide`](../Updates/guide#when-the-new-version-does-not-start). It
-is the first thing that has to work after an update, so it comes before
-everything an update can break, this script included. A setup-only or
+[`../Updates/guide`](../Updates/guide#when-the-new-version-does-not-start). A setup-only or
 system-only run is not a start and is not counted.
 
 `NMESH_SYSTEM_ONLY=1` stops after the system packages (Python, venv, and a
@@ -797,16 +701,6 @@ EndeavourOS…), `zypper` (openSUSE, SLES), `apk` (Alpine), `xbps` (Void),
 Homebrew (macOS), `pkg` (FreeBSD), `pkg` (Termux/Android), plus the declarative
 NixOS and Gentoo cases (instructions only).
 
-## The script's structure
-
-Everything before the `MAIN` banner is nothing but **definitions**; what follows
-is the sequence (virtualenv → dependencies, liboqs if it has to be built →
-verification → launch). The one exception is the boot guard, called before the
-first definition. The test suite sources the file with
-`NMESH_START_LIB=1`: it exercises detection, package names, `sudo`, the venv
-probe and the `cmake` check with an isolated `PATH` and fake package managers,
-without ever installing anything (`tests/test_start_script.py`).
-
 ## The Python packages are locked
 
 Every install takes its packages from **`scripts/requirements.lock`**: one version
@@ -845,36 +739,16 @@ post-quantum half of the node's crypto.
 
 Only the two schemes a node uses are compiled: ML-KEM-768 and ML-DSA-65
 (`OQS_MINIMAL_BUILD`), with the stateful signatures (LMS, XMSS) off by name.
-Every other scheme is code an advisory can land in and no node calls — liboqs
-0.16.0 carries two advisories in its LMS code (BUGSVULNS 115) — and the library
-shrinks from about 26 MB to under 1 MB. The wrapper still loads: the stateful
-signature API it binds to is compiled with no scheme behind it. A library built
-before this change keeps its other schemes until the lock next moves; none of
-them is reachable from a node. `audit.yml` reads liboqs's own advisories every
+Every other scheme is code an advisory can land in and no node calls. A library built
+before that keeps its other schemes until the lock next moves; none of them is reachable from
+a node. `audit.yml` reads liboqs's own advisories every
 week (`tests/tools/liboqs_advisories.py`); one that names the locked version
 fails it unless `scripts/liboqs.accepted` says why it cannot reach a node.
 
-The wrapper has its own answer to a missing library — clone the tag and
-compile it on the spot, unchecked — so the node never lets it get that far:
-`src/liboqs_guard.py` refuses to import it when there is no library where it
-would look, and `start.sh` asks the same function before its own checks
-import anything. On
-macOS the official Homebrew formula is accepted after both required algorithms
+Left alone, the wrapper answers a missing library by compiling an unchecked one:
+`src/liboqs_guard.py` refuses to import it then. On macOS the official Homebrew formula is accepted after both required algorithms
 are checked. The liboqs traps in detail:
 [`../Architecture/gotchas.md`](../Architecture/gotchas.md).
-
-### `dht_max_mb` — what this node caches for the network
-
-The DHT store holds content-addressed values other nodes asked us to keep: app
-package chunks, release content. It is filled **entirely by what peers store**,
-so it is memory this node gives away, and the right number depends on the
-machine rather than on the protocol — a node on a LoRa link and a node on a
-server have no business sharing one.
-
-Default 32 MiB, settable in `nmesh.conf` between 1 and 4096. It was 128 MiB and
-not settable at all, which is a server's number in a project whose point is
-running over BLE, LoRa and a USB stick. Eviction is least-recently-used, so a
-smaller store does not fail — it forgets sooner.
 
 ### `abuse_*` — how quick this node is to stop serving a peer
 
@@ -890,80 +764,6 @@ installed themselves want different numbers.
 | `abuse_hostile` | 20 | Score at which it is also refused a fresh connection |
 | `abuse_halflife` | 3600 | Seconds for a complaint to lose half its weight, so a node that misbehaved once and then behaved comes back on its own |
 | `no_abuse_gossip` | off | Neither send nor act on other nodes' reports — judge only what this node saw itself |
-
-### `mlo_*` and `keepalive_*` — spending two links instead of one
-
-A node often holds two links to the same peer (a LAN address and a punched UDP
-path, IPv4 and IPv6) and until now exactly one of them carried anything.
-Multi-link operation spends both, and its whole cost is a probe every hundred
-milliseconds on each bundled link — which is cheap on Ethernet and expensive on
-a battery, so nothing here is on by default.
-
-Which **media** may be bundled is *not* set here: it is a checkbox per transport
-(`tcp.mlo`, `udp.mlo`, under Advanced → Network, or `tcp.mlo = true` in this
-file), because only the operator knows what a probe ten times a second costs on
-that medium. A transport that does not offer the option at all — the spool, a
-USB stick carried on foot — can never be bundled.
-
-What is set here is everything that is not the medium's business:
-
-| Setting | Default | What it does |
-|---|---|---|
-| `route_hold_minutes` | 10 | Minutes a node reached only through relays keeps the relay its traffic goes through, before moving to another healthy one. Moving keeps any one relay from seeing a whole conversation; a relay that stops delivering is left at once. 0 spreads the traffic over every relay at once (MRLO), which changes the route with every packet |
-| `mlo_always` | off | Keep bundling even when nothing is using this node. Off, it wakes with the console or an attached app and sleeps again a couple of minutes after the last of them goes |
-| `mlo_skew_ms` | 30 | How far apart two links may measure and still be bundled. Further apart, striping delivers half the packets late, which every consumer reads as loss |
-| `mlo_drop_percent` | 10 | Share of its last 50 probes a bundled link may lose before it is benched. It keeps its probes — that is how it measures its way back — and rejoins at *half* this, because one number in both directions is a link that flaps in and out on a single probe |
-| `keepalive_fast_min_ms` | 100 | The fastest this node will ever be probed, striping or not |
-| `keepalive_fast_max_ms` | 1000 | The slowest cadence this node still calls *fast*. A peer whose fast range does not reach it gets **no striping** — which is the strongest opt-out here, and the one a battery node wants |
-| `keepalive_slow_min_ms` | 15000 | The fastest this node wants to be probed when nothing is happening |
-| `keepalive_slow_max_ms` | 20000 | The slowest before this node stops believing the link. Kept under the medium's own timeout whatever is agreed, so a deep sleep means raising `tcp.read_timeout` too |
-
-These four are a range **per mode**, and two nodes take the fastest floor both
-offered — in each mode. Raising a floor here is therefore an opt-out no peer can
-talk back down, and nothing a peer sends lowers either of this node's cadences:
-that is the shape of the arithmetic rather than a limit bolted onto it, which is
-why there are four numbers and not two. The mechanics, the reason the
-two-number version was unsafe, and the three behavioural findings that come out
-of it are in
-[`../Architecture/transports.md`](../Architecture/transports.md).
-
-**One thing to know before switching it on:** packets spread over two links
-arrive **out of order**, by roughly twice the measured skew. Every built-in app
-already copes, and an app on a mesh has never been entitled to assume order
-anyway — but a third-party app that does will notice.
-
-### `update_branch` — where the update check looks
-
-Empty by default: the published GitHub releases. Set to a branch name, the check
-reads `src/version.py` at that branch instead and *Install* takes its tree. See
-[Following a branch instead of the releases](#following-a-branch-instead-of-the-releases).
-
-### `language` — what the console and the apps speak
-
-Empty by default: the browser decides (`Accept-Language`, among `en fr de ru zh
-pl sk`, else English). Set to one of those codes it wins over the browser, for
-every page and every app. It applies **live** and is read from the file on every
-page load. See [`../I18n/guide`](../I18n/guide).
-
-### `updates` — whether anything installs on its own
-
-`manual` (the default): the node looks when somebody asks, and installs what they confirm.
-`auto`: it also looks by itself and installs a release two different accepted keys signed.
-See [`../Updates/guide`](../Updates/guide#automatic-updates).
-
-### `update_check_minutes` / `update_when_active` — when the node goes looking
-
-`update_check_minutes` (5) is how often the node looks for new versions of the apps it
-watches and, with `updates = auto`, of itself; GitHub is asked once an hour at most.
-**0 means it never goes looking.** `update_when_active` (off) holds that back while nobody
-is using the node: no console open, no app attached, no call.
-
-On a phone this is where the battery goes:
-
-```
-update_check_minutes = 60
-update_when_active = true
-```
 
 One report is worth at most 4, so it always takes several to reach either
 threshold. What the numbers mean, and why an accusation from a stranger counts
