@@ -1096,7 +1096,7 @@ The `manage` capability adds a second key rather than widening the first: the
 mesh grant opens the channel, the **target's console password** opens the
 session, and the two are held by different people. The relayed call is
 **replayed against the target's own console** (loopback, pinned certificate), so
-session checking, ceilings and the anti-bruteforce lockout are the console's own
+session checking, ceilings and the slowing of guesses are the console's own
 — a relay that answered by itself would be a second front door with its own bugs.
 
 `passwordless` is the one case where that second key is **given rather than

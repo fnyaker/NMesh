@@ -11,11 +11,12 @@ already a dependency, for the TLS cert):
     as a salted scrypt hash.
   - Session auth by bearer token (Authorization header) *or* a session cookie.
     The cookie is ``HttpOnly`` (unreadable from JS, so XSS can't exfiltrate it),
-    ``SameSite=Strict`` (never sent on a cross-site request, so it carries no
-    CSRF surface — the property that once justified having no cookie at all),
-    and ``Secure`` under TLS. Both auth paths validate the same session token;
-    the cookie exists so a page refresh no longer forces a re-login.
-  - Login lockout after repeated failures.
+    ``SameSite=Strict`` and ``Secure`` under TLS. A browser's idea of a site
+    ignores the port, so a cookie alone proves a browser and not a page of ours:
+    a request that changes something and is authenticated by it must also come
+    from this console's own origin. Both auth paths validate the same session
+    token; the cookie exists so a page refresh no longer forces a re-login.
+  - Password guessing is slowed per address (``console_throttle``).
   - Binds to loopback by default; exposing it on the LAN is an explicit choice.
   - Strict CSP, same-origin assets only, no external resources, request-size cap.
 
@@ -35,7 +36,6 @@ import ssl
 import threading
 import time
 from collections import OrderedDict
-from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler
 from urllib.parse import parse_qs
 
@@ -47,6 +47,7 @@ from . import control
 from .control import listing
 from . import updater
 from . import console_auth
+from . import console_throttle
 from . import console_sessions
 from .version import __version__
 from .control.modules.settings import write_settings
@@ -133,12 +134,6 @@ _MAX_KEY_UPLOAD = 128 * 1024          # one private key, generously bounded
 _MAX_FILE_UPLOAD = 46 * 1024 * 1024
 _APP_CALL_TIMEOUT = 60.0          # DHT publish/fetch can touch several peers
 _TOKEN_TTL = 3600.0            # session idle lifetime, seconds
-_LOGIN_MAX_FAILURES = 5
-_LOGIN_LOCKOUT = 60.0          # seconds locked after too many failures
-# Password checks allowed to run at once. One scrypt is 16 MiB and a slice of
-# CPU by design, so a burst of parallel logins costs the node far more than it
-# costs whoever sent them.
-_LOGIN_MAX_INFLIGHT = 4
 _CALL_TIMEOUT = 10.0          # max seconds to wait on a loop-marshalled call
 # What a list may be asked for, from the one place that decides it
 # (`src/control/listing.py`) — this door parses a query string, it does not get
@@ -151,25 +146,64 @@ _LIST_MAX_QUERY = listing.MAX_QUERY
 # near-instant (idle cost is one cheap select wakeup per interval).
 _SHUTDOWN_POLL = 0.02
 _SCRYPT = dict(n=16384, r=8, p=1, dklen=32)
-_COOKIE_NAME = "nmesh_session"
+# The older routes that do outside the plane what an operation needing `govern`
+# does on it — letting somebody into this node's network, signing something in
+# its name — and so ask for the same grant (`_post`).
+_GOVERN_ROUTES = frozenset({
+    "/api/relay/invite", "/api/connect/accept",
+    "/api/app/publish", "/api/store/publish"})
 
 
-def _set_cookie_header(token: str, secure: bool) -> tuple[str, str]:
+def _cookie_name(node_id: bytes, secure: bool) -> str:
+    """This node's own cookie name. Browsers keep cookies per *host* and ignore
+    the port, so two consoles sharing one name on one address signed each other
+    out. Hashed, because the cookie is also sent to whatever else answers there.
+
+    ``__Host-`` is a promise the browser enforces: set over TLS, by this host
+    and for it alone. It may not be given without TLS — where the name differs,
+    so a leftover ``Secure`` cookie cannot stand in the way of the plain one."""
+    name = "nmesh_session_" + hashlib.sha256(
+        b"nmesh-console-cookie" + node_id).hexdigest()[:16]
+    return "__Host-" + name if secure else name
+
+
+def _set_cookie_header(name: str, token: str, secure: bool) -> tuple[str, str]:
     """A session cookie (no Max-Age → dropped when the browser closes). It
     survives a page refresh, which is the whole point; the server still enforces
-    the sliding idle TTL on the token itself. SameSite=Strict is what keeps this
-    free of CSRF surface; HttpOnly keeps it out of reach of page scripts."""
-    parts = [f"{_COOKIE_NAME}={token}", "Path=/", "HttpOnly", "SameSite=Strict"]
+    the sliding idle TTL on the token itself. HttpOnly keeps it out of reach of
+    page scripts; SameSite=Strict keeps other sites from sending it, and
+    `_foreign_page` the other ports of this one."""
+    parts = [f"{name}={token}", "Path=/", "HttpOnly", "SameSite=Strict"]
     if secure:
         parts.append("Secure")
     return ("Set-Cookie", "; ".join(parts))
 
 
-def _clear_cookie_header(secure: bool) -> tuple[str, str]:
-    parts = [f"{_COOKIE_NAME}=", "Path=/", "Max-Age=0", "HttpOnly", "SameSite=Strict"]
+def _clear_cookie_header(name: str, secure: bool) -> tuple[str, str]:
+    parts = [f"{name}=", "Path=/", "Max-Age=0", "HttpOnly", "SameSite=Strict"]
     if secure:
         parts.append("Secure")
     return ("Set-Cookie", "; ".join(parts))
+
+
+def _same_origin(origin: str, host: str, secure: bool) -> bool:
+    """Is ``origin`` the address this request was sent to?
+
+    The browser wrote both: the page's origin, and the host it dialled. Compared
+    with each other rather than with a list of names this console answers to —
+    it is reached by address, by whatever a LAN calls the machine, by a proxy's
+    public name, and a list would refuse one of them."""
+    scheme, sep, where = origin.strip().lower().partition("://")
+    port = {"http": ":80", "https": ":443"}.get(scheme)
+    host = host.strip().lower()
+    if not sep or not where or not host or port is None:
+        return False
+    if where == host:
+        # With no port in it the pair says nothing about the scheme, and
+        # http://here is not https://here.
+        has_port = where.rpartition(":")[2].isdigit() and not where.endswith("]")
+        return has_port or not secure or scheme == "https"
+    return where + port == host or where == host + port
 
 
 def _scrypt(password: str, salt: bytes) -> bytes:
@@ -376,19 +410,8 @@ class WebConsole:
         self._tokens: dict[str, tuple[bytes, float]] = {}
         self._tokens_lock = threading.Lock()
 
-        # Login throttling. Under its own lock: the HTTP server is threaded, so
-        # without one every concurrent attempt passes `_locked_out()` before any
-        # of them records a failure, and `+= 1` loses increments — turning "5
-        # failures then 60 s" into "as many parallel attempts as the attacker
-        # opens". Each of those attempts is one scrypt (16 MiB and a slice of
-        # CPU), so it is a work lever as much as a throttle bypass.
-        self._fail_count = 0
-        self._lockout_until = 0.0
-        self._login_lock = threading.Lock()
-        # Password checks running right now. scrypt is deliberately expensive,
-        # so the count of them in flight is its own bound: without it a burst of
-        # parallel logins is a memory and CPU lever regardless of the lockout.
-        self._attempts_in_flight = 0
+        self._throttle = console_throttle.LoginThrottle()
+        self.cookie_name = _cookie_name(node.id.raw, use_tls)
 
         self.generated_password: str | None = None
         self._salt, self._pw_hash = self._load_or_create_credentials(password)
@@ -583,36 +606,6 @@ class WebConsole:
         for handle in [h for h, (_, deadline) in self._tokens.items()
                        if deadline < now]:
             self._tokens.pop(handle, None)
-
-    # -- login throttle ---------------------------------------------------
-
-    def _begin_login(self) -> bool:
-        """Claim one attempt, or refuse. Deciding and counting happen under the
-        same lock, so parallel attempts cannot all slip through the gap between
-        them."""
-        with self._login_lock:
-            if time.monotonic() < self._lockout_until:
-                return False
-            self._attempts_in_flight += 1
-            if self._attempts_in_flight > _LOGIN_MAX_INFLIGHT:
-                self._attempts_in_flight -= 1
-                return False
-            return True
-
-    def _locked_out(self) -> bool:
-        with self._login_lock:
-            return time.monotonic() < self._lockout_until
-
-    def _record_login_result(self, ok: bool) -> None:
-        with self._login_lock:
-            self._attempts_in_flight = max(0, self._attempts_in_flight - 1)
-            if ok:
-                self._fail_count = 0
-                return
-            self._fail_count += 1
-            if self._fail_count >= _LOGIN_MAX_FAILURES:
-                self._lockout_until = time.monotonic() + _LOGIN_LOCKOUT
-                self._fail_count = 0
 
     # -- loop marshalling -------------------------------------------------
 
@@ -1111,20 +1104,69 @@ def _make_handler(console: WebConsole):
             raw = self.headers.get("Cookie")
             if not raw:
                 return None
-            try:
-                jar = SimpleCookie(raw)
-            except Exception:
-                return None  # malformed Cookie header — treat as absent
-            morsel = jar.get(_COOKIE_NAME)
-            return morsel.value if morsel is not None else None
+            # Read by hand: the header also carries whatever else this host
+            # set on any port, and one cookie `SimpleCookie` cannot parse hides
+            # every cookie after it.
+            for part in raw.split(";"):
+                name, _, value = part.strip().partition("=")
+                if name == console.cookie_name:
+                    return value
+            return None
 
         def _session_token(self) -> str | None:
             # A bearer header wins (programmatic clients set it explicitly);
             # otherwise fall back to the session cookie the browser sends itself.
-            auth = self.headers.get("Authorization", "")
-            if auth.startswith("Bearer "):
-                return auth[7:]
+            if self._bearer():
+                return self.headers["Authorization"][7:]
             return self._cookie_token()
+
+        def _bearer(self) -> bool:
+            return self.headers.get("Authorization", "").startswith("Bearer ")
+
+        def _foreign_page(self) -> bool:
+            """Was this sent by a page that is not ours?
+
+            Asked of what a browser authenticates by itself: the cookie, and the
+            login form. A bearer token is put there by whoever holds it, and no
+            page elsewhere can (nmeshctl, the fleet relay and our own pages).
+
+            ``Sec-Fetch-Site`` is the browser's own answer and no script can
+            write it, so where it is present it decides — a proxy that rewrote
+            `Host` does not matter to it. Browsers send it over TLS and to the
+            loopback only; elsewhere the origin is compared with the host.
+
+            What this does not stop is DNS rebinding: a name re-pointed at this
+            console is same-origin with itself. It arrives with no cookie — that
+            belongs to the real name — and so with nothing but a login form."""
+            site = self.headers.get("Sec-Fetch-Site")
+            if site is not None:
+                return site.strip().lower() != "same-origin"
+            origin = self.headers.get("Origin")
+            if origin is None:
+                # Every browser says where a POST comes from. Whatever does not
+                # may still log in (a script, with the password) but not lean
+                # on a cookie.
+                return self.path.split("?", 1)[0] != "/api/login"
+            return not any(
+                _same_origin(origin, host, console._use_tls)
+                for host in (self.headers.get("Host"),
+                             # A proxy's word for the host it was asked for. A
+                             # page elsewhere cannot add a header of its own.
+                             self.headers.get("X-Forwarded-Host")) if host)
+
+        def _throttled(self, refusal) -> None:
+            """Too many wrong passwords from there (429), or no room to check
+            one just now (503) — two different things to be told."""
+            locked = refusal.error == "locked"
+            self._json(429 if locked else 503,
+                       {"ok": False, "error": refusal.error,
+                        "retry_after": refusal.retry_after},
+                       [("Retry-After", str(refusal.retry_after))])
+
+        def _source(self) -> str:
+            return console_throttle.source_of(
+                self.client_address[0],
+                replayed=bool(self.headers.get(REPLAY_HEADER)))
 
         def _authed(self) -> bool:
             if not console._valid_token(self._session_token()):
@@ -1583,6 +1625,12 @@ def _make_handler(console: WebConsole):
             else:
                 cap = _MAX_BODY
             remote = self._remote_node()
+            if (not self._bearer() and self._foreign_page()
+                    and (path == "/api/login" or self._cookie_token())):
+                self.close_connection = True
+                self._json(403, {"error": "this request did not come from "
+                                          "this console's own page"})
+                return
             # The session is checked before a large body is read into memory.
             # The upload caps are generous — 64 MiB for a chat file — and the
             # server is threaded with no ceiling on connections, so reading
@@ -1617,6 +1665,11 @@ def _make_handler(console: WebConsole):
                     return
                 self._proxy_remote(remote, self.path, body)
                 return
+            if path in _GOVERN_ROUTES and not control.reaches(
+                    self._origin(), {"reach": "govern"}):
+                self._json(403, {"error": "this needs the govern capability "
+                                          "on that node"})
+                return
             if path.startswith("/api/remote/"):
                 self._handle_remote_post(path, _parse_json(body))
                 return
@@ -1629,7 +1682,8 @@ def _make_handler(console: WebConsole):
                     if console._fleet is not None:
                         console._fleet.remote_drop_session(tok)
                 self._json(200, {"ok": True},
-                           extra_headers=[_clear_cookie_header(console._use_tls)])
+                           extra_headers=[_clear_cookie_header(
+                               console.cookie_name, console._use_tls)])
                 return
             if path == "/api/invite":
                 self._from_plane("join.invite")
@@ -1920,32 +1974,40 @@ def _make_handler(console: WebConsole):
             owner out of their own node — that turns a session theft into a
             permanent takeover.
 
-            A wrong current password counts toward the same lockout as a failed
-            login, so this endpoint cannot be used to guess it faster."""
+            A wrong current password counts like a failed login from the same
+            address (`console_throttle`), so this endpoint cannot be used to guess it faster."""
             if not self._authed():
                 self._json(401, {"error": "unauthorized"})
-                return
-            if console._locked_out():
-                self._json(429, {"error": "too many attempts — wait a minute"})
                 return
             data = data or {}
             current = data.get("current")
             new = data.get("new")
-            if not isinstance(current, str) or not console._check_password(current):
-                console._record_login_result(False)
-                self._json(403, {"error": "the current password is wrong"})
-                return
-            console._record_login_result(True)
+            source = self._source()
             try:
-                console.set_password(new)
-            except console_auth.CredentialError as exc:
-                self._json(400, {"error": str(exc)})
+                console._throttle.begin(source)
+            except console_throttle.Refused as exc:
+                self._throttled(exc)
                 return
+            ok, refused = False, None
+            try:
+                ok = (isinstance(current, str)
+                      and console._check_password(current))
+                if ok:
+                    console.set_password(new)
+                else:
+                    refused = 403, "the current password is wrong"
+            except console_auth.CredentialError as exc:
+                refused = 400, str(exc)
             except OSError as exc:
                 # The old password still works: set_password swaps the stored
                 # hash only after the file is written.
-                self._json(500, {"error": f"could not save the new password: "
-                                          f"{exc.strerror or 'error'}"})
+                refused = 500, (f"could not save the new password: "
+                                f"{exc.strerror or 'error'}")
+            finally:
+                # Held until here because writing the new one is a scrypt too.
+                console._throttle.end(source, ok)
+            if refused:
+                self._json(refused[0], {"error": refused[1]})
                 return
             revoked = console._revoke_all_tokens_except(self._session_token())
             self._json(200, {"changed": True, "sessions_revoked": revoked})
@@ -2826,17 +2888,19 @@ def _make_handler(console: WebConsole):
                 self._json(400, {"ok": False, "error": str(exc)[:200]})
 
         def _handle_login(self, body: bytes) -> None:
-            if not console._begin_login():
-                self._json(429, {"error": "too many attempts, locked out"})
-                return
+            source = self._source()
             try:
-                data = _parse_json(body)
+                console._throttle.begin(source)
+            except console_throttle.Refused as exc:
+                self._throttled(exc)
+                return
+            ok = False
+            data = _parse_json(body)
+            try:
                 password = (data or {}).get("password")
                 ok = bool(password) and console._check_password(password)
-            except BaseException:
-                console._record_login_result(False)
-                raise
-            console._record_login_result(ok)
+            finally:
+                console._throttle.end(source, ok)
             if not ok:
                 self._json(401, {"error": "invalid password"})
                 return
@@ -2852,7 +2916,8 @@ def _make_handler(console: WebConsole):
                 return
             token = console._issue_token()
             self._json(200, {"token": token},
-                       extra_headers=[_set_cookie_header(token, console._use_tls)])
+                       extra_headers=[_set_cookie_header(
+                           console.cookie_name, token, console._use_tls)])
 
     return Handler
 

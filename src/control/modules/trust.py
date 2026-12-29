@@ -6,11 +6,13 @@ What they have in common is the reason they are here at all: **trust is local,
 named and revocable**, so every one of them is an operator saying something
 about *this* node's own opinion — never a fact arriving from the network.
 
-They are reachable from a console managing this node, because that is what
-managing a node means: the operator who provisioned a machine is the one who
-decides which roots it accepts and whose reports it counts. What none of them
-does is let the *network* decide any of it — a peer cannot ask for any of this;
-only somebody holding the fleet's ``manage`` right, granted by a human here.
+They travel, because the operator who provisioned a machine is the one who
+decides which roots it accepts and whose reports it counts — and they need
+``govern`` to do it. ``manage`` drives a console; it does not decide what this
+node trusts, and an operator holding only that could otherwise pin a root of
+their own, or clear what is held against them. What none of them does is let the
+*network* decide any of it: a peer cannot ask for any of this, only somebody a
+human here granted ``govern``.
 
 The certificate is the one long argument in the whole plane: 14 kB of hex,
 declared as ``hex`` rather than as text so it is what it claims to be before the
@@ -37,24 +39,24 @@ class TrustModule:
     OPERATIONS = (
         operation("add", "Trust another node's self-signed root certificate",
                   [param("cert", "hex", limit=_CERT_HEX)],
-                  changes=True, remote=True, timeout=_READ),
+                  changes=True, govern=True, timeout=_READ),
         operation("untrust", "Stop trusting an anchor",
                   [param("node", "node")],
-                  changes=True, remote=True, timeout=_READ),
+                  changes=True, govern=True, timeout=_READ),
         operation("revoke", "Take back a membership this node issued",
                   [param("node", "node"),
                    param("reason", "count", required=False, default=0)],
-                  changes=True, remote=True, timeout=_READ),
+                  changes=True, govern=True, timeout=_READ),
         operation("forgive", "Drop everything held against a node",
                   [param("node", "node")],
-                  changes=True, remote=True, timeout=_READ),
+                  changes=True, govern=True, timeout=_READ),
         operation("accept_change", "That was me: clear one noticed change",
                   [param("node", "node")],
-                  changes=True, remote=True, timeout=_READ),
+                  changes=True, govern=True, timeout=_READ),
         operation("witness", "Count a node's abuse reports as if we saw them",
                   [param("node", "node"),
                    param("remove", "flag", required=False, default=False)],
-                  changes=True, remote=True, timeout=_READ),
+                  changes=True, govern=True, timeout=_READ),
     )
 
     def __init__(self, context) -> None:

@@ -186,7 +186,7 @@ the session immediately. See [`Docs/Apps/fleet`](../Apps/fleet).
 Technically the page adds an `X-NMesh-Node: <id>` header to every call; the
 console relays it over the mesh, and the target node **replays it against its
 own console** over loopback. Nothing is reimplemented: same operations, same
-caps, same lockout. Full detail, bounds and refused paths:
+caps, same slowing of guesses. Full detail, bounds and refused paths:
 [`Docs/Apps/fleet`](../Apps/fleet).
 
 What travels is a **control frame** — one request, one answer, over the channel
@@ -205,8 +205,8 @@ mechanisms rather than a wider permission:
   because it is too long says so with a shape, and `CHANNEL.call` re-asks as a
   job by itself. A button simply takes as long as the thing behind it.
 - **What a node *trusts* is a second grant.** Pinning a signing key, installing
-  a release, minting an invitation, holding a private key — those are not "drive
-  this console", and folding them into `manage` would have made one grant mean
+  a release, minting an invitation, holding a private key, pinning a root,
+  exposing the console — those are not "drive this console", and folding them into `manage` would have made one grant mean
   two things. They need the fleet's **`govern`** capability as well, asked for
   and taken back like every other. Without it a console reaches every read and
   every operational write, and none of those; with it, there is nothing left
@@ -685,15 +685,42 @@ skeleton. A spinner with no end is a bug report nobody can act on.
   generated one waits to be read (`console.first-password`, 0600, gone at the
   first login) — the one place it can be read without landing in a log.
 - **Session** authenticated by a **Bearer token** (`Authorization` header) **or
-  a session cookie**. Login sets an `nmesh_session` cookie: `HttpOnly` (the
-  page's JS cannot read it → an XSS does not exfiltrate it), `SameSite=Strict`
-  (never sent on a cross-site request → **no CSRF surface**, the property that
-  once justified having no cookie at all), and `Secure` under TLS. Both paths
+  a session cookie**. Login sets a cookie named after the node —
+  `nmesh_session_<16 hex>`, with the `__Host-` prefix under TLS — because a
+  browser keeps cookies per host and ignores the port: two consoles on one
+  address that shared a name signed each other out. It is `HttpOnly` (the page's
+  JS cannot read it → an XSS does not exfiltrate it), `SameSite=Strict` (other
+  sites do not send it), and `Secure` under TLS. Both paths
   validate the **same** token (sliding expiry, one hour of inactivity); the
   cookie exists so that **refreshing the page no longer forces a re-login**. It
   is a session cookie (no `Max-Age`): it survives a refresh, disappears when the
   browser closes, and the server bounds the token's lifetime regardless.
-- **Lockout** against brute force after several failed logins.
+- **A cookie proves a browser, not a page of ours.** `SameSite` ignores the port
+  too, so a page served by anything else on that host could post here with the
+  cookie attached. A `POST` authenticated by the cookie, and the login itself,
+  must therefore come from this console's own origin: `Sec-Fetch-Site` says
+  `same-origin` where the browser sends it (over TLS and on the loopback), and
+  elsewhere `Origin` has to match `Host` (or a proxy's `X-Forwarded-Host`).
+  Anything else is a **403**. A script does not need any of it: it sends a Bearer
+  token, which no other page can.
+- **There is no list of allowed host names**, on purpose. The console is reached
+  by address, by a LAN name, by a proxy's public name, and a list would lock one
+  of them out. What such a list stops is DNS rebinding — a name re-pointed at
+  this console, which is same-origin with itself. The cookie belongs to the real
+  name, so that page is signed in to nothing: all it can do is guess the
+  password, slowed like anybody else. Under TLS (the default) the browser refuses
+  the certificate before that.
+- **Guessing is slowed per address** (`src/console_throttle.py`): five wrong
+  passwords, then 15 s, doubling to at most 15 minutes; the right one, or an
+  hour, clears it. One address waiting never makes another wait. When failures
+  pour in from everywhere (50 in ten minutes) an address waits after its first
+  one instead of its fifth — still never before it has failed. An IPv6 client is
+  its /64; behind a reverse proxy, or a container network that hides who calls,
+  every client is that one address, and whatever stands in front should then do
+  its own limiting. A locked address is answered **429**
+  `{"ok":false,"error":"locked","retry_after":<seconds>}`. Four checks run at
+  once (scrypt is expensive by design), two per address; out of room is **503**
+  with `"error":"busy"`, which is not a lockout.
 - **Loopback bind by default**; exposing it on the network is an explicit
   choice.
 - **Strict CSP** (`default-src 'self'`), same-origin assets, no external
@@ -771,7 +798,7 @@ now answers `{"error": …}` with the same status.
 | Method | Route            | Role                                           |
 |---------|------------------|------------------------------------------------|
 | POST    | `/api/control`   | the control channel: `{v:1, id, op, params}` → `{v:1, id, ok, result}` or `{ok:false, code, error, detail?}`. With `X-NMesh-Node` the **same frame** is relayed to that node and its answer handed back — the status then describes this console (200: it answered) and the frame describes that node. With `X-NMesh-Then` beside it, that node relays it once more, to a node *it* manages — only where it granted `full` |
-| POST    | `/api/login`     | `{password}` → `{token}` + sets the `nmesh_session` cookie. With `for` (seconds, at most 24 h) and an optional `label`: a session that **outlives the node's restarts**, ending on that date whatever happens — `{token, expires_at}`, no cookie. What `nmeshctl login --for` asks for ([`Docs/CLI/guide`](../CLI/guide)); stored hashed in `console.sessions` (0600), ended by sign-out and by a password change or reset |
+| POST    | `/api/login`     | `{password}` → `{token}` + sets the session cookie. **429** `locked` / **503** `busy`, with `retry_after` (see *Security*). With `for` (seconds, at most 24 h) and an optional `label`: a session that **outlives the node's restarts**, ending on that date whatever happens — `{token, expires_at}`, no cookie. What `nmeshctl login --for` asks for ([`Docs/CLI/guide`](../CLI/guide)); stored hashed in `console.sessions` (0600), ended by sign-out and by a password change or reset |
 | POST    | `/api/logout`    | revokes the token (Bearer or cookie) and clears the cookie |
 | GET     | `/api/session`   | the caller's own session: `{lasting, expires_at, sessions, node}` — whether it outlives a restart and until when, and the lasting ones this console holds (label and dates, never a token). Local only |
 | POST    | `/api/control`   | …and `node.speedtest`, the one reading that **loads** a link rather than watching it: a bounded burst of padding echoed back by the peer, answered only over a direct authenticated link. `bundle: true` loads every direct link of the node's multi-link bundle at once; every answer carries `links`, one row per link loaded, with what it echoed, lost and the window it opened to. The peer echoes at most 1200 probes a minute per identity, so a test that could pass that is refused up front with `retry_after` (seconds) rather than run into it and read the ceiling as loss. It runs under the **bulk** traffic profile (the links set up for throughput) unless `profile: "default"` asks to measure them as undeclared traffic finds them; the answer says which (`profile`). It runs as a job (ten seconds at most), so the node card's **Speed test** button works the same whether the console is on this machine or driving another. The card draws the result as its own block — the rate each way (with its Mbit/s), the latency at rest and under load, the share lost, and one sentence saying what they add up to; expert mode adds both-ways, best round trip, probes and bytes sent |
@@ -862,7 +889,7 @@ now answers `{"error": …}` with the same status.
 | POST    | `/api/update/apply` | `{version, confirm}` — installs that **exact** version; a mismatch with what GitHub offers is refused, and a branch that moved past it is refused again when its tree arrives — `releases.apply`, local only |
 | POST    | `/api/restart`   | `{confirm:true}` — restarts the node: it exits when a supervisor will start it again, and otherwise re-execs itself. **409** with the reason when neither is possible — `node.restart`, and under a remote context it is the *managed* node that restarts |
 | GET     | `/api/config`    | the node's settings: current values, editable or not, problems in the file — `config.get` |
-| POST    | `/api/config`    | `{settings:{…}}` — applies the changed live settings to the running node, then writes the file; answers `applied` (in force now), `pending` (wait for a restart) and `problems` (what the node would not take). One refused value applies and writes **nothing**, and the refusal names which — `config.save`. `config.profile {step}` (1–10) applies one step of the energy bar the same way. A value may not span two lines: the file is one `name = value` per line, so a newline in one would write a *second setting* rather than a longer value |
+| POST    | `/api/config`    | `{settings:{…}}` — applies the changed live settings to the running node, then writes the file; answers `applied` (in force now), `pending` (wait for a restart) and `problems` (what the node would not take). One refused value applies and writes **nothing**, and the refusal names which — `config.save`. `config.profile {step}` (1–10) applies one step of the energy bar the same way. A value may not span two lines or carry a control character: the file is one `name = value` per line, so a line break in one would write a *second setting* rather than a longer value. From a remote console, the settings that decide what the node trusts or who can reach its console need `govern` (**403**, naming them) |
 | GET     | `/api/trace`     | `?events=1` → state + totals per message type (and the events) — `trace.status` |
 | POST    | `/api/trace`     | `{action:start\|stop\|clear, seconds?, events?}` — requested bounds are **capped**, never obeyed (the trace owns the ceiling; the plane clamps to that same constant) — `trace.set` |
 | GET     | `/api/trace/export` | the whole trace as JSON (download) — `trace.export`, which is what the page now calls, so the download follows the node being driven |
@@ -915,7 +942,7 @@ The node ships a **default chat app**, plugged into the mesh like any other app
   keeps a permanent shortcut to it.
 - the **`/chat`** sub-page serves the chat interface, hosted by **the same
   console server** (no separate port or token). It **reuses the session**: the
-  `nmesh_session` cookie (same origin, `Path=/`) authenticates the sub-page
+  session cookie (same origin, `Path=/`) authenticates the sub-page
   automatically, and the Bearer token is still passed through `sessionStorage`
   (per tab, never on disk) for explicit use; opened cold with no valid session,
   the page asks for the console password and logs in by itself. A plain
@@ -1291,8 +1318,9 @@ session. That is the property that matters: without it, a stolen session would
 become permanent control of the node — the thief would change the password and
 lock out the person it belongs to.
 
-- A wrong current password counts towards the **same lockout** as the login
-  page: this endpoint is not a faster way to guess.
+- A wrong current password counts like a failed login **from the same address**:
+  this endpoint is not a faster way to guess, and it answers the same `locked`
+  and `busy`.
 - New password: 12 characters minimum, 256 maximum (scrypt on unbounded input is
   a denial of service), no leading or trailing spaces.
 - On success, **every other session is closed**; the one that made the change

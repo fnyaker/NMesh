@@ -111,7 +111,7 @@ The fleet app's ledger, from here. Run on the node that bears the consequence
 nmeshctl fleet caps                          # the capabilities and what each allows
 nmeshctl fleet requests                      # nodes asking to manage this one
 nmeshctl fleet approve laptop                # grant what it asked for
-nmeshctl fleet approve laptop status,manage  # …or less of it — never more
+nmeshctl fleet approve laptop status,manage  # …or less of it — never more, never an empty list
 nmeshctl fleet deny laptop --reason "not this one"
 nmeshctl fleet operators                     # who controls this node, with what
 nmeshctl fleet grant laptop manage apps      # set exactly this
