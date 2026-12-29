@@ -124,7 +124,7 @@ privilege such a power deserves.
 
 ### I never had it — how do I reach a node I provisioned?
 
-You do not need it. A machine deployed from *Fleet → Discover & deploy*
+You do not need it. A machine deployed from *Fleet → Install on a new machine*
 generates its own password on first start and prints it to a log nobody reads,
 so the deploy form grants `manage` **and** `passwordless` by default: pick that
 node in the console's context selector and it lets you straight in, on the

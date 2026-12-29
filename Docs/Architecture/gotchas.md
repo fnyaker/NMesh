@@ -2323,6 +2323,13 @@ heterogeneous blocks, ask the block, not the snapshot.**
 
 ## The terminal in a browser
 
+- **A count in an escape sequence is the program's.** `CSI 999999999 b` is a dozen
+  bytes and asked for a billion characters; scroll, insert and tab counts looped
+  the same way, and the tab froze for a minute. Bound the work by the screen, in
+  the one function that moves rows, and let the page through while drawing.
+- **Stripping a marker can make one.** Pasted text had `ESC[201~` removed, and
+  `ESC[20` `ESC[201~` `1~` came out as `ESC[201~`. Take out every control character
+  instead: without an escape no marker can exist.
 - **One request per keystroke delivers them out of order.** Every key fired its
   own `POST /api/fleet/input`, and two of those in flight reach a threaded
   server in whichever order they finish: typing quickly produced `panle` instead

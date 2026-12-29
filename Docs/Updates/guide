@@ -853,7 +853,7 @@ Three routes in, and they answer different questions:
   a set built one package at a time rather than one key at a time — and it only
   withholds: a core release still goes through the two routes above.
 
-A machine provisioned from *Fleet → Discover & deploy* is handed its operator's
+A machine provisioned from *Fleet → Install on a new machine* is handed its operator's
 publishers with `auto` on ([`../Apps/fleet`](../Apps/fleet)) — a headless box has
 nobody to sit at a console, so if it is not told at install time it accepts
 nothing, for ever. Pinning and auto-installing stay two separate decisions.

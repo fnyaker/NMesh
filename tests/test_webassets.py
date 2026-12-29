@@ -269,8 +269,10 @@ def test_a_paste_cannot_close_its_own_bracket():
     """Clipboard text carrying the end-of-paste marker would end the bracket
     early, and whatever followed would run as though it were typed."""
     paste = terminal.JS.split("ShellSession.prototype.paste =")[1].split("\nShellSession")[0]
-    assert r'replace(/\x1b\[20[01]~/g, "")' in paste
-    assert paste.index("replace(") < paste.index("this.term.bracketed")
+    # Every control character goes, not the marker alone: taking the marker out of
+    # a text that hides one inside another leaves a marker.
+    assert "pasteText(raw)" in paste
+    assert paste.index("pasteText(raw)") < paste.index("this.term.bracketed")
 
 
 def test_a_click_is_not_a_selection():
