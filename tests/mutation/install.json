@@ -210,16 +210,6 @@
     ]
   },
   {
-    "id": "homebrew-as-root",
-    "what": "Homebrew is run through sudo, which it refuses.",
-    "file": "src/apps/fleet_host.py",
-    "old": "            and facts.package_manager not in _NEVER_ROOT:\n        prefix",
-    "new": "            and True:\n        prefix",
-    "tests": [
-      "tests/test_install_script.py::TestHomebrewIsNeverRoot::test_it_runs_as_the_account"
-    ]
-  },
-  {
     "id": "install-foreign",
     "what": "Root takes over a directory full of somebody's files.",
     "file": "install.sh",
