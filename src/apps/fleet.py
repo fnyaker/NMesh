@@ -69,7 +69,7 @@ from ..node_id import NodeID
 from . import (fleet_console, fleet_docker, fleet_files, fleet_host,
                fleet_portainer, fleet_provision, fleet_ssh, fleet_stacks)
 from .fleet_state import (CAPABILITIES, FleetState, _is_node_hex, clean_caps,
-                          clean_label, clean_stack_names)
+                          clean_label, clean_stack_names, exact_caps)
 
 FLEET_APP_ID = builtin_id("fleet")
 
@@ -881,13 +881,24 @@ class FleetApp:
     async def approve_enrolment(self, node_hex: str,
                                 caps: list[str] | None = None) -> bool:
         """Agent side: a human accepted. ``caps`` may narrow — never widen — what
-        was asked for, so approving cannot grant more than the request showed."""
+        was asked for, so approving cannot grant more than the request showed.
+
+        Only ``None`` means "as asked". An empty list is somebody who unticked
+        everything, and a name nobody knows is a typo: both are refused, and the
+        request stays where it was, waiting for an answer that can be read."""
+        chosen = None if caps is None else exact_caps(caps)
+        if caps is not None and not chosen:
+            return False
+        waiting = next((entry for entry in self.state.pending_in()
+                        if entry["id"] == node_hex), None)
+        if waiting is None:
+            return False
+        asked = clean_caps(waiting.get("caps"))
+        granted = asked if chosen is None else [c for c in chosen if c in asked]
+        if not granted:
+            return False
         pending = self.state.take_pending_in(node_hex)
         if pending is None:
-            return False
-        asked = clean_caps(pending.get("caps"))
-        granted = [c for c in clean_caps(caps) if c in asked] if caps else asked
-        if not granted:
             return False
         try:
             public_key = bytes.fromhex(pending.get("pub", ""))
@@ -1063,14 +1074,12 @@ class FleetApp:
 
         This is the only way a grant grows, and it is deliberately local: the
         person changing it is on the machine that bears the consequence."""
-        wanted = clean_caps(caps)
-        if self.state.operator(node_hex) is None:
+        # An empty list means "cut them off"; anything we did not understand
+        # whole — a typo, no list at all — must not be read as one.
+        wanted = exact_caps(caps)
+        if wanted is None or self.state.operator(node_hex) is None:
             return False
         if not wanted:
-            # An empty list means "cut them off"; a list that *cleaned* to empty
-            # means we did not understand it, and must not be read as one.
-            if caps:
-                return False
             return await self.revoke(node_hex)
         caps = wanted
         result = self.state.set_operator_caps(node_hex, caps)
@@ -2971,12 +2980,13 @@ class FleetApp:
         come from **this** node, not from the one doing the SSH: which code a
         machine we are having installed will take is our decision, and a relay
         holding `provision` never gets to add a key to it."""
+        caps = _provision_caps(caps)
         rid = self._new_rid(target, "provision")
         document = {
             "rid": rid,
             "targets": _clean_targets(targets),
             "username": str(username)[:64],
-            "caps": clean_caps(caps) if caps else list(PROVISION_CAPS),
+            "caps": caps,
             "publishers": fleet_provision.clean_publishers(publishers),
             "join_uris": [str(u)[:256] for u in (join_uris or [])][:8],
             "join_code": str(join_code or "")[:64],
@@ -3027,6 +3037,13 @@ class FleetApp:
             self._fail(src, rid, "no targets")
             return
         try:
+            # Checked again on this side: an operator running an older version
+            # sends an empty list for a selection it could not read.
+            caps = _provision_caps(document.get("caps"))
+        except fleet_provision.ProvisionError as exc:
+            self._fail(src, rid, str(exc))
+            return
+        try:
             creds = fleet_ssh.SshCredentials(
                 str(document.get("username", "")),
                 password=document.get("password"),
@@ -3052,7 +3069,6 @@ class FleetApp:
             return
 
         options = fleet_provision.clean_install_options(document.get("options"))
-        caps = clean_caps(document.get("caps")) or list(PROVISION_CAPS)
         # The operator's list, re-cleaned here like anything else off the wire.
         # This node relays it; it never adds to it.
         publishers = fleet_provision.clean_publishers(document.get("publishers"))
@@ -3239,6 +3255,7 @@ class FleetApp:
         root is not available."""
         if self._repo_root is None:
             raise fleet_provision.ProvisionError("no NMesh tree to push")
+        caps = _provision_caps(caps)
         targets = _clean_targets(targets)
         creds = fleet_ssh.SshCredentials(username, password=password,
                                          key_path=key_path, key_data=key_data,
@@ -3252,7 +3269,6 @@ class FleetApp:
                 "account can sudo, or name one that can — or install under the "
                 "login account instead")
         payload = fleet_provision.build_payload(self._repo_root)
-        caps = clean_caps(caps) or list(PROVISION_CAPS)
         publishers = fleet_provision.clean_publishers(publishers)
         results = []
         try:
@@ -3377,6 +3393,24 @@ def console_path_refusal(path: str, *, apps: bool = False,
 # ---------------------------------------------------------------------------
 # Helpers — all hostile-input safe
 # ---------------------------------------------------------------------------
+
+def _provision_caps(caps) -> list[str]:
+    """What a machine about to be installed will grant whoever asked for it.
+
+    Only ``None`` takes the default, because the default is *everything*: read
+    any other way, an operator who unticked every box, or mistyped the one they
+    wanted, would be handed the whole machine."""
+    if caps is None:
+        return list(PROVISION_CAPS)
+    chosen = exact_caps(caps)
+    if chosen is None:
+        raise fleet_provision.ProvisionError(
+            "that list names a right this node does not know")
+    if not chosen:
+        raise fleet_provision.ProvisionError(
+            "choose at least one right for the machines to grant")
+    return chosen
+
 
 def _file_path(value) -> str:
     """A path on its way *out*, checked here so the operator hears why now.

@@ -147,7 +147,23 @@ def clean_caps(caps) -> list[str]:
     understand must never sit in the ledger looking like a grant."""
     if not isinstance(caps, (list, tuple, set)):
         return []
-    return [cap for cap in CAPABILITIES if cap in set(caps)]
+    named = {cap for cap in caps if isinstance(cap, str)}
+    return [cap for cap in CAPABILITIES if cap in named]
+
+
+def exact_caps(caps) -> list[str] | None:
+    """A capability list somebody *decided* on, or ``None`` when it is not one.
+
+    :func:`clean_caps` drops what it does not know, which is right for a list
+    that is only read. A list that is about to become a grant is different: a
+    typo dropped in silence grants something else than what was ticked, so one
+    unknown name refuses the whole list. An empty list comes back empty — it is
+    a real answer ("nothing"), and never means "no answer"."""
+    if not isinstance(caps, (list, tuple, set)):
+        return None
+    if any(not isinstance(cap, str) or cap not in CAPABILITIES for cap in caps):
+        return None
+    return clean_caps(caps)
 
 
 def clean_group(name) -> str:

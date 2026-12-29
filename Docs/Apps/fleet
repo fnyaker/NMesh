@@ -81,7 +81,9 @@ which is the one grant whose meaning *is* "every other one".
    top of `/fleet`. Somebody has to answer.
 3. **Review & accept** opens the list of capabilities asked for. It can
    **narrow**, never widen: approving cannot grant more than the request
-   displayed.
+   displayed. A list with nothing in it, or with a name nobody knows, is
+   **refused** and the request keeps waiting: only the absence of a list
+   (`nmeshctl fleet approve <id>`) means "as asked".
 4. On acceptance the operator receives a **signed grant** it keeps — proof that
    this node really consented, verifiable months later.
 
@@ -1148,7 +1150,10 @@ The interface asks explicitly for:
 - **where NMesh goes**: *system* (`/opt/nmesh`, a dedicated service account —
   recommended) or *user* (the login account's home, no root);
 - **the capabilities the new machines grant you** — `full` by default, and
-  `full` too when a request names none: whoever deploys a machine already has
+  `full` too when a request carries no list at all. An **empty** list or an
+  unknown name is refused, here and again on the machine doing the SSH — with
+  the default being everything, reading either as "no choice" would hand over
+  the whole machine. Whoever deploys a machine already has
   root on it through SSH, and nobody will sit in front of it to grant anything
   later, so a narrower grant is a door its owner can only reopen by installing
   again. Untick it and tick less to deploy a machine you will not run yourself;
@@ -1510,6 +1515,12 @@ unreadable frame.
 
 All behind the console session (Bearer or cookie). Details:
 [`Docs/WebConsole/guide`](../WebConsole/guide).
+
+Every `POST /api/fleet/*` answer carries `ok`, and a false one always carries a
+sentence in `error` beside its 4xx/5xx status: a rights list that was refused, a
+request that is no longer waiting, a deployment with no right chosen. An action
+that travels answers `ok` with a `rid` once it is **sent**; what the far node
+says about it arrives in `jobs` (see "Tracking operations").
 
 | Method | Route | Role |
 |---|---|---|

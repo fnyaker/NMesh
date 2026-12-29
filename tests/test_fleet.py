@@ -96,7 +96,7 @@ async def enrol(operator: Peer, agent: Peer, caps=("status",), grant=None):
     await operator.app.request_enrolment(agent.id, caps=list(caps), label="lab")
     await deliver(operator, agent)
     await agent.app.approve_enrolment(operator.id.raw.hex(),
-                                      list(grant) if grant else None)
+                                      None if grant is None else list(grant))
     await deliver(agent, operator)
     return agent.app.state.operator(operator.id.raw.hex())
 
@@ -134,6 +134,31 @@ class TestEnrolment:
                             grant=["status", "shell"])
         assert set(entry["caps"]) == {"status"}
         assert agent.app.state.allows(operator.id.raw.hex(), "shell") is False
+
+    @pytest.mark.parametrize("ticked", [[], ["statsu"], ["status", "statsu"],
+                                        ["provision"], "full", [["full"]]])
+    async def test_a_selection_that_grants_nothing_readable_is_refused(
+            self, operator, agent, ticked):
+        """Unticking every box used to be read as "no choice made", and granted
+        everything that was asked for — `full` included."""
+        await operator.app.request_enrolment(agent.id, caps=["status", "full"])
+        await deliver(operator, agent)
+        assert await agent.app.approve_enrolment(operator.id.raw.hex(),
+                                                 ticked) is False
+        assert agent.app.state.operator(operator.id.raw.hex()) is None
+        assert agent.take_sent() == []
+        # The request was not answered, so it is still there to be.
+        assert len(agent.app.state.pending_in()) == 1
+
+    async def test_no_selection_at_all_grants_what_was_asked(self, operator, agent):
+        entry = await enrol(operator, agent, caps=["status", "logs"], grant=None)
+        assert set(entry["caps"]) == {"status", "logs"}
+
+    async def test_an_empty_selection_through_the_helper_is_not_no_selection(
+            self, operator, agent):
+        """The helper above turned `[]` into `None`, so no test in this file
+        could say "nothing ticked" — which is how that went unseen."""
+        assert await enrol(operator, agent, caps=["full"], grant=[]) is None
 
     async def test_denial_leaves_nothing_behind(self, operator, agent):
         await operator.app.request_enrolment(agent.id, caps=["shell"])
@@ -295,7 +320,12 @@ class TestCapabilityChanges:
         await enrol(operator, agent, caps=["status"])
         assert await agent.app.set_operator_capabilities(
             operator.id.raw.hex(), ["root"]) is False
+        assert await agent.app.set_operator_capabilities(
+            operator.id.raw.hex(), ["shell", "root"]) is False
+        assert await agent.app.set_operator_capabilities(
+            operator.id.raw.hex(), None) is False
         assert agent.app.state.allows(operator.id.raw.hex(), "status") is True
+        assert agent.app.state.allows(operator.id.raw.hex(), "shell") is False
 
     async def test_setting_rights_on_a_stranger_does_nothing(self, operator, agent):
         assert await agent.app.set_operator_capabilities(
@@ -1446,6 +1476,74 @@ class TestUpdateWithStacks:
 # ---------------------------------------------------------------------------
 # Shell session binding
 # ---------------------------------------------------------------------------
+
+class TestWhatAnInstalledMachineGrants:
+    """The default is everything, so only *no answer at all* may reach it."""
+
+    @pytest.fixture
+    def installs(self, monkeypatch):
+        """Every pre-authorisation a run would have carried over SSH."""
+        minted = []
+
+        async def provision_host(host, creds, *, preauth, **_rest):
+            minted.append(preauth["capabilities"])
+            return {"host": host, "ok": True}
+
+        monkeypatch.setattr(fleet_provision, "build_payload", lambda root: b"tree")
+        monkeypatch.setattr(fleet_provision, "provision_host", provision_host)
+        monkeypatch.setattr(fleet.fleet_ssh, "ssh_available", lambda: True)
+        return minted
+
+    async def _here(self, peer, caps):
+        return await peer.app.provision_local([{"ip": "192.0.2.5"}],
+                                              username="bob", password="x", caps=caps)
+
+    @pytest.mark.parametrize("ticked", [[], ["statut"], ["status", "statut"], "full"])
+    async def test_an_unreadable_choice_installs_nothing_here(self, installs, ticked):
+        with pytest.raises(fleet_provision.ProvisionError) as refused:
+            await self._here(Peer(repo_root="/tree"), ticked)
+        assert "right" in str(refused.value)
+        assert installs == []
+
+    async def test_what_was_chosen_is_what_is_granted_here(self, installs):
+        await self._here(Peer(repo_root="/tree"), ["status"])
+        await self._here(Peer(repo_root="/tree"), None)
+        assert installs == [["status"], ["full"]]
+
+    @pytest.mark.parametrize("ticked", [[], ["statut"], ["status", "statut"]])
+    async def test_an_unreadable_choice_is_never_sent(self, operator, agent, ticked):
+        await enrol(operator, agent, caps=["provision"])
+        with pytest.raises(fleet_provision.ProvisionError):
+            await operator.app.request_provision(
+                agent.id, targets=[{"ip": "192.0.2.5"}], username="bob",
+                password="x", caps=ticked)
+        assert operator.take_sent() == [] and operator.app._inflight == {}
+
+    async def _delegated(self, operator, **caps):
+        """An operator of another version, writing the frame itself."""
+        agent = Peer(repo_root="/tree")
+        await enrol(operator, agent, caps=["provision"])
+        rid = operator.app._new_rid(agent.id, "provision")
+        await operator.app._send(agent.id, operator.app._signed_frame(
+            fleet.PROVISION_REQUEST, agent.id, fleet.PURPOSE_BY_CAP["provision"],
+            {"rid": rid, "targets": [{"ip": "192.0.2.5"}], "username": "bob",
+             "password": "x", **caps}))
+        operator.drain_events()
+        await deliver(operator, agent)
+        await deliver(agent, operator)
+        return operator.drain_events()
+
+    @pytest.mark.parametrize("ticked", [[], ["statut"], ["status", "statut"], "full"])
+    async def test_the_relay_refuses_it_too(self, operator, installs, ticked):
+        events = await self._delegated(operator, caps=ticked)
+        assert installs == []
+        assert any(isinstance(e, Failure) and "right" in e.error for e in events)
+
+    async def test_the_relay_installs_what_was_chosen(self, operator, installs):
+        await self._delegated(operator, caps=["status", "logs"])
+        await self._delegated(operator)
+        assert installs == [["logs", "status"], ["full"]]
+
 
 class TestShellBinding:
     """A shell is bound to the operator it was opened for. These drive the real
