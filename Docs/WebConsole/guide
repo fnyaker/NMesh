@@ -23,6 +23,9 @@ can be checked in the browser.
 Options:
 - `--console-host 0.0.0.0`: makes the console reachable from another machine. By
   default it listens on `127.0.0.1` only.
+- When that address cannot be opened, the node runs on and the console answers on
+  a fallback that is never wider ([`../Setup/guide`](../Setup/guide), *What does
+  not stop the node*).
 - `--console-port 8787`, `--no-tls`, `--data DIR` (persists identity + creds).
 
 ## Navigation
@@ -679,6 +682,9 @@ skeleton. A spinner with no end is a bug report nobody can act on.
   hash** (`console.cred`, mode 0600). In the clear on disk only while a
   generated one waits to be read (`console.first-password`, 0600, gone at the
   first login) — the one place it can be read without landing in a log.
+  `NMESH_CONSOLE_PASSWORD` seeds the first start and never replaces a stored
+  one. A `console.cred` that cannot be read **locks** the console — no password
+  is right — and is never replaced by the node ([`../Setup/guide`](../Setup/guide)).
 - **Session** authenticated by a **Bearer token** (`Authorization` header) **or
   a session cookie**. Login sets an `nmesh_session` cookie: `HttpOnly` (the
   page's JS cannot read it → an XSS does not exfiltrate it), `SameSite=Strict`

@@ -26,8 +26,11 @@ services:
       NMESH_LISTEN: "0.0.0.0:9000"
       NMESH_CONSOLE_HOST: "0.0.0.0"   # inside the container; see `ports` below
       NMESH_CONSOLE_PORT: "8787"
-      # Dashboard password. Easiest: uncomment the next line and set your own —
-      # then you log in with exactly that. If you leave it commented out, a
+      # Dashboard password. Easiest: uncomment the next line and set your own
+      # before the first start. It only creates the password; afterwards change it
+      # in the console, or if it is lost:
+      #     docker compose -f docker/docker-compose.yml exec nmesh python scripts/nmesh_password.py /data
+      # and restart the container. If you leave it commented out, a
       # strong random password is generated on first start and kept out of the
       # logs (they would keep it for good); read it once with:
       #     docker compose -f docker/docker-compose.yml exec nmesh cat /data/console.first-password

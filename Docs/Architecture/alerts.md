@@ -52,6 +52,10 @@ a peer is the reputation book, fed by what this node **saw itself**
   standing crossed (so a peer this node has stopped enduring is a sentence an
   operator gets without having started a recording), and every failure a guard
   swallows (`src/faults.py`), keyed by where it happened.
+* **The launcher**, for what it could not open and is still trying to: the
+  console's address, a listener, the connector's port, a program to launch, a
+  damaged console file (`launcher.*`, `console.*`). The entry is dropped when the
+  thing opens.
 * **An app**, over the connector (`_NOTIFY`, and `ConnectorClient.notify`). Only
   chat knows what "too many failed uploads" means for chat, exactly as only chat
   knows what abuse means for chat. The node attributes the notice — the key is

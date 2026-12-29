@@ -2787,6 +2787,31 @@ reserves the block a test actually uses. Two unit tests
 about one run in twelve with "connection refused"; they use `free_port()` now,
 and the same guard file refuses a random port pick anywhere under `tests/`.
 
+## The launcher: what is not the mesh must not stop it
+
+- **An `OSError` from the console's bind ended the process**, mesh included, and
+  a service manager then restarted it into the same error for ever: a
+  `console_port` somebody else held, saved from the console with "Saved", lost a
+  remote node. `ConsoleKeeper` and `_open_or_retry` (`scripts/nmesh_node.py`) open
+  what may fail, raise an alert and retry behind the node. → Anything added to
+  `_run` that can fail for a reason outside the node goes through one of them.
+- **`WebConsole.attach` and `bind` are two things.** The control plane, the
+  restart and the apps' calls are attached to the node; the socket comes and goes.
+  `bind` closes the old address only after the new one is open.
+- **`start_udp` keeps the listener it failed to bind**, and answers "already
+  listening" ever after: call `stop_udp` after a failure (`_start_udp`).
+- **Python's default SIGTERM runs no `finally`.** The ordered stop existed and
+  `systemctl stop` never reached it. `Shutdown` installs handlers with
+  `signal.signal`, not `loop.add_signal_handler`: the latter does not exist on
+  Windows and is not heard while the loop is stuck, which is when a second signal
+  matters. `asyncio.run` can also hang after `main` returns, joining the default
+  executor, so a watchdog thread bounds the exit itself.
+- **`asyncio.wait_for` waits for the cancellation it asks for.** A step that
+  swallows `CancelledError` outlives its timeout; `Shutdown._step` uses
+  `asyncio.wait` and walks away.
+- **`NaN` passes every range check.** `until <= now` and `until > limit` are both
+  false, so a session file holding `NaN` was a session for ever; JSON parses it.
+
 ## Neighbourhood maintenance
 
 - **Two dialers, one address.** `_pending_connections` stops two

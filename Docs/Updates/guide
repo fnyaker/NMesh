@@ -827,6 +827,13 @@ descriptor Python opens is close-on-exec (PEP 446), so the listening sockets are
 gone by the time the new image binds them; the node is stopped first anyway,
 because a peer deserves a closed link rather than a reset one.
 
+"The node is stopped first" means **everything** is: the apps and the programs
+started with `--launch` too, by the same bounded stop a signal runs
+(`Shutdown` in `scripts/nmesh_node.py`, handed to the console by
+`WebConsole.set_shutdown`). Stopping the node alone left those programs running
+beside the ones the new image started. A signal that arrives during a restart
+wins: the process ends and does not come back.
+
 `install.sh` writes `Restart=always` into the systemd unit, `KeepAlive` into the
 launchd plist, and `NMESH_SERVICE_MANAGED=1` into **every** unit it writes — the
 runit service under Termux included, which is where it was missing: `runsv`

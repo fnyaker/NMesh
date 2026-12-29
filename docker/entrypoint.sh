@@ -11,8 +11,9 @@
 #   NMESH_LISTEN          mesh TCP listen addr     (default 0.0.0.0:9000)
 #   NMESH_CONSOLE_HOST    web console bind host    (default 0.0.0.0)
 #   NMESH_CONSOLE_PORT    web console port         (default 8787)
-#   NMESH_CONSOLE_PASSWORD  console login password (optional; read straight from
-#                           the env by nmesh_node.py — if unset, a strong one
+#   NMESH_CONSOLE_PASSWORD  console password of the first start (optional; read
+#                           straight from the env by nmesh_node.py, ignored once
+#                           one is stored in $NMESH_DATA — if unset, a strong one
 #                           is generated and kept in $NMESH_DATA/console.first-password)
 #   NMESH_CONNECTOR_PORT  data connector port      (optional)
 #   NMESH_SPOOL           spool directory          (optional, store-and-forward)

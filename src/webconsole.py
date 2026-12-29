@@ -48,6 +48,7 @@ from .control import listing
 from . import updater
 from . import console_auth
 from . import console_sessions
+from . import safe_file
 from .version import __version__
 from .control.modules.settings import write_settings
 from .webassets import (NODE_HTML, NODE_JS, NODE_CSS,
@@ -291,6 +292,11 @@ class _WebSurface:
     def __init__(self, console) -> None:
         self._console = console
 
+    def bound(self):
+        """Where this console answers now — its own socket is no obstacle to a
+        setting that names the same port (`src/control/modules/settings.py`)."""
+        return self._console.bound
+
     def routes(self) -> list:
         from . import webassets
         out = []
@@ -390,7 +396,18 @@ class WebConsole:
         # parallel logins is a memory and CPU lever regardless of the lockout.
         self._attempts_in_flight = 0
 
+        # What went wrong with a file and did not stop the console, as
+        # ``(key, summary, detail)`` for whoever has a notice board to put it on.
+        self.problems: list[tuple[str, str, str]] = []
+        self._bind_lock = threading.Lock()
+        self._attached = self._stopped = False
+        # How everything beside the console stops, when somebody owns more than
+        # the node (`set_shutdown`); and what to do if that never answers.
+        self._stop_everything = None
+        self._abandon = None
+
         self.generated_password: str | None = None
+        self.launch_password_ignored = False
         self._salt, self._pw_hash = self._load_or_create_credentials(password)
         self._ssl_ctx = self._build_ssl_context() if use_tls else None
         # The sessions a command line asked to keep across restarts
@@ -405,11 +422,29 @@ class WebConsole:
         return console_auth.path_for(self._state_dir)
 
     def _load_or_create_credentials(self, password: str | None):
+        """``(salt, hash)`` — ``(b"", None)`` when nobody can sign in.
+
+        ``password`` is a **seed**: it creates the credential of a first start
+        and never replaces one. It used to rewrite the file at every start, so
+        a password changed in the console — because it had leaked, say — was
+        undone by the next restart."""
         path = self._cred_path()
-        if password is None:
+        try:
             stored = console_auth.read(path)
-            if stored is not None:
-                return stored
+        except console_auth.CredentialError as exc:
+            # Locked, not open and not absent: no password matches, and the
+            # rest of the console (an operator's fleet session, the apps' own
+            # calls) goes on.
+            self.problems.append((
+                "console.password", "Nobody can sign in to the web console",
+                f"{exc} Reset it: ./install.sh --reset-password, or python "
+                f"scripts/nmesh_password.py {self._state_dir}, then restart"))
+            return b"", None
+        if stored is not None:
+            self.launch_password_ignored = (
+                password is not None and not console_auth.check(password, *stored))
+            return stored
+        if password is None:
             password = console_auth.generate()
             self.generated_password = password
         if path:
@@ -426,12 +461,19 @@ class WebConsole:
         return salt, console_auth.hash_password(password, salt)
 
     @property
+    def locked(self) -> bool:
+        """The stored credential cannot be read, so no password is right."""
+        return self._pw_hash is None
+
+    @property
     def first_password_path(self) -> str | None:
         """Where a generated password still waits to be read, or ``None``."""
         path = console_auth.first_path_for(self._state_dir)
         return path if path and os.path.exists(path) else None
 
     def _check_password(self, password: str) -> bool:
+        if self.locked:
+            return False
         ok = console_auth.check(password, self._salt, self._pw_hash)
         if ok:
             # Somebody has it: the copy on disk has done its job.
@@ -488,7 +530,21 @@ class WebConsole:
             # and a console that fails to start with an opaque TLS error.
             self._write_private(cert_path, cert_pem)
             self._write_private(key_path, key_pem)
-        ctx.load_cert_chain(cert_path, key_path)
+        try:
+            ctx.load_cert_chain(cert_path, key_path)
+        except ssl.SSLError:
+            if not loaded:
+                raise
+            # A pair that is damaged is no pair: nothing can be served with it.
+            # Kept aside, replaced, and said — the fingerprint changes.
+            kept = safe_file.set_aside(cert_path)
+            if safe_file.set_aside(key_path) is None or kept is None:
+                raise
+            self.problems.append((
+                "console.certificate", "The web console has a new certificate",
+                "the stored one was damaged; browsers will ask to accept the "
+                "new one, whose fingerprint the node prints at start"))
+            return self._build_ssl_context()
         self.cert_fingerprint = hashlib.sha256(
             ssl.PEM_cert_to_DER_cert(cert_pem.decode())
         ).hexdigest()
@@ -745,6 +801,18 @@ class WebConsole:
         return write_settings(self._config_path, {name: value})[0]
 
     def start(self, loop: asyncio.AbstractEventLoop | None = None) -> None:
+        self.attach(loop)
+        self.bind(self.host, self.port)
+
+    def attach(self, loop: asyncio.AbstractEventLoop | None = None) -> None:
+        """Wire the console to the running node — everything but the socket.
+
+        Apart from :meth:`bind` because the control plane, the restart and the
+        apps' own calls do not go through the port a browser uses, and must not
+        be lost with it."""
+        if self._attached:
+            return
+        self._attached, self._stopped = True, False
         self._loop = loop or asyncio.get_event_loop()
         self._control_context.bind_loop(self._loop)
         # A page holding the change stream open is somebody here for as long as
@@ -758,16 +826,48 @@ class WebConsole:
         elif self._chat_bridge is not None:
             self._chat_bridge.start(self._loop)
         self._node.set_change_listener(self._changes.note)
-        handler = _make_handler(self)
-        self._server = HardenedServer((self.host, self.port), handler)
-        if self._ssl_ctx is not None:
-            self._server.wrap_tls(self._ssl_ctx)
-        # If port was 0, capture the OS-assigned one.
-        self.port = self._server.server_address[1]
-        self._thread = threading.Thread(
-            target=lambda: self._server.serve_forever(poll_interval=_SHUTDOWN_POLL),
-            name="nmesh-console", daemon=True)
-        self._thread.start()
+
+    @property
+    def bound(self) -> tuple[str, int] | None:
+        """The address a browser reaches right now, or ``None``."""
+        return (self.host, self.port) if self._server is not None else None
+
+    def bind(self, host: str, port: int) -> None:
+        """Serve at this address, and stop serving at the previous one.
+
+        Raises ``OSError`` when it cannot, and then nothing has moved. Sessions
+        belong to the console, not to its socket: they survive the move."""
+        if not self._bind_lock.acquire(blocking=False):
+            raise OSError("the console is already opening an address")
+        try:
+            if self._stopped:
+                raise OSError("the console has stopped")
+            server = HardenedServer((host, port), _make_handler(self))
+            try:
+                if self._ssl_ctx is not None:
+                    server.wrap_tls(self._ssl_ctx)
+            except BaseException:
+                server.server_close()
+                raise
+            previous = self._server, self._thread
+            self._server = server
+            # If port was 0, capture the OS-assigned one.
+            self.host, self.port = host, server.server_address[1]
+            self._thread = threading.Thread(
+                target=lambda: server.serve_forever(poll_interval=_SHUTDOWN_POLL),
+                name="nmesh-console", daemon=True)
+            self._thread.start()
+        finally:
+            self._bind_lock.release()
+        self._retire(*previous)
+
+    @staticmethod
+    def _retire(server, thread) -> None:
+        if server is not None:
+            server.shutdown()
+            server.server_close()
+        if thread is not None:
+            thread.join(timeout=5.0)
 
     # -- the control channel ----------------------------------------------
     #
@@ -839,6 +939,16 @@ class WebConsole:
 
     _RESTART_DELAY = 1.0        # let the operator's response reach them first
 
+    def set_shutdown(self, stop, abandon=None) -> None:
+        """Whoever started more than this node says how all of it stops.
+
+        ``stop()`` is awaited on the node's loop before the process comes back,
+        and answers ``False`` when it should not: somebody asked it to end.
+        ``abandon()`` is called when ``stop`` failed or never answered.
+        Stopping the node alone left the programs launched beside it running,
+        and the next image started them a second time."""
+        self._stop_everything, self._abandon = stop, abandon
+
     def _restart_worker(self, mode: str) -> None:
         """Stop the node properly, then come back. Never returns on success."""
         time.sleep(self._RESTART_DELAY)
@@ -846,10 +956,16 @@ class WebConsole:
             if self._loop is not None and not self._loop.is_closed():
                 # Bounded: a peer refusing to close must not keep the old code
                 # running for ever, which is the thing we are here to end.
-                asyncio.run_coroutine_threadsafe(
-                    self._node.stop(), self._loop).result(timeout=20.0)
+                stop = self._stop_everything or self._node.stop
+                if asyncio.run_coroutine_threadsafe(
+                        stop(), self._loop).result(timeout=20.0) is False:
+                    return
+            elif self._stop_everything is not None:
+                return          # the process is already on its way out
         except Exception:
-            pass                # going down regardless; state writes are bounded
+            # Going down regardless; state writes are bounded.
+            if self._abandon is not None:
+                self._abandon()
         if mode == updater.RESTART_REEXEC:
             try:
                 updater.reexec()
@@ -886,13 +1002,11 @@ class WebConsole:
         drop = getattr(self._node, "drop_awake", None)
         if drop is not None:
             drop("console stream")   # a console that has stopped holds nothing
-        if self._server is not None:
-            self._server.shutdown()
-            self._server.server_close()
-            self._server = None
-        if self._thread is not None:
-            self._thread.join(timeout=5.0)
-            self._thread = None
+        self._stopped, self._attached = True, False
+        with self._bind_lock:       # one opening right now is closed, not missed
+            server, self._server = self._server, None
+            thread, self._thread = self._thread, None
+        self._retire(server, thread)
         if self._app_host is None and self._chat_bridge is not None:
             self._chat_bridge.stop()
 

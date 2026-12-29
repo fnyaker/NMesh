@@ -439,7 +439,9 @@ python scripts/nmesh_node.py --connector-port 8790 \
 `--launch` needs a connector: pass `--connector-port`, or enable a built-in app
 (chat, contacts, fleet), which creates one itself. Without either, the launcher
 has nothing to inject and `--launch` is ignored with a note. When the node
-stops, every launched app is terminated cleanly.
+stops, every launched app is terminated cleanly. A command that cannot be started
+is reported and skipped, and `NMESH_CONSOLE_PASSWORD` is never in the environment
+an app is given.
 
 Writing the app:
 
