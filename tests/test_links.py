@@ -14,7 +14,8 @@ import time
 
 import pytest
 
-from src.mesh.constants import _RECONNECT_PATIENT_MAX, _RECONNECT_WINDOW
+from src.mesh.constants import (_LINK_LASTED, _RECONNECT_PATIENT_MAX,
+                                _RECONNECT_WINDOW)
 from src.mesh.links import (LOST, MEDIUM, NEAR, RESCUE, RULES, SECOND, LinkBook,
                             Reason)
 from src.node import MeshNode, _Peer
@@ -55,6 +56,33 @@ class TestTheBook:
         book.drop(_id(5), RESCUE)
         book.want(_id(900), RESCUE, 0.0)
         assert book.get(_id(5), RESCUE) is None and book.wants(_id(0), RESCUE)
+
+    def test_a_node_that_answers_and_hangs_up_costs_more_each_time(self):
+        book, now, waits = LinkBook(), 0.0, []
+        for _ in range(8):
+            book.want(A, LOST, now)
+            book.want(A, NEAR, now)     # being near does not bring it forward
+            waits.append(book.next_due(now) - now)
+            now += waits[-1]
+            assert book.due(now - 0.01, ROOM) == []
+            assert book.due(now, ROOM) == [(A, LOST)]
+            book.started(A, LOST)
+            book.ended(A, True, now)
+            assert not book.wants(A, LOST) and book.due(now + 9, ROOM) == []
+            now += 1.0
+        assert waits == sorted(waits) and waits[-1] == RULES[LOST].longest
+
+    def test_a_link_that_lasted_clears_what_the_chase_cost(self):
+        book = LinkBook()
+        book.want(A, LOST, 0.0)
+        for _ in range(5):
+            _fail(book, A, LOST, 0.0)
+        book.linked(A, 100.0)
+        book.linked(A, 125.0)           # a second link does not start it over
+        book.want(A, LOST, 100.0 + _LINK_LASTED)
+        held = book.get(A, LOST)
+        assert held.attempts == 0
+        assert held.due == 100.0 + _LINK_LASTED + RULES[LOST].start
 
     def test_one_dial_for_a_node_wanted_for_everything(self):
         book = LinkBook()
@@ -151,7 +179,7 @@ class TestTheBook:
         book.started(A, reason)
         book.ended(A, True, 0.0)
         route = (LOST, NEAR, MEDIUM)
-        assert [r for r in Reason if book.get(A, r) is None] == [
+        assert [r for r in Reason if not book.wants(A, r)] == [
             r for r in Reason if r is reason or (reason in route and r in route)]
         book.ended(A, True, 0.0)            # no dial is open: nothing to say
 
@@ -180,7 +208,7 @@ class TestTheBook:
         book = LinkBook()
         for reason in Reason:
             book.want(A, reason, 0.0)
-        book.linked(A)
+        book.linked(A, 0.0)
         assert [r for r in Reason if book.wants(A, r)] == [RESCUE, SECOND]
         book.forget(A)
         assert not any(book.get(A, reason) for reason in Reason)

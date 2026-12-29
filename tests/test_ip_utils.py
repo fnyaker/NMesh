@@ -269,6 +269,11 @@ class TestAnAddressAPeerNamed:
             ["192.168.7.2", "fd00:1::9", "2001:db8:5::1", "::1", "fe80::1", "x"]
         )[:2] == ["192.168.7.0/24", "fd00:1::/64"]
 
+    def test_a_tunnel_gives_its_address_without_a_network(self, monkeypatch):
+        monkeypatch.setattr(ip_utils, "local_networks", lambda: [])
+        assert ip_utils.gossip_networks(["100.64.3.4", "10.8.0.2", "8.8.8.8"]) == [
+            "100.64.0.0/10", "10.8.0.0/24"]
+
     async def test_a_name_is_judged_by_where_it_leads_and_pinned_to_it(self, monkeypatch):
         """And looked up once: the second answer could be another."""
         from src.transports import resolve

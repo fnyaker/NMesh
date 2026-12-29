@@ -102,10 +102,10 @@ class TestTheManualRetry:
         Here we dial only what we already know of it."""
         node = _node()
         target = _peer_id(8)
-        node._routing.add(target, ["fake://known:1"])
+        node._routing.add(target, ["fake://known-1"])
         dialled = []
 
-        async def _spy(node_id, uri, timeout):
+        async def _spy(node_id, uri, timeout, **_):
             dialled.append(uri)
             return None
         node._dial_uri = _spy
@@ -118,15 +118,15 @@ class TestTheManualRetry:
     async def test_every_address_is_reported_with_what_it_did(self):
         node = _node()
         target = _peer_id(9)
-        node._routing.add(target, ["fake://a:1", "fake://b:2"])
+        node._routing.add(target, ["fake://a-1", "fake://b-2"])
 
-        async def _fail(node_id, uri, timeout):
+        async def _fail(node_id, uri, timeout, **_):
             node._note_dial(node_id.raw.hex(), uri, "refused", "ConnectionRefusedError")
             return None
         node._dial_uri = _fail
         result = await node.console_retry_addresses(target.raw.hex())
         assert result["ok"] is True and result["connected"] is False
-        assert [row["uri"] for row in result["results"]] == ["fake://a:1", "fake://b:2"]
+        assert [row["uri"] for row in result["results"]] == ["fake://a-1", "fake://b-2"]
         assert all(row["outcome"] == "refused" for row in result["results"])
         assert all(row["detail"] == "ConnectionRefusedError" for row in result["results"])
 
@@ -136,10 +136,10 @@ class TestTheManualRetry:
         « ouvre-en quatre »."""
         node = _node()
         target = _peer_id(10)
-        node._routing.add(target, ["fake://a:1", "fake://b:2", "fake://c:3"])
+        node._routing.add(target, ["fake://a-1", "fake://b-2", "fake://c-3"])
         tried = []
 
-        async def _first_wins(node_id, uri, timeout):
+        async def _first_wins(node_id, uri, timeout, **_):
             tried.append(uri)
             node._note_dial(node_id.raw.hex(), uri, "connected")
             return object()
@@ -152,15 +152,15 @@ class TestTheManualRetry:
     async def test_one_named_address_dials_only_that_one(self):
         node = _node()
         target = _peer_id(11)
-        node._routing.add(target, ["fake://a:1", "fake://b:2"])
+        node._routing.add(target, ["fake://a-1", "fake://b-2"])
         tried = []
 
-        async def _spy(node_id, uri, timeout):
+        async def _spy(node_id, uri, timeout, **_):
             tried.append(uri)
             return None
         node._dial_uri = _spy
-        await node.console_retry_addresses(target.raw.hex(), "fake://b:2")
-        assert tried == ["fake://b:2"]
+        await node.console_retry_addresses(target.raw.hex(), "fake://b-2")
+        assert tried == ["fake://b-2"]
 
 
 class TestThePeriodicRetry:
@@ -169,7 +169,7 @@ class TestThePeriodicRetry:
     @pytest.mark.asyncio
     async def test_nothing_is_dialled_while_every_medium_says_zero(self):
         node = _node()
-        node._routing.add(_peer_id(1), ["fake://a:1"])
+        node._routing.add(_peer_id(1), ["fake://a-1"])
         node._dial_uri = _never_called
         assert await dial_due(node) == 0
 
@@ -181,7 +181,7 @@ class TestThePeriodicRetry:
         node._retry_interval = lambda uri: 10.0
         dialled = []
 
-        async def _spy(node_id, uri, timeout):
+        async def _spy(node_id, uri, timeout, **_):
             dialled.append(uri)
             return None
         node._dial_uri = _spy
@@ -192,9 +192,9 @@ class TestThePeriodicRetry:
     async def test_an_address_tried_recently_is_left_alone(self):
         node = _node()
         target = _peer_id(3)
-        node._routing.add(target, ["fake://a:1"])
+        node._routing.add(target, ["fake://a-1"])
         node._retry_interval = lambda uri: 300.0
-        node._note_dial(target.raw.hex(), "fake://a:1", "timeout")
+        node._note_dial(target.raw.hex(), "fake://a-1", "timeout")
         node._dial_uri = _never_called
         assert await dial_due(node) == 0
 
@@ -202,24 +202,24 @@ class TestThePeriodicRetry:
     async def test_it_is_dialled_again_once_the_interval_has_passed(self):
         node = _node()
         target = _peer_id(4)
-        node._routing.add(target, ["fake://a:1"])
+        node._routing.add(target, ["fake://a-1"])
         node._retry_interval = lambda uri: 1.0
-        node._note_dial(target.raw.hex(), "fake://a:1", "timeout")
-        node._dial_log[target.raw.hex()]["fake://a:1"]["at"] = time.monotonic() - 5
+        node._note_dial(target.raw.hex(), "fake://a-1", "timeout")
+        node._dial_log[target.raw.hex()]["fake://a-1"]["at"] = time.monotonic() - 5
         dialled = []
 
-        async def _spy(node_id, uri, timeout):
+        async def _spy(node_id, uri, timeout, **_):
             dialled.append(uri)
             return None
         node._dial_uri = _spy
         assert await dial_due(node) == 1
-        assert dialled == ["fake://a:1"]
+        assert dialled == ["fake://a-1"]
 
     @pytest.mark.asyncio
     async def test_a_node_already_linked_is_never_dialled(self):
         node = _node()
         target = _peer_id(5)
-        node._routing.add(target, ["fake://a:1"])
+        node._routing.add(target, ["fake://a-1"])
         node._retry_interval = lambda uri: 1.0
         fake = FakeTransport()
         peer = await node._inject_peer(fake)
@@ -237,7 +237,7 @@ class TestThePeriodicRetry:
         monkeypatch.setitem(links.RULES, links.MEDIUM,
                             replace(links.RULES[links.MEDIUM], gap=0.01))
         node = _node()
-        node._routing.add(_peer_id(6), ["fake://a:1"])
+        node._routing.add(_peer_id(6), ["fake://a-1"])
         node._retry_interval = lambda uri: 0.0001
         calls = []
 
@@ -322,17 +322,17 @@ class TestPriorityAndBalance:
         """"Never tried" is neither good news nor bad news."""
         node = _node()
         node.set_transport_balance(0)
-        never = node._address_score("fake://a:1", None)
-        assert node._address_score("fake://a:1", 1.0) > never
-        assert node._address_score("fake://a:1", 500.0) < never
+        never = node._address_score("fake://a-1", None)
+        assert node._address_score("fake://a-1", 1.0) > never
+        assert node._address_score("fake://a-1", 500.0) < never
 
     def test_latency_curves_so_one_absurd_number_flattens_nothing(self):
         """A linear scale would let one 4 s reading crush every real difference
         between 5 and 50 ms."""
         node = _node()
         node.set_transport_balance(0)
-        near = node._address_score("fake://a:1", 5.0) - node._address_score("fake://a:1", 50.0)
-        far = node._address_score("fake://a:1", 4000.0) - node._address_score("fake://a:1", 4050.0)
+        near = node._address_score("fake://a-1", 5.0) - node._address_score("fake://a-1", 50.0)
+        far = node._address_score("fake://a-1", 4000.0) - node._address_score("fake://a-1", 4050.0)
         assert near > far * 50
 
     @pytest.mark.asyncio
@@ -386,6 +386,6 @@ class TestPriorityAndBalance:
                 raise RuntimeError("no idea")
         node = _node()
         node._transport_manager = Mute()
-        assert node._transport_priority("fake://a:1") == 0
-        assert node._preferred(["fake://a:1", "fake://b:2"])
+        assert node._transport_priority("fake://a-1") == 0
+        assert node._preferred(["fake://a-1", "fake://b-2"])
         assert node.transport_preference() == []

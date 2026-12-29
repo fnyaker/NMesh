@@ -238,12 +238,23 @@ class TCPTransport(BaseTransport):
         self._server = await _open_server(_accept, address)
         await connected.wait()
 
-    async def send(self, packet: Packet) -> None:
+    def _open_writer(self):
         writer = self._writer
         if writer is None:
             raise ConnectionError("not connected")
         if writer.transport.is_closing():
             raise ConnectionError(self._end_reason or "the tcp link is closed")
+        return writer
+
+    def offer(self, packet: Packet) -> bool:
+        writer = self._open_writer()
+        if writer.transport.get_write_buffer_size() > self._high():
+            return False
+        self._write(writer, packet)
+        return True
+
+    async def send(self, packet: Packet) -> None:
+        writer = self._open_writer()
         # Room first, then the write — and room is waited for with a bound. In
         # that order a refused packet is one that never touched the stream, so
         # a frame can never be half-written by a cancellation or a timeout, and
@@ -257,6 +268,9 @@ class TCPTransport(BaseTransport):
             except TimeoutError:
                 self._note_busy(writer)
                 raise LinkBusy("tcp send buffer full") from None
+        self._write(writer, packet)
+
+    def _write(self, writer, packet: Packet) -> None:
         # Packed only now, with nothing awaited before the write: on a sealed link
         # this is where the frame gets its number, and a stream has no gaps.
         data = packet.pack()

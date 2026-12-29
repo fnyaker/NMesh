@@ -223,6 +223,14 @@ class _FakePeer:
         self.agreed = None
     async def send(self, pkt):
         self.sent.append(pkt)
+
+    def post(self, pkt):
+        self.sent.append(pkt)
+        return True
+
+    async def pass_on(self, pkt):
+        return self.post(pkt)
+
     async def stop(self):
         pass
 

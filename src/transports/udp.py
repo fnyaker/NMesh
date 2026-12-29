@@ -1412,15 +1412,21 @@ class UDPTransport(BaseTransport):
         except (OSError, ConnectionError):
             pass
 
-    async def send(self, packet: Packet) -> None:
-        """Send a packet over the reliable UDP link."""
+    def offer(self, packet: Packet) -> bool:
+        self._check_open()
+        return self._link.enqueue(packet)
+
+    def _check_open(self) -> None:
         if self._closed:
             raise ConnectionError(self._end_reason or "udp transport closed")
         # Without a socket but with a server, the listener is being opened again
         # (`_reopen`) and the link goes on over the new one.
         if self._remote is None or (self._sock is None and self._server is None):
             raise ConnectionError("udp transport not connected")
-        if self._link.enqueue(packet):
+
+    async def send(self, packet: Packet) -> None:
+        """Send a packet over the reliable UDP link."""
+        if self.offer(packet):
             return
         try:
             async with asyncio.timeout(_SEND_WAIT):

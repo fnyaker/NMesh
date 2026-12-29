@@ -339,7 +339,7 @@ class TestTheSchedule:
         owe(node, TARGET, NEAR, attempts=2)
         owe(node, TARGET, MEDIUM)
         node._link_came_up(TARGET)
-        assert not any(node._link_book.get(TARGET, reason) for reason in RULES)
+        assert not any(node._link_book.wants(TARGET, reason) for reason in RULES)
 
 
 class TestSeveralNodesLostAtOnce:

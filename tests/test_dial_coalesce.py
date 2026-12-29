@@ -15,14 +15,14 @@ from src.node_id import NodeID
 from tests.conftest import make_manager
 
 TARGET = NodeID(b"\x42" * 20)
-URI = "fake://a:1"
+URI = "fake://a-1"
 
 
 def _node_counting_dials(delay: float = 0.05, result=None):
     node = MeshNode(transport_manager=make_manager())
     calls = []
 
-    async def _open(node_id, node_hex, uri, timeout, probe):
+    async def _open(node_id, node_hex, uri, timeout, probe, there=None):
         calls.append((uri, probe))
         await asyncio.sleep(delay)
         return result
@@ -45,8 +45,8 @@ class TestOneDialPerAddress:
     async def test_other_addresses_are_not_held_back(self):
         node, calls = _node_counting_dials()
         await asyncio.gather(node._dial_uri(TARGET, URI, 1.0),
-                             node._dial_uri(TARGET, "fake://b:1", 1.0))
-        assert sorted(uri for uri, _ in calls) == [URI, "fake://b:1"]
+                             node._dial_uri(TARGET, "fake://b-1", 1.0))
+        assert sorted(uri for uri, _ in calls) == [URI, "fake://b-1"]
 
     async def test_a_dial_after_the_first_ended_dials_again(self):
         node, calls = _node_counting_dials()

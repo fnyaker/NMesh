@@ -10,11 +10,15 @@ import itertools
 import os
 import time
 
-from .. import features
+from .. import faults, features
 from ..transports import medium
 from ..crypto import SessionKey
 from ..metrics import Counters, LinkQuality
 from .constants import *  # noqa: F401,F403
+from .messages import (CAPABILITIES, CHALLENGE, GOV, HANDSHAKE, HANDSHAKE_ACK,
+                       KA_PROPOSE, KA_REQUEST, LINK2, LINK_RELEASE,
+                       OBSERVED_ADDR, PING, PONG, STOP_RELAY)
+from .sending import Outgoing
 from ..node_id import NodeID
 from ..packet import (MSG_ID_BLAKE2B, MSG_ID_SHA256, Packet, SEALED_OVERHEAD,
                       SealedFrame)
@@ -26,6 +30,11 @@ from ..transport import BaseTransport
 # ---------------------------------------------------------------------------
 # Peer state
 # ---------------------------------------------------------------------------
+
+# What the link itself lives on: ahead of whatever it carries.
+_URGENT = frozenset((PING, PONG, CHALLENGE, HANDSHAKE, HANDSHAKE_ACK, LINK2, GOV,
+                     KA_PROPOSE, KA_REQUEST, LINK_RELEASE, OBSERVED_ADDR,
+                     CAPABILITIES, STOP_RELAY))
 
 # Numbers the links this process opens, so a line in the log and a line in a
 # trace can be said to be about the same link. Process-local and meaningless
@@ -259,6 +268,12 @@ class _Peer:
         # node mutes it (`MeshNode._tarpit`) rather than have it closed here.
         self.on_overflow = None
         self._task: asyncio.Task | None = None
+        # The link failed under a packet nobody was waiting for, or was too full
+        # for one. Set by the node.
+        self.on_broken = None
+        self.on_refused = None
+        self._outgoing = Outgoing(self._carry, self._offer, self._broken,
+                                  self._refused)
 
     async def start(self, on_packet) -> None:
         self._task = asyncio.create_task(self._run(on_packet))
@@ -428,10 +443,52 @@ class _Peer:
         return MSG_ID_SHA256
 
     async def send(self, packet: Packet) -> None:
+        """Wait for the medium to take it. Never from the receive loop of
+        another link: that is what :meth:`post` is for."""
+        await self._outgoing.send(packet, packet.type in _URGENT)
+
+    def post(self, packet: Packet) -> bool:
+        """Leave it to go when it can; False when the link is too full for that.
+        Never waits, and raises when the link is known to be gone."""
+        return self._outgoing.post(packet, packet.wire_len, packet.type in _URGENT)
+
+    async def pass_on(self, packet: Packet) -> bool:
+        """:meth:`post`, holding a receive loop a second at most for room."""
+        return await self._outgoing.pass_on(packet, packet.wire_len,
+                                            packet.type in _URGENT)
+
+    def _for_medium(self, packet: Packet) -> tuple:
         packet = packet.for_link(self.msg_id_algorithm())
-        carried = packet if self.sealed is None else _Sealing(self.sealed, packet)
+        return packet, (packet if self.sealed is None
+                        else _Sealing(self.sealed, packet))
+
+    async def _carry(self, packet: Packet) -> None:
+        packet, carried = self._for_medium(packet)
         await self.transport.send(carried)
-        nbytes = carried.wire_len
+        self._note_out(packet, carried.wire_len)
+
+    def _offer(self, packet: Packet) -> bool:
+        packet, carried = self._for_medium(packet)
+        offer = getattr(self.transport, "offer", None)
+        if offer is None or offer(carried) is not True:
+            return False
+        self._note_out(packet, carried.wire_len)
+        return True
+
+    def _broken(self, exc: BaseException) -> None:
+        self._tell(self.on_broken, exc)
+
+    def _refused(self, packet: Packet) -> None:
+        self._tell(self.on_refused, packet)
+
+    def _tell(self, hook, what) -> None:
+        if hook is not None:
+            try:
+                hook(self, what)
+            except Exception as exc:            # noqa: BLE001 — a bug of ours
+                faults.note("link hook", exc)
+
+    def _note_out(self, packet: Packet, nbytes: int) -> None:
         self.counters.on_out(nbytes)
         if self.total is not None:
             self.total.on_out(nbytes)
@@ -441,6 +498,7 @@ class _Peer:
 
     async def stop(self) -> None:
         self.on_dead = None  # intentional shutdown — do not trigger reaping
+        self._outgoing.stop()
         if self._task:
             self._task.cancel()
             # Bounded. A cancelled receive task normally dies at once, but when
@@ -454,7 +512,7 @@ class _Peer:
                     await self._task
             except (asyncio.CancelledError, TimeoutError, Exception):
                 pass
-        await self.transport.close()
+        await medium.close(self.transport)
 
 
 __all__ = [

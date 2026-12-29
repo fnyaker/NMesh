@@ -525,6 +525,11 @@ _FORGOTTEN_MAX            = 256    # nodes the operator told us to forget
 # Everything about it is bounded — this is a loop that a peer disconnecting can
 # start, and no such loop may run flat out (see gotchas §12).
 _RECONNECT_FIRST_DELAY    = 0.5    # a socket still closing is not dialled
+_TURN_WAIT                = 10.0   # for a turn on a link others are writing to
+_OUTBOX_PACKETS           = 256    # left on one link by whoever must not wait…
+_OUTBOX_BYTES             = 256 * 1024
+_ROOM_WAIT                = 1.0    # …and how long a link serving it waits there
+_LINK_LASTED              = 30.0   # a link lost sooner is one more failure
 _RECONNECT_BACKOFF_MAX    = 15.0
 _RECONNECT_WINDOW         = 120.0  # how long one identity is chased at this rate
 _RECONNECT_NODES_TRACKED  = 16
@@ -1093,6 +1098,11 @@ __all__ = [
     "_REACH_PENDING_MAX",
     "_REACH_PENDING_TTL",
     "_REACH_PROBE_RATE_MAX",
+    "_LINK_LASTED",
+    "_OUTBOX_BYTES",
+    "_OUTBOX_PACKETS",
+    "_ROOM_WAIT",
+    "_TURN_WAIT",
     "_RECONNECT_BACKOFF_MAX",
     "_RECONNECT_FIRST_DELAY",
     "_RECONNECT_MAX_IN_FLIGHT",

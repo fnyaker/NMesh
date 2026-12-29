@@ -446,7 +446,7 @@ def _authed(node: MeshNode, target: NodeID, *, transport=None) -> _Peer:
     peer = node._new_peer(transport or FakeTransport(), is_client_side=True)
     peer.authenticated_id = target
     peer.session = object()
-    peer.remote_addr = "fake://a:1"
+    peer.remote_addr = "fake://a-1"
     node._peers.append(peer)
     return peer
 
@@ -605,7 +605,7 @@ class TestNoLinkEndsWithoutALine:
             peer.answered_as = NodeID(b"\x33" * 20)
             return False
         node._wait_for_peer_authenticated = answered_elsewhere
-        await node._dial_uri(TARGET, "fake://h:1", 0.5)
+        await node._dial_uri(TARGET, "fake://h-1", 0.5)
         [line] = _lines(node, "unauthenticated link ended")
         assert line["fields"]["reason"] == "the dial did not reach the node it was for"
         await node.stop()

@@ -75,7 +75,7 @@ class LinksMixin:
 
     def _link_came_up(self, node_id: NodeID) -> None:
         self._forgotten.pop(node_id, None)
-        self._link_book.linked(node_id)
+        self._link_book.linked(node_id, time.monotonic())
 
     def _stop_wanting(self, node_id: NodeID, *, forgotten: bool = False) -> None:
         """Out of the book, and the dial under way with it."""

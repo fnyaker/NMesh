@@ -39,6 +39,10 @@ class FakeTransport(BaseTransport):
     async def send(self, packet: Packet) -> None:
         self.sent.append(on_the_wire(packet))
 
+    def offer(self, packet: Packet) -> bool:
+        self.sent.append(on_the_wire(packet))
+        return True
+
     async def receive(self) -> Packet:
         return await self._queue.get()
 

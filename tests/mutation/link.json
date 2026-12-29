@@ -663,8 +663,8 @@
     "id": "spool-from-gossip",
     "what": "An address on this disk is dialled because a peer named it.",
     "file": "src/node.py",
-    "old": "        if not self._may_dial(node_id, uri):",
-    "new": "        if False:",
+    "old": "                self._transport_manager.dialable_from_gossip(uri)\n                and gossip_address_ok(",
+    "new": "                True\n                and gossip_address_ok(",
     "tests": [
       "tests/test_node_breaches.py::TestAnAddressTheNetworkNames::test_a_spool_makes_nothing_on_this_disk"
     ]

@@ -250,6 +250,13 @@ class BaseTransport(ABC):
         only when the link itself is gone."""
         ...
 
+    def offer(self, packet: Packet) -> bool:
+        """:meth:`send` if there is room this instant, and True; else False and
+        the packet untouched. Raises ``ConnectionError`` as ``send`` does.
+
+        Optional: a medium that leaves it out costs a task per packet passed on."""
+        return False
+
     @abstractmethod
     async def receive(self) -> Packet | SealedFrame:
         """Block until a frame is received: what :func:`src.packet.read_frame`

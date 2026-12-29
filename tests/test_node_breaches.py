@@ -413,8 +413,8 @@ class TestAnAddressTheNetworkNames:
         node = await self._node()
         uri = f"spool://{tmp_path / 'ours'}"
         node._routing.add(world.member.id, [uri], b"", verified=True)
-        assert node._may_dial(world.member.id, uri)
-        assert not node._may_dial(world.third.id, uri)
+        assert await node._where_to_dial(world.member.id, uri)
+        assert not await node._where_to_dial(world.third.id, uri)
         await node.stop()
 
 
@@ -539,8 +539,8 @@ async def test_an_address_the_network_named_is_dialled_if_its_medium_allows():
     manager.register("tcp", FakeTransport, FakeUDPServer)
     manager.register("spool", SpoolTransport, SpoolServer)
     node = MeshNode(manager)
-    assert node._may_dial(None, "tcp://192.0.2.4:9000")
-    assert not node._may_dial(None, "spool:///tmp/x")
+    assert await node._where_to_dial(None, "tcp://192.0.2.4:9000")
+    assert not await node._where_to_dial(None, "spool:///tmp/x")
 
 
 @pytest.mark.parametrize("ptype, charged", [

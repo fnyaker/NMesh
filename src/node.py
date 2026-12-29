@@ -18,7 +18,7 @@ from .logbook import LogBook
 from .trace import Trace
 from .node_id import NodeID
 from . import faults
-from .transports import medium
+from .transports import medium, resolve
 from . import routed
 from .routing import RoutingTable, NodeEntry
 from .transports.contract import BaseTransport, LinkBusy
@@ -45,6 +45,7 @@ from .dht import ContentStore
 from .ip_utils import (link_source, link_stranded, on_a_network_of,
                        probe_local_ip_addresses, route_addresses,
                        expand_listen_uri, announcement_order,
+                       gossip_address_ok, gossip_networks, is_loopback_uri, is_named,
                        split_host_port, is_global_ip, listen_families,
                        source_key, _fmt_host, _uri_host)
 from .net_monitor import NetMonitor
@@ -215,6 +216,7 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
         self._routing = RoutingTable(self._id)
         self._addresses: list[str] = []      # configured listen URIs (may be wildcard)
         self._local_ips: list[str] = []      # cached host addresses (for expansion)
+        self._home_nets: tuple = (None, [])  # `_home_networks`, and from what
         # Every address of ours that is not an interface's: who told us, and
         # what proves it (`own_addresses.py`).
         self._own = OwnAddresses()
@@ -775,7 +777,7 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
                 self._note_listen_failure(uri, exc)
             raise
         if self._udp_server is not None:    # somebody else's attempt won
-            await server.close()
+            await medium.close(server)
             return
         self._udp_server = server
         self._forget_listen_failure(uri)
@@ -792,7 +794,7 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
             self._forget_listen_failure(uri)
         if self._udp_server is None:
             return
-        await self._udp_server.close()
+        await medium.close(self._udp_server)
         self._udp_server = None
         if self._udp_listen_uri and self._udp_listen_uri in self._addresses:
             self._addresses.remove(self._udp_listen_uri)
@@ -1092,7 +1094,7 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
         await self._transport_manager.close_all()
         await self._stop_traversal()
         if self._udp_server is not None:
-            await self._udp_server.close()
+            await medium.close(self._udp_server)
             self._udp_server = None
         if self._net_monitor is not None:
             await self._net_monitor.stop()
@@ -4017,11 +4019,17 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
         self._spawn_closing(self._safe_stop_peer(peer))
 
     async def _send_to_candidates(self, packet: Packet, candidates: list[_Peer],
-                                  *, decrement: bool = False) -> _Peer | None:
+                                  *, decrement: bool = False,
+                                  wait: bool = True) -> _Peer | None:
+        """``wait=False`` from a receive loop: the link it serves must not stand
+        still for as long as another one is full."""
         outgoing = packet.with_decremented_ttl() if decrement else packet
         for peer in candidates:
             try:
-                await peer.send(outgoing)
+                if wait:
+                    await peer.send(outgoing)
+                elif not await peer.pass_on(outgoing):
+                    raise LinkBusy("no room behind it either")
                 if packet.type in _CONVERSATION_TYPES:
                     peer.last_used = time.monotonic()
                 return peer
@@ -4031,14 +4039,26 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
                 # here is what turned load into instability — a congested
                 # queue became a dropped link, a reconnect, a catch-up burst
                 # of every announce we hold, and a queue congested again.
-                self._log_throttled(
-                    ("busy", self._serial(peer)), "a link was too busy to take a packet",
-                    level=logbook.WARN, topic="link",
-                    node=self._short_id(peer.authenticated_id), link=self._label(peer),
-                    type=MESSAGE_NAMES.get(packet.type, f"0x{packet.type:02x}"))
+                self._note_busy_link(peer, packet)
             except Exception as exc:
                 self._drop_failed_peer(peer, exc)
         return None
+
+    def _note_busy_link(self, peer: _Peer, packet: Packet) -> None:
+        self._log_throttled(
+            ("busy", self._serial(peer)), "a link was too busy to take a packet",
+            level=logbook.WARN, topic="link",
+            node=self._short_id(peer.authenticated_id), link=self._label(peer),
+            type=MESSAGE_NAMES.get(packet.type, f"0x{packet.type:02x}"))
+
+    def _fan_out(self, packet: Packet, peers) -> None:
+        """The same words to several links: none of them waits for another."""
+        for peer in peers:
+            try:
+                if not peer.post(packet):
+                    self._note_busy_link(peer, packet)
+            except Exception as exc:            # noqa: BLE001 — the link is gone
+                self._drop_failed_peer(peer, exc)
 
     def _track_route_task(self, coro) -> bool:
         """Run background route work under a hard cap, tracked so stop() can
@@ -4095,7 +4115,7 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
         (send to a live candidate) and defers only the slow acquisition."""
         target = NodeID(packet.dst_id)
         peer = await self._send_to_candidates(
-            packet, self._route_candidates(target))
+            packet, self._route_candidates(target), wait=blocking)
         if peer is not None:
             # Relayed path — try to upgrade to a direct link in the
             # background (direct connect, then UDP hole punch)…
@@ -4118,7 +4138,8 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
                     self._note_path_interest(target)
             return peer
         if not blocking:
-            self._defer_route(packet)
+            if not self._route_candidates(target):      # else full, not absent
+                self._defer_route(packet)
             return None
         peer = await self._ensure_route_to(target)
         if peer is not None:
@@ -4301,7 +4322,7 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
 
     async def _on_new_transport(self, transport: BaseTransport) -> None:
         if len(self._peers) >= _MAX_PEERS or len(self._closing) >= _MAX_PEERS:
-            await transport.close()
+            await medium.close(transport)
             return
         # Unauthenticated links get their own, smaller ceiling. Without it, 128
         # sockets that never finish a handshake take every slot — and `_dial_uri`
@@ -4309,10 +4330,10 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
         # re-join the mesh. The transport read timeout is no defence: any packet
         # resets it, including one the gates drop at the first test.
         if not self._make_room_for_stranger(transport):
-            await transport.close()
+            await medium.close(transport)
             return
         if self._double_accept_held(transport):
-            await transport.close()
+            await medium.close(transport)
             return
         peer = self._new_peer(transport, is_client_side=False)
         self._peers.append(peer)
@@ -4486,7 +4507,7 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
                       f" {_HANDSHAKE_DEADLINE:.0f} s"))
 
     async def _dial_uri(self, node_id: NodeID, uri: str, timeout: float,
-                        *, probe: bool = False) -> _Peer | None:
+                        *, probe: bool = False, asked: bool = False) -> _Peer | None:
         """Dial one address of one node and require it to prove who it is.
 
         The single place an outgoing link is opened: the routing walk, the
@@ -4497,7 +4518,8 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
 
         ``probe`` marks the link as a deliberate second one to a node we already
         reach (the loss rescue): the caller closes the loser itself, so the
-        duplicate reaper must not choose for it.
+        duplicate reaper must not choose for it. ``asked`` says a person chose
+        this very address, which may then point where gossip may not.
 
         Returns the authenticated peer, or ``None``. Never raises: a dial that
         fails is the normal case on a real network, not an error."""
@@ -4513,9 +4535,8 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
         if not self._transport_manager.is_supported(scheme):
             self._note_dial(node_hex, uri, "no transport", scheme)
             return None
-        if not self._may_dial(node_id, uri):
-            # A medium that acts on this machine to be dialled (a spool makes
-            # directories) is dialled where we were told to by our operator.
+        there = await self._where_to_dial(node_id, uri, asked)
+        if there is None:
             self._note_dial(node_hex, uri, "local only", scheme)
             return None
         if self._is_own_address(uri):
@@ -4546,7 +4567,8 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
         if probe:
             # A probe is a deliberate second link; it must not be handed the
             # link another caller is opening.
-            return await self._open_dial(node_id, node_hex, uri, timeout, probe)
+            return await self._open_dial(node_id, node_hex, uri, timeout, probe,
+                                         there)
         key = (node_hex, uri)
         shared = self._dials_in_flight.get(key)
         if shared is not None:
@@ -4559,7 +4581,8 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
         self._dials_in_flight[key] = shared
         peer = None
         try:
-            peer = await self._open_dial(node_id, node_hex, uri, timeout, probe)
+            peer = await self._open_dial(node_id, node_hex, uri, timeout, probe,
+                                         there)
             return peer
         finally:
             if self._dials_in_flight.get(key) is shared:
@@ -4567,23 +4590,51 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
             if not shared.done():
                 shared.set_result(peer)
 
-    def _may_dial(self, node_id: NodeID | None, uri: str) -> bool:
-        """Everything here was named by the network, except an address this
-        node was already reached at: that one came from a join of ours."""
-        if self._transport_manager.dialable_from_gossip(uri):
-            return True
+    async def _where_to_dial(self, node_id: NodeID | None, uri: str,
+                             asked: bool = False) -> str | None:
+        """What to connect to for an address the network named: itself, a name
+        replaced by one of its addresses, or None if it may not be dialled.
+
+        Whoever names an address chooses where this node knocks. A medium that
+        acts on this machine to be dialled (a spool makes directories) and a
+        private network we are not on are dialled only where a person said, or
+        where that node was already reached: that came from a join of ours.
+        A name is looked up and judged each time, since its owner can move it."""
         entry = self._routing.get(node_id) if node_id is not None else None
-        return entry is not None and uri in entry.verified
+        reached = entry.verified if entry is not None else ()
+        # A machine we reached it on is its own, by every medium it has there.
+        homes = self._home_networks() + [
+            host for host in map(_uri_host, reached) if host is not None]
+        if not asked and uri not in reached and not (
+                self._transport_manager.dialable_from_gossip(uri)
+                and gossip_address_ok(uri, homes)):
+            return None
+        if asked or not is_named(uri):
+            return uri
+        return await resolve.pinned(uri, self._home_networks())
+
+    def _home_networks(self) -> list[str]:
+        """The networks a peer may send us to besides the internet: those we
+        stand on, and loopback for a node that listens there."""
+        key = (tuple(self._local_ips), tuple(self._addresses))
+        if self._home_nets[0] != key:
+            nets = gossip_networks(self._local_ips)
+            if any(is_loopback_uri(uri) for uri in self._addresses):
+                nets += ["127.0.0.0/8", "::1/128"]
+            self._home_nets = key, nets
+        return self._home_nets[1]
 
     async def _open_dial(self, node_id: NodeID | None, node_hex: str, uri: str,
-                         timeout: float, probe: bool) -> _Peer | None:
-        """The dial itself, once `_dial_uri` has decided it is worth one."""
+                         timeout: float, probe: bool,
+                         there: str | None = None) -> _Peer | None:
+        """The dial itself, once `_dial_uri` has decided it is worth one.
+        ``there`` is what ``uri`` comes to, when it is a name."""
         peer = None
         authenticated = False
         started = time.monotonic()
         try:
             async with asyncio.timeout(timeout):
-                transport = await self._transport_manager.connect(uri)
+                transport = await self._transport_manager.connect(there or uri)
                 peer = self._new_peer(transport, is_client_side=True)
                 peer.probation = probe   # set before the handshake can complete
                 peer.expected_id = node_id
@@ -4936,6 +4987,8 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
         peer.on_dead = on_dead if on_dead is not None else self._reap_peer
         peer.on_abuse = self._charge_identity_abuse
         peer.on_overflow = self._tarpit
+        peer.on_broken = self._drop_failed_peer
+        peer.on_refused = self._note_busy_link
         peer.on_slow = self._on_slow_handler
         peer.total = self._metrics.total
         peer.trace = self.trace
@@ -4964,10 +5017,7 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
             self._peers.remove(peer)
         except ValueError:
             pass
-        try:
-            await peer.transport.close()
-        except Exception:
-            pass
+        await medium.close(peer.transport)
         self._forget_hints_via(peer.authenticated_id)
         if peer.authenticated_id is not None:
             # A first hop we no longer hold a link to is not a path. Left in,
@@ -5825,7 +5875,8 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
                 results.append({"uri": target, "outcome": "in-use", "detail": "",
                                 "ms": None})
                 continue
-            linked = await self._dial_uri(node_id, target, _RETRY_DIAL_TIMEOUT)
+            linked = await self._dial_uri(node_id, target, _RETRY_DIAL_TIMEOUT,
+                                          asked=True)
             record = (self._dial_log.get(node_id.raw.hex()) or {}).get(target) or {}
             results.append({"uri": target,
                             "outcome": record.get("outcome", "no-answer"),
@@ -6182,7 +6233,7 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
                 if p.authenticated_id.raw not in skip]
         pool.sort(key=lambda p: target.distance(p.authenticated_id))
         sent = await self._send_to_candidates(
-            packet, pool[:_ROUTE_SEND_FANOUT], decrement=True)
+            packet, pool[:_ROUTE_SEND_FANOUT], decrement=True, wait=False)
         if sent is not None and sent.authenticated_id is not None:
             tried.append(sent.authenticated_id.raw)
             self._metrics.total.on_relay(_HEADER_BYTES + len(packet.payload))
@@ -6197,7 +6248,7 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
         # before it is dropped; TTL and msg_id dedup stop loops and flooding.
         peer = await self._send_to_candidates(
             packet, self._route_candidates(target, exclude=from_peer),
-            decrement=True)
+            decrement=True, wait=False)
         if peer is not None:
             # Carried for somebody else. `peer.send` has already counted these
             # bytes as ours going out; this is the one place that knows they
@@ -6206,6 +6257,8 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
             self._metrics.total.on_relay(_HEADER_BYTES + len(packet.payload))
             self._note_forwarded(key, from_peer, peer)
             return
+        if self._route_candidates(target, exclude=from_peer):
+            return              # the ways there are full: another would fill too
         # No live relay. Acquiring one takes seconds and must not happen here:
         # this runs in from_peer's receive loop, so an inline lookup/dial froze
         # that link — and the FOUND_NODE it waits for often has to arrive over
@@ -6667,10 +6720,7 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
             return None
         finally:
             if transport is not None:
-                try:
-                    await transport.close()
-                except Exception:
-                    pass
+                await medium.close(transport)
 
     async def _handle_reach_probe_ack(self, peer: _Peer, packet: Packet) -> None:
         answer = own_addresses.decode_reach_answer(packet.payload)
@@ -6812,7 +6862,7 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
         # coming back, so answering says nothing we did not just receive.
         body = b"" if token is None else _KA_TOKEN.pack(token)
         pong = Packet.create(PONG, self._id.raw, packet.src_id, body)
-        await peer.send(pong)
+        self._fan_out(pong, [peer])
 
     async def _handle_pong(self, peer: _Peer, packet: Packet) -> None:
         # Timing needs the ping this answers. A tokened answer names its own
@@ -7215,11 +7265,8 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
         # Re-stamp src_id to us at each hop so the next node's direct-type gate
         # (src_id must equal the immediate sender) accepts it.
         pkt = Packet.create(CATALOG_ANNOUNCE, self._id.raw, _BROADCAST_ID, release_bytes)
-        for p in self._gossip_targets(exclude, _GOSSIP_FANOUT, features.CATALOG):
-            try:
-                await p.send(pkt)
-            except Exception:
-                pass
+        self._fan_out(pkt, self._gossip_targets(
+            exclude, _GOSSIP_FANOUT, features.CATALOG))
 
     async def _sync_catalog_to(self, peer: '_Peer') -> None:
         """Push our whole catalog view to a freshly authenticated peer so a
@@ -7450,11 +7497,8 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
             else self._release_have_byte(release_bytes)
         pkt = Packet.create(RELEASE_ANNOUNCE, self._id.raw, _BROADCAST_ID,
                             flag + release_bytes)
-        for p in self._gossip_targets(exclude, _GOSSIP_FANOUT, features.RELEASE):
-            try:
-                await p.send(pkt)
-            except Exception:
-                pass
+        self._fan_out(pkt, self._gossip_targets(
+            exclude, _GOSSIP_FANOUT, features.RELEASE))
 
     async def _sync_releases_to(self, peer: '_Peer') -> None:
         """Catch a freshly authenticated peer up on the releases we know."""
@@ -8919,11 +8963,8 @@ Hints come first (the ``have`` byte on an announce, from an
         # Re-stamp src_id to us at each hop so the next node's direct-type gate
         # (src_id must equal the immediate sender) accepts it.
         pkt = Packet.create(PSEUDO_ANNOUNCE, self._id.raw, _BROADCAST_ID, raw)
-        for p in self._gossip_targets(exclude, _GOSSIP_FANOUT, features.PSEUDO):
-            try:
-                await p.send(pkt)
-            except Exception:
-                pass
+        self._fan_out(pkt, self._gossip_targets(
+            exclude, _GOSSIP_FANOUT, features.PSEUDO))
 
     async def _sync_pseudos_to(self, peer: '_Peer') -> None:
         """Catch a freshly authenticated peer up on the names we know.
@@ -9611,11 +9652,8 @@ Hints come first (the ``have`` byte on an announce, from an
         # Re-stamp src_id to us at each hop so the next node's direct-type gate
         # (src_id must equal the immediate sender) accepts it.
         pkt = Packet.create(PKG_ANNOUNCE, self._id.raw, _BROADCAST_ID, raw)
-        for p in self._gossip_targets(exclude, _GOSSIP_FANOUT, features.PACKAGES):
-            try:
-                await p.send(pkt)
-            except Exception:
-                pass
+        self._fan_out(pkt, self._gossip_targets(
+            exclude, _GOSSIP_FANOUT, features.PACKAGES))
 
     async def _sync_packages_to(self, peer: '_Peer') -> None:
         """Catch a freshly authenticated peer up on the packages we know.
@@ -11478,11 +11516,7 @@ Hints come first (the ``have`` byte on an announce, from an
         # Re-stamped to us at each hop, so the next node's direct-type gate
         # (src_id must be the immediate sender) accepts it.
         pkt = Packet.create(CERT_REVOKE, self._id.raw, _BROADCAST_ID, raw)
-        for p in targets:
-            try:
-                await p.send(pkt)
-            except Exception:
-                pass
+        self._fan_out(pkt, targets)
 
     def _act_on_revocation(self, parsed: dict) -> None:
         """Do what a revocation just accepted takes back, and nothing more.
@@ -11735,11 +11769,7 @@ Hints come first (the ``have`` byte on an announce, from an
 
     async def _gossip_accusation(self, raw: bytes, targets) -> None:
         pkt = Packet.create(ABUSE_REPORT, self._id.raw, _BROADCAST_ID, raw)
-        for p in targets:
-            try:
-                await p.send(pkt)
-            except Exception:
-                pass
+        self._fan_out(pkt, targets)
 
     def _abuse_allowed(self, peer: '_Peer') -> bool:
         return self._gossip_allowed(self._abuse_rate, peer,

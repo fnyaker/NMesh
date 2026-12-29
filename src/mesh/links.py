@@ -16,7 +16,7 @@ from typing import Callable
 
 from ..node_id import NodeID
 from ..uri import _MAX_ADDRESSES
-from .constants import (_MLO_DIAL_FLOOR, _MLO_DIAL_MAX, _MLO_DIAL_MIN,
+from .constants import (_LINK_LASTED, _MLO_DIAL_FLOOR, _MLO_DIAL_MAX, _MLO_DIAL_MIN,
                         _MLO_DIAL_PER_PASS, _MLO_DIAL_TRACKED,
                         _NEIGHBOR_MAX_IN_FLIGHT, _NEIGHBOR_RETRY_MAX,
                         _NEIGHBOR_RETRY_MIN, _NEIGHBOR_RETRY_TRACKED,
@@ -83,6 +83,7 @@ class Want:
     attempts: int = 0
     urgent_until: float = 0.0       # LOST: when the chase turns patient
     failed: tuple[str, ...] = ()    # SECOND: addresses that did not answer
+    up_at: float | None = None      # LOST: when the link it was chased for came
 
 
 class LinkBook:
@@ -118,6 +119,14 @@ class LinkBook:
                 # What is only remembered goes before what is wanted.
                 del book[next((other for other, row in list(book.items())
                                if not row.wanted), next(iter(book)))]
+        if held.up_at is not None:
+            # Chased, reached, lost again. One that did not last is one more
+            # failure, or a peer that answers and hangs up buys a dial each time.
+            held.attempts = (held.attempts + 1
+                             if now - held.up_at < _LINK_LASTED else 0)
+            held.due = now + (RULES[reason].delay(held.attempts)
+                              if held.attempts else RULES[reason].start)
+            held.up_at = None
         held.wanted = True
         held.urgent_until = now + _RECONNECT_WINDOW
         if due is not None:
@@ -133,10 +142,17 @@ class LinkBook:
             if reason in _UNLINKED or not held.attempts:
                 self._books[reason].pop(node, None)
 
-    def linked(self, node: NodeID) -> None:
-        """A link to it came up, by whatever path."""
+    def linked(self, node: NodeID, now: float) -> None:
+        """A link to it came up, by whatever path. What the chase cost is kept
+        until the link has shown that it lasts."""
         for reason in _UNLINKED:
-            self._books[reason].pop(node, None)
+            if reason is not LOST:
+                self._books[reason].pop(node, None)
+        held = self._books[LOST].get(node)
+        if held is not None:
+            held.wanted = False
+            if held.up_at is None:
+                held.up_at = now
 
     def forget(self, node: NodeID) -> None:
         for book in self._books.values():
@@ -145,10 +161,10 @@ class LinkBook:
     def moved(self, now: float) -> list[NodeID]:
         """This machine changed network: what failed from the old one says
         nothing. Returns the nodes whose dial set out from there."""
-        for node, held in list(self._books[NEAR].items()):
-            if not held.wanted:
-                del self._books[NEAR][node]
         for reason in _ROUTE:
+            for node, held in list(self._books[reason].items()):
+                if not held.wanted:
+                    del self._books[reason][node]
             for held in self._books[reason].values():
                 held.attempts, held.due = 0, now
                 held.urgent_until = now + _RECONNECT_WINDOW
@@ -164,7 +180,8 @@ class LinkBook:
         taken = set(self._dials)
         for reason, book in self._books.items():
             for node, held in list(book.items()):
-                if not held.wanted or held.due > now or node in taken:
+                if (not held.wanted or node in taken
+                        or self._due_at(node, reason, held) > now):
                     continue
                 if self._refused(node):
                     self.forget(node)
@@ -182,12 +199,19 @@ class LinkBook:
                 chosen.append((node, reason))
         return chosen
 
+    def _due_at(self, node: NodeID, reason: Reason, held: Want) -> float:
+        """A node being chased is not dialled sooner for being near as well."""
+        lost = self._books[LOST].get(node) if reason is NEAR else None
+        return held.due if lost is None or not lost.wanted else max(
+            held.due, lost.due)
+
     def next_due(self, now: float) -> float | None:
         """When `due` next has something to say, or None while only the end of
         a dial can change that."""
         soonest = None
         for reason, book in self._books.items():
-            waiting = [held.due for node, held in list(book.items())
+            waiting = [self._due_at(node, reason, held)
+                       for node, held in list(book.items())
                        if held.wanted and node not in self._dials]
             if not waiting:
                 continue
@@ -225,9 +249,10 @@ class LinkBook:
         if worked is None:
             return
         if worked:
-            self._books[reason].pop(node, None)
             if reason in _UNLINKED:
-                self.linked(node)
+                self.linked(node, now)
+            else:
+                self._books[reason].pop(node, None)
             return
         for each in _ROUTE if reason in _ROUTE else (reason,):
             held = self._books[each].get(node)
