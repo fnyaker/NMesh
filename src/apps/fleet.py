@@ -67,8 +67,8 @@ from ..app_guard import AppGuard, Limit
 from ..app_channel import builtin_id
 from ..node_id import NodeID
 from . import (fleet_console, fleet_docker, fleet_files, fleet_host,
-               fleet_outbox, fleet_portainer, fleet_provision, fleet_ssh,
-               fleet_stacks)
+               fleet_outbox, fleet_portainer, fleet_provision,
+               fleet_requests, fleet_ssh, fleet_stacks)
 from .fleet_report import (clean_docker, clean_networks,
                            clean_scan_hosts as _clean_scan_hosts, clean_status,
                            clean_texts, count,
@@ -162,7 +162,7 @@ PURPOSE_BY_CAP = {cap: f"fleet.{cap}" for cap in CAPABILITIES}
 MAX_BODY = 56_000                 # json body per frame (under the DATA ceiling)
 MAX_ASSERTION = 32 * 1024
 SID_LEN = 16
-RID_LEN = 8
+RID_LEN = fleet_requests.RID_LEN
 MAX_SHELLS = 4                    # concurrent shells this node will host
 # Signed requests one sender may make us verify per window. Every frame in
 # `_SIGNED_INBOUND` costs an ML-DSA verification before a handler sees it, and a
@@ -180,18 +180,42 @@ MAX_REQUEST_SENDERS = 256         # senders tracked at once (bounded, pruned)
 # lets one operator spend is a decision the person who granted them made.
 MAX_OPERATOR_REQUESTS = 1024
 MAX_OPERATORS_TRACKED = 64
-SHELL_IDLE_TIMEOUT = 900.0        # a forgotten shell is reaped
+# A shell is *attended* while its operator says something: a key, a new size, or
+# the empty input their console sends while a page is reading it. What the
+# program prints says nothing about anybody watching — a forgotten `top` prints
+# for ever.
+SHELL_IDLE_TIMEOUT = 900.0        # unattended and silent: reaped
+SHELL_UNATTENDED = 4 * 3600.0     # unattended, however much it prints: reaped
+SHELL_YIELD = 300.0               # unattended this long, it gives way to a new one
 # Bytes of terminal output per frame. A full-screen redraw is tens of kilobytes
 # and used to arrive as eight frames; the packet payload holds 60 kB, so this is
 # one or two. Fewer frames is fewer wake-ups on both sides for one picture.
 SHELL_CHUNK = 32768
-SHELL_INPUT_MAX = 8192
+SHELL_INPUT_MAX = 8192            # typed bytes per frame
+SHELL_PASTE_MAX = 256 * 1024      # typed bytes in one go; past it, refused
+# Typed and not yet read by the program: a busy one reads nothing, and a pty
+# takes a few kilobytes before it says so.
+SHELL_IN_MAX = 512 * 1024
+SHELL_LAST_WORDS = 30.0           # to send what a shell printed as it ended
 # What a pty may have produced and not yet been sent. A full-screen program
 # redraws faster than a slow path drains, so this is the one buffer on the
 # terminal path that can grow — and therefore the one that needs a ceiling.
 SHELL_OUT_MAX = 512 * 1024
-MAX_INFLIGHT = 64                 # requests we track as an operator
+MAX_INFLIGHT = 64                 # calls waited on, and follows held, at once
 MAX_JOBS = 64                     # pieces of work this app runs at once
+# Of which one peer may hold. The last places are for whoever holds hardly any:
+# otherwise whoever asks most is the only one served.
+MAX_PEER_JOBS = 24
+SPARE_JOBS = 16
+FEW_JOBS = 4
+# How often the questions waiting on an answer, and the endings no machine has
+# confirmed hearing, are gone over.
+WATCH_EVERY = 5.0
+# An ending is said again to a machine that may have been off: soon, then ever
+# less often, until it answers something or `fleet_state.NOTICE_TTL` runs out.
+NOTICE_FIRST = 20.0
+NOTICE_MAX = 3600.0
+NOTICE_AT_LEAST = 30.0            # never sooner than this after the last time
 UPDATE_TIMEOUT = 1800.0
 UPDATE_CHUNK = 4096
 SCAN_TIMEOUT = 300.0
@@ -419,6 +443,8 @@ class Failure:
     src: NodeID
     rid: str
     error: str
+    # "no_answer" when nobody refused anything: the machine said nothing.
+    code: str = ""
 
 
 # ---------------------------------------------------------------------------
@@ -450,7 +476,8 @@ def _make_controlling_tty(slave_fd: int):
 class _Shell:
     """One interactive shell bound to one operator, on a pty."""
 
-    __slots__ = ("sid", "owner", "proc", "master_fd", "stop_reader", "last_active",
+    __slots__ = ("sid", "owner", "proc", "master_fd", "stop_reader",
+                 "last_active", "attended", "typed", "writing", "ending",
                  "out", "sender")
 
     def __init__(self, sid: bytes, owner: NodeID, proc, master_fd: int) -> None:
@@ -459,7 +486,11 @@ class _Shell:
         self.proc = proc
         self.master_fd = master_fd
         self.stop_reader = None
-        self.last_active = time.monotonic()
+        self.last_active = time.monotonic()     # either way
+        self.attended = self.last_active        # its operator's side only
+        self.typed = bytearray()                # not yet taken by the pty
+        self.writing = None                     # the loop watching for room
+        self.ending = None                      # the task sending its last words
         # What the pty has produced and one task is draining, in order. A task
         # per chunk would be two sends racing each other over the mesh, and a
         # terminal stream delivered out of order is not slow output, it is
@@ -477,10 +508,57 @@ class _Shell:
         if len(self.out) > SHELL_OUT_MAX:
             del self.out[:len(self.out) - SHELL_OUT_MAX]
 
+    def attend(self) -> None:
+        self.last_active = self.attended = time.monotonic()
+
+    def write(self, data: bytes) -> bool:
+        """Type ``data``. ``False`` when none of it was taken.
+
+        The pty is non-blocking and takes a few kilobytes while the program is
+        not reading. "Full" used to be read as "gone", and pasting into a busy
+        terminal closed it; what does not fit waits for the program instead, in
+        order. Raises ``OSError`` when the terminal really is gone."""
+        if len(self.typed) + len(data) > SHELL_IN_MAX:
+            return False
+        self.typed += data
+        if self.writing is None:
+            self._flush()
+        return True
+
+    def _flush(self) -> None:
+        while self.typed:
+            try:
+                taken = os.write(self.master_fd, bytes(self.typed[:SHELL_INPUT_MAX]))
+            except BlockingIOError:
+                if self.writing is None:
+                    self.writing = asyncio.get_running_loop()
+                    self.writing.add_writer(self.master_fd, self._room)
+                return
+            del self.typed[:taken]
+        self._stop_writing()
+
+    def _room(self) -> None:
+        try:
+            self._flush()
+        except OSError:
+            self.typed.clear()        # gone: the reader sees it end, and says so
+            self._stop_writing()
+
+    def _stop_writing(self) -> None:
+        loop, self.writing = self.writing, None
+        if loop is not None:
+            try:
+                loop.remove_writer(self.master_fd)
+            except (OSError, ValueError, RuntimeError):
+                pass
+
     def close(self) -> None:
-        if self.sender is not None:
-            self.sender.cancel()
-            self.sender = None
+        for task in (self.sender, self.ending):
+            if task is not None:
+                task.cancel()
+        self.sender = self.ending = None
+        self.typed.clear()
+        self._stop_writing()
         self.out.clear()
         if self.stop_reader is not None:
             try:
@@ -556,13 +634,20 @@ class FleetApp:
         self._task: asyncio.Task | None = None
         self._names_task: asyncio.Task | None = None
         self._reaper: asyncio.Task | None = None
+        self._watcher: asyncio.Task | None = None
         self._shells: dict[bytes, _Shell] = {}          # agent side
         self._open_shells: dict[bytes, NodeID] = {}     # operator side
         # agent side, per peer: (operations held, of which slow)
         self._docker_calls: dict[bytes, tuple[int, int]] = {}
         self._stacks_busy: set[str] = set()             # stacks being changed
-        self._inflight: dict[str, tuple[NodeID, str, float]] = {}
+        self._typing = asyncio.Lock()       # one paste at a time, whole
+        self._inflight = fleet_requests.RequestBook(self._gave_way)
         self._jobs: set[asyncio.Task] = set()
+        self._peer_jobs: dict[bytes, int] = {}          # agent side, per peer
+        # Endings being said again (`FleetState.notices`): node hex ->
+        # [times said, when next, when last].
+        self._telling: dict[str, list] = {}
+        self._neighbours: set[str] = set()              # linked to us directly
         # What we have to say, one ordered queue per peer. Apart from the jobs:
         # an answer is owed whatever else is running.
         self._outbox = fleet_outbox.Outboxes(self._send, self.state.allows)
@@ -619,15 +704,12 @@ class FleetApp:
             self._facts = fleet_host.detect()
         return self._facts
 
-    def refresh_facts(self) -> fleet_host.HostFacts:
-        self._facts = fleet_host.detect()
-        return self._facts
-
     async def start(self) -> None:
         self.facts                              # detect at install time
         self._task = asyncio.create_task(self._loop())
         self._reaper = asyncio.create_task(self._reap_loop())
         self._names_task = asyncio.create_task(self._names_loop())
+        self._watcher = asyncio.create_task(self._watch_loop())
         if fleet_docker.available():
             self._spawn(self._recover_containers())
 
@@ -639,16 +721,17 @@ class FleetApp:
             pass
 
     async def stop(self) -> None:
-        for task in (self._task, self._reaper, self._names_task):
+        own = (self._task, self._reaper, self._names_task, self._watcher)
+        for task in own:
             if task is not None:
                 task.cancel()
-        for task in (self._task, self._reaper, self._names_task):
+        for task in own:
             if task is not None:
                 try:
                     await task
                 except (asyncio.CancelledError, Exception):
                     pass
-        self._task = self._reaper = self._names_task = None
+        self._task = self._reaper = self._names_task = self._watcher = None
         for job in list(self._jobs):
             job.cancel()
         self._jobs.clear()
@@ -678,19 +761,30 @@ class FleetApp:
         polled, not pushed: a rename anywhere on the mesh then shows up here
         within a tick, and a node the fleet has never met simply has no name."""
         refresh = getattr(self._client, "refresh_names", None)
-        if refresh is None:
-            return
         while True:
             try:
+                await self._learn_neighbours()
                 ids = [entry["id"] for entry in self.state.managed()]
                 ids += [entry["id"] for entry in self.state.operators()]
-                if ids:
+                if ids and refresh is not None:
                     await refresh(ids)
             except asyncio.CancelledError:
                 raise
             except Exception:
                 pass
             await asyncio.sleep(_NAMES_REFRESH)
+
+    async def _learn_neighbours(self) -> None:
+        """Who this node is linked to directly, for :meth:`_on_enrol_request`.
+        Without the node's `links` grant there is simply nobody to tell apart."""
+        read = getattr(self._client, "links", None)
+        if read is None:
+            return
+        answer = await read()
+        links = answer.get("links") if isinstance(answer, dict) else None
+        self._neighbours = {
+            link.get("id") for link in (links or [])[:MAX_LINK_LINES]
+            if isinstance(link, dict) and _is_node_hex(link.get("id"))}
 
     def add_listener(self, fn) -> None:
         self._listeners.append(fn)
@@ -717,13 +811,14 @@ class FleetApp:
     async def next_event(self):
         return await self._events.get()
 
-    def _spawn(self, coro, release=None) -> bool:
+    def _spawn(self, coro, release=None, *, peer: NodeID | None = None) -> bool:
         """Run a long job off the receive loop. Bounded, and every job is
         cancelled at stop() — nothing outlives the app.
 
         False when there was no room and nothing ran. Work somebody is waiting
         on asks :meth:`_admit` first, so that they are told. ``release`` gives
-        back whatever was counted for this job, and is called exactly once
+        back whatever was counted for this job, ``peer`` is whom it is for (its
+        share, :meth:`_crowded`); both are settled exactly once
         however it ends — refused, finished, failed, or cancelled before its
         first line ran, which is the case a ``finally`` inside it cannot see."""
         if len(self._jobs) >= MAX_JOBS:
@@ -732,11 +827,23 @@ class FleetApp:
                 release()
             return False
         task = asyncio.create_task(coro)
+        if peer is not None:
+            done = _hold(self._peer_jobs, peer.raw)
+            task.add_done_callback(lambda _task: done())
         self._jobs.add(task)
         task.add_done_callback(self._jobs.discard)
         if release is not None:
             task.add_done_callback(lambda _task: release())
         return True
+
+    def _crowded(self, src: NodeID) -> bool:
+        """Is there no room for one more job of ``src``'s?
+
+        Sixty-four places were one common pot, so one operator refreshing a
+        busy page refused everybody else's requests."""
+        running, mine = len(self._jobs), self._peer_jobs.get(src.raw, 0)
+        return (running >= MAX_JOBS or mine >= MAX_PEER_JOBS
+                or (running >= MAX_JOBS - SPARE_JOBS and mine >= FEW_JOBS))
 
     # -- receive loop -----------------------------------------------------
 
@@ -766,12 +873,41 @@ class FleetApp:
             await asyncio.sleep(30.0)
             now = time.monotonic()
             for sid, shell in list(self._shells.items()):
-                if now - shell.last_active > SHELL_IDLE_TIMEOUT:
+                if (now - shell.last_active > SHELL_IDLE_TIMEOUT
+                        or now - shell.attended > SHELL_UNATTENDED):
                     self._close_shell(sid, status=-1)
             for key, upload in list(self._uploads.items()):
                 if now - upload.last_active > fleet_files.UPLOAD_IDLE:
                     fleet_host.discard(upload.abort)
                     self._uploads.pop(key, None)
+
+    async def _watch_loop(self) -> None:
+        """Say which questions were never answered, and say again the endings a
+        machine may not have heard."""
+        while True:
+            await asyncio.sleep(WATCH_EVERY)
+            try:
+                self._say_overdue()
+                await self._tell_notices()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                continue
+
+    def _say_overdue(self) -> None:
+        for rid, request in self._inflight.overdue():
+            self._no_answer(rid, request, "that machine did not answer")
+
+    def _gave_way(self, rid: str, request) -> None:
+        message = ("too many requests are waiting at once, so this one is no "
+                   "longer followed")
+        self._fail_console(rid, message)
+        self._fail_file(rid, message)
+        self._no_answer(rid, request, message)
+
+    def _no_answer(self, rid: str, request, message: str) -> None:
+        if not request.quiet:
+            self._emit(Failure(request.target, rid, message, "no_answer"))
 
     def _dispatch(self, src: NodeID, payload: bytes) -> None:
         if not payload:
@@ -789,6 +925,7 @@ class FleetApp:
             if parsed is None:
                 return
             principal, document = parsed
+            self._heard_from(src)
             _SIGNED_INBOUND[kind](self, src, principal, document)
             return
         handler = _REPLY_INBOUND.get(kind)
@@ -907,7 +1044,7 @@ class FleetApp:
         to send, and the slot it had been counted against never came back."""
         if not self._authorised(src, capability, rid):
             return False
-        if self._outbox.congested(src) or (job and len(self._jobs) >= MAX_JOBS):
+        if self._outbox.congested(src) or (job and self._crowded(src)):
             self._refuse(src, rid, "that node is busy — ask again in a moment")
             return False
         return True
@@ -944,7 +1081,8 @@ class FleetApp:
         entry = self.state.add_pending_in(
             node_hex, principal.public_key, caps=caps,
             label=clean_label(document.get("label")),
-            proof=document.get("_proof", b""), have=held)
+            proof=document.get("_proof", b""), have=held,
+            near=node_hex in self._neighbours)
         if entry is not None:
             self._emit(EnrolRequested(src, caps, entry["label"]))
 
@@ -1011,6 +1149,14 @@ class FleetApp:
         # grant is either noise or an attempt to plant an entry in our list.
         # A node we already manage may restate its grant, which is how a human
         # over there adding or removing one of our rights reaches us.
+        if caps and self.state.withdrawn(node_hex):
+            # An answer to a request we took back, from a machine that had not
+            # heard — or runs a version that cannot take one back. Left alone it
+            # would go on believing we manage it.
+            self.state.add_notice(node_hex, "gave-up")
+            self._telling.pop(node_hex, None)
+            self._spawn(self._tell(node_hex))
+            return
         if document.get("caps") == []:
             # The same restatement with nothing left in it. It answers no
             # request of ours, so one still waiting over there keeps waiting.
@@ -1048,20 +1194,87 @@ class FleetApp:
         dropped = (self.state.remove_operator(node_hex)
                    | self.state.remove_managed(node_hex))
         withdrawn = self.state.drop_pending_out(node_hex)
-        if not dropped:
-            return withdrawn          # a request nobody answered yet, taken back
         try:
             target = NodeID.from_hex(node_hex)
         except ValueError:
-            return True
+            return bool(dropped or withdrawn)
+        if not dropped:
+            # A request nobody answered yet, taken back. Said, or a human over
+            # there may still accept it and believe we manage their machine.
+            if withdrawn:
+                await self._end(target, "withdrawn")
+            return withdrawn
         # What the grant had opened goes with it. A revocation that only stops
         # the *next* shell, or leaves a console session live until it idles
         # out, has not revoked anything an operator is currently using.
         self._drop_grants_to(target)
         self._drop_reach_into(target)
-        await self._send(target, self._signed_frame(
-            ENROL_REVOKE, target, PURPOSE_GRANT, {}))
+        await self._end(target, "revoke")
         return True
+
+    # -- saying that something ended, until it is heard -------------------
+
+    def _ending(self, target: NodeID, kind: str) -> bytes:
+        """The frame that says one ending, in words every version reads.
+
+        ``ENROL_REVOKE`` ends both halves. ``ENROL_GRANT`` with nothing in it:
+        that node may no longer act on us. ``ENROL_NARROW`` with nothing in it:
+        we no longer act on it — and ``withdraw`` adds that a request of ours
+        still waiting there is taken back, which older versions pass over."""
+        if kind == "revoke":
+            return self._signed_frame(ENROL_REVOKE, target, PURPOSE_GRANT, {})
+        if kind == "ended":
+            return self._signed_frame(
+                ENROL_GRANT, target, PURPOSE_GRANT,
+                {"caps": [], "label": self.facts.hostname or ""})
+        document = {"caps": []}
+        if kind == "withdrawn":
+            document["withdraw"] = True
+        return self._signed_frame(ENROL_NARROW, target, PURPOSE_NARROW, document)
+
+    async def _end(self, target: NodeID, kind: str) -> None:
+        """Say it now, and keep it to say again: that machine may be off."""
+        node_hex = target.raw.hex()
+        self.state.add_notice(node_hex, kind)
+        self._telling[node_hex] = [0, time.monotonic() + NOTICE_FIRST,
+                                   time.monotonic()]
+        await self._send(target, self._ending(target, kind))
+
+    async def _tell_notices(self) -> None:
+        now, waiting = time.monotonic(), self.state.notices()
+        for node_hex in [key for key in self._telling if key not in waiting]:
+            del self._telling[node_hex]
+        for node_hex in waiting:
+            said = self._telling.setdefault(node_hex,
+                                            [0, now + NOTICE_FIRST, 0.0])
+            if now < said[1]:
+                continue
+            said[0] += 1
+            said[1] = now + min(NOTICE_MAX, NOTICE_FIRST * 3 ** min(said[0], 9))
+            said[2] = now
+            await self._tell(node_hex)
+
+    async def _tell(self, node_hex: str) -> None:
+        """Say an ending again, and ask something behind it.
+
+        Nothing confirms an ending in any version so far, but every one answers
+        a question from somebody it does not obey with "not authorised" — and
+        that answer comes after the ending was read, on the same path."""
+        kind = self.state.notice(node_hex)
+        if not kind:
+            return
+        target = NodeID.from_hex(node_hex)
+        await self._send(target, self._ending(target, kind))
+        rid = self._new_rid(target, "notice", quiet=True)
+        await self._send(target, self._signed_frame(
+            STATUS_REQUEST, target, PURPOSE_BY_CAP["status"], {"rid": rid}))
+
+    def _heard_from(self, src: NodeID) -> None:
+        """That machine is there: what it still has to be told need not wait."""
+        said = self._telling.get(src.raw.hex())
+        if said is not None:
+            said[1] = min(said[1], max(time.monotonic(),
+                                       said[2] + NOTICE_AT_LEAST))
 
     async def _end_operator(self, node_hex: str) -> bool:
         """The last right that node held here is gone; what we hold there is not.
@@ -1078,13 +1291,8 @@ class FleetApp:
         if not self.state.remove_operator(node_hex):
             return False
         self._drop_grants_to(target)
-        if self.state.managed_one(node_hex) is None:
-            frame = self._signed_frame(ENROL_REVOKE, target, PURPOSE_GRANT, {})
-        else:
-            frame = self._signed_frame(
-                ENROL_GRANT, target, PURPOSE_GRANT,
-                {"caps": [], "label": self.facts.hostname or ""})
-        await self._send(target, frame)
+        await self._end(target, "revoke" if self.state.managed_one(node_hex) is None
+                        else "ended")
         return True
 
     async def _end_managed(self, node_hex: str) -> bool:
@@ -1099,17 +1307,18 @@ class FleetApp:
         if not self.state.remove_managed(node_hex):
             return False
         self._drop_reach_into(target)
-        await self._send(target, self._signed_frame(
-            ENROL_NARROW, target, PURPOSE_NARROW, {"caps": []}))
+        await self._end(target, "gave-up")
         return True
 
     def _on_revoke(self, src: NodeID, principal, document: dict) -> None:
         node_hex = src.raw.hex()
-        self.state.remove_operator(node_hex)
-        self.state.remove_managed(node_hex)
+        ended = (self.state.remove_operator(node_hex)
+                 | self.state.remove_managed(node_hex))
+        self.state.take_pending_in(node_hex)      # they are not asking any more
         self._drop_grants_to(src)
         self._drop_reach_into(src)
-        self._emit(Revoked(src))
+        if ended:                                 # said again, it is not news
+            self._emit(Revoked(src))
 
     def _drop_grants_to(self, src: NodeID, held=()) -> None:
         """End whatever ``src`` opened here under a right it no longer holds.
@@ -1200,6 +1409,8 @@ class FleetApp:
         replayed frame can do is take rights away from its own sender."""
         caps = clean_caps(document.get("caps"))
         node_hex = src.raw.hex()
+        if document.get("withdraw") is True:
+            self.state.take_pending_in(node_hex)
         result = self.state.set_operator_caps(node_hex, caps, narrow_only=True)
         if result is None:
             return
@@ -1282,7 +1493,7 @@ class FleetApp:
         record = self.state.take_provisioned(fleet_provision.token_digest(token))
         if record is None:
             return          # unknown or already-claimed token — ignore
-        caps = clean_caps(document.get("caps")) or clean_caps(record.get("caps"))
+        caps = _granted_of(record.get("caps"), document.get("caps"))
         label = clean_label(record.get("label")) or clean_label(document.get("host"))
         self.state.add_managed(src.raw.hex(), caps=caps, label=label)
         self._emit(NodeAdopted(src, str(record.get("host", ""))[:128], label,
@@ -1338,7 +1549,7 @@ class FleetApp:
             raise ConsoleProxyTimeout("that node did not answer in time") from None
         finally:
             self._console_calls.pop(rid, None)
-            self._inflight.pop(rid, None)
+            self._inflight.forget(rid)
 
     def _fail_console(self, rid: str, message: str) -> None:
         entry = self._console_calls.pop(rid, None)
@@ -1382,7 +1593,7 @@ class FleetApp:
             raise ConsoleProxyTimeout("that node did not answer in time") from None
         finally:
             self._session_calls.pop(rid, None)
-            self._inflight.pop(rid, None)
+            self._inflight.forget(rid)
 
     def _on_console_session(self, src: NodeID, principal, document: dict) -> None:
         """Agent side: mint one session for an operator granted the right.
@@ -1496,7 +1707,7 @@ class FleetApp:
             return
         self._spawn(self._run_console_call(src, rid, method, path, body, token,
                                            grants, then),
-                    _hold(self._console_hosted, key))
+                    _hold(self._console_hosted, key), peer=src)
 
     async def _run_console_call(self, src: NodeID, rid: str, method: str,
                                 path: str, body: bytes | None,
@@ -1541,8 +1752,7 @@ class FleetApp:
         entry = self._console_calls.get(rid)
         if entry is None:
             return
-        held = self._inflight.get(rid)
-        if held is None or held[0] != src or held[1] != "console":
+        if self._inflight.find(src, rid, "console") is None:
             return                      # not an answer to a call we made to them
         try:
             piece = base64.b64decode(str(document.get("body", "")), validate=True)
@@ -1561,7 +1771,7 @@ class FleetApp:
         entry["ctype"] = str(document.get("ctype", "application/json"))[:128]
         if document.get("more"):
             return
-        self._inflight.pop(rid, None)
+        self._inflight.forget(rid)
         future = entry["future"]
         if not future.done():
             future.set_result((entry["status"], entry["ctype"],
@@ -1581,7 +1791,7 @@ class FleetApp:
         rid = _rid(document)
         if not self._admit(src, "status", rid):
             return
-        self._spawn(self._send_status(src, rid))
+        self._spawn(self._send_status(src, rid), peer=src)
 
     async def _send_status(self, src: NodeID, rid: str) -> None:
         try:
@@ -1644,8 +1854,10 @@ class FleetApp:
         ``seq`` is what we already hold: a follow that starts by handing back
         what was missed is what makes a reconnection invisible to whoever is
         reading, and asking for it here costs one round trip rather than two."""
-        rid = self._new_rid(target, "logs")
         node_hex = target.raw.hex()
+        # Asked for again every minute: the last time gives its place to this one.
+        self._inflight.forget(self._log_follows.get(node_hex, ""))
+        rid = self._new_rid(target, "logs", quiet=not on)
         if on:
             self._log_follows[node_hex] = rid
             while len(self._log_follows) > MAX_INFLIGHT:
@@ -1679,12 +1891,12 @@ class FleetApp:
         if not self._admit(src, "logs", rid):
             return
         if op == "follow":
-            self._spawn(self._set_log_follower(src, rid, document))
+            self._spawn(self._set_log_follower(src, rid, document), peer=src)
             return
         if op not in ("query", "since"):
             self._fail(src, rid, "no such log operation")
             return
-        self._spawn(self._run_logs(src, rid, op, document))
+        self._spawn(self._run_logs(src, rid, op, document), peer=src)
 
     async def _run_logs(self, src: NodeID, rid: str, op: str,
                         document: dict) -> None:
@@ -1899,17 +2111,13 @@ class FleetApp:
     # it changes, and anyway every `LINKS_EVERY` seconds so that "nothing has
     # changed" is a thing the map is told rather than something it assumes.
 
-    async def request_links(self, target: NodeID) -> str:
-        rid = self._new_rid(target, "links")
-        await self._send(target, self._signed_frame(
-            LINKS_REQUEST, target, PURPOSE_BY_CAP["links"],
-            {"rid": rid, "op": "get"}))
-        return rid
-
     async def follow_links(self, target: NodeID, on: bool = True) -> str:
         """Be pushed that machine's links as they change, or stop."""
-        rid = self._new_rid(target, "links")
         node_hex = target.raw.hex()
+        # Asked for again every few seconds: the last time gives its place to
+        # this one, or a machine that is off would fill the book by itself.
+        self._inflight.forget(self._link_follows.get(node_hex, ""))
+        rid = self._new_rid(target, "links", quiet=True)
         if on:
             self._link_follows[node_hex] = rid
             while len(self._link_follows) > MAX_INFLIGHT:
@@ -1933,9 +2141,9 @@ class FleetApp:
         if not self._admit(src, "links", rid):
             return
         if str(document.get("op") or "get") == "follow":
-            self._spawn(self._set_link_follower(src, rid, document))
+            self._spawn(self._set_link_follower(src, rid, document), peer=src)
             return
-        self._spawn(self._answer_links(src, rid))
+        self._spawn(self._answer_links(src, rid), peer=src)
 
     async def _answer_links(self, src: NodeID, rid: str,
                             op: str = "get") -> list | None:
@@ -2076,7 +2284,7 @@ class FleetApp:
         if self._mesh_invite is None:
             self._fail(src, rid, "this node cannot issue invitations")
             return
-        self._spawn(self._issue_invitation(src, rid, document))
+        self._spawn(self._issue_invitation(src, rid, document), peer=src)
 
     async def _issue_invitation(self, src: NodeID, rid: str,
                                 document: dict) -> None:
@@ -2090,10 +2298,19 @@ class FleetApp:
         want_ticket = document.get("ticket") is True
         try:
             invitation = await self._mesh_invite(ttl=ttl, ticket=want_ticket)
-        except Exception:                       # noqa: BLE001 — never crash here
-            invitation = None
+        except ValueError as exc:
+            # The node's own sentence about its own state, written to be read:
+            # a membership that has run out is something somebody can act on.
+            self._fail(src, rid, "that node could not make an invitation: "
+                                 + (str(exc) or "it gave no reason"))
+            return
+        except Exception as exc:                # noqa: BLE001 — never crash here
+            self._fail(src, rid, "that node could not make an invitation "
+                                 f"({type(exc).__name__})")
+            return
         if not isinstance(invitation, dict) or not invitation.get("code"):
-            self._fail(src, rid, "could not mint an invitation")
+            self._fail(src, rid, "that node could not make an invitation: it "
+                                 "has no code to give")
             return
         uris = [uri for uri in (invitation.get("uris") or [])
                 if isinstance(uri, str)][:8]
@@ -2111,6 +2328,8 @@ class FleetApp:
             return
         code = document.get("code")
         if not isinstance(code, str) or not code:
+            self._emit(Failure(src, _rid(document),
+                               "that node sent an invitation with no code in it"))
             return
         uris = document.get("uris")
         uris = [uri for uri in uris if isinstance(uri, str)][:8] \
@@ -2161,7 +2380,7 @@ class FleetApp:
             self._fail(src, rid, self.facts.update_blocked
                        or "no package manager, or no path to root")
             return
-        self._spawn(self._run_update(src, rid, commands or [], stacks))
+        self._spawn(self._run_update(src, rid, commands or [], stacks), peer=src)
 
     async def _run_update(self, src: NodeID, rid: str,
                           commands: list[list[str]],
@@ -2276,7 +2495,7 @@ class FleetApp:
 
     def _on_update_output(self, src: NodeID, document: dict) -> None:
         rid = _rid(document)
-        if rid not in self._inflight:
+        if self._inflight.find(src, rid, "update") is None:
             return
         step = document.get("step")
         self._emit(CommandOutput(src, rid, "update",
@@ -2314,10 +2533,11 @@ class FleetApp:
 
     async def request_docker(self, target: NodeID, op: str,
                              **arguments) -> str:
-        rid = self._new_rid(target, "docker")
-        document = {"rid": rid, "op": str(op)[:32]}
+        document = {"op": str(op)[:32]}
         # Kept with the request: what an answer is read as is ours to say.
-        self._inflight[rid] += (document["op"],)
+        rid = self._new_rid(target, "docker", op=document["op"],
+                            slow=_docker_slow(document["op"], arguments))
+        document["rid"] = rid
         document.update(arguments)
         await self._send(target, self._signed_frame(
             DOCKER_REQUEST, target, PURPOSE_BY_CAP["docker"], document))
@@ -2349,7 +2569,8 @@ class FleetApp:
             else:
                 self._docker_calls.pop(src.raw, None)
 
-        self._spawn(self._run_docker(src, rid, op, document), release)
+        self._spawn(self._run_docker(src, rid, op, document), release,
+                    peer=src)
 
     async def _run_docker(self, src: NodeID, rid: str, op: str,
                           document: dict) -> None:
@@ -2372,10 +2593,10 @@ class FleetApp:
         self._reply(src, DOCKER_REPLY, reply, "items", "text")
 
     def _on_docker_reply(self, src: NodeID, document: dict) -> None:
-        asked = self._inflight.get(_rid(document), ())
-        if not self._claim_inflight(src, document, "docker"):
+        asked = self._claim_inflight(src, document, "docker")
+        if not asked:
             return
-        op = asked[3] if len(asked) > 3 else ""
+        op = asked.op
         self._emit(DockerReport(src, _rid(document), op, clean_docker(
             op, {key: value for key, value in document.items()
                  if key not in ("rid", "op")})))
@@ -2718,11 +2939,23 @@ class FleetApp:
         rid = _rid(document)
         if not self._admit(src, "shell", rid):
             return
-        if len(self._shells) >= MAX_SHELLS:
+        if len(self._shells) >= MAX_SHELLS and not self._free_a_shell():
             self._fail(src, rid, "too many open shells")
             return
         self._spawn(self._spawn_shell(src, rid, _dim(document.get("cols")),
-                                      _dim(document.get("rows"))))
+                                      _dim(document.get("rows"))), peer=src)
+
+    def _free_a_shell(self) -> bool:
+        """Hang up the shell nobody has attended the longest, if there is one.
+
+        Four forgotten ones used to keep everybody else out for as long as their
+        programs went on printing. Only when the place is wanted: a console older
+        than the empty input says nothing while its page is merely being read."""
+        shell = min(self._shells.values(), key=lambda held: held.attended)
+        if time.monotonic() - shell.attended < SHELL_YIELD:
+            return False
+        self._close_shell(shell.sid, status=-1)
+        return True
 
     async def _spawn_shell(self, src: NodeID, rid: str, cols: int, rows: int) -> None:
         import pty
@@ -2770,10 +3003,27 @@ class FleetApp:
             self._wake_sender(shell)
 
         def on_eof() -> None:
-            status = shell.proc.returncode
-            self._close_shell(shell.sid, status=status if status is not None else 0)
+            shell.ending = asyncio.create_task(self._end_shell(shell))
 
         shell.stop_reader = fleet_ssh.watch_pty(shell.master_fd, on_chunk, on_eof)
+
+    async def _end_shell(self, shell: _Shell) -> None:
+        """The program is gone: send the rest of what it said, then hang up.
+
+        Hanging up first threw away whatever was still waiting, which is the end
+        of the output — the part that says why it stopped."""
+        try:
+            async with asyncio.timeout(SHELL_LAST_WORDS):
+                if shell.sender is not None:
+                    await asyncio.shield(shell.sender)
+                await self._drain_shell(shell)
+                await shell.proc.wait()
+        except asyncio.TimeoutError:
+            pass
+        status = shell.proc.returncode
+        shell.ending = None             # this task: closing must not cancel it
+        if self._shells.get(shell.sid) is shell:
+            self._close_shell(shell.sid, status=status if status is not None else 0)
 
     def _wake_sender(self, shell: _Shell) -> None:
         """One draining task per shell, started only when there is none."""
@@ -2813,15 +3063,24 @@ class FleetApp:
             # into it. A different peer naming the same sid is dropped.
             if shell is None or shell.owner != src or len(rest) > SHELL_INPUT_MAX:
                 return
-            shell.last_active = time.monotonic()
+            shell.attend()
+            if not rest:
+                return              # their console saying somebody is still there
             try:
-                os.write(shell.master_fd, rest)
+                taken = shell.write(rest)
             except OSError:
-                self._close_shell(sid, status=-1)
+                if shell.ending is None:
+                    self._close_shell(sid, status=-1)
+                return
+            if not taken:
+                shell.feed(b"\r\n[nmesh: the program is not reading, "
+                           b"so what was typed last was dropped]\r\n")
+                self._wake_sender(shell)
         elif kind == SHELL_RESIZE:
             shell = self._shells.get(sid)
             if shell is None or shell.owner != src or len(rest) != _WINSIZE.size:
                 return
+            shell.attend()
             cols, rows = _WINSIZE.unpack(rest)
             _set_winsize(shell.master_fd, _dim(cols), _dim(rows))
         elif kind == SHELL_OUTPUT:
@@ -2848,22 +3107,48 @@ class FleetApp:
         self._open_shells[sid] = src
         self._emit(ShellOpened(src, _rid(document), sid))
 
-    async def shell_input(self, target: NodeID, sid: bytes, data: bytes) -> None:
-        if self._open_shells.get(sid) != target or len(data) > SHELL_INPUT_MAX:
-            return
-        await self._send(target, bytes([SHELL_INPUT]) + sid + data)
+    async def shell_input(self, target: NodeID, sid: bytes, data: bytes) -> bool:
+        """Type ``data``, in as many frames as it takes. ``False`` when that
+        shell is not open; raises :class:`ShellInputError` when it is too much.
+
+        Every version refuses a frame past ``SHELL_INPUT_MAX``, and says nothing:
+        a long paste used to be answered "ok" here and vanish."""
+        if self._open_shells.get(sid) != target:
+            return False
+        if len(data) > SHELL_PASTE_MAX:
+            raise ShellInputError(
+                f"that is too much to paste at once ({len(data) // 1024} KiB; "
+                f"{SHELL_PASTE_MAX // 1024} at most) — nothing was sent, send it "
+                f"as a file instead")
+        async with self._typing:          # whole: two pastes must not interleave
+            for start in range(0, len(data) or 1, SHELL_INPUT_MAX):
+                if self._open_shells.get(sid) != target:
+                    return False          # it ended half way through
+                await self._send(target, bytes([SHELL_INPUT]) + sid
+                                 + data[start:start + SHELL_INPUT_MAX])
+        return True
+
+    async def attend_shell(self, sid: bytes) -> None:
+        """Say that somebody is still reading that shell (an empty input, which
+        an older version writes to its terminal as nothing at all)."""
+        target = self._open_shells.get(sid)
+        if target is not None:
+            await self.shell_input(target, sid, b"")
 
     async def shell_resize(self, target: NodeID, sid: bytes, cols: int,
-                           rows: int) -> None:
+                           rows: int) -> bool:
         if self._open_shells.get(sid) != target:
-            return
+            return False
         await self._send(target, bytes([SHELL_RESIZE]) + sid
                          + _WINSIZE.pack(_dim(cols), _dim(rows)))
+        return True
 
-    async def close_shell(self, target: NodeID, sid: bytes) -> None:
-        if self._open_shells.pop(sid, None) != target:
-            return
+    async def close_shell(self, target: NodeID, sid: bytes) -> bool:
+        if self._open_shells.get(sid) != target:
+            return False
+        del self._open_shells[sid]
         await self._send(target, bytes([SHELL_CLOSE]) + sid + b"\x00\x00")
+        return True
 
     # ======================================================================
     # Files (the same right as the shell)
@@ -2900,7 +3185,7 @@ class FleetApp:
             raise FileTransferError("that node did not answer in time") from None
         finally:
             self._file_calls.pop(rid, None)
-            self._inflight.pop(rid, None)
+            self._inflight.forget(rid)
 
     async def list_files(self, target: NodeID, path: str = "") -> dict:
         return await self.file_op(target, "list", {"path": _file_path(path)})
@@ -2924,15 +3209,17 @@ class FleetApp:
         return reply
 
     async def write_file(self, target: NodeID, path: str, name: str, uid: str,
-                         offset: int, data: bytes, final: bool) -> dict:
+                         offset: int, data: bytes, final: bool,
+                         overwrite: bool = False) -> dict:
         """One slice of an upload. ``uid`` names the transfer on the far side,
-        so two uploads to one node cannot land in each other's file."""
+        so two uploads to one node cannot land in each other's file.
+        ``overwrite`` is somebody having said that a file already there may go."""
         if len(data) > fleet_files.WRITE_SLICE:
             raise FileTransferError("that slice is too large to send")
         return await self.file_op(target, "write", {
             "path": _file_path(path), "name": _file_name(name),
             "uid": str(uid)[:32], "offset": max(0, int(offset)),
-            "final": bool(final),
+            "final": bool(final), "overwrite": bool(overwrite),
             "data": base64.b64encode(data).decode("ascii")})
 
     def _fail_file(self, rid: str, message: str) -> None:
@@ -2953,7 +3240,7 @@ class FleetApp:
         # has gone away can take a long time to answer, and a link that stops
         # processing while it does is a node that looks dead (gotchas §10).
         self._spawn(self._run_file_op(src, rid, document),
-                    _hold(self._file_hosted, key))
+                    _hold(self._file_hosted, key), peer=src)
 
     async def _run_file_op(self, src: NodeID, rid: str, document: dict) -> None:
         try:
@@ -3022,9 +3309,14 @@ class FleetApp:
         if held is None and offset != 0:
             raise fleet_files.FileError("no upload to continue — start again")
 
+        # An operator from before the flag asked its person and could not say so:
+        # only an explicit "no" refuses.
+        overwrite = document.get("overwrite") is not False
+
         def write() -> tuple:
             upload = held or fleet_files.Upload(
-                fleet_files.clean_path(document.get("path")), document.get("name"))
+                fleet_files.clean_path(document.get("path")), document.get("name"),
+                overwrite=overwrite)
             return upload, upload.write(offset, data)
 
         upload, written = await fleet_host.FILES.run(
@@ -3076,8 +3368,7 @@ class FleetApp:
         future = self._file_calls.get(rid)
         if future is None:
             return
-        held = self._inflight.get(rid)
-        if held is None or held[0] != src or held[1] != "file":
+        if self._inflight.claim(src, rid, "file") is None:
             return                      # not an answer to something we asked
         self._file_calls.pop(rid, None)
         if not future.done():
@@ -3107,7 +3398,7 @@ class FleetApp:
         entries = document.get("targets")
         entries = [t for t in entries if isinstance(t, str)][:64] \
             if isinstance(entries, list) else None
-        self._spawn(self._run_scan(src, rid, entries))
+        self._spawn(self._run_scan(src, rid, entries), peer=src)
 
     async def _run_scan(self, src: NodeID, rid: str,
                         entries: list[str] | None) -> None:
@@ -3180,10 +3471,15 @@ class FleetApp:
         machine we are having installed will take is our decision, and a relay
         holding `provision` never gets to add a key to it."""
         caps = _provision_caps(caps)
-        rid = self._new_rid(target, "provision")
+        targets = _clean_targets(targets)
+        # What was asked for, kept with the question: which machines may be
+        # adopted under it, and with which rights, is not for the answer to say.
+        rid = self._new_rid(target, "provision", detail={
+            "caps": caps, "digests": set(),
+            "labels": [(entry["ip"], entry["label"]) for entry in targets]})
         document = {
             "rid": rid,
-            "targets": _clean_targets(targets),
+            "targets": targets,
             "username": str(username)[:64],
             "caps": caps,
             "publishers": fleet_provision.clean_publishers(publishers),
@@ -3228,7 +3524,7 @@ class FleetApp:
         if not fleet_ssh.ssh_available():
             self._fail(src, rid, "no ssh client on this node")
             return
-        self._spawn(self._run_provision(src, rid, document))
+        self._spawn(self._run_provision(src, rid, document), peer=src)
 
     async def _run_provision(self, src: NodeID, rid: str, document: dict) -> None:
         targets = _clean_targets(document.get("targets"))
@@ -3368,33 +3664,44 @@ class FleetApp:
 
     def _on_provision_progress(self, src: NodeID, document: dict) -> None:
         rid = _rid(document)
-        if rid not in self._inflight:
+        asked = self._inflight.find(src, rid, "provision")
+        if asked is None:
             return
-        digest = document.get("token_digest")
-        if isinstance(digest, str) and len(digest) == 64:
-            # Remember the run *now*: the new node may claim its token before
-            # the batch finishes, and an unknown claim is dropped.
-            self.state.add_provisioned(
-                digest, host=str(document.get("host", ""))[:128],
-                caps=list(PROVISION_CAPS),
-                label=str(document.get("host", ""))[:128])
+        # Remembered *now*: the new node may claim its token before the batch
+        # finishes, and an unknown claim is dropped.
+        self._expect(asked, document.get("host"), document.get("token_digest"))
         self._emit(CommandOutput(src, rid, "provision",
-                                 f"{document.get('host', '?')}: "
+                                 f"{str(document.get('host', '?'))[:128]}: "
                                  f"{str(document.get('step', ''))[:256]}"))
 
+    def _expect(self, asked, host, digest) -> None:
+        """Expect the machine at ``host`` to claim the token of ``digest``.
+
+        One token for each machine that *we* named, and the rights we chose for
+        it: the node doing the installing reports, it does not get to add a
+        machine to this fleet."""
+        detail = asked.detail
+        if (not isinstance(detail, dict) or not isinstance(digest, str)
+                or len(digest) != 64 or digest in detail["digests"]):
+            return
+        named = next((entry for entry in detail["labels"] if entry[0] == host), None)
+        if named is None:
+            return              # not one of ours, or its token is already known
+        detail["labels"].remove(named)
+        detail["digests"].add(digest)
+        self.state.add_provisioned(digest, host=named[0], caps=detail["caps"],
+                                   label=named[1])
+
     def _on_provision_result(self, src: NodeID, document: dict) -> None:
-        if not self._claim_inflight(src, document, "provision"):
+        asked = self._claim_inflight(src, document, "provision")
+        if not asked:
             return
         results = document.get("results")
         results = [r for r in results if isinstance(r, dict)][:64] \
             if isinstance(results, list) else []
         for entry in results:
-            digest = entry.get("token_digest")
-            if entry.get("ok") and isinstance(digest, str) and len(digest) == 64:
-                self.state.add_provisioned(
-                    digest, host=str(entry.get("host", ""))[:128],
-                    caps=list(PROVISION_CAPS),
-                    label=str(entry.get("label") or entry.get("host", ""))[:128])
+            if entry.get("ok"):
+                self._expect(asked, entry.get("host"), entry.get("token_digest"))
         self._emit(CommandResult(src, _rid(document), "provision",
                                  all(r.get("ok") for r in results) if results else False,
                                  {"results": results}))
@@ -3497,29 +3804,26 @@ class FleetApp:
 
     # -- in-flight request bookkeeping ------------------------------------
 
-    def _new_rid(self, target: NodeID, kind: str) -> str:
-        rid = secrets.token_hex(RID_LEN)
-        while len(self._inflight) >= MAX_INFLIGHT:
-            self._inflight.pop(next(iter(self._inflight)), None)
-        self._inflight[rid] = (target, kind, time.monotonic())
-        return rid
+    def _new_rid(self, target: NodeID, kind: str, **told) -> str:
+        return self._inflight.open(target, kind, **told)
 
-    def _claim_inflight(self, src: NodeID, document: dict, kind: str) -> bool:
+    def _claim_inflight(self, src: NodeID, document: dict, kind: str):
         """A reply counts only if it answers a request *we* minted, for this
         kind, from the node we sent it to. Unsolicited replies are dropped."""
-        rid = _rid(document)
-        entry = self._inflight.get(rid)
-        if entry is None or entry[0] != src or entry[1] != kind:
-            return False
-        self._inflight.pop(rid, None)
-        return True
+        return self._inflight.claim(src, _rid(document), kind)
 
     def _on_error(self, src: NodeID, document: dict) -> None:
         rid = _rid(document)
-        entry = self._inflight.pop(rid, None)
-        if entry is None or entry[0] != src:
+        request = self._inflight.claim(src, rid)
+        if request is None:
             return
         message = str(document.get("error", ""))[:256]
+        if request.kind == "notice":
+            # Only the ledger says this, and only of somebody it does not hold.
+            if message.startswith("not authorised"):
+                self.state.notice_told(src.raw.hex())
+                self._telling.pop(src.raw.hex(), None)
+            return
         # A refused console call is waited on by a live request; failing the
         # future is what turns it into an answer instead of a timeout.
         if rid in self._console_calls or rid in self._session_calls:
@@ -3537,6 +3841,10 @@ class FileTransferError(Exception):
     Distinct from the node refusing it: "permission denied over there" and
     "that node never answered" are different facts, and an operator acts on
     them differently."""
+
+
+class ShellInputError(Exception):
+    """What was typed was not sent, in words for whoever typed it."""
 
 
 class ConsoleProxyError(Exception):
@@ -3630,6 +3938,14 @@ def _provision_caps(caps) -> list[str]:
         raise fleet_provision.ProvisionError(
             "choose at least one right for the machines to grant")
     return chosen
+
+
+def _granted_of(asked, claimed) -> list[str]:
+    """What a machine we installed grants us: what we chose, less whatever it
+    says it holds back. Its word can take away from the list, never add to it."""
+    asked, claimed = clean_caps(asked), clean_caps(claimed)
+    allowed = effective_caps(asked)
+    return [cap for cap in claimed if cap in allowed] or asked
 
 
 def _file_path(value) -> str:

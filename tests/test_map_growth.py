@@ -77,10 +77,19 @@ def _link(node_hex, transport="tcp", rtt=4.0):
             "rtt_ms": rtt, "since": 30.0}
 
 
+async def _ask_once(operator: Peer, target) -> str:
+    """The single question older consoles send; this one only ever follows."""
+    rid = operator.app._new_rid(target, "links")
+    await operator.app._send(target, operator.app._signed_frame(
+        fleet.LINKS_REQUEST, target, fleet.PURPOSE_BY_CAP["links"],
+        {"rid": rid, "op": "get"}))
+    return rid
+
+
 class TestOnlyAMachineThatGrantedIt:
     async def test_a_node_that_granted_nothing_says_nothing(self, operator, agent):
         _source(agent).links = [_link("cd" * 20)]
-        await operator.app.request_links(agent.id)
+        await _ask_once(operator, agent.id)
         await deliver(operator, agent)
         await deliver(agent, operator)
         assert _received(operator) == []
@@ -91,7 +100,7 @@ class TestOnlyAMachineThatGrantedIt:
         this machine has agreed to describe its neighbours to."""
         await enrol(operator, agent, caps=["manage"])
         _source(agent).links = [_link("cd" * 20)]
-        await operator.app.request_links(agent.id)
+        await _ask_once(operator, agent.id)
         await deliver(operator, agent)
         await deliver(agent, operator)
         assert _received(operator) == []
@@ -99,7 +108,7 @@ class TestOnlyAMachineThatGrantedIt:
     async def test_with_the_grant_the_links_come_back(self, operator, agent):
         await enrol(operator, agent, caps=["links"])
         _source(agent).links = [_link("cd" * 20)]
-        await operator.app.request_links(agent.id)
+        await _ask_once(operator, agent.id)
         await deliver(operator, agent)
         await deliver(agent, operator)
         [event] = _received(operator)
@@ -110,7 +119,7 @@ class TestOnlyAMachineThatGrantedIt:
                                                                      agent):
         await enrol(operator, agent, caps=["links"])
         _source(agent).granted = False
-        await operator.app.request_links(agent.id)
+        await _ask_once(operator, agent.id)
         await deliver(operator, agent)
         await deliver(agent, operator)
         failures = [event for event in operator.drain_events()
@@ -519,7 +528,7 @@ class TestTheRightEndsTheFollow:
         else:
             agent.client.links = slowly
             if op == "get":
-                await operator.app.request_links(agent.id)
+                await _ask_once(operator, agent.id)
             else:
                 await operator.app.follow_links(agent.id, True)
             await deliver(operator, agent)

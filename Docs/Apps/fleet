@@ -75,6 +75,26 @@ which is the one grant whose meaning *is* "every other one".
 | `apps` | using this node's **apps** from a remote console: chat's page, and every operation an app declares — not only those it marked as travelling. Needs `manage` to be of any use |
 | `full` | **everything**: every capability above, every console operation answered as if the operator sat at this machine (those that never travel included), and the nodes this one manages, reached *through* it |
 
+### Three levels, and what each right really weighs
+
+A person asked to grant fourteen names cannot weigh them, so the console groups
+them (`fleet_state.LEVELS`, sent in the snapshot and in the `relation` answer as
+`levels`):
+
+| Level | Rights it ticks |
+|---|---|
+| **See** | `status`, `logs`, `links` |
+| **Maintain** | the same, and `invite`, `update`, `scan`, `manage` |
+| **Full control** | `full` |
+
+`shell`, `docker`, `provision` and `govern` are in neither of the first two: each
+leads to the whole machine or to what it trusts, so ticking one is giving full
+control under a smaller name. `passwordless` and `apps` weigh as Maintain, and no
+level ticks them: they are asked for by name. Each capability carries its own weight in one place
+(`fleet_state.CAP_LEVEL`, sent as `capabilities[].level`), and its description
+says so. The wire names are unchanged: a level is a way to show them, never a
+right a node checks.
+
 ## Enrolment — the notification
 
 1. On the operator's PC: the **Nodes** section, the **Request access to a node**
@@ -95,8 +115,42 @@ Nothing is granted before that human answer. A repeated request **refreshes**
 the entry instead of stacking up, and the queue is capped: a peer cannot drown
 the notification.
 
+**Nor can a crowd of them.** Node ids are free, so a full queue used to mean that
+nobody could ask any more. Places are now kept apart: a machine this console
+already deals with always gets one, and strangers have `MAX_STRANGERS` (16) among
+machines directly linked to us and as many among the others. In a full pool the
+oldest gives way once it has waited `PENDING_HOLD` (10 minutes) from the **first**
+time it asked — asking again does not renew it — and the newcomer is turned away
+until then. `turned_away` in the snapshot counts those. Which machines are
+directly linked is read from the node's links, and needs the app to hold that
+permission; without it, all strangers share one pool.
+
+**What we accept is what we asked for.** An approval can only be for a request of
+ours, and gives at most the rights we asked. A machine we installed can only
+claim the rights that installation granted, whatever its claim says.
+
 `Revoke` cuts the relationship both ways, tells the other end, and closes the
 shells opened by that peer.
+
+### Telling a machine that is switched off
+
+The end of a relation takes effect here at once. The other end may be off, and
+used never to learn of it: it went on listing a machine it had lost, or asking for
+a right nobody would grant. What we owe it is now written in the ledger
+(`fleet-notices`) and said again until it answers: after `NOTICE_FIRST` (20 s),
+then three times longer each time up to an hour, across restarts, for 30 days at
+most and `MAX_NOTICES` (256) at once. The snapshot lists them in `to_tell`.
+
+Nothing in the protocol acknowledges a revocation, so each one is followed by a
+status request that the revoked node must refuse: that refusal is the proof that
+it was heard, and older versions send it too. Making the relation again settles
+the notice, so an old goodbye never undoes a new agreement.
+
+Cancelling a request nobody has answered sends `ENROL_NARROW` with no rights and
+`withdraw`, which takes it out of the queue over there. An older version ignores
+that mark; if somebody approves the request later, the approval is refused and
+that node is told we gave up. Only an **end** is repeated: a narrower list sent to
+a machine that is off is not.
 
 ## `manage` — driving another node's console
 
@@ -511,6 +565,29 @@ into a fresh screen **without answering** the questions in it: they were asked
 of a terminal that is gone, and answering them again types the answers into
 whatever is running now.
 
+### A paste, and a program that does not read
+
+The pty is written without blocking, and what it cannot take yet waits
+(`SHELL_IN_MAX`, 512 KiB). It used to be written straight away: a paste past what
+the kernel holds lost its end, or stopped the whole node until the program read.
+On the operator's side a paste is cut into `SHELL_INPUT_MAX` frames sent in order,
+and one past `SHELL_PASTE_MAX` (256 KiB) is refused whole, in words, before a byte
+leaves — half a command is worse than none. If the queue over there does overflow,
+the terminal says how much was dropped. What is typed after a large paste,
+Ctrl-C included, waits behind it.
+
+### Last words, and a shell nobody is looking at
+
+- A shell that ends sends **everything it printed** before its close, then the
+  exit status the process really had, waiting `SHELL_LAST_WORDS` (30 s) for a slow
+  link. `echo bye; exit 3` used to show neither.
+- A console **attends** the shells its pages are reading: every 12 s it sends an
+  empty input, which an older node takes as nothing typed. A silent program that
+  somebody is watching therefore outlives `SHELL_IDLE_TIMEOUT`, and one that prints
+  for ever with nobody there no longer does: it ends after `SHELL_UNATTENDED` (4 h).
+- When all `MAX_SHELLS` are taken, the one left alone longest gives its place to
+  a new one, provided nobody has attended it for `SHELL_YIELD` (5 minutes).
+
 ### The machine shown is the machine connected
 
 A picker beside a terminal is read as its title, so while a session is held the
@@ -665,8 +742,14 @@ moving to another machine drops the path and the listing, and a listing that
 arrives late is not drawn. An upload that would replace a file asks first, with the
 file, the folder and the machine named. The folder is read again just before
 asking, and a listing that was cut short asks too, because it cannot say a name is
-free. The node itself still replaces without a word: between that read and the
-upload, a file that appears is replaced.
+free.
+
+**The node refuses too.** A write says `overwrite`; without it, an existing file is
+refused before any byte is sent and again, atomically, when the upload lands, so a
+file that appears in between is safe. The console sends `overwrite: false` unless
+the page says the person agreed. A frame with no such field comes from an older
+console and replaces, as it always did; towards an older node, which ignores the
+field, this console lists the folder first.
 
 Four operations, and deliberately only four for now: **list**, **download**,
 **upload**, **new folder**.
@@ -1086,7 +1169,11 @@ why the whole of it lives in our ledger.
   is not one, so revoking removes it.
 - **Update group** runs the same act as *Update* on each node in turn, each with
   its own chosen stacks. A node that never granted `update` is skipped and said
-  so, rather than sent a request that can only come back denied.
+  so, rather than sent a request that can only come back denied. The answer's
+  `ok` is true only if at least one machine was asked; `why` gives the reason for
+  each one that was not.
+- **Creating is not editing.** `set` with `create` refuses a name already in use
+  instead of replacing its members, and `rename` refuses one too.
 
 ## LAN discovery and provisioning
 
@@ -1360,12 +1447,14 @@ only if it is a password the console itself would accept (printable, 12 to 256
 characters, no surrounding space); anything else is dropped and the machine is
 adopted without it.
 
-It is then held **in memory**, one per machine (`MAX_PASSWORDS`, 32), and never
-written to the activity log, the snapshot, or disk: the *Nodes* page shows
-"Console password waiting" with no secret in it, and **Show it** fetches it from
-`POST /api/fleet/password`, which forgets it as it answers. Shown once; a
-restart of the operator's node before anybody looked loses it, and `full` still
-opens that machine. On the machine itself the password also waits in
+It is then held in the app's **encrypted drawer** (`fleet-passwords`), one per
+machine (`MAX_PASSWORDS`, 32), and never written to the activity log, the
+snapshot or the copy older versions read: the *Nodes* page shows "Console password
+waiting" with no secret in it, and **Show it** fetches it from
+`POST /api/fleet/password`. It used to live in memory and be forgotten as it was
+read: a restart, or an answer lost on its way to the page, lost it for good. It now
+survives both — it can be read again for `PASSWORD_GRACE` (10 minutes) after the
+first time, then it is erased, and one never read is erased after 30 days. On the machine itself the password also waits in
 `console.first-password` (`0600`) until the first login there
 ([`../Setup/guide`](../Setup/guide)).
 
@@ -1475,7 +1564,7 @@ the shell stream : type(1) ‖ sid(16) ‖ raw bytes
 | `ENROL_REQUEST` | 0x01 | operator → node | signed, `fleet.enrol` |
 | `ENROL_GRANT` / `_DENY` / `_REVOKE` | 0x02–0x04 | ↔ | signed, `fleet.grant` |
 | `PREAUTH_CLAIM` | 0x05 | new node → operator | signed, `fleet.preauth`: `{token, caps, host, console_password?}` |
-| `ENROL_NARROW` | 0x06 | operator → node (handing a right back) | signed, `fleet.narrow` |
+| `ENROL_NARROW` | 0x06 | operator → node (handing a right back) | signed, `fleet.narrow`: `{caps, withdraw?}` |
 | `STATUS_REQUEST` / `_REPORT` | 0x10 / 0x11 | → / ← | the request only |
 | `ERROR` | 0x12 | ← | — |
 | `UPDATE_REQUEST` / `_OUTPUT` / `_RESULT` | 0x20–0x22 | → / ← / ← | the request only |
@@ -1514,7 +1603,8 @@ updated. One stack is changed by one act at a time (`_stacks_busy`).
 
 Replies are not signed: they take the already authenticated E2E channel, and are
 accepted only if they answer a `rid` **we** issued, for that kind of action,
-**from the node** we sent it to. An unsolicited reply is dropped.
+**from the node** we sent it to. An unsolicited reply is dropped. The same holds
+for an error, for an update's output and for provisioning progress.
 
 ### What comes back is typed before it is kept
 
@@ -1552,7 +1642,9 @@ of its own (`_drain_shell`). Three kinds of frame:
 An answer is never dropped because the bound sits where the work begins.
 `_admit` reads the ledger, then refuses in words — *that node is busy — ask again
 in a moment* — when `MAX_WAITING` answers are already waiting for that peer or
-`MAX_JOBS` pieces of work are running. Nothing has been counted at that point,
+`MAX_JOBS` pieces of work are running. One operator cannot hold them all: a
+peer has `MAX_PEER_JOBS` (24), and the last `SPARE_JOBS` (16) places go only to a
+peer that has fewer than `FEW_JOBS` (4). Nothing has been counted at that point,
 and what is counted afterwards (console calls, file and docker operations, per
 peer) is given back when the job ends however it ends (`_spawn(…, release)`).
 
@@ -1567,10 +1659,15 @@ file operations in flight" until the node restarted.
 |---|---|
 | `MAX_BODY` | 56,000 B per JSON frame |
 | `MAX_SHELLS` | 4 shells hosted at once |
-| `SHELL_IDLE_TIMEOUT` | 900 s |
+| `SHELL_IDLE_TIMEOUT` | 900 s silent and unattended |
+| `SHELL_UNATTENDED` / `SHELL_YIELD` | 4 h unattended, then ended / 300 s unattended, then gives its place when all are taken |
+| `SHELL_PASTE_MAX` / `SHELL_IN_MAX` | 256 KiB typed in one go / 512 KiB waiting for the program to read |
 | `SHELL_INPUT_MAX` | 8192 B per input frame |
-| `MAX_INFLIGHT` | 64 requests tracked on the operator side |
-| `MAX_JOBS` | 64 pieces of work running at once; past that a request is refused, in words |
+| `MAX_INFLIGHT` | 64 calls waited on, and 64 machines followed, at once on the operator side |
+| `fleet_requests.MAX_OPEN` | 1024 questions remembered by an operator |
+| `MAX_JOBS` | 64 pieces of work running at once, 24 per peer; past that a request is refused, in words |
+| `MAX_STRANGERS` / `PENDING_HOLD` | 16 strangers' requests per pool / 10 min before one may give way |
+| `MAX_NOTICES` / `NOTICE_TTL` | 256 endings said again / for 30 days |
 | `fleet_outbox.MAX_WAITING` / `MAX_STREAM` / `MAX_REFUSALS` | 64 / 64 / 32 frames waiting per peer: answers (new requests are refused past it), output (the oldest gives way), refusals |
 | `fleet_outbox.MAX_PEERS` | 320 peers a refusal may open a queue for |
 | `MAX_REQUESTS` / `REQUEST_WINDOW` | 64 signed requests per 10 s from a sender this node granted nothing; a breach is reported to the node at weight 2 |
@@ -1626,7 +1723,9 @@ dropped at load — a doctored file cannot slip a capability through.
 
 In the app's encrypted drawer, **one entry per row**: `operator:<id>`,
 `managed:<id>`, `pending:<id>`, `asked:<id>`, `provisioned:<digest>`,
-`sshkey-info:<id>`, `group:<name>`. A change writes the rows that changed.
+`sshkey-info:<id>`, `group:<name>`. A change writes the rows that changed. Two more
+documents sit beside them, which an older version leaves alone: `fleet-notices`
+(endings still to be said) and `fleet-passwords`.
 
 - **Full means refused.** The drawer holds 8 MiB, and a relation weighs about
   7 KiB (its signed proof), so it fills near a thousand of them, well before
@@ -1690,6 +1789,27 @@ Two properties not to break:
   arrives too early is set aside and applied to the record, or the operation
   would stay "in progress" forever.
 - **Everything is bounded** (`MAX_JOBS`), including the table of early closures.
+  Finished operations give way first (`DONE_JOBS`, 64, are kept): a running one is
+  never dropped from the list to make room for them.
+
+### Every operation ends
+
+What we asked is kept in one book (`fleet_requests.RequestBook`): the `rid`, the
+machine, the kind, and how long that kind may stay silent. Past it the operation
+ends as **no answer** (`why: "no_answer"`), instead of "in progress" for ever.
+
+| Kind | Silence allowed |
+|---|---|
+| status, links, logs, opening a shell | 45 s |
+| invitation, notice | 60 s |
+| docker | 150 s, or 70 min for a slow operation |
+| scan | 8 min |
+| update, provisioning | 2 min for the first word, then 62 min / 32 min |
+
+"No answer" is not "it did not happen". An answer that arrives in the following 10
+minutes (`LATE`) is still accepted and corrects the row. The book holds 1024
+questions; when it is full the cheap ones (a status, a log read) give way first
+and say so, so polling many machines cannot make an update's result unrecognised.
 
 ## Reply size
 
@@ -1719,25 +1839,25 @@ says about it arrives in `jobs` (see "Tracking operations").
 | GET | `/api/fleet/shell?sid=&offset=[&wait=1]` | terminal bytes (base64); `wait=1` holds the answer until there are some |
 | POST | `/api/fleet/docker` | `{node, op, …}` → one docker operation. The reads are waited on; the slow ones (pulls, updates, checks, deploys) hand back a `rid`, and `{node, op: "answer", rid}` returns their answer once it is in, `{pending: true}` until then |
 | POST | `/api/fleet/stacks` | `{node, stacks[]}` → which stacks *Update* also brings up there |
-| POST | `/api/fleet/groups` | `{op:set\|remove\|node, …}` → groups, local to this console |
-| POST | `/api/fleet/update-group` | `{group}` → *Update* on every node in it |
+| POST | `/api/fleet/groups` | `{op:set\|remove\|node\|rename, …}` → groups, local to this console |
+| POST | `/api/fleet/update-group` | `{group}` → *Update* on every node in it: `{ok, started, refused, why, error?}` |
 | GET | `/api/fleet/keys` | local SSH keys — **metadata only** |
 | POST | `/api/fleet/enrol` / `approve` / `deny` / `revoke` | enrolment |
 | POST | `/api/fleet/caps-set` | an operator's rights **on this node** (a local human) |
 | POST | `/api/fleet/caps-request` / `caps-drop` | ask for / hand back a right on a managed node |
-| GET | `/api/remote/targets` | nodes that granted `manage`, and whether a session is open |
+| GET | `/api/remote/targets` | nodes that granted `manage`, and whether **this** login holds a session on each: another browser's is never shown as ours |
 | POST | `/api/remote/connect` / `disconnect` | opens / closes a session on a managed node's console. `{node, password}`, or `{node}` alone when that node granted `passwordless` |
 | *(any console route)* | the `X-NMesh-Node: <id>` header | relays the call to that node instead of running it here — for a control frame, the same frame goes down the relay and that node's plane decides |
 | POST | `/api/fleet/status` / `update` / `scan` | actions |
 | POST | `/api/fleet/invite` | `{node, ttl?, ticket?}` → the invitation itself. The one fleet route that **waits** for its answer: what comes back is a single-use secret the page shows once |
-| POST | `/api/fleet/password` | `{node}` → `{node, host, label, at, password}`, the console password a machine provisioned from here sent with its claim. **Read once**: the next call answers 404. The snapshot's `passwords` lists who has one waiting, never the password |
+| POST | `/api/fleet/password` | `{node}` → `{node, host, label, at, password}`, the console password a machine provisioned from here sent with its claim. Readable again for 10 minutes after the first time (`forget_at`), then 404. The snapshot's `passwords` lists who has one waiting, never the password |
 | POST | `/api/fleet/shell` / `input` / `resize` / `close` | the shell |
 | GET | `/api/fleet/shell?node=` | the live session on that node — what a page re-attaching to a shell it did not open asks |
 | GET | `/api/fleet/shell?rid=[&wait=1]` | the shell *this* request opened, or `409 {error, failed: true}` once the far node refused it |
 | GET | `/api/fleet/files?node=&path=` | one directory, as rows |
 | GET | `/api/fleet/file?node=&path=` | one file, as an attachment |
 | POST | `/api/fleet/mkdir` | `{node, path, name}` |
-| POST | `/api/fleet/upload` | `{node, path, name, data}` — base64, capped at 46 MiB on the wire for 32 MiB of file |
+| POST | `/api/fleet/upload` | `{node, path, name, data, overwrite?}` — base64, capped at 46 MiB on the wire for 32 MiB of file |
 | POST | `/api/fleet/provision` | deployment. `auto_update` (default true) sends this node's publisher list to the machines being installed |
 | POST | `/api/apps/enable` / `disable` / `install` / `uninstall` | built-in apps |
 
@@ -1756,6 +1876,14 @@ says about it arrives in `jobs` (see "Tracking operations").
   count held per operator is bounded; and the files: refused without `shell`,
   slices in and out, an upload that lands only when it is whole, and transfers
   dropped when the right goes.
+- [`tests/test_fleet_endings.py`](../../tests/test_fleet_endings.py) — operations
+  that end without an answer, endings said again to a machine that was off, late and
+  misaddressed answers, adoption that cannot widen, and one operator among several.
+- [`tests/test_fleet_shell.py`](../../tests/test_fleet_shell.py) — real ptys: a
+  large paste, a program that does not read, last words and exit status, shells
+  attended and not.
+- [`tests/test_fleet_bridge.py`](../../tests/test_fleet_bridge.py) — what the console
+  is told: remote sessions per login, jobs, groups, passwords, levels, uploads.
 - [`tests/test_fleet_outbox.py`](../../tests/test_fleet_outbox.py) — a link held
   shut: an update's end still arrives, output that gave way is counted, a full
   node refuses in words, and no slot stays taken.

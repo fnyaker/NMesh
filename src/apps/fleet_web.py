@@ -37,16 +37,15 @@ from .fleet import (
     LinksReceived, LogsReceived, NodeAdopted, Revoked, ScanReceived,
     ShellClosed, ShellOpened, ShellOutput, StatusReceived,
 )
-from .fleet_state import (CAP_DESCRIPTIONS, CAPABILITIES, clean_caps,
-                          clean_stack_names, effective_caps)
+from .fleet_state import (CAP_DESCRIPTIONS, CAP_LEVEL, CAPABILITIES, LEVELS,
+                          clean_caps, effective_caps)
 
 MAX_LOG = 500                 # activity lines kept for the UI
 MAX_SHELL_BACKLOG = 256 * 1024   # bytes buffered per shell session
 MAX_SHELLS = 8                # shell sessions tracked at once
 MAX_SCAN_HOSTS = 256
 MAX_UPDATES = 64              # per-node update progress kept for the UI
-MAX_INVITES = 32              # invitations held for the page, one per node
-MAX_PASSWORDS = 32            # provisioned consoles' passwords, until read
+MAX_INVITES = 32              # invitations held for the page, one per request
 MAX_DOCKER_ANSWERS = 32       # docker answers held for the page that asked
 # What a docker operation costs on the far side. The reads are one round trip;
 # the ones that pull images are minutes, and a browser is not going to hold a
@@ -83,7 +82,8 @@ def _step_line(step: dict) -> str:
 # because it comes from a machine we do not control, and because a log nobody
 # can scroll is a log nobody reads.
 _FAIL_LOG_LINES = 20
-MAX_JOBS = 64                 # tracked operations (bounded, oldest evicted)
+MAX_JOBS = 256                # tracked operations; the finished give way first
+DONE_JOBS = 64                # finished ones kept for the page
 _CALL_TIMEOUT = 30.0
 # One file operation. Longer than an ordinary call because the far side may be
 # reading from a slow disk, and short enough that a page never hangs on a node
@@ -94,6 +94,9 @@ _FILE_TIMEOUT = 40.0
 # renewals, and long enough that following forty machines is forty frames a
 # minute rather than a conversation.
 _FOLLOW_INTERVAL = 60.0
+# How long after a page last read a shell this console still says somebody is
+# there. A held read lasts well under this, and a closed tab stops saying it.
+_SHELL_WATCHED = 60.0
 # The same for links, and far shorter: a link follow is meant to lapse quickly
 # when nobody is drawing the map (`fleet.LINK_FOLLOW_TTL`), so it has to be
 # renewed well inside that. Cheap while nothing is watching — with no page open
@@ -138,14 +141,11 @@ class FleetBridge:
         self._log: deque = deque(maxlen=MAX_LOG)
         self._log_seq = 0
         self._scans: dict[str, dict] = {}          # node hex -> last scan result
-        # node hex -> the last invitation that node minted for us. Held here
+        # rid -> the invitation a node minted for us. By request, so that two
+        # people asking the same node each get their own. Held here
         # rather than logged: the code *is* the secret, and an activity log is
         # a long-lived list on a screen anybody walking past can read.
         self._invites: "OrderedDict[str, dict]" = OrderedDict()
-        # node hex -> the console password a machine we provisioned generated
-        # and sent us. Memory only, and read once: nobody else is ever told it,
-        # so this is the one copy outside that machine.
-        self._passwords: "OrderedDict[str, dict]" = OrderedDict()
         # node hex -> where its update has got to. An update runs for minutes;
         # the node list should say so rather than leaving a scrolling log as the
         # only sign of life.
@@ -239,10 +239,11 @@ class FleetBridge:
                       node_hex)
         elif isinstance(event, NodeAdopted):
             if event.password:
-                self._record_password(node_hex, event)
+                self._app.state.add_password(node_hex, event.password,
+                                             host=event.host, label=event.label)
             self._say("ok", f"{event.host or short}… came online and joined "
                             f"the fleet" + (" — its console password is waiting "
-                                            "to be read once" if event.password
+                                            "to be read" if event.password
                                             else ""), node_hex)
         elif isinstance(event, Revoked):
             self._say("warn", short + {
@@ -278,6 +279,7 @@ class FleetBridge:
             with self._lock:
                 self._bump()
         elif isinstance(event, CommandOutput):
+            self._resume(event.rid)
             if event.step:
                 self._note_update_step(node_hex, event.step)
                 self._say("step", _step_line(event.step), node_hex)
@@ -358,7 +360,11 @@ class FleetBridge:
                     with self._lock:
                         self._bump()
                 return
-            self._finish(event.rid, "failed", event.error)
+            with self._lock:
+                job = self._jobs.get(event.rid) or {}
+            if job.get("kind") == "update":
+                self._finish_update(node_hex, False, None)
+            self._finish(event.rid, "failed", event.error, event.code)
             self._say("err", f"{short}…: {event.error}", node_hex)
 
     def _job(self, rid: str, kind: str, node_hex: str) -> str:
@@ -367,18 +373,33 @@ class FleetBridge:
         if not rid:
             return rid
         with self._lock:
-            while len(self._jobs) >= MAX_JOBS:
-                self._jobs.popitem(last=False)
+            # `why` is a word for a program — "no_answer" when that machine said
+            # nothing at all — beside `detail`, which is a sentence.
             job = {"rid": rid, "kind": kind, "node": node_hex,
-                   "state": "running", "detail": "", "at": time.time()}
+                   "state": "running", "detail": "", "why": "", "at": time.time()}
             early = self._done_early.pop(rid, None)
             if early is not None:
-                job.update(state=early[0], detail=early[1])
+                job.update(state=early[0], detail=early[1], why=early[2])
             self._jobs[rid] = job
+            done = [key for key, held in self._jobs.items()
+                    if held["state"] != "running" and key != rid]
+            for key in done[:max(0, len(done) - DONE_JOBS)]:
+                del self._jobs[key]       # a job still running is not forgotten
+            while len(self._jobs) > MAX_JOBS:
+                self._jobs.popitem(last=False)
             self._bump()
         return rid
 
-    def _finish(self, rid: str, state: str, detail: str = "") -> None:
+    def _resume(self, rid: str) -> None:
+        """A machine given up on speaks after all: it is running, not silent."""
+        with self._lock:
+            job = self._jobs.get(rid)
+            if job is not None and job["why"] == "no_answer":
+                job.update(state="running", detail="", why="", at=time.time())
+                self._bump()
+
+    def _finish(self, rid: str, state: str, detail: str = "",
+                why: str = "") -> None:
         """Close an operation. Safe in either order: an outcome that beats its
         own registration is parked and applied when the job appears."""
         if not rid:
@@ -388,13 +409,13 @@ class FleetBridge:
             if job is None:
                 while len(self._done_early) >= MAX_JOBS:
                     self._done_early.popitem(last=False)
-                self._done_early[rid] = (state, detail[:256])
+                self._done_early[rid] = (state, detail[:256], why)
                 return
-            job.update(state=state, detail=detail[:256], at=time.time())
+            job.update(state=state, detail=detail[:256], why=why, at=time.time())
             self._bump()
 
     def _record_invite(self, node_hex: str, event) -> None:
-        """Hold one invitation per node, with its QR drawn once.
+        """Hold one invitation, with its QR drawn once.
 
         Once, because the snapshot is polled: an SVG re-encoded on every poll is
         the same picture paid for again and again."""
@@ -408,7 +429,7 @@ class FleetBridge:
         with self._lock:
             while len(self._invites) >= MAX_INVITES:
                 self._invites.popitem(last=False)
-            self._invites[node_hex] = {
+            self._invites[event.rid] = {
                 "node": node_hex, "at": time.time(), "rid": event.rid,
                 "uris": list(event.uris), "code": event.code,
                 "ticket": event.ticket, "qr_svg": svg,
@@ -416,39 +437,31 @@ class FleetBridge:
             }
             self._bump()
 
-    def _record_password(self, node_hex: str, event) -> None:
-        with self._lock:
-            self._passwords.pop(node_hex, None)
-            while len(self._passwords) >= MAX_PASSWORDS:
-                self._passwords.popitem(last=False)
-            self._passwords[node_hex] = {
-                "node": node_hex, "at": time.time(), "host": event.host,
-                "label": event.label, "password": event.password,
-            }
-            self._bump()
-
     def waiting_passwords(self) -> list:
         """Which machines have a password waiting — never the password."""
-        with self._lock:
-            return [{key: value for key, value in entry.items()
-                     if key != "password"} for entry in self._passwords.values()]
+        return self._app.state.passwords()
 
     def take_password(self, node_hex: str) -> dict | None:
-        """Hand a provisioned machine's console password over, and forget it."""
+        """A provisioned machine's console password. It is forgotten ten minutes
+        after it was first handed over (``forget_at``), not at once: an answer
+        can be lost with the tab that asked, and there is no other copy."""
+        entry = self._app.state.read_password(str(node_hex))
         with self._lock:
-            entry = self._passwords.pop(str(node_hex), None)
-            if entry is not None:
-                self._bump()
+            self._bump()
         return entry
 
-    def take_invite(self, node_hex: str) -> dict | None:
+    def take_invite(self, node_hex: str, rid: str = "") -> dict | None:
         """Hand the invitation to the page that asked, and forget it.
 
         Read once on purpose. It is a single-use secret, and a console that
         keeps re-serving it to every poll is a console that leaves it on the
-        screen of whoever opens the fleet page next."""
+        screen of whoever opens the fleet page next. With ``rid``, only the one
+        that request asked for: it is looked at before it is taken."""
         with self._lock:
-            invite = self._invites.pop(str(node_hex), None)
+            held = next((key for key, entry in self._invites.items()
+                         if entry["node"] == str(node_hex)
+                         and (not rid or key == rid)), None)
+            invite = self._invites.pop(held, None)
             if invite is not None:
                 self._bump()
         return invite
@@ -456,13 +469,16 @@ class FleetBridge:
     def _open_shell_record(self, sid: str, node_hex: str, rid: str = "") -> None:
         with self._lock:
             while len(self._shells) >= MAX_SHELLS:
-                self._shells.popitem(last=False)
+                ended = next((key for key, held in self._shells.items()
+                              if not held["open"]), next(iter(self._shells)))
+                del self._shells[ended]
             # The request it answers is kept with it: that is how a page that
             # asked for a shell finds *that* shell, rather than whichever one on
             # the machine happens to be newest.
             self._shells[sid] = {"sid": sid, "node": node_hex, "open": True,
                                  "data": bytearray(), "seq": 0, "status": None,
-                                 "rid": str(rid or ""), "at": time.time()}
+                                 "rid": str(rid or ""), "at": time.time(),
+                                 "read_at": time.monotonic()}
             self._bump()
 
     def _append_shell(self, sid: str, data: bytes) -> None:
@@ -507,7 +523,8 @@ class FleetBridge:
             # it lets through, `full` expanded — what a page asks before
             # offering an action.
             "managed": sorted((dict(entry, pseudo=self._name_of(entry["id"]),
-                                    allows=effective_caps(entry.get("caps")))
+                                    allows=effective_caps(entry.get("caps")),
+                                    log_policy=state.log_policy(entry["id"]))
                                for entry in state.managed()),
                               key=lambda entry: entry.get("label")
                               or entry.get("pseudo") or entry["id"]),
@@ -515,6 +532,9 @@ class FleetBridge:
                           for entry in state.operators()],
             "pending_in": state.pending_in(),
             "pending_out": state.pending_out(),
+            "turned_away": state.turned_away(),
+            # Machines that may not have heard yet that a relation ended.
+            "to_tell": state.notices(),
             "provisioned": state.provisioned(),
             "passwords": self.waiting_passwords(),
             # One membership list, and the page derives "which groups is this
@@ -525,8 +545,10 @@ class FleetBridge:
             "updates": updates,
             "shells": shells,
             "jobs": jobs,
-            "capabilities": [{"name": cap, "description": CAP_DESCRIPTIONS[cap]}
-                             for cap in CAPABILITIES],
+            "capabilities": _capabilities(),
+            # The three choices a page offers, and the rights each one ticks.
+            "levels": {name: list(caps) for name, caps in LEVELS.items()},
+            "log_defaults": state.log_defaults(),
             "host": self._app.facts.as_dict(),
             "notice": self._notice,
         }
@@ -563,6 +585,7 @@ class FleetBridge:
                 record = self._shells.get(sid)
                 if record is None:
                     return None
+                record["read_at"] = time.monotonic()
                 if record["seq"] > offset or not record["open"]:
                     break
                 left = deadline - time.monotonic()
@@ -619,6 +642,7 @@ class FleetBridge:
             record = self._shells.get(sid)
             if record is None:
                 return None
+            record["read_at"] = time.monotonic()
             buffer = record["data"]
             total = record["seq"]
             # The buffer holds the tail; map an absolute offset onto it. Sliced,
@@ -735,8 +759,8 @@ class FleetBridge:
             "logs": self._logs_relation(node) if managed else None,
             # Names *and* what each one lets through: a page offering a choice
             # of rights has to be able to say what it is asking for.
-            "capabilities": [{"name": cap, "description": CAP_DESCRIPTIONS[cap]}
-                             for cap in CAPABILITIES],
+            "capabilities": _capabilities(),
+            "levels": {name: list(caps) for name, caps in LEVELS.items()},
             "page": "/fleet#nodes",
         }
 
@@ -821,7 +845,10 @@ class FleetBridge:
         Answered with the relation rather than with "ok": the caller is a panel
         that has just drawn the old answer, and asking again is how two
         descriptions of one decision start to disagree."""
-        answer = self.set_log_policy(node, policy or None, megabytes or None)
+        # "default" hands the machine back to whatever the default is, now and
+        # when it changes — which setting it to today's default does not.
+        answer = self.set_log_policy(node, policy or None, megabytes or None,
+                                     inherit=policy == "default")
         if answer is None:
             return {"ok": False, "error": "that node is not managed here"}
         return {"ok": True, "logs": self._logs_relation(node)}
@@ -844,8 +871,8 @@ class FleetBridge:
         rid = self.invite(node, ttl or None, bool(ticket))
         deadline = time.monotonic() + _INVITE_WAIT
         while time.monotonic() < deadline:
-            invite = self.take_invite(node)
-            if invite is not None and invite.get("rid") == rid:
+            invite = self.take_invite(node, rid)
+            if invite is not None:
                 return invite
             failure = self._job_failure(rid)
             if failure is not None:
@@ -904,13 +931,21 @@ class FleetBridge:
         fn = getattr(getattr(self._app, "_client", None), "name_of", None)
         return fn(id_hex) if fn is not None else ""
 
-    def remote_targets(self) -> list:
-        """Nodes that granted us ``manage``, and whether a session is open.
+    def remote_targets(self, session: str | None = None) -> list:
+        """Nodes that granted us ``manage``, and whether ``session`` — one
+        browser's sign-in to this console — has a session open on each.
+
+        A remote session belongs to the sign-in that opened it. "Connected" used
+        to mean *anybody's*, so a second browser skipped the password step and
+        was then refused by everything it asked. With no ``session`` it is
+        still anybody's, for callers that ask about this console as a whole.
 
         ``passwordless`` rides along because the page has to know which of two
         things to ask for: a password, or nothing at all."""
         with self._lock:
-            open_now = {node for (_, node) in self._remote}
+            self._prune_remote()
+            open_now = {node for (owner, node) in self._remote
+                        if session is None or owner == session}
         return [
             {"id": entry["id"], "label": entry.get("label") or "",
              "pseudo": self._name_of(entry["id"]),
@@ -1121,20 +1156,27 @@ class FleetBridge:
 
     def update_group(self, name: str) -> dict:
         """Update every node in a group, each with its own chosen stacks."""
-        started, refused = [], []
+        started, refused, why = [], [], {}
         for node_hex in self._app.state.group_nodes(name):
             if not self._app.state.may_use(node_hex, "update"):
                 refused.append(node_hex)
+                why[node_hex] = "that node has not granted updates"
                 continue
             try:
                 self.update(node_hex)
                 started.append(node_hex)
-            except Exception:              # noqa: BLE001 — one node, not the group
+            except Exception as exc:       # noqa: BLE001 — one node, not the group
                 refused.append(node_hex)
+                why[node_hex] = f"it could not be asked ({type(exc).__name__})"
+        answer = {"group": name, "ok": bool(started), "started": started,
+                  "refused": refused, "why": why}
+        if not started:
+            answer["error"] = ("no machine in that group lets this node update it"
+                               if refused else "there is no machine in that group")
         if started:
             self._say("ok", f"update started on {len(started)} node(s) "
                             f"in {name!r}")
-        return {"group": name, "started": started, "refused": refused}
+        return answer
 
     # -- the logs of the machines we manage ---------------------------------
     #
@@ -1173,11 +1215,23 @@ class FleetBridge:
         while True:
             await asyncio.sleep(_LINKS_INTERVAL)
             try:
+                await self._attend_shells()
                 await self._reconcile_links()
             except asyncio.CancelledError:
                 raise
             except Exception:               # noqa: BLE001 — never the reason
                 continue
+
+    async def _attend_shells(self) -> None:
+        """Tell the machines whose shells a page is reading that it is: what a
+        program prints says nothing about anybody watching, and a shell nobody
+        attends is hung up (`fleet.SHELL_UNATTENDED`)."""
+        now = time.monotonic()
+        with self._lock:
+            watched = [sid for sid, record in self._shells.items()
+                       if record["open"] and now - record["read_at"] < _SHELL_WATCHED]
+        for sid in watched:
+            await self._app.attend_shell(bytes.fromhex(sid))
 
     async def _reconcile_links(self) -> None:
         """Follow the links of every machine we may ask, while somebody is
@@ -1286,8 +1340,16 @@ class FleetBridge:
     def set_update_stacks(self, node_hex: str, stacks) -> list[str]:
         return self._app.state.set_update_stacks(node_hex, stacks)
 
-    def set_group(self, name, nodes) -> dict | None:
-        return self._app.state.set_group(name, nodes)
+    def set_group(self, name, nodes, *, create: bool = False) -> dict | None:
+        """``create`` refuses a name already taken; :meth:`refusal` says so."""
+        return self._app.state.set_group(name, nodes, create=create)
+
+    def rename_group(self, name, new_name) -> dict | None:
+        return self._app.state.rename_group(name, new_name)
+
+    def refusal(self) -> str:
+        """Why the ledger refused the last change it was asked for."""
+        return self._app.state.refusal
 
     def remove_group(self, name) -> bool:
         return self._app.state.remove_group(name)
@@ -1362,18 +1424,19 @@ class FleetBridge:
             self._node(node_hex), cols=cols, rows=rows)), "shell", node_hex)
 
     def shell_input(self, node_hex: str, sid: str, data: bytes) -> bool:
+        """``False`` when that shell is not open. Raises ``ShellInputError``, in
+        words, for a paste too long to send."""
         raw = bytes.fromhex(sid) if _is_hex(sid) else b""
-        if not raw:
+        if not raw or not data:
             return False
-        self._call(self._app.shell_input(self._node(node_hex), raw, data))
-        return True
+        return self._call(self._app.shell_input(self._node(node_hex), raw, data))
 
     def shell_resize(self, node_hex: str, sid: str, cols: int, rows: int) -> bool:
         raw = bytes.fromhex(sid) if _is_hex(sid) else b""
         if not raw:
             return False
-        self._call(self._app.shell_resize(self._node(node_hex), raw, cols, rows))
-        return True
+        return self._call(self._app.shell_resize(self._node(node_hex), raw,
+                                                 cols, rows))
 
     def close_shell(self, node_hex: str, sid: str) -> bool:
         raw = bytes.fromhex(sid) if _is_hex(sid) else b""
@@ -1431,24 +1494,47 @@ class FleetBridge:
         return name, bytes(parts)
 
     def files_upload(self, node_hex: str, path: str, name: str,
-                     data: bytes) -> dict:
-        """Push one file into ``path`` on that node, slice by slice."""
+                     data: bytes, overwrite: bool = False) -> dict:
+        """Push one file into ``path`` on that node, slice by slice.
+
+        A file already there is replaced only under ``overwrite``. The far node
+        refuses otherwise — but one from before the flag replaces without a
+        word, so the folder is read first."""
         self._shell_granted(node_hex)
         if len(data) > fleet_files.MAX_TRANSFER:
             raise FileTransferError("that file is too large to send this way")
         node = self._node(node_hex)
+        if not overwrite:
+            self._refuse_taken(node_hex, path, name)
         uid = secrets.token_hex(8)
         offset, result = 0, {}
         while True:
             piece = data[offset:offset + fleet_files.WRITE_SLICE]
             final = offset + len(piece) >= len(data)
             result = self._call(self._app.write_file(
-                node, path, name, uid, offset, piece, final),
+                node, path, name, uid, offset, piece, final, overwrite),
                 timeout=_FILE_TIMEOUT)
             offset += len(piece)
             if final:
                 break
         return result
+
+    def _refuse_taken(self, node_hex: str, path: str, name: str) -> None:
+        folder = self.files_list(node_hex, path)
+        taken = any(isinstance(entry, dict) and entry.get("name") == name
+                    for entry in folder.get("entries") or [])
+        if not taken and folder.get("truncated"):
+            # A listing cut short cannot say a name is free; opening it can.
+            try:
+                self._call(self._app.read_file(
+                    self._node(node_hex),
+                    str(folder.get("path") or path).rstrip("/") + "/" + name),
+                    timeout=_FILE_TIMEOUT)
+                taken = True
+            except FileTransferError as exc:
+                taken = "no such file" not in str(exc)
+        if taken:
+            raise FileTransferError("a file with that name is already there")
 
     def _note_update_step(self, node_hex: str, step: dict) -> None:
         """Remember where an update has got to, so the node list can show it.
@@ -1584,6 +1670,13 @@ class FleetBridge:
         if isinstance(key_id, str) and key_id:
             return None, self._app.state.ssh_key_material(key_id)
         return (key_path or None), None
+
+
+def _capabilities() -> list[dict]:
+    """Every right, what it lets through in words, and the level it is worth —
+    said in one place, so that no page has to hold an opinion of its own."""
+    return [{"name": cap, "description": CAP_DESCRIPTIONS[cap],
+             "level": CAP_LEVEL[cap]} for cap in CAPABILITIES]
 
 
 def _docker_line(op: str, data: dict) -> str:
