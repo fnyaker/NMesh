@@ -833,13 +833,13 @@ now answers `{"error": …}` with the same status.
 | GET     | `/api/chat/file`   | `?mid=…` → the bytes of a file/medium (images rendered inline) |
 | GET     | `/api/chat/avatar` | `?id=…` → an avatar's bytes (`self` or a node id) |
 | POST    | `/api/chat/send`   | `{conv, text, reply?}` (`conv` = node id or `g:`+group_id) |
-| POST    | `/api/chat/file`   | `{conv, name, data:b64, reply?}` — sends a file/medium |
-| POST    | `/api/chat/edit` / `delete` / `react` | `{conv, mid, …}` — edits / deletes / reacts |
+| POST    | `/api/chat/file`   | `{conv, name, data:b64, reply?}` — takes a file/medium to send; its record's `status` says how it went |
+| POST    | `/api/chat/edit` / `delete` / `react` | `{conv, mid, …}` — edits / deletes / reacts. `delete` with `mid:"*"` deletes the whole conversation on this node |
 | POST    | `/api/chat/read`   | `{conv}` — marks read (sends the read receipt) |
 | POST    | `/api/chat/typing` | `{conv, active}` — typing indicator            |
 | POST    | `/api/chat/profile`| `{bio?, avatar?:b64}` — updates my profile (the **name** is the node's, see `/api/pseudo`) |
 | POST    | `/api/chat/contact`| `{op:add\|remove, id}` — through the contacts app; `403 {error:"permission", permission}` when chat was not allowed |
-| POST    | `/api/chat/group`  | `{op:create, name, members[]}` / `{op:remove, id}` |
+| POST    | `/api/chat/group`  | `{op:create, name, members[]}` / `{op:remove, id}` (leaves, and deletes its messages here) |
 | POST    | `/api/chat/search` | `{pseudo}` → the node's ranked name search, merged with this screen's contacts |
 | GET     | `/api/contacts/state` | `?book=` → books, invitations, one book's contacts and names (sectioned like chat's feed) |
 | GET     | `/api/contacts/people` | `?q=&wide=` → saved contacts first, then the directory |
