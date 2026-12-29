@@ -130,6 +130,9 @@ class _Peer:
         # opened it closes the loser, so the duplicate reaper leaves it alone.
         self.probation: bool = False
         self.remote_addr: str | None = None   # dialled URI, for routing/reconnect
+        # The address of this machine the link runs from, as it came up
+        # (`ip_utils.link_source`). ``None`` where the medium has none.
+        self.local_source: str | None = None
         # When this link stopped being served. Non-zero means everything that
         # arrives is dropped without a word — the link stays open and quiet
         # rather than closing, so the far end cannot tell "I have been found

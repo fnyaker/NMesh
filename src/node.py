@@ -46,7 +46,9 @@ from .features import MAX_RECORD as _FEATURES_MAX
 from .transports.manager import TransportManager
 from .metrics import NodeMetrics, Counters, LinkQuality
 from .dht import ContentStore
-from .ip_utils import (local_ip_addresses, expand_listen_uri, announcement_order,
+from .ip_utils import (link_source, link_stranded, on_a_network_of,
+                       probe_local_ip_addresses, route_addresses,
+                       expand_listen_uri, announcement_order,
                        split_host_port, is_global_ip, listen_families, _fmt_host)
 from .net_monitor import NetMonitor
 from . import own_addresses
@@ -488,6 +490,7 @@ class MeshNode:
         self._pkg_rate: OrderedDict[bytes, tuple] = OrderedDict()
         self._revoke_rate: OrderedDict[bytes, tuple] = OrderedDict()
         self._detached: set = set()   # fire-and-forget tasks, bounded
+        self._closing: set = set()    # …those of them closing a link: never refused
         self._transport_manager = transport_manager
         self._metrics = NodeMetrics()
         # Off until an operator turns it on. Handed to every peer so the two
@@ -573,6 +576,13 @@ class MeshNode:
         self._reconnect: OrderedDict[NodeID, tuple[int, float, float]] = OrderedDict()
         self._reconnect_task: asyncio.Task | None = None
         self._reconnect_wakeup = asyncio.Event()
+        # The dials that book has open, one per node.
+        self._reconnect_dials: dict[NodeID, asyncio.Task] = {}
+        # When this machine last changed network; ``None`` if it never did.
+        self._moved_at: float | None = None
+        # The next write learnt addresses may ask for, and the timer that asks.
+        self._address_save_at = 0.0
+        self._address_save_timer: asyncio.TimerHandle | None = None
         # The identities lost recently, and when. Not a second copy of the book
         # above: that one answers "what do we owe this node", this one answers
         # the question no single loss can — "did several go at once", which is
@@ -731,12 +741,13 @@ class MeshNode:
             except Exception as exc:        # noqa: BLE001 — a node still runs
                 if uri not in self._transport_manager.listening_uris():
                     self._note_listen_failure(uri, exc)
-        self._local_ips = local_ip_addresses()
+        self._local_ips = await probe_local_ip_addresses()
         # Background monitor: re-verifies local/public IPs on triggers
         # (interface change, suspend/resume, peer events) and periodically.
         if self._net_monitor is None:
             self._net_monitor = NetMonitor(
-                probe_local_ips=local_ip_addresses,
+                probe_local_ips=probe_local_ip_addresses,
+                probe_route=self._watch_route,
                 probe_public_ip=self.discover_public_ip,
                 probe_stun=self._probe_stun_if_udp,
                 on_change=self._on_network_change,
@@ -765,6 +776,7 @@ class MeshNode:
         again or a STUN answer from another port changes none of it, and
         clearing the proof for any of them left the node naming its LAN address
         in the invitations it made meanwhile."""
+        self._note_network_move(changes)
         if "local_ips" in changes:
             before = self._local_ips
             self._local_ips = list(status["local_ips"])
@@ -804,7 +816,7 @@ class MeshNode:
         if uri not in self._addresses:
             self._addresses.append(uri)
         self._running = True
-        self._local_ips = local_ip_addresses()
+        self._local_ips = await probe_local_ip_addresses()
         self._poke_net("listener-added")
         await self._announce_addresses("listener-added")
 
@@ -2280,7 +2292,7 @@ class MeshNode:
                 self._idle_closed.popitem(last=False)
             reason = f"closed: nobody needed it for {now - peer.last_used:.0f} s"
             self._log_link_end(peer, reason)
-            self._spawn_bounded(self._release_and_stop(peer, reason))
+            self._spawn_closing(self._release_and_stop(peer, reason))
         if closing:
             self._note_change("links")
             self._note_change("nodes")
@@ -2341,7 +2353,7 @@ class MeshNode:
         # the other still listed and conclude the node was still reached.
         for peer in dead:
             self._note_node_lost(peer)
-            self._spawn_bounded(self._safe_stop_peer(peer, reasons[id(peer)]))
+            self._spawn_closing(self._safe_stop_peer(peer, reasons[id(peer)]))
         if dead:
             self._note_change("links")
             self._note_change("nodes")
@@ -3507,7 +3519,7 @@ class MeshNode:
         for loser in losers:
             if loser is peer:
                 superseded = True
-            self._spawn_bounded(self._safe_stop_peer(
+            self._spawn_closing(self._safe_stop_peer(
                 loser, "redundant: another link to this node over the same "
                        f"medium is kept ({self._label(keeper) or '?'})"))
         return not superseded
@@ -3909,6 +3921,10 @@ class MeshNode:
                 await task
             except (asyncio.CancelledError, Exception):
                 pass
+        dials = list(self._reconnect_dials.values())
+        for dial in dials:
+            dial.cancel()
+        await asyncio.gather(*dials, return_exceptions=True)
 
     async def _reconnect_loop(self) -> None:
         """Dial the nodes in the book as their attempts come due.
@@ -3924,7 +3940,7 @@ class MeshNode:
             self._reconnect_wakeup.clear()
             job.ran()
             try:
-                await self._reconnect_pass()
+                self._reconnect_pass()      # started, never waited for
             except asyncio.CancelledError:
                 raise
             except Exception:
@@ -3941,9 +3957,11 @@ class MeshNode:
         An empty book waits the longest gap the book can ever hold rather than
         indefinitely: `_note_node_lost` wakes this loop, and the ceiling is
         only so that a wake somehow missed costs a delay and not the feature."""
-        if not self._reconnect:
-            return _RECONNECT_PATIENT_MAX
-        due = min(entry[1] for entry in self._reconnect.values())
+        waiting = [entry[1] for node_id, entry in self._reconnect.items()
+                   if node_id not in self._reconnect_dials]
+        if not waiting or len(self._reconnect_dials) >= _RECONNECT_MAX_IN_FLIGHT:
+            return _RECONNECT_PATIENT_MAX       # a dial that ends wakes the loop
+        due = min(waiting)
         return max(_RECONNECT_MIN_TICK, due - time.monotonic())
 
     def _reconnect_delay(self, attempts: int, urgent: bool) -> float:
@@ -3980,47 +3998,128 @@ class MeshNode:
         identities at one dial each per `_RECONNECT_PATIENT_MAX` is a cost that
         does not grow, and it is the whole of what a node that vanished for an
         afternoon costs us to be waiting for."""
-        due: list[NodeID] = []
-        for node_id, (_, next_try, _urgent_until) in list(self._reconnect.items()):
+        due: list[tuple[int, NodeID]] = []
+        for node_id, (attempts, next_try, _urgent_until) in list(self._reconnect.items()):
             if self._link_to(node_id) is not None:
                 del self._reconnect[node_id]
                 continue
-            if now >= next_try:
-                due.append(node_id)
-        return due[:_RECONNECT_MAX_IN_FLIGHT]
+            if now >= next_try and node_id not in self._reconnect_dials:
+                due.append((attempts, node_id))
+        # Fewest failures first: nodes that never answer must not hold every
+        # slot while one that would is waiting for its turn.
+        due.sort(key=lambda row: row[0])
+        free = max(0, _RECONNECT_MAX_IN_FLIGHT - len(self._reconnect_dials))
+        return [node_id for _, node_id in due[:free]]
 
-    async def _reconnect_pass(self) -> None:
-        """One bounded round of dials, `_RECONNECT_MAX_IN_FLIGHT` at a time."""
-        due = self._reconnect_due(time.monotonic())
-        if not due:
+    def _reconnect_pass(self) -> asyncio.Future:
+        """Start a dial for each node that is due, `_RECONNECT_MAX_IN_FLIGHT`
+        at a time and one per node. Returns a future for the ones started; the
+        loop does not wait on it, because a node that is switched off takes a
+        minute to give up on and the others are not to wait for that."""
+        started = []
+        for node_id in self._reconnect_due(time.monotonic()):
+            dial = asyncio.create_task(self._reconnect_node(node_id))
+            self._reconnect_dials[node_id] = dial
+            dial.add_done_callback(
+                lambda _done, node_id=node_id: self._reconnect_ended(node_id))
+            started.append(dial)
+        return asyncio.gather(*started, return_exceptions=True)
+
+    async def _reconnect_node(self, node_id: NodeID) -> None:
+        """One attempt on one node of the book, and what it leaves in it.
+
+        Cancelled when this machine changes network (`_wake_reconnect`): the
+        entry is then already due again, and is left as it was put."""
+        result = None
+        error = ""
+        try:
+            result = await self._ensure_route_to(node_id, _RECOVERY_TIMEOUT)
+        except Exception as exc:            # noqa: BLE001 — a failed attempt
+            error = type(exc).__name__
+        if isinstance(result, _Peer) and result.session is not None:
+            self._reconnect.pop(node_id, None)
+            self.log("reconnected", source="peers", topic="reconnect",
+                     node=self._short_id(node_id), link=self._label(result))
             return
-        results = await asyncio.gather(
-            *(self._ensure_route_to(node_id, _RECOVERY_TIMEOUT)
-              for node_id in due),
-            return_exceptions=True,
-        )
-        # Scheduled from *after* the dials: they take seconds, and a delay
-        # counted from before them would already have expired on arrival —
-        # the backoff would exist on paper only.
+        held = self._reconnect.get(node_id)
+        if held is None:
+            return              # the link came back while we were dialling
+        attempts = held[0] + 1
+        # Scheduled from *after* the dial: it takes seconds, and a delay
+        # counted from before would already have expired on arrival — the
+        # backoff would exist on paper only.
         now = time.monotonic()
-        for node_id, result in zip(due, results):
-            if isinstance(result, _Peer) and result.session is not None:
-                self._reconnect.pop(node_id, None)
-                self.log("reconnected", source="peers", topic="reconnect",
-                         node=self._short_id(node_id), link=self._label(result))
-                continue
-            held = self._reconnect.get(node_id)
-            if held is None:
-                continue            # the link came back while we were dialling
-            attempts = held[0] + 1
-            delay = self._reconnect_delay(attempts, now < held[2])
-            self._reconnect[node_id] = (attempts, now + delay, held[2])
-            self.log("reconnect attempt failed", source="peers",
-                     level=logbook.WARN, topic="reconnect",
-                     node=self._short_id(node_id), attempts=attempts,
-                     next_in_s=round(delay),
-                     error=type(result).__name__
-                     if isinstance(result, BaseException) else "")
+        delay = self._reconnect_delay(attempts, now < held[2])
+        self._reconnect[node_id] = (attempts, now + delay, held[2])
+        self.log("reconnect attempt failed", source="peers",
+                 level=logbook.WARN, topic="reconnect",
+                 node=self._short_id(node_id), attempts=attempts,
+                 next_in_s=round(delay), error=error)
+
+    def _reconnect_ended(self, node_id: NodeID) -> None:
+        """A callback and not a `finally`: a task cancelled before its first
+        step never runs one, and its node would never be dialled again."""
+        self._reconnect_dials.pop(node_id, None)
+        self._reconnect_wakeup.set()
+
+    # -- this machine changed network --------------------------------------
+
+    def _watch_route(self) -> list[str]:
+        """What the monitor looks at every few seconds: where our packets leave
+        from. A machine that slept is noticed on the same tick."""
+        self._check_slept()
+        return route_addresses()
+
+    def _note_network_move(self, changes: dict) -> None:
+        """Our own addresses changed: does that put us on another network?
+
+        Judged on our interfaces and on the public address in front of them,
+        never on what a peer says. The monitor's first look, which only confirms
+        what the node started with, is not a move."""
+        moved = False
+        if "local_ips" in changes:
+            old, new = changes["local_ips"]
+            moved = list(old or self._local_ips) != list(new)
+        if "public_ip" in changes:
+            old, new = changes["public_ip"]
+            moved = moved or bool(old and new and old != new)
+        if moved:
+            self._network_moved("our addresses changed")
+
+    def _network_moved(self, why: str) -> None:
+        """Start again from where we now are. Never raises, never awaits.
+
+        Links that ran from an address we no longer hold are ended — they would
+        look alive for over a minute — and the others are left alone. What the
+        last network taught us about private addresses is dropped, and every node
+        we are missing is dialled now, not when its back-off says so."""
+        self._moved_at = time.monotonic()
+        for peer in list(self._peers):
+            if link_stranded(peer.local_source, medium.endpoints(peer.transport)):
+                self._end_link(peer, "the address this link ran from is gone")
+        self._routing.forget_local_wrong()
+        self._neighbor_retry.clear()
+        self._wake_neighbor_maintenance()
+        self._wake_reconnect()
+        self.log("this machine changed network", source="node", topic="reach",
+                 why=why, dialling=len(self._reconnect))
+
+    def _wake_reconnect(self) -> None:
+        """Every node in the book is due now, from the bottom of the ladder.
+
+        For a change on **our** side only: a loss a peer can cause keeps its
+        schedule (`_note_node_lost`). A dial under way set out from an address
+        that may be gone, so it is dropped and made again."""
+        now = time.monotonic()
+        for node_id in self._reconnect:
+            self._reconnect[node_id] = (0, now, now + _RECONNECT_WINDOW)
+        for dial in self._reconnect_dials.values():
+            dial.cancel()
+        self._reconnect_wakeup.set()
+
+    def _network_settling(self) -> bool:
+        return (self._moved_at is not None
+                and time.monotonic() - self._moved_at < _NETWORK_SETTLE)
 
     async def find_node(self, target: NodeID) -> None:
         qid = os.urandom(_QID_LEN)
@@ -4122,7 +4221,7 @@ class MeshNode:
             remaining = deadline - asyncio.get_event_loop().time()
             if remaining <= 0:
                 return None
-            return await self._punch_route_to(target, remaining)
+            return await self._punch_route_to(target, min(remaining, _PUNCH_WAIT))
         finally:
             event.set()
             self._pending_connections.pop(target, None)
@@ -4759,6 +4858,7 @@ class MeshNode:
         for peer in peers:
             self._end_link(peer, f"this machine slept {slept:.0f} s, past the far end's"
                                  " horizon for a silent link")
+        self._network_moved("woke from sleep")
         self._poke_net("woke-from-sleep", urgent=True)
 
     def _drop_failed_peer(self, peer: _Peer, exc: BaseException | None = None) -> None:
@@ -4788,7 +4888,7 @@ class MeshNode:
             self._paths.forget_via(peer.authenticated_id)
         self._note_node_lost(peer)
         self._wake_neighbor_maintenance()
-        self._spawn_bounded(self._safe_stop_peer(peer))
+        self._spawn_closing(self._safe_stop_peer(peer))
 
     async def _send_to_candidates(self, packet: Packet, candidates: list[_Peer],
                                   *, decrement: bool = False) -> _Peer | None:
@@ -5066,7 +5166,7 @@ class MeshNode:
                 pass
 
     async def _on_new_transport(self, transport: BaseTransport) -> None:
-        if len(self._peers) >= _MAX_PEERS:
+        if len(self._peers) >= _MAX_PEERS or len(self._closing) >= _MAX_PEERS:
             await transport.close()
             return
         # Unauthenticated links get their own, smaller ceiling. Without it, 128
@@ -5132,7 +5232,7 @@ class MeshNode:
         if peer in self._peers:
             self._peers.remove(peer)
             self._note_change("links")
-        self._spawn_bounded(self._safe_stop_peer(
+        self._spawn_closing(self._safe_stop_peer(
             peer, "both ends accepted this link; neither would dial"))
 
     def _double_accept_held(self, transport: BaseTransport) -> bool:
@@ -5172,7 +5272,7 @@ class MeshNode:
                 continue
             if peer in self._peers:
                 self._peers.remove(peer)
-            self._spawn_bounded(self._safe_stop_peer(
+            self._spawn_closing(self._safe_stop_peer(
                 peer, f"never authenticated within {_HANDSHAKE_DEADLINE:.0f} s"))
 
     def _reap_mute_accepted(self) -> None:
@@ -5198,7 +5298,7 @@ class MeshNode:
             if peer in self._peers:
                 self._peers.remove(peer)
                 self._note_change("links")
-            self._spawn_bounded(self._safe_stop_peer(
+            self._spawn_closing(self._safe_stop_peer(
                 peer, f"accepted, and not one packet from it in"
                       f" {_HANDSHAKE_DEADLINE:.0f} s"))
 
@@ -5404,9 +5504,11 @@ class MeshNode:
             remaining = deadline - asyncio.get_event_loop().time()
             if remaining <= 0:
                 return None
+            longest = (_NETWORK_SETTLE_DIAL if self._network_settling()
+                       else _RETRY_DIAL_TIMEOUT)
             peer = await self._dial_uri(
                 node_id, uri,
-                min(_RETRY_DIAL_TIMEOUT,
+                min(longest,
                     remaining / max(1, len(uris) - index)))
             if peer is not None:
                 return peer
@@ -5641,6 +5743,7 @@ class MeshNode:
         peer.on_slow = self._on_slow_handler
         peer.total = self._metrics.total
         peer.trace = self.trace
+        peer.local_source = link_source(medium.endpoints(transport))
         try:
             transport.on_event = (lambda message, level, fields, link=peer:
                                   self._on_link_event(link, message, level, fields))
@@ -5730,6 +5833,28 @@ class MeshNode:
         self._state_dirty = True
         self._wake_state_writer()
 
+    def _save_addresses_soon(self) -> None:
+        """An address was learnt in flight: write it down before a crash can
+        take it. At once the first time, then once per `_ADDRESS_SAVE_INTERVAL`
+        however many come."""
+        if self._session_store is None:
+            return
+        self._state_dirty = True        # a clean stop writes it whatever happens
+        if self._address_save_timer is not None:
+            return
+        wait = self._address_save_at - time.monotonic()
+        if wait > 0:
+            self._address_save_timer = asyncio.get_running_loop().call_later(
+                wait, self._save_addresses_now)
+            return
+        self._save_addresses_now()
+
+    def _save_addresses_now(self) -> None:
+        self._address_save_timer = None
+        self._address_save_at = time.monotonic() + _ADDRESS_SAVE_INTERVAL
+        if self._running:
+            self._persist_state()
+
     def _ensure_state_writer(self) -> None:
         if (self._session_store is None and not self._cert_store_path
                 and self._pseudo_store is None):
@@ -5814,6 +5939,9 @@ class MeshNode:
             pass
 
     async def _stop_state_writer(self) -> None:
+        if self._address_save_timer is not None:
+            self._address_save_timer.cancel()
+            self._address_save_timer = None
         task = self._state_task
         self._state_task = None
         if task is not None:
@@ -6596,8 +6724,16 @@ class MeshNode:
         entry = self._routing.get(node_id)
         if entry is None:
             return []
-        return self._preferred(list(entry.addresses),
-                               node_id.raw.hex())[:_DIAL_LOG_ADDRESSES]
+        # One held but answering as somebody else *on this network* is not
+        # dialled here (`RoutingTable.note_wrong_address`).
+        uris = self._preferred(
+            [a for a in entry.addresses
+             if self._routing.wrong_address(node_id, a) is None],
+            node_id.raw.hex())
+        if self._network_settling():
+            # Private addresses of the network we left come last.
+            uris.sort(key=lambda a: not on_a_network_of(a, self._local_ips))
+        return uris[:_DIAL_LOG_ADDRESSES]
 
     # -- choosing between a node's addresses --------------------------------
 
@@ -9062,7 +9198,10 @@ class MeshNode:
         # this is the one path that may create one.
         if raw_addrs:
             valid_uris = [a for a in raw_addrs if _validate_uri(a) is not None]
+            known = self._routing.address_version
             self._routing.add(src, valid_uris, peer.dsa_pub)
+            if self._routing.address_version != known:
+                self._save_addresses_soon()
         elif not self._routing.touch(src):
             self._routing.add(src, [], peer.dsa_pub)
         tail = _decode_ping_tail(packet.payload, end)
@@ -9196,6 +9335,10 @@ class MeshNode:
             return
         valid_entries: list[NodeEntry] = []
         learned_new = False
+        known = self._routing.address_version
+        # Who is speaking: the link it came in on, the one name here nobody can
+        # forge. An answer relayed by it counts as its word.
+        teller = peer.authenticated_id
         # Two integers for rule E1. Counted over every entry offered, valid or
         # not: what the rule asks is what this peer's answers are *made of*, and
         # dropping the ones that failed verification would let a peer improve
@@ -9228,11 +9371,16 @@ class MeshNode:
             if (entry.node_id != self._id
                     and not self._routing.contains(entry.node_id)):
                 learned_new = True
-            self._routing.add(entry.node_id, entry.addresses, dsa_pub)
+            self._routing.add(
+                entry.node_id, entry.addresses, dsa_pub,
+                source=(None if entry.node_id == teller
+                        else teller.raw if teller is not None else b""))
             valid_entries.append(entry)
         self._pending_finds.pop(query_id, None)
         if not future.done():
             future.set_result(valid_entries)
+        if self._routing.address_version != known:
+            self._save_addresses_soon()
         if learned_new:
             self._wake_neighbor_maintenance()
 
@@ -10958,16 +11106,38 @@ Hints come first (the ``have`` byte on an announce, from an
         which the loop may collect the task mid-flight, and a ceiling, without
         which fire-and-forget work piles up under pressure exactly when the node
         can least afford it."""
-        if len(self._detached) >= _MAX_DETACHED:
+        if len(self._detached) - len(self._closing) >= _MAX_DETACHED:
             coro.close()
             return
+        self._detach(coro)
+
+    def _spawn_closing(self, coro) -> None:
+        """Run the closing of a link detached from the caller, always.
+
+        A link taken out of `_peers` whose close was refused is a ghost: nothing
+        here reads or ends it, and the far end goes on believing in it. See
+        `_LINK_CLOSE_TIMEOUT` for what bounds this instead."""
+        async def _bounded() -> None:
+            try:
+                await asyncio.wait_for(coro, _LINK_CLOSE_TIMEOUT)
+            except asyncio.TimeoutError:
+                pass
+        task = self._detach(_bounded(), coro)
+        if task is not None:
+            self._closing.add(task)
+            task.add_done_callback(self._closing.discard)
+
+    def _detach(self, coro, inner=None) -> asyncio.Task | None:
         try:
             task = asyncio.create_task(coro)
         except RuntimeError:
             coro.close()       # no running loop (teardown) — nothing to run on
-            return
+            if inner is not None:
+                inner.close()
+            return None
         self._detached.add(task)
         task.add_done_callback(self._detached.discard)
+        return task
 
     def _charge_identity_abuse(self, peer: '_Peer') -> None:
         """Charge a protocol violation against the *node*, not the link.
@@ -11006,7 +11176,7 @@ Hints come first (the ``have`` byte on an announce, from an
         if peer.authenticated_id is not None:
             self._tarpit(peer)          # silent: see `_Peer._muted_instead`
         else:
-            self._spawn_bounded(self._reap_peer(
+            self._spawn_closing(self._reap_peer(
                 peer, "cut: too many protocol violations on this link"))
 
     async def _handle_pseudo_announce(self, peer: '_Peer', packet: Packet) -> None:
@@ -13243,7 +13413,11 @@ Hints come first (the ``have`` byte on an announce, from an
         # restart (validated before advertising it to anyone else).
         addrs = ([peer.remote_addr]
                  if peer.remote_addr and _validate_uri(peer.remote_addr) else [])
-        self._routing.add(server_id, addrs, alice_dsa_pub)
+        # Proof of the address too, when it is one we dialled: a punched link
+        # runs to a mapping in a NAT, which is nobody's address tomorrow.
+        self._routing.add(server_id, addrs, alice_dsa_pub,
+                          verified=(peer.expected_id is not None
+                                    or peer.joined_by_invite))
         shared_secret         = self._identity.kem_decapsulate(ciphertext,
                                                                 peer.pending_kem_secret)
         peer.session          = SessionKey(shared_secret)
@@ -13741,7 +13915,7 @@ Hints come first (the ``have`` byte on an announce, from an
         # a node whose membership was taken back is the last one to chase.
         self._stop_chasing(subject)
         for peer in [p for p in self._peers if p.authenticated_id == subject]:
-            self._spawn_bounded(self._reap_peer(
+            self._spawn_closing(self._reap_peer(
                 peer, "its membership was revoked"))
         self._note_change("links")
         self._note_change("nodes")
@@ -13910,7 +14084,7 @@ Hints come first (the ``have`` byte on an announce, from an
         now = time.monotonic()
         for peer in [p for p in self._peers
                      if p.tarpit_until and now >= p.tarpit_until]:
-            self._spawn_bounded(self._reap_peer(
+            self._spawn_closing(self._reap_peer(
                 peer, "let go: its tarpit hold ran out"))
 
     def _claim_accusation(self, node_id: NodeID) -> bool:
@@ -14688,8 +14862,9 @@ Hints come first (the ``have`` byte on an announce, from an
                             else f"udp://{host}:{port}")
         self._peers.append(peer)
         existing = self._routing.get(state.target)
+        # Not the node's own word: whoever answered the probes is unproven.
         self._routing.add(state.target, [peer.remote_addr],
-                          existing.dsa_pub if existing else b"")
+                          existing.dsa_pub if existing else b"", source=b"")
         self._spawn_bounded(peer.start(self._handle_packet))
         self._spawn_bounded(self._kick_punched_link(peer, transport))
 

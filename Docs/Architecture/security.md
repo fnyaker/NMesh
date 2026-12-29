@@ -618,7 +618,11 @@ to reset an allowance.
 The sweep that lets expired tarpits go rides the keepalive loop rather than a
 task per link: each would sit asleep for minutes holding one of the
 `_MAX_DETACHED` slots the whole node shares, so a flood from many identities
-would starve the fan-outs and teardowns that budget exists for.
+would starve the fan-outs that budget exists for. **Closing a link is outside
+that budget** (`_spawn_closing`) and is never refused: a link taken out of the
+table whose close was dropped lived on as a ghost. What bounds it is
+`_LINK_CLOSE_TIMEOUT = 10 s` per close, and no link is accepted while
+`_MAX_PEERS` closes are pending.
 
 We say something to the network only about what we saw **ourselves**, at most
 once per node per `_ACCUSE_MIN_GAP` — an accusation is a broadcast, and a node
