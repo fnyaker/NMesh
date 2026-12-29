@@ -48,6 +48,14 @@ document **in the same commit**.
 - [`Architecture/gotchas.md`](Architecture/gotchas.md) — the traps, with a
   diagnosis-first index. **Start here before debugging a hang.**
 
+## Designs not yet built — `Design/`
+
+What a later version will do. Nothing here describes the present code.
+
+- [`Design/protocol-v2.md`](Design/protocol-v2.md) — invitations, encrypted
+  links, sessions and the right to invite in version 2, with reference vectors in
+  `tests/vectors/v2/`.
+
 ## Guides — by area
 
 Each is a usage guide, not a description of internals.
