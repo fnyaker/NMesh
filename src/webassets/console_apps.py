@@ -51,7 +51,7 @@ const appPath = (path) =>
 function paintAppLinks(state){
   const links = (state.apps || []).filter((app) =>
     app.running !== false && app.installed && appPath(app.path))
-    .map((app) => '<a href="' + esc(appPath(app.path)) + '">' + esc(app.name) + "</a>").join("");
+    .map((app) => '<a href="' + esc(appPath(app.path)) + '">' + esc(wordsOr("app_name." + app.id, app.name)) + "</a>").join("");
   setHTML("app-links", links);
   setHTML("more-apps", links ? '<div class="sep"></div>' + links : "");
 }
@@ -87,8 +87,8 @@ function appTile(app){
   if(known && app.installed) buttons.push(act("uninstall", "danger"));
   return '<article class="app-tile"><div class="top">' +
     '<span class="app-ic" aria-hidden="true">' + esc(String(app.name || "A").slice(0, 2).toUpperCase()) +
-    "</span><h3>" + esc(app.name) + "</h3>" + badge(t(state[0]), state[1]) + "</div>" +
-    "<p>" + esc(app.description || "") + "</p>" +
+    "</span><h3>" + esc(wordsOr("app_name." + app.id, app.name)) + "</h3>" + badge(t(state[0]), state[1]) + "</div>" +
+    "<p>" + esc(wordsOr("app_text." + app.id, app.description)) + "</p>" +
     permSummaryHTML(app) +
     '<div class="btn-row">' + buttons.join("") + "</div></article>";
 }
@@ -101,7 +101,7 @@ function permSummaryHTML(app){
   const held = rows.filter((row) => row.granted).length;
   const waiting = rows.filter((row) => !row.granted && row.level !== "normal").length;
   return '<p class="perm-sum">' +
-    esc(t("console.allowed_of_asked", {held, count: rows.length})) +
+    esc(t("console.allowed_of_asked", {count: held, total: rows.length})) +
     (waiting ? " " + badge(t("console.not_allowed_count", {count: waiting})) : "") + "</p>";
 }
 
@@ -145,7 +145,7 @@ function paintAttached(){
           badge(t("console.changes_operations", {count: live.hooks.length}), "danger") + "</div>" : "") +
         "</td><td><code class=\"inline\">" + esc(app.app_id) + "</code></td><td>" + state +
         "</td><td>" + esc(t("console.allowed_of_asked",
-          {held: asked.filter((row) => row.granted).length, count: asked.length})) + "</td>" +
+          {count: asked.filter((row) => row.granted).length, total: asked.length})) + "</td>" +
         '<td><button class="sm" data-perm-open="' + esc(app.app_id) + '">' +
         esc(t("console.permissions")) + "</button></td></tr>";
     }).join("") + "</tbody></table></div>" : "");
@@ -168,24 +168,37 @@ function openPermissions(appId){
 function paintPermDialog(){
   const view = permView(PERM.open);
   if(!view){ $("perm-dialog").close(); return; }
-  $("perm-title").textContent = t("console.permissions_2", {name: (view.title || view.name || t("console.app"))});
-  $("perm-intro").textContent = (view.description ? view.description + " " : "") + t("console.perm_intro");
+  $("perm-title").textContent = t("console.permissions_2", {name: appTitle(view) || t("console.app")});
+  $("perm-intro").textContent = (appAbout(view) ? appAbout(view) + " " : "") + t("console.perm_intro");
   const rows = view.permissions || [];
   setHTML("perm-body", rows.length ? rows.map((row) => {
     const words = LEVEL_WORDS[row.level];
     return '<label class="perm-row' + (row.parent ? " child" : "") + '">' +
       '<input type="checkbox" role="switch" data-perm="' + esc(row.name) + '"' +
       (row.granted ? " checked" : "") + ">" +
-      '<span class="what"><span class="name">' + esc(row.title) + " " +
+      '<span class="what"><span class="name">' + esc(permTitle(row)) + " " +
       badge(words ? t(words[0]) : row.level, words ? words[1] : "") +
       ' <code class="inline only-expert">' + esc(row.name) + "</code></span>" +
-      (row.why ? '<span class="why">' + esc(t("console.why_it_asks", {why: row.why})) + "</span>" : "") +
-      '<span class="desc">' + esc(row.description) + "</span></span></label>";
+      (row.why ? '<span class="why">' + esc(t("console.why_it_asks", {why: permWhy(view, row)})) + "</span>" : "") +
+      '<span class="desc">' + esc(permText(row)) + "</span></span></label>";
   }).join("") : emptyHTML(t("console.nothing_asked"), t("console.nothing_beyond_running")));
   const builtin = view.source === "builtin";
   $("perm-token").hidden = builtin || !CHANNEL.has("apps.token");
   $("perm-forget").hidden = builtin || !CHANNEL.has("apps.forget");
 }
+// The words of a permission are the catalogue's, whoever asks for it; those of
+// an app are too when the app is one of ours. Anybody else's name, purpose and
+// reasons are its own — an app that calls itself `chat` does not get to speak
+// with the voice of the one that ships here.
+const permTitle = (row, otherwise) => wordsOr("perm." + row.name, row.title || otherwise);
+const permText = (row) => wordsOr("perm_text." + row.name, row.description);
+const ours = (view) => view.source === "builtin";
+const appTitle = (view) => ours(view) ? wordsOr("app_name." + view.name, view.title || view.name)
+  : view.title || view.name || "";
+const appAbout = (view) => ours(view) ? wordsOr("app_text." + view.name, view.description)
+  : view.description || "";
+const permWhy = (view, row) => ours(view)
+  ? wordsOr("app_why." + view.name + "." + row.name, wordsOr("app_why." + row.name, row.why)) : row.why;
 // The token is what the app proves itself with: on screen because it was asked
 // for, copied where the browser allows it, and gone with the dialog.
 function showPermToken(token){
@@ -200,8 +213,8 @@ $("perm-body").addEventListener("change", async (event) => {
   const row = (view.permissions || []).find((entry) => entry.name === permission) || {};
   if(granted && row.level === "dangerous"){
     const agreed = await confirmHere({
-      title: t("console.give_permission_to", {app: view.title || view.name, permission: row.title || permission}),
-      lines: [row.description, t("console.give_dangerous_what")],
+      title: t("console.give_permission_to", {app: appTitle(view), permission: permTitle(row, permission)}),
+      lines: [permText(row), t("console.give_dangerous_what")],
       confirmLabel: t("console.allow_it")});
     if(!agreed){ box.checked = false; return; }
   }
@@ -212,7 +225,7 @@ $("perm-body").addEventListener("change", async (event) => {
       const index = PERM.apps.findIndex((entry) => entry.app_id === app);
       if(index >= 0 && data.app) PERM.apps[index] = Object.assign({}, PERM.apps[index], data.app);
       toast(t(granted ? "console.now_allowed" : "console.no_longer_allowed",
-              {permission: row.title || permission}));
+              {permission: permTitle(row, permission)}));
       tick();
     }else{
       box.checked = !granted;

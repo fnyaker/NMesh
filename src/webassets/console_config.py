@@ -42,16 +42,7 @@ const configFieldId = (name) => "cfg-" + String(name).replace(/_/g, "-");
 // A box ticked means it is on. The file spells some of these the other way
 // round, and "no chat: yes" is a sentence to read twice; the file keeps its
 // spelling, and the box is turned round in one place.
-const CONFIG_POSITIVE = {
-  no_udp: ["config.udp", "config.udp_help"],
-  no_chat: ["config.chat", "config.chat_help"],
-  no_tls: ["config.tls", "config.tls_help"],
-  no_listen: ["config.accept", "config.accept_help"],
-  no_punch: ["config.punch", "config.punch_help"],
-  no_abuse_gossip: ["config.gossip", "config.gossip_help"],
-};
-const configPositive = (name) =>
-  Object.prototype.hasOwnProperty.call(CONFIG_POSITIVE, name) ? CONFIG_POSITIVE[name] : null;
+const CONFIG_POSITIVE = new Set(["no_udp", "no_chat", "no_tls", "no_listen", "no_punch", "no_abuse_gossip"]);
 // The few that have their own control elsewhere: one setting, and this is where
 // a person usually meets it.
 const CONFIG_ELSEWHERE = {
@@ -61,7 +52,7 @@ const CONFIG_ELSEWHERE = {
 };
 
 const configInputValue = (setting, input) => setting.kind !== "bool" ? input.value
-  : configPositive(setting.name) ? !input.checked : input.checked;
+  : CONFIG_POSITIVE.has(setting.name) ? !input.checked : input.checked;
 // Only what the person changed. Sending the whole form made every save answer
 // for every field: one value the node would not take back as it had shown it
 // refused the language and the name with it, and a form left open overwrote what
@@ -75,15 +66,13 @@ function changedSettings(fields, read){
   }
   return changed;
 }
-const settingLabel = (name) => name === "language" ? t("language.label")
-  : configPositive(name) ? t(configPositive(name)[0]) : String(name).replace(/_/g, " ");
 
 function configField(setting, profiled){
   const id = configFieldId(setting.name);
   const label = document.createElement("label");
   label.className = "field";
   const title = document.createElement("span");
-  title.textContent = settingLabel(setting.name);
+  title.textContent = settingName(setting.name);
   const mark = (text, tone) => {
     const chip = document.createElement("span");
     chip.className = "badge" + (tone ? " " + tone : ""); chip.textContent = text;
@@ -99,7 +88,7 @@ function configField(setting, profiled){
   if(setting.kind === "bool"){
     input = document.createElement("input"); input.type = "checkbox";
     input.setAttribute("role", "switch");
-    input.checked = configPositive(setting.name) ? !setting.value : !!setting.value;
+    input.checked = CONFIG_POSITIVE.has(setting.name) ? !setting.value : !!setting.value;
     label.className = "check";
     // The name over its explanation, beside the box: three columns of a
     // word, a box and a paragraph read as three unrelated things.
@@ -136,7 +125,7 @@ function configField(setting, profiled){
   const help = document.createElement("small");
   help.className = "hint";
   help.textContent = (setting.name === "language" ? t("language.help")
-    : configPositive(setting.name) ? t(configPositive(setting.name)[1]) : setting.help || "") +
+    : wordsOr("setting_help." + setting.name, setting.help)) +
     (setting.flag ? "  ·  " + setting.flag : "");
   holder.appendChild(help);
   const elsewhere = Object.prototype.hasOwnProperty.call(CONFIG_ELSEWHERE, setting.name)
@@ -178,7 +167,7 @@ function paintConfig(data){
   pill.textContent = t("console.apply_now_at_restart", {live, live2: (settings.length - live)});
   $("config-path").textContent = data.path;
   if(data.problems && data.problems.length){
-    problems.textContent = t("console.problems_in_the_file", {problems: data.problems.join(" · ")});
+    problems.textContent = t("console.problems_in_the_file", {problems: saidLines(data, "problems").join(" · ")});
     problems.hidden = false;
   }
   const profiled = new Set(Object.keys(((data.profiles || [])[0] || {}).values || {}));
@@ -208,13 +197,13 @@ async function saveSettings(settings, revision){
 // still waits, and anything the node would not take.
 function savedSentence(data){
   const parts = [];
-  const named = (names) => names.map(settingLabel).join(", ");
+  const named = (names) => names.map(settingName).join(", ");
   if((data.applied || []).length)
     parts.push(t("console.in_force_now", {names: named(data.applied)}));
   if((data.pending || []).length)
     parts.push(t("console.waiting_for_a_restart", {names: named(data.pending)}));
   if((data.problems || []).length)
-    parts.push(t("console.the_node_did_not_take", {problems: data.problems.join(" · ")}));
+    parts.push(t("console.the_node_did_not_take", {problems: saidLines(data, "problems").join(" · ")}));
   return parts.join(" ") || t("console.saved_nothing_changed");
 }
 $("config-save").addEventListener("click", (event) => withBusy(event.target, async () => {
@@ -232,14 +221,14 @@ $("config-save").addEventListener("click", (event) => withBusy(event.target, asy
       // Somebody else changed the same settings. What is on screen is no longer
       // what is in the file, so it is read again — and said.
       if(await loadConfig()) setMessage("config-status", t("console.changed_elsewhere",
-        {names: detail.conflicts.map((row) => settingLabel(row.name)).join(", ")}), true);
+        {names: detail.conflicts.map((row) => settingName(row.name)).join(", ")}), true);
       return;
     }
     if(!ok){
       // The sentence and the fields: a refusal names which settings were
       // refused so the rest of what was typed can stay on screen.
       setMessage("config-status", (error || t("console.save_failed")) +
-        ((detail || {}).rejected ? " " + detail.rejected.join(" · ") : ""), true);
+        ((detail || {}).rejected ? " " + saidLines(detail, "rejected").join(" · ") : ""), true);
       return;
     }
     toast(t("config.saved"));

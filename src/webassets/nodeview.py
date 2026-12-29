@@ -186,6 +186,8 @@ const ADDRESS_STATES = new Map([
   ["advertised", ["node.address_advertised", "accent"]],
   ["invalid", ["node.address_invalid", "danger"]],
   ["no transport", ["node.address_no_transport", "danger"]],
+  ["local only", ["node.address_local_only", "danger"]],
+  ["wrong node", ["node.address_wrong_node", "danger"]],
   ["peer limit", ["node.address_peer_limit", "warn"]]]);
 const addressState = (said) => {
   const known = ADDRESS_STATES.get(said);
@@ -626,14 +628,15 @@ const NODEVIEW = {
         : loss == null ? fmtNum(probes)
         : t("node.probes_and_lost", {probes: fmtNum(probes), loss});
       out[key + ":malformed"] = plain(detail.malformed);
-      Object.values(detail.stats || {}).slice(0, 16).forEach((value, at) => {
-        out[key + ":stat:" + at] = plain(value);
+      Object.entries(detail.stats || {}).slice(0, 16).forEach(([name, value], at) => {
+        out[key + ":stat:" + at] = typeof value === "boolean" ? t(value ? "console.yes" : "console.no")
+          : name === "profile" && value === "default" ? t("link_stat.profile_default") : plain(value);
       });
     });
     view.addresses.forEach((row, index) => {
       const key = "address:" + index;
       out[key + ":state"] = addressState(row.outcome);
-      out[key + ":detail"] = row.detail ? plain(row.detail) : "";
+      out[key + ":detail"] = row.detail ? plain(saidIn(row, "detail")) : "";
       out[key + ":tried"] = num(row.ago) == null ? "—"
         : fmtAgo(row.ago) + (num(row.ms) == null ? "" : " · " + ms(row.ms));
     });
@@ -895,9 +898,10 @@ const NODEVIEW = {
     rows.push([t("node.probes"), slot("probes")]);
     rows.push([t("node.malformed_input"), slot("malformed")]);
     // Whatever the medium chose to report. This view does not know what a
-    // retransmit or an SNR is — it renders the names it is given.
+    // retransmit or an SNR is — it renders the names it is given, in the
+    // reader's language for the media that ship here.
     Object.keys(detail.stats || {}).slice(0, 16).forEach((name, at) =>
-      rows.push([name, slot("stat:" + at)]));
+      rows.push([wordsOr("link_stat." + keyPart(name), name), slot("stat:" + at)]));
     const where = detail.remote || detail.dialled || link.transport || "—";
     return '<details class="nv-link"><summary>' +
       icon("chevron", "", "turn") +
@@ -1302,7 +1306,7 @@ const NODEVIEW = {
         if(!ok){ this.say(element, error || t("node.retry_refused"), true); return; }
         this.say(element, (data.results || []).map((row) =>
           row.uri + " — " + addressState(row.outcome).text +
-          (row.detail ? " (" + row.detail + ")" : ""))
+          (row.detail ? " (" + saidIn(row, "detail") + ")" : ""))
           .join(" · ") || t("node.nothing_to_dial"), !data.connected);
       }catch(error){ this.failed(element, "node.retry_failed", error); }
     });

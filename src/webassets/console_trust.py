@@ -88,7 +88,7 @@ function paintAbuse(state){
     // score does not agree with.
     values[row.node + ":accusers"] = row.voices < row.accusers
       ? t("console.accusers_independent", {accusers: row.accusers, voices: row.voices}) : row.accusers;
-    values[row.node + ":reason"] = row.reason || "—";
+    values[row.node + ":reason"] = saidIn(row, "reason") || "—";
   });
   paintLive("abuse-list", rows.map((row) => row.node).join("|"),
     () => rows.map((row) =>
@@ -111,8 +111,8 @@ function paintBehaviour(state){
   paintNotices(behaviour.notices || []);
   const rows = (behaviour.rules || []).map((rule) => [rule.id,
     rule.disarmed ? t("console.rule_disarmed")
-      : rule.fired ? t("console.rule_fired", {count: rule.fired, summary: rule.summary})
-                   : t("console.rule_quiet", {summary: rule.summary})]);
+      : rule.fired ? t("console.rule_fired", {count: rule.fired, summary: saidIn(rule, "summary")})
+                   : t("console.rule_quiet", {summary: saidIn(rule, "summary")})]);
   paintFacts("behaviour", rows.map(([id, text]) => [id, id, text]));
 }
 // A notice is a question for the operator, not a verdict — so the row offers
@@ -123,7 +123,7 @@ function paintNotices(notices){
   $("notice-block").hidden = notices.length === 0;
   setHTML("notice-list", notices.map((notice) =>
     '<div class="toolbar"><code class="mono">' + esc(shortId(notice.node)) +
-    '</code><span class="muted small grow">' + esc(notice.summary || "") +
+    '</code><span class="muted small grow">' + esc(saidIn(notice, "summary")) +
     '</span><span class="muted small">' + esc(fmtAgo(Date.now() / 1000 - notice.at)) +
     '</span><button data-accepted="' + esc(notice.node) + '">' + esc(t("console.that_was_me")) +
     "</button></div>").join(""));
@@ -174,7 +174,7 @@ function paintRefusals(state){
   });
   paintLive("refusals-list", rows.map((row) => row.reason).join("|"),
     () => rows.map((row) =>
-      "<tr><td>" + esc(row.reason) +
+      "<tr><td>" + esc(saidIn(row, "reason")) +
       '</td><td class="mono">' + cell(row.reason + ":peer") +
       '</td><td class="num">' + cell(row.reason + ":count") +
       "</td><td>" + cell(row.reason + ":at") + "</td></tr>").join(""),

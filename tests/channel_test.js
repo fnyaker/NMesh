@@ -27,6 +27,8 @@ global.CONTEXT = {node:"ab".repeat(20), remote:true, epoch:1, listeners:[],
 global.EVENTS = {pending:new Set(), scheduled:0, schedule(){ this.scheduled++; }};
 global.TOKEN = "";
 global.SESSION = {clear(){}, onLost(){}};
+// ui.js has the catalogue; here every refusal is said in the words it came with.
+global.causeText = () => "";
 global.StaleContext = class extends Error {};
 global.isStale = (e) => e instanceof StaleContext;
 // `const` inside an eval stays inside it; the two objects under test are

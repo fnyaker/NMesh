@@ -418,7 +418,7 @@ async function refreshReleases(){
     const pending = last && last.outcome === "installed"
       && last.version !== data.current;
     setMessage("update-standing",
-      blocked ? t("console.cannot_update_itself", {why: data.reason})
+      blocked ? t("console.cannot_update_itself", {why: saidIn(data, "reason")})
       : pending ? t("console.installed_restart_it", {version: last.version}) : "", blocked);
   }catch(error){
     // Silent used to mean "both tables keep whatever they last held, for

@@ -763,5 +763,45 @@
     "tests": [
       "tests/test_fleet_page.py"
     ]
+  },
+  {
+    "id": "said-foreign-app",
+    "what": "Somebody else's app called `chat` is presented in the words of the one that ships here.",
+    "file": "src/webassets/console_apps.py",
+    "old": "const ours = (view) => view.source === \"builtin\";",
+    "new": "const ours = (view) => true;",
+    "tests": [
+      "tests/test_console_browser.py::test_driving_another_machine"
+    ]
+  },
+  {
+    "id": "said-no-length",
+    "what": "A text of any length, written by a peer or an app, is matched against every sentence.",
+    "file": "src/control/said.py",
+    "old": " or len(text) > MAX_TEXT",
+    "new": "",
+    "tests": [
+      "tests/test_said.py"
+    ]
+  },
+  {
+    "id": "said-over-a-cause",
+    "what": "The cause a refusal was given by whoever refused is replaced by a guess from its words.",
+    "file": "src/control/said.py",
+    "old": "    if \"cause\" not in detail:",
+    "new": "    if True:",
+    "tests": [
+      "tests/test_said.py"
+    ]
+  },
+  {
+    "id": "said-half",
+    "what": "A refusal is half translated: the sentence it holds is left out without a word.",
+    "file": "src/webassets/ui.py",
+    "old": "      if(!values[name]) return \"\";",
+    "new": "",
+    "tests": [
+      "tests/test_console_browser.py::test_driving_another_machine"
+    ]
   }
 ]

@@ -91,11 +91,34 @@ arrives (`setHTML` translates before it compares, a `MutationObserver` catches
 the rest). A message JS composes asks `t("area.key", {param: value})`;
 `plural(n, "node")` looks up `count.node`, so a noun takes its language's forms.
 
+### What a node says
+
+A page also shows what the **node** sends: a setting, a permission, a step of
+the energy bar, a refusal. The node never picks a language — two people may read
+it at once, and the page may drive a machine of another version — so the page
+translates by the identifier that came along, and shows the node's own English
+when it does not know it: `wordsOr("perm." + row.name, row.title)`, `causeText()`
+for a refusal, `saidIn(row, "text")` for a row (`src/control/said.py`).
+
+| Family | Named by |
+|---|---|
+| `cause.*` | a sentence of the node: refusals, alerts, the feed, address states |
+| `setting.*`, `setting_help.*` | the keys of `nmesh.conf` (a `no_…` is named for what the ticked box means) |
+| `power_name.*`, `power_text.*` | the ten energy steps |
+| `perm.*`, `perm_text.*` | the permissions, whoever asks for them |
+| `app_name.*`, `app_text.*`, `app_why.*` | the apps shipped here, and only those: another app keeps its own words, even under one of these names |
+| `transport.*`, `transport_help.*`, `transport_example.*`, `link_stat.*` | a medium's options and what it reports of a link |
+| `job.*`, `job_wakes.*`, `awake.*` | the background tasks, and what keeps a node awake |
+
+`tests/test_said.py` lists everything this build can send and asks every
+catalogue for it: a new setting, permission, step, option or job does not pass
+without its seven translations.
+
 Two things are **not** done yet and are the next ones to migrate, in this order:
 paragraphs that mix text with inline markup (`<p>… <code>x</code> …</p>`), and
 JS strings composed outside `toast()`, `setMessage()` and `.textContent =`. A
 test refuses any new literal in those three calls. Text a *machine* reads
-(API errors, protocol names) stays English.
+(protocol names, log lines, the operation list for developers) stays English.
 
 ## In an app
 

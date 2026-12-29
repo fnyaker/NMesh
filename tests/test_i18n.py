@@ -431,6 +431,8 @@ class TestEveryKeyAPageAsksForIsDefined:
 
 import html as _html
 
+from tests.test_said import FAMILIES as SAID_FAMILIES
+
 # The console is one page in several files, so its parts are asked of the
 # directory: a screen added tomorrow is held to the catalogue too.
 _CONSOLE = tuple(sorted(os.path.basename(path)[:-3] for path in glob.glob(
@@ -517,7 +519,9 @@ class TestThePagesUseTheCatalogue:
         used = _used_keys()
         shared = ("common.", "state.", "count.", "language.", "config.")
         # Contacts builds these two families from a code the node sends.
-        built = shared + ("contacts.err.", "contacts.color.")
+        built = shared + ("contacts.err.", "contacts.color.",
+                          # …and these from what `tests/test_said.py` lists.
+                          *(family + "." for family in SAID_FAMILIES))
         orphans = sorted(key for key in _raw("en")
                          if key not in used and not key.startswith(built))
         assert not orphans, orphans[:10]

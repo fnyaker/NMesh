@@ -128,6 +128,7 @@ same('another 503', loginRefusal(503, {error: 'stopping'}), 'stopping');
 // ---- applied, and written down ---------------------------------------------
 const told = [];
 global.toast = (...said) => told.push(said);
+global.saidIn = (row, field) => (row || {})[field] || '';
 eval(piece(consoleSource, 'function warnUnsaved(') + ';globalThis.warnUnsaved = warnUnsaved;');
 for(const quiet of [undefined, null, {}, {persisted: true}]) warnUnsaved(quiet);
 same('saved, or nothing said about it', told, []);

@@ -748,7 +748,7 @@ $("standing-go").addEventListener("click", () => ROUTER.go("machines", "add"));
 // false, and nothing else on the page would: the change works until a restart.
 function warnUnsaved(data){
   if(data && data.persisted === false)
-    toast(t("console.applied_not_saved"), "warn", data.note || "");
+    toast(t("console.applied_not_saved"), "warn", saidIn(data, "note"));
 }
 // One operation, and the node's own answer: `message` is said once it said yes,
 // its own sentence when it said no.

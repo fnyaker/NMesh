@@ -100,7 +100,8 @@ function everything(op, result){
     peers: [machine(1), machine(2)],
     listening: ['tcp://192.0.2.1:9000', 'udp://192.0.2.1:9001'],
     own_addresses: ['tcp://192.0.2.1:9000'], advertised: ['tcp://192.0.2.1:9000'],
-    recent: [{at: 1, kind: 'link', text: 'link up', count: 4}],
+    recent: [{at: 1, kind: 'link', text: 'link up', count: 4,
+              said: {text: {cause: 'did_link_up', with: {node: 'm1'}}}}],
     handshake_refusals: [{reason: 'no key', peer: id(5), count: 3, at: 4}],
     trust: {standing: 'member', chain_length: 2, anchor: id(6), issuer: id(7),
             expires_at: 5, seconds_left: 50, renewing: true, roots: 1, root_ids: [id(8)],
@@ -110,7 +111,9 @@ function everything(op, result){
       accusers: 1, voices: 1, reason: ''}]},
     alerts: {count: 2, unread: 1, worst: 'error', max: 64, alerts: [
       {key: 'k1', level: 'error', title: 'broken', detail: 'why', at: 1, first_at: 1, last_at: 2,
-       count: 3, seen: false, text: 'broken', source: 'core', summary: 'broken'},
+       count: 3, seen: false, text: 'broken', source: 'core', summary: 'broken',
+       said: {summary: {cause: 'alert_failed', with: {what: 'store'}},
+              detail: {cause: 'no_restart', with: {why: {cause: 'restart_no_script', with: {path: '/x'}}}}}},
       {key: 'k2', level: 'warning', title: 'odd', detail: 'why', at: 1, first_at: 1, last_at: 2,
        count: 1, seen: true, text: 'odd', source: 'core', summary: 'odd'}]},
     behaviour: {rules: [{id: 'C1', summary: 'spoke', fired: 2, disarmed: false},
@@ -162,7 +165,8 @@ function everything(op, result){
       {name: 'size', label: 'size', kind: 'int', help: 'help', value: 4, min: 1, max: 9,
        unit: 'kB', placeholder: '4', restart: true}]},
     {scheme: 'udp', options: []}]};
-  if(op === 'config.get') return Object.assign(result, {path: '/etc/x', problems: ['bad line'],
+  if(op === 'config.get') return Object.assign(result, {path: '/etc/x', problems: ['bad line', 'worse'],
+    problems_said: [null, {setting: 'listen', cause: 'want_least', with: {low: 4}}],
     revision: 'r1', restart_needed: ['listen']});
   return null;
 }
@@ -176,7 +180,9 @@ function poison(value, numbers){
   if(Array.isArray(value)) return value.map((item) => poison(item, numbers));
   if(value && typeof value === 'object')
     return Object.fromEntries(Object.entries(value).map(([key, item]) =>
-      [key, poison(item, numbers)]));
+      // The name of a sentence is looked up, never shown: with markup on its end
+      // it would be no name at all, and what goes with it would not be tried.
+      [key, key === 'cause' ? item : poison(item, numbers)]));
   return value;
 }
 
@@ -310,6 +316,93 @@ const SCENARIOS = {
           await page.evaluate(() => document.getElementById('pref-theme').value) === 'dark');
   },
 
+  // Another language: what the node names is said by the page, what it does not
+  // is shown as it came, and nobody else's app speaks with our words.
+  async words(page){
+    check('the page is in French', await page.evaluate(() => LANG) === 'fr');
+    const link = {cause: 'did_link_up', with: {node: 'grenier'}};
+    const lines = [
+      {text: 'link up with grenier', said: {text: link}},
+      {text: 'a newer sentence', said: {text: {cause: 'did_something_new', with: {}}}},
+      {text: 'half known', said: {text: {cause: 'did_refused', with: {why: {cause: 'no_such'}}}}},
+      {text: 'an older node says this'},
+      {text: 'not a sentence', said: {text: {cause: ['did_link_up']}}},
+      {text: 'no names', said: 7}];
+    far.edit = (op, result) => op === 'node.state' ? Object.assign(result, {
+      recent: lines.map((row) => ({at: 1, kind: 'link', count: 1, ...row})),
+      activity: [{name: 'state-writer', what: 'writes', wakes_on: 'dirty', runs: 1, idle_for: 90061},
+                 {name: 'new-job', what: 'does a new thing', wakes_on: 'now', runs: 1, idle_for: null}],
+      apps: [{id: 'chat', name: 'Chat', path: '/chat', description: 'Messaging', app_id: 'aa',
+              installed: true, enabled: true, running: true, error: '',
+              permissions: [{name: 'network', level: 'normal', granted: true},
+                            {name: 'log', level: 'normal', granted: false}]}]}) : null;
+    const ask = (name, why, granted) => ({name, title: 'title of ' + name, level: 'normal', why,
+      description: 'about ' + name, granted});
+    far.answer['apps.permissions'] = {apps: [
+      {app_id: 'aa', name: 'chat', title: 'Chat', source: 'builtin', description: 'Messaging',
+       permissions: [ask('network', 'Its messages.', true), ask('log', 'It says.', false)]},
+      {app_id: 'xx', name: 'chat', title: 'Not the chat', source: 'attached',
+       description: 'my own words',
+       permissions: [ask('network', 'because I want to', true),
+                     ask('brand.new', 'for a new reason', true)]}]};
+    await goFar(page);
+    await at(page, 'advanced/diagnostics');
+    await page.waitForTimeout(300);
+    const feed = await page.locator('#feed-list .what').allTextContents();
+    check('the feed', JSON.stringify(feed) === JSON.stringify(['Connectée à grenier',
+      'a newer sentence', 'half known', 'an older node says this', 'not a sentence', 'no names']),
+      feed);
+    const jobs = await page.locator('#activity-rows').textContent();
+    check('the jobs', jobs.includes('Enregistre sur le disque') && !jobs.includes('dirty') &&
+          jobs.includes('does a new thing'), jobs);
+    check('how long, in French', jobs.includes('1j 1h'), jobs);
+    await at(page, 'apps');
+    await page.waitForTimeout(300);
+    const tile = await page.locator('.app-tile').first().innerText();
+    check('one of two is one', tile.includes('1 autorisation accordée sur 2'), tile);
+    check('what the app is for', tile.includes('Messages, messages vocaux'), tile);
+    const dialog = async (app) => {
+      await page.evaluate((id) => openPermissions(id), app);
+      await page.waitForTimeout(150);
+      const said = await page.locator('#perm-dialog').innerText();
+      await page.evaluate(() => $('perm-dialog').close());
+      return said;
+    };
+    const mine = await dialog('aa');
+    check('ours is said in our words', mine.includes('Messages, messages vocaux') &&
+          mine.includes('Ses messages passent par le réseau'), mine);
+    const theirs = await dialog('xx');
+    check('theirs in theirs', theirs.includes('my own words') && theirs.includes('Not the chat') &&
+          theirs.includes('because I want to') && !theirs.includes('messages vocaux') &&
+          !theirs.includes('Ses messages'), theirs);
+    check('a permission is ours whoever asks', theirs.includes('Échanger des messages') &&
+          theirs.includes('title of brand.new') && theirs.includes('about brand.new'), theirs);
+    // A refusal, by its name; one without says what it came with.
+    const refused = (reply) => page.evaluate((said) => refusalText(said), reply);
+    check('a refusal', await refused({error: 'x', detail: {cause: 'no_restart',
+      with: {why: {cause: 'restart_no_program', with: {}}}}}) ===
+      "Rien ne relancerait le programme de cette machine : Le Python qui l'exécute est introuvable.",
+      await refused({error: 'x', detail: {cause: 'no_restart',
+        with: {why: {cause: 'restart_no_program', with: {}}}}}));
+    check('one nobody named', await refused({error: 'as it came', detail: {cause: 'nope'}}) === 'as it came');
+    check('a name that is no name', await refused({error: 'as it came',
+      detail: {cause: '__proto__', with: {}}}) === 'as it came');
+    far.answer['config.get'] = {available: true, path: '/etc/x', revision: 'r', settings: [
+      {name: 'listen', kind: 'text', value: 'a', editable: true, help: 'in English'},
+      {name: 'from_later', kind: 'text', value: 'a', editable: true, help: 'a setting to come'}],
+      problems: ['listen: at least 4', 'odd'],
+      problems_said: [{setting: 'listen', cause: 'want_least', with: {low: 4}}, null]};
+    await at(page, 'advanced/config');
+    await page.waitForTimeout(400);
+    const form = await page.locator('#main').innerText();
+    check('a setting', form.includes('Adresse où accepter les connexions') &&
+          !form.includes('in English'), form);
+    check('one to come', form.includes('from later') && form.includes('a setting to come'), form);
+    check('what is wrong with it',
+          form.includes('Adresse où accepter les connexions : 4 au minimum') &&
+          form.includes('odd'), form);
+  },
+
   // The machine a control acts on is named by the strip and by the question.
   async named(page){
     far.edit = (op, result) => op === 'node.state'
@@ -368,7 +461,7 @@ const SCENARIOS = {
       await at(page, screen);
       check('restart needed is said on ' + screen, await page.locator('#restart-bar').isVisible());
     }
-    check('and why', (await text(page, '#restart-bar')).includes('listen'),
+    check('and why', (await text(page, '#restart-bar')).includes('Address to accept connections on'),
           await text(page, '#restart-bar'));
     needed = [];
     await page.evaluate(() => tick(false));
@@ -605,6 +698,10 @@ const SCENARIOS = {
     far.edit = (op, result) => op === 'node.state'
       ? Object.assign(result, {uptime, can_restart: true}) : null;
     far.answer['node.restart'] = {restarting: true};
+    // What the page read at sign-in is the real node's, up for less than the
+    // second `uptime` comes back with: it has to have read this one first.
+    await page.evaluate(() => tick(false));
+    await page.waitForFunction(() => STATE.uptime === 500);
     await page.evaluate(() => { RETURNING.EVERY = 100; window.SAME_PAGE = 1; });
     await at(page, 'settings');
     await page.click('[data-part="restart"] button');
@@ -703,7 +800,7 @@ const SCENARIOS = {
   const browser = await chromium.launch(
     {executablePath: process.env.NMESH_CHROMIUM || undefined});
   try{
-    const context = await browser.newContext({locale: 'en-US',
+    const context = await browser.newContext({locale: scenario === 'words' ? 'fr-FR' : 'en-US',
                                               viewport: {width: 1400, height: 1000}});
     context.setDefaultTimeout(12000);
     const page = await context.newPage();

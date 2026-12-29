@@ -119,7 +119,7 @@ function paintFeed(state){
   setHTML("feed-list", rows.map((row) =>
     '<li><i class="k ' + esc(row.kind) + '"></i>' +
     '<span class="when">' + esc(fmtDuration(Math.max(0, now - row.at))) + '</span>' +
-    '<span class="what">' + esc(row.text) + "</span>" +
+    '<span class="what">' + esc(saidIn(row, "text")) + "</span>" +
     (row.count > 1 ? '<span class="n">&times;' + esc(String(row.count)) + "</span>" : "") +
     "</li>").join(""));
 }
@@ -266,8 +266,8 @@ function paintActivity(state){
   $("activity-empty").hidden = jobs.length > 0;
   setHTML("activity-rows", jobs.map((job) =>
     "<tr><td><code>" + esc(job.name) + "</code></td>" +
-    '<td class="muted small">' + esc(job.what) + "</td>" +
-    '<td class="muted small">' + esc(job.wakes_on) + "</td>" +
+    '<td class="muted small">' + esc(wordsOr("job." + keyPart(job.name), job.what)) + "</td>" +
+    '<td class="muted small">' + esc(wordsOr("job_wakes." + keyPart(job.name), job.wakes_on)) + "</td>" +
     '<td class="num">' + esc(String(job.runs)) + "</td>" +
     '<td class="num muted">' + esc(job.idle_for == null ? t("console.never")
       : fmtDuration(job.idle_for)) + "</td></tr>").join(""));

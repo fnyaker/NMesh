@@ -163,8 +163,8 @@ function paintAlerts(state){
     '<div class="toolbar' + (alert.acknowledged ? " muted" : "") + '">' +
     badge(t(alert.level === "error" ? "console.alert_error" : "console.alert_warning"),
           alert.level === "error" ? "danger" : "warn") +
-    '<span class="grow"><b>' + esc(alert.summary || alert.key) + "</b>" +
-    (alert.detail ? ' <span class="muted small">' + esc(alert.detail) +
+    '<span class="grow"><b>' + esc(saidIn(alert, "summary") || alert.key) + "</b>" +
+    (alert.detail ? ' <span class="muted small">' + esc(saidIn(alert, "detail")) +
       "</span>" : "") + "</span>" +
     (alert.count > 1 ? '<span class="muted small">' +
       esc(t("console.alert_times", {count: alert.count})) + "</span>" : "") +

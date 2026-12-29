@@ -132,7 +132,7 @@ async function checkForUpdates(event){
       // Two different failures, and the page has to say which: GitHub not
       // answering comes back *as the answer* (with the version that is
       // running), while a refusal is this node saying it will not look.
-      if(!ok || data.error){ say(error || data.error || t("console.could_not_check_for_updates"), true); return; }
+      if(!ok || data.error){ say(error || saidIn(data, "error") || t("console.could_not_check_for_updates"), true); return; }
       // Which of the two answered is worth saying every time: "up to date"
       // means something different against a branch than against a release.
       UPDATE_BRANCH = data.source === "branch" ? (data.branch || "") : "";
@@ -140,7 +140,7 @@ async function checkForUpdates(event){
         (UPDATE_BRANCH ? " " + t("console.follows_the_branch", {branch: UPDATE_BRANCH}) : ""));
       if(!data.available){ say2("console.up_to_date", {current: data.current}); return; }
       if(!data.can_apply){
-        say2("console.available_not_installable", {latest: data.latest, why: data.blocked || ""}); return;
+        say2("console.available_not_installable", {latest: data.latest, why: saidIn(data, "blocked")}); return;
       }
       UPDATE_OFFER = data.latest;
       say2("console.available", {latest: data.latest, current: data.current});
@@ -208,7 +208,7 @@ async function savePseudo(wanted){
   // failure worth warning about.
   setMessage("pseudo-status", (data.pseudo ? t("console.now_called", {name: data.pseudo})
       : t("console.the_name_is_gone")) +
-    (data.error ? " " + t("console.name_not_in_the_file", {why: data.error}) : ""), !!data.error);
+    (data.error ? " " + t("console.name_not_in_the_file", {why: saidIn(data, "error")}) : ""), !!data.error);
   tick();
 }
 $("pseudo-save").addEventListener("click", (event) =>
@@ -273,10 +273,13 @@ const POWER_NAMES = {
 };
 function powerValue(name, value){
   if(typeof value === "boolean") return t(value ? "console.yes" : "console.no");
-  if(name.endsWith("_ms")) return value >= 1000 ? fmtNum(value / 1000) + " s" : value + " ms";
-  if(name === "update_check_minutes") return value >= 60 ? fmtNum(value / 60) + " h" : value + " min";
+  if(name.endsWith("_ms")) return value >= 1000 ? fmtUnit(value / 1000, "second", "short") : fmtUnit(value, "millisecond", "short");
+  if(name === "update_check_minutes") return value >= 60 ? fmtUnit(value / 60, "hour", "short") : fmtUnit(value, "minute", "short");
   return String(value);
 }
+// A step is its number; its name is in the catalogue, and the node's own for a
+// step this page has never heard of.
+const powerName = (row) => wordsOr("power_name." + row.step, row.name);
 function powerProfile(step){
   return POWER.profiles.find((row) => row.step === step) || null;
 }
@@ -286,12 +289,12 @@ function paintPowerStep(step){
   const row = powerProfile(step);
   const input = $("power-step");
   input.value = String(step);
-  input.setAttribute("aria-valuetext", row ? t("console.step_of_ten", {step, name: row.name}) : String(step));
-  $("power-name").textContent = row ? step + " · " + row.name : "";
-  $("power-text").textContent = row ? row.text : "";
+  input.setAttribute("aria-valuetext", row ? t("console.step_of_ten", {step, name: powerName(row)}) : String(step));
+  $("power-name").textContent = row ? step + " · " + powerName(row) : "";
+  $("power-text").textContent = row ? wordsOr("power_text." + row.step, row.text) : "";
   setHTML("power-values", row ? Object.entries(row.values || {}).map(([name, value]) =>
     "<dt>" + esc(Object.prototype.hasOwnProperty.call(POWER_NAMES, name)
-      ? t(POWER_NAMES[name]) : settingLabel(name)) + '</dt><dd class="num">' +
+      ? t(POWER_NAMES[name]) : settingName(name)) + '</dt><dd class="num">' +
     esc(powerValue(name, value)) + "</dd>").join("") : "");
 }
 function paintPower(data){
@@ -303,7 +306,7 @@ function paintPower(data){
   const custom = data.available && POWER.step == null;
   $("power-custom").hidden = !custom;
   const pill = $("power-pill"), row = powerProfile(POWER.step);
-  pill.textContent = row ? row.name : t(custom ? "console.custom" : "console.not_stored");
+  pill.textContent = row ? powerName(row) : t(custom ? "console.custom" : "console.not_stored");
   pill.className = "badge" + (custom ? " warn" : (row ? " accent" : ""));
   paintPowerStep(POWER.step || 6);
   if(!data.available)
@@ -324,8 +327,8 @@ $("power-step").addEventListener("change", async (event) => {
   const row = powerProfile(step), problems = data.problems || [];
   await loadChoices();
   setMessage("power-status", problems.length
-    ? t("console.applied_except", {problems: problems.join(" · ")})
-    : t("console.step_in_force", {name: row ? row.name : String(step)}) +
+    ? t("console.applied_except", {problems: saidLines(data, "problems").join(" · ")})
+    : t("console.step_in_force", {name: row ? powerName(row) : String(step)}) +
       (data.saved === false ? " " + t("console.no_file_so_forgotten") : ""), problems.length > 0);
 });
 // ---- console password ------------------------------------------------------
@@ -380,12 +383,12 @@ function paintRestart(state){
   const names = Array.isArray(state.restart_needed) ? state.restart_needed : [];
   $("restart-bar").hidden = !names.length || !$("return-bar").hidden;
   $("restart-what").textContent = names.length
-    ? t("console.waiting_for_a_restart", {names: names.map(settingLabel).join(", ")}) : "";
+    ? t("console.waiting_for_a_restart", {names: names.map(settingName).join(", ")}) : "";
   $("restart-go").hidden = !able;
   $("restart-btn").disabled = !able;
   $("restart-why").hidden = able;
   $("restart-why").textContent = able ? "" : t("console.nothing_would_start_it_again") +
-    (state.restart_blocked ? " " + state.restart_blocked : "");
+    (state.restart_blocked ? " " + saidIn(state, "restart_blocked") : "");
 }
 // It went away on purpose, so the page waits for it instead of asking a person
 // to guess when to reload.

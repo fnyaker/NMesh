@@ -368,11 +368,11 @@ def test_the_two_maps_share_one_drawing_routine():
 
 
 def test_the_console_renders_whatever_a_transport_reports():
-    """A transport's counters are displayed under their own names: the console
-    knows neither "retransmits" nor "SNR", and that is the point."""
+    """A transport's counters are displayed whatever they are: a name the
+    catalogue has is said in the reader's language, and any other as it came."""
     source = webassets.APP_JS
     assert "detail.stats || {}" in source
-    assert 'rows.push([name, slot("stat:" + at)])' in source
+    assert 'rows.push([wordsOr("link_stat." + keyPart(name), name), slot("stat:" + at)])' in source
 
 
 # ── narrow navigation and the menus ─────────────────────────────────────────

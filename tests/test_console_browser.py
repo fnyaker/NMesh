@@ -35,7 +35,7 @@ async def test_in_a_browser(scenario, tmp_path):
 
 @pytest.mark.parametrize("scenario", [
     "hostile", "left", "named", "build", "standing", "refused", "revision",
-    "returning", "readings", "small", "hidden"])
+    "returning", "readings", "small", "hidden", "words"])
 async def test_driving_another_machine(scenario, tmp_path):
     """The same page, over answers a machine being managed may send."""
     await _run(DRIVEN, scenario, tmp_path)

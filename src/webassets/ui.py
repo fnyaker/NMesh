@@ -988,6 +988,37 @@ const t = (key, params) => {
     (whole, name) => Object.prototype.hasOwnProperty.call(values, name)
       ? String(values[name]) : whole);
 };
+// What the node says in English, it also names: `said` beside a row, `cause` in
+// a refusal (`src/control/said.py`). A page says what it knows the name of, and
+// shows the node's own words for the rest — a node of another version, or an app
+// somebody else wrote.
+const wordsOr = (key, otherwise, params) =>
+  Object.prototype.hasOwnProperty.call(STRINGS, key) ? t(key, params) : String(otherwise || "");
+// A name the node gives for reading (`send buffer`, `cert-renewal`), as the end
+// of a key.
+const keyPart = (name) => String(name).toLowerCase().replace(/[^a-z0-9]+/g, "_");
+const nameAndValue = (name, value) => t("ui.name_and_value", {name, value});
+// "" when it has no name, or when a sentence inside it has none: half a
+// translation is not one.
+function causeText(said){
+  if(!said || typeof said !== "object" || typeof said.cause !== "string") return "";
+  const values = {};
+  for(const [name, value] of Object.entries(said.with || {}).slice(0, 8)){
+    if(value && typeof value === "object"){
+      values[name] = causeText(value);
+      if(!values[name]) return "";
+    }else values[name] = name === "setting" ? settingName(value) : value;
+  }
+  const text = wordsOr("cause." + said.cause, "", values);
+  return text && said.setting ? nameAndValue(settingName(said.setting), text) : text;
+}
+const settingName = (name) => name === "language" ? t("language.label")
+  : wordsOr("setting." + name, String(name).replace(/_/g, " "));
+const saidIn = (row, field) => causeText(((row || {}).said || {})[field]) ||
+  String((row || {})[field] == null ? "" : row[field]);
+// A list of lines, or a map of field -> why, each beside its name.
+const saidLines = (document, key) => ((document || {})[key] || []).map((line, at) =>
+  causeText(((document || {})[key + "_said"] || [])[at]) || String(line));
 // Markup carries its words as data: data-i18n="key" for the text,
 // data-i18n-attr="title:key;placeholder:key" for attributes. One pass names
 // every static sentence of a page; what JS builds calls t() itself.
@@ -1111,15 +1142,22 @@ function plural(count, word){
 function fmtNum(value){
   return value == null ? "—" : Number(value).toLocaleString(undefined, {maximumFractionDigits:1});
 }
+// A number with its unit as the reader's language writes it: `2d` is `2j` in
+// French and `2 д` in Russian.
+function fmtUnit(value, unit, unitDisplay){
+  try{ return new Intl.NumberFormat(LANG, {style: "unit", unit, unitDisplay: unitDisplay || "narrow",
+    maximumFractionDigits: 1}).format(value); }
+  catch(_){ return value + " " + unit; }
+}
 function fmtDuration(value){
   let seconds = Math.max(0, Math.floor(value || 0));
   const days = Math.floor(seconds / 86400); seconds %= 86400;
   const hours = Math.floor(seconds / 3600); seconds %= 3600;
   const minutes = Math.floor(seconds / 60);
-  if(days) return days + "d " + hours + "h";
-  if(hours) return hours + "h " + minutes + "m";
-  if(minutes) return minutes + "m";
-  return Math.max(0, Math.floor(value || 0)) + "s";
+  if(days) return fmtUnit(days, "day") + " " + fmtUnit(hours, "hour");
+  if(hours) return fmtUnit(hours, "hour") + " " + fmtUnit(minutes, "minute");
+  if(minutes) return fmtUnit(minutes, "minute");
+  return fmtUnit(Math.max(0, Math.floor(value || 0)), "second");
 }
 function fmtAgo(seconds){
   if(seconds == null) return "—";
@@ -1456,6 +1494,8 @@ async function api(path, method, body, options){
 async function apiJson(path, method, body, options){
   const response = await api(path, method, body, options);
   const data = await response.json().catch(() => ({}));
+  if(!response.ok && data && data.error && data.cause)
+    data.error = causeText(data) || data.error;
   return {ok: response.ok, status: response.status, data};
 }
 

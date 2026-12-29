@@ -162,7 +162,8 @@ function paintMLO(state){
     ["carrying", t("console.bundles_carrying"), bundles.filter((row) => row.active).length],
     ["state", t("node.state"), t(!mlo.active ? "console.asleep"
       : mlo.always ? "console.on_always" : "console.on_in_use")],
-    ["woken", t("console.woken_by"), (mlo.awake_sources || []).join(", ") || t("common.none")],
+    ["woken", t("console.woken_by"), [...new Set((mlo.awake_sources || []).map((source) =>
+      wordsOr("awake." + keyPart(source), source)))].join(", ") || t("common.none")],
     ["idle", t("console.probe_when_idle"), msRange(bounds.slow_min) + "–" + msRange(bounds.slow_max)],
     ["busy", t("console.probe_when_bundled"), msRange(bounds.fast_min) + "–" + msRange(bounds.fast_max)],
   ]);
@@ -327,14 +328,17 @@ function fieldId(scheme, name){ return "opt-" + scheme + "-" + String(name).repl
 
 function optionHTML(scheme, field){
   const id = esc(fieldId(scheme, field.name));
-  const label = esc(field.label) + (field.unit ? ' <span class="muted">(' +
+  const words = (family, otherwise) => wordsOr(family + "." + scheme + "." + field.name,
+    wordsOr(family + "." + field.name, otherwise));
+  const about = words("transport_help", field.help);
+  const label = esc(words("transport", field.label)) + (field.unit ? ' <span class="muted">(' +
     esc(field.unit) + ")</span>" : "") +
     (field.restart ? " " + badge(t("console.after_a_restart"), "warn") : "");
-  const help = '<span class="hint">' + esc(field.help) + "</span>";
+  const help = '<span class="hint">' + esc(about) + "</span>";
   if(field.kind === "bool")
     return '<label class="check card-like"><input type="checkbox" id="' + id + '"' +
       (field.value ? " checked" : "") + "><span><b>" + label + "</b><br>" +
-      esc(field.help) + "</span></label>";
+      esc(about) + "</span></label>";
   if(field.kind === "multi")
     return '<div class="field"><span>' + label + "</span>" +
       '<div class="chips" id="' + id + '">' + (field.choices || []).map((choice) =>
@@ -355,7 +359,7 @@ function optionHTML(scheme, field){
     '" type="' + type + '"' + step +
     (field.min == null ? "" : ' min="' + esc(field.min) + '"') +
     (field.max == null ? "" : ' max="' + esc(field.max) + '"') +
-    (field.placeholder ? ' placeholder="' + esc(field.placeholder) + '"' : "") +
+    (field.placeholder ? ' placeholder="' + esc(words("transport_example", field.placeholder)) + '"' : "") +
     ' value="' + esc(field.value == null ? "" : field.value) + '">' + help + "</label>";
 }
 
@@ -555,13 +559,15 @@ async function applyTransport(scheme, button){
       if(!ok || refused.length){
         // Deliberately no redraw: what was typed stays on screen next to the
         // reason it was refused, which is the only way to fix it.
-        setMessage(line, refused.map(([name, why]) => name + ": " + why).join(" · ") ||
+        setMessage(line, refused.map(([name, why]) => nameAndValue(
+            wordsOr("transport." + scheme + "." + name, wordsOr("transport." + name, name)),
+            causeText((data.rejected_said || {})[name]) || why)).join(" · ") ||
           error || t("console.the_node_refused"), true);
         return;
       }
       await loadTransportOptions();
       setMessage(line, data.persisted ? t("console.applied_and_saved")
-        : (data.note || t("console.applied_not_saved")), !data.persisted);
+        : (saidIn(data, "note") || t("console.applied_not_saved")), !data.persisted);
     }catch(error){
       if(!isStale(error)) setMessage(line, t("console.the_node_did_not_answer"), true);
     }

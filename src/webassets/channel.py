@@ -45,12 +45,17 @@ const CONTROL_PATH = "/api/control";
 // not have to check a flag first, and the ones that do care ask `isRefused`.
 class Refused extends Error {
   constructor(reply){
-    super((reply && reply.error) || "refused");
+    super(refusalText(reply));
+    // The node's own sentence, for whoever looks one up by its words.
+    this.raw = (reply && reply.error) || "";
     this.code = (reply && reply.code) || "failed";
     this.detail = (reply && reply.detail) || {};
     this.refused = true;
   }
 }
+// A refusal in the reader's language where it has a name, else as it was said.
+const refusalText = (reply) => causeText((reply || {}).detail) ||
+  (reply || {}).error || t("cause.code_refused");
 const isRefused = (error) => !!(error && error.refused);
 
 const CHANNEL = {
@@ -90,8 +95,8 @@ const CHANNEL = {
     if(!CONTEXT.node) return;
     if(reply.ok || reply.code !== "unavailable"){
       this.misses = 0; this.failingSince = 0;
-      if(reply.code === "unauthorized"){ CONTEXT.lost(reply.error || ""); return; }
-      if(reply.code === "conflict") CONTEXT.recheck(reply.error || "");
+      if(reply.code === "unauthorized"){ CONTEXT.lost(refusalText(reply)); return; }
+      if(reply.code === "conflict") CONTEXT.recheck(refusalText(reply));
       CONTEXT.trouble(false);
       return;
     }
@@ -100,8 +105,8 @@ const CHANNEL = {
     if(!this.failingSince) this.failingSince = now;
     if(this.misses >= this.MISSES && now - this.failingSince >= this.LOST_AFTER){
       this.misses = 0; this.failingSince = 0;
-      CONTEXT.lost(reply.error || "");
-    }else CONTEXT.trouble(true, reply.error || "");
+      CONTEXT.lost(refusalText(reply));
+    }else CONTEXT.trouble(true, refusalText(reply));
   },
 
   // `options.local` forces one call to this node whatever is being driven. A
@@ -305,7 +310,9 @@ const CHANNEL = {
               data: await this.call(op, params, options)};
     }catch(error){
       if(isStale(error)) throw error;
-      if(isRefused(error)) return {ok:false, code:error.code, error:error.message,
+      // The invitation block looks a failed join up by the node's words.
+      if(isRefused(error)) return {ok:false, code:error.code,
+                                   error:String(op).startsWith("join.") && error.raw || error.message,
                                    detail:error.detail, data:{}};
       throw error;
     }
