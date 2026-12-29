@@ -39,16 +39,19 @@ NMESH_TREE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # only, run as a file and isolated: importing the package would import the very
 # code on trial). Any interpreter already here will do; an interpreter that
 # cannot run the guard is not an answer, so the next one is asked. A start
-# counted here is not counted again by the launcher.
+# counted here is not counted again by the launcher. An installation cut half-way
+# may have taken `src` with it: the copy it left outside knows how to go back.
+guard_file=src/boot_guard.py
+[ -f "$guard_file" ] || guard_file=.nmesh-boot-guard.py
 if [ -z "${NMESH_START_LIB:-}${NMESH_SETUP_ONLY:-}${NMESH_SYSTEM_ONLY:-}" ] \
-   && [ -f src/boot_guard.py ]; then
+   && [ -f "$guard_file" ]; then
     for guard_python in "${NMESH_VENV:-.venv}/bin/python" python3 python \
                         python3.14 python3.13 python3.12 python3.11 python3.10; do
         command -v "$guard_python" >/dev/null 2>&1 || continue
         "$guard_python" -I -c 'import sys; sys.exit(sys.version_info < (3, 8))' \
             >/dev/null 2>&1 || continue
         guard_status=0
-        "$guard_python" -I src/boot_guard.py begin "$PWD" || guard_status=$?
+        "$guard_python" -I "$guard_file" begin "$PWD" || guard_status=$?
         if [ "$guard_status" -eq 3 ]; then
             echo "[warn] The new version did not stay up — the previous one is back; starting it"
             exec bash "$PWD/start.sh" "$@"

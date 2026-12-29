@@ -174,6 +174,7 @@ _SEEK_RESOLVE_MAX    = 4
 _OWN_TREE_TIMEOUT    = 120.0
 _RELEASE_SLICE       = 48 * 1024   # bytes of package per RELEASE_DATA packet
 _RELEASE_SLICE_TIMEOUT = 20.0   # waiting for one slice before trying elsewhere
+_RELEASE_FETCH_TIMEOUT = 3600.0 # one package, every source tried included
 _RELEASE_SERVE_WINDOW  = 10.0   # seconds
 _RELEASE_SERVE_MAX     = 64     # slices one link may pull from us per window
 _RELEASE_SOURCES_MAX   = 8      # nodes remembered as holding a given release
@@ -1155,6 +1156,7 @@ __all__ = [
     "_RELEASE_SETTLE",
     "_RELEASE_SLICE",
     "_RELEASE_SLICE_TIMEOUT",
+    "_RELEASE_FETCH_TIMEOUT",
     "_RELEASE_SOURCES_MAX",
     "_RELEASE_SOURCES_TRACKED",
     "_RELEASE_TRIED_MAX",

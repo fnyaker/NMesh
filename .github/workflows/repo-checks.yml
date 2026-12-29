@@ -71,7 +71,7 @@ jobs:
         run: |
           docker run --rm -v "$PWD:/repo:ro" -w /repo \
             ghcr.io/hadolint/hadolint@sha256:32dac94127fd60b7b7e3fbfc65e1383b9b5e25c9bfd7b8536de7a539fe68a12d \
-            /bin/hadolint docker/Dockerfile docker/Dockerfile.base
+            /bin/hadolint docker/Dockerfile docker/Dockerfile.base docker/Dockerfile.test
       - name: Trivy misconfiguration rules
         run: |
           docker run --rm -v "$PWD:/repo:ro" -w /repo \

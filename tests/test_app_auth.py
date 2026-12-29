@@ -327,16 +327,38 @@ class TestMutualLogin:
         # The pending HELLO is consumed; the same challenge is now worthless.
         assert a_auth.complete_login(b_node, challenge) is None
 
+    @staticmethod
+    def _mallory():
+        identity = CryptoIdentity()
+        return AppAuth(identity, APP, NodeID.from_public_key(identity.dsa_public_key))
+
     def test_third_party_cannot_answer(self, alice, bob):
-        """A proof signed by C does not complete A's login to B."""
-        a_auth, _b_auth, _a_node, b_node = self._pair(alice, bob)
-        mallory_identity = CryptoIdentity()
-        mallory_node = NodeID.from_public_key(mallory_identity.dsa_public_key)
-        m_auth = AppAuth(mallory_identity, APP, mallory_node)
+        """A proof signed by C does not complete A's login to B. It is a genuine
+        proof in every other respect, addressed to A over the nonce A chose, so
+        whose key signed it is all there is to refuse."""
+        a_auth, b_auth, a_node, b_node = self._pair(alice, bob)
         hello = a_auth.start_login(b_node)
-        forged = m_auth.answer_login(NodeID.from_public_key(
-            _b_auth._identity.dsa_public_key), hello)
+        forged = self._mallory().answer_login(a_node, hello)
         assert a_auth.complete_login(b_node, forged) is None
+        assert len(a_auth) == 0
+        # The login it interfered with still completes, with the node it names.
+        _prove, session = a_auth.complete_login(
+            b_node, b_auth.answer_login(a_node, hello))
+        assert session.peer == b_node
+
+    def test_third_party_cannot_finish_a_login(self, alice, bob):
+        """The other end of the same rule: C saw both nonces go by and signs the
+        last message for B, over the right ones."""
+        a_auth, b_auth, a_node, b_node = self._pair(alice, bob)
+        hello = a_auth.start_login(b_node)
+        challenge = b_auth.answer_login(a_node, hello)
+        prove, _session = a_auth.complete_login(b_node, challenge)
+        forged = prove[:1] + self._mallory().assert_to(
+            b_node, PURPOSE_LOGIN,
+            ctx_hash(b"login", hello[1:], challenge[1:1 + NONCE_LEN]))
+        assert b_auth.accept_login(a_node, forged) is None
+        assert len(b_auth) == 0
+        assert b_auth.accept_login(a_node, prove).peer == a_node
 
     def test_garbage_frames_rejected(self, alice, bob):
         a_auth, b_auth, a_node, b_node = self._pair(alice, bob)

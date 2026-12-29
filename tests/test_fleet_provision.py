@@ -20,6 +20,7 @@ import ipaddress
 import json
 import time
 import os
+import socket
 import tarfile
 
 import pytest
@@ -247,11 +248,26 @@ class TestPreciseTargets:
         targets, _ = await fleet_ssh.parse_targets(["localhost:2022"])
         assert targets and targets[0][1] == 2022
 
-    async def test_unresolvable_name_is_reported_not_dropped(self):
-        targets, rejected = await fleet_ssh.parse_targets(
-            ["nx-" + "z" * 20 + ".invalid"])
+    @staticmethod
+    def _no_such_name(monkeypatch) -> list:
+        """A resolver that knows no name, and what it was asked. The real one
+        would send every one of these names to somebody's DNS server."""
+        asked = []
+
+        async def resolver(host, port, **kwargs):
+            asked.append(host)
+            raise socket.gaierror(socket.EAI_NONAME, "no such name")
+
+        monkeypatch.setattr(fleet_ssh, "bounded_getaddrinfo", resolver)
+        return asked
+
+    async def test_unresolvable_name_is_reported_not_dropped(self, monkeypatch):
+        asked = self._no_such_name(monkeypatch)
+        name = "nx-" + "z" * 20 + ".invalid"
+        targets, rejected = await fleet_ssh.parse_targets([name])
+        assert asked == [name]
         assert targets == []
-        assert len(rejected) == 1
+        assert rejected == [name]
 
     async def test_subnet_and_machine_mix(self):
         targets, rejected = await fleet_ssh.parse_targets(
@@ -290,7 +306,8 @@ class TestPreciseTargets:
             ["10.0.0.5", "10.0.0.5:22", "10.0.0.5"])
         assert targets == [("10.0.0.5", 22)]
 
-    async def test_junk_never_raises(self):
+    async def test_junk_never_raises(self, monkeypatch):
+        self._no_such_name(monkeypatch)
         entries = ["", "   ", "///", ":::", "..", "10.0.0.999", None, 5,
                    "a" * 300, "1.2.3.4:", ":22"]
         targets, rejected = await fleet_ssh.parse_targets(entries)

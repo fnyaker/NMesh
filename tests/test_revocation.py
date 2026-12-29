@@ -19,7 +19,7 @@ from src.crypto import CryptoIdentity, SessionKey, verify_signature
 from src.node import CERT_REVOKE
 from src.node_id import NodeID
 from src.packet import Packet
-from tests.conftest import make_node, settle
+from tests.conftest import FakeTransport, make_node, settle
 
 
 DAY = 86400
@@ -264,14 +264,43 @@ class TestOnTheWire:
         finally:
             await node.stop()
 
+    async def _node_with_somebody_else_s_member(self):
+        """A live link to a node another issuer admitted, under a root we
+        trust. Returns the chain that node presents as well."""
+        node, _fake = await make_node()
+        root, root_id = _identity_and_id()
+        member, member_id = _identity_and_id()
+        chain = [root.issue_cert(member_id, member.dsa_public_key),
+                 root.self_signed_cert()]
+        node._cert_store.add_root(root_id)
+        node._cert_store.add_all(chain)
+        node._peers[0].authenticated_id = member_id
+        node._peers[0].session = SessionKey(b"\x00" * 32)
+        node._routing.add(member_id, [], member.dsa_public_key)
+        return node, member_id, chain
+
     async def test_we_cannot_revoke_somebody_else_s_member(self):
-        node, _fake, _member, _member_id, _cert = await _node_with_member()
-        stranger = NodeID.generate()
+        """Whatever the console answers, the membership is not ours to take:
+        the certificate its own issuer signed still verifies."""
+        node, member_id, chain = await self._node_with_somebody_else_s_member()
         try:
-            # It signs, and it is ours to sign — but it names a pair nobody
-            # holds a certificate for, so it voids nothing anywhere.
-            assert node.console_revoke_member(stranger.raw.hex()) is True
-            assert node._cert_store.revocation_for(stranger)["issued_at"] > 0
+            assert node._cert_store.verify_chain(chain) is not None
+            node.console_revoke_member(member_id.raw.hex())
+            await settle(node)
+            assert node._cert_store.verify_chain(chain) is not None
+            assert node._cert_store.certs_for(member_id) == chain[:1]
+        finally:
+            await node.stop()
+
+    @pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
+        "T5: a revocation is enforced whoever signed it, ourselves included"))
+    async def test_trying_to_does_not_cut_it_off(self):
+        node, member_id, _chain = await self._node_with_somebody_else_s_member()
+        try:
+            node.console_revoke_member(member_id.raw.hex())
+            await settle(node)
+            assert [p for p in node._peers if p.authenticated_id == member_id]
+            assert node._routing.contains(member_id)
         finally:
             await node.stop()
 
@@ -283,17 +312,30 @@ class TestOnTheWire:
             await node.stop()
 
     async def test_a_revocation_heard_once_is_passed_on_once(self):
+        """Heard from one neighbour, told to the other — which is why there are
+        two: with a single link there is nobody to pass it on to, and "no more
+        the second time" would be zero compared with zero."""
         node, fake, _member, member_id, _cert = await _node_with_member()
-        issuer, _issuer_id = _identity_and_id()
-        raw = _revoke_record(issuer, NodeID.generate())
+        root, root_id = _identity_and_id()
+        other, other_id = _identity_and_id()
+        node._cert_store.add_root(root_id)
+        node._cert_store.add_all([root.issue_cert(other_id, other.dsa_public_key),
+                                  root.self_signed_cert()])
+        neighbour = FakeTransport()
+        await node._inject_peer(neighbour)
+        node._peers[1].authenticated_id = NodeID.generate()
+        node._peers[1].session = SessionKey(b"\x01" * 32)
+        raw = _revoke_record(root, other_id)
         packet = Packet.create(CERT_REVOKE, member_id.raw, node._id.raw, raw)
+
+        def passed_on(link):
+            return [p.payload for p in link.sent if p.type == CERT_REVOKE]
         try:
-            await node._handle_cert_revoke(node._peers[0], packet)
-            await settle(node)
-            first = len([p for p in fake.sent if p.type == CERT_REVOKE])
-            await node._handle_cert_revoke(node._peers[0], packet)
-            await settle(node)
-            assert len([p for p in fake.sent if p.type == CERT_REVOKE]) == first
+            for _ in range(2):
+                await node._handle_cert_revoke(node._peers[0], packet)
+                await settle(node)
+                assert passed_on(neighbour) == [raw]
+                assert passed_on(fake) == []       # never back where it came from
         finally:
             await node.stop()
 

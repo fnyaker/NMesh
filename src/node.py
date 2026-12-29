@@ -438,7 +438,10 @@ class MeshNode:
         # network — like the pins beside it. See :mod:`src.subscriptions`.
         self._subscriptions = Subscriptions(
             os.path.join(release_dir, "subscriptions.json") if release_dir else None)
-        for version in self._auto_journal.settle(_running_version()):
+        from . import updater
+        for version in self._auto_journal.settle(
+                _running_version(),
+                on_trial=updater.pending_version() == _running_version()):
             self._note_release(version, "did not take",
                                "installed automatically, but this node came "
                                f"back on {_running_version()}")
@@ -9570,12 +9573,12 @@ class MeshNode:
         parts, offset = bytearray(), 0
         while offset < size:
             slice_ = await self._pull_slice(source, release_id, offset)
-            if not slice_:
-                return None                    # this source stopped answering
+            # Exactly what was asked for, or this source is done with: one that
+            # answers a byte at a time answers in time, for months.
+            if slice_ is None or len(slice_) != min(_RELEASE_SLICE, size - offset):
+                return None
             parts.extend(slice_)
             offset += len(slice_)
-            if len(parts) > size:
-                return None                    # more than was signed for
         return bytes(parts)
 
     async def _release_sources_for(self, entry: dict) -> list[NodeID]:
@@ -9648,8 +9651,16 @@ Hints come first (the ``have`` byte on an announce, from an
         release_id_hex = entry["release_id"].hex()
         package = self._packages.get(release_id_hex)
         if package is None:
+            deadline = time.monotonic() + _RELEASE_FETCH_TIMEOUT
             for source in await self._release_sources_for(entry):
-                package = await self._pull_package(source, entry)
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    break
+                try:
+                    package = await asyncio.wait_for(
+                        self._pull_package(source, entry), left)
+                except asyncio.TimeoutError:
+                    break
                 if package is None:
                     continue
                 if not self._packages.put(release_id_hex, package,
@@ -9840,13 +9851,24 @@ Hints come first (the ``have`` byte on an announce, from an
         if state != "available":
             raise ReleaseError(f"version {entry['version']} is not newer than "
                                f"{_running_version()}")
+        agreed, source = True, None
+        if unattended:
+            if updater.pending_version():
+                raise ReleaseError("the last update has not proved itself yet")
+            agreed, source = self._subscribers_agreement(entry)
+        if not agreed:
+            raise ReleaseError("not enough chosen publishers signed this code")
         fetched = await self.fetch_release_entry(entry)
         if fetched is None:
             raise ReleaseError("the release content could not be fetched")
         _entry, files = fetched
+        if source is not None and _pkg_source_digest(files) != source:
+            raise ReleaseError("this is not the code the publishers agreed on")
         publisher_id_hex = entry["publisher_id"].hex()
         try:
-            result = await updater.apply_files(files, entry["version"])
+            result = await updater.apply_files(
+                files, entry["version"],
+                needs_link=unattended and self.linked())
         except updater.PreflightError:
             # The tree went in, would not import, and came straight out again:
             # the node never left the version it runs. Counted all the same —
@@ -9863,7 +9885,8 @@ Hints come first (the ``have`` byte on an announce, from an
                                       entry["version"])
             self._restart_after_install(entry["version"])
         else:
-            self._auto_journal.forget(entry["release_id"].hex())
+            self._auto_journal.forget(entry["release_id"].hex(),
+                                      entry["version"])
             self._note_release(entry["version"], "installed",
                                f"from {publisher_id_hex[:12]}")
         return {**result, "version": entry["version"],
@@ -9996,11 +10019,61 @@ Hints come first (the ``have`` byte on an announce, from an
     def _release_retry_delay(self) -> float | None:
         """Seconds until a failed install may be tried again, or None."""
         now = time.monotonic()
-        due = [at for _failures, at in self._release_tried.values()
-               if at != float("inf")]
+        wanted = None
+        due = []
+        for release_id, (_failures, at) in list(self._release_tried.items()):
+            if at == float("inf"):
+                continue
+            if at <= now:
+                # The pass that just ran left it alone. Either it is waiting
+                # its turn, or nothing here would install it any more — a key
+                # unpinned, a newer version running — and there is nothing to
+                # wake up for.
+                if wanted is None:
+                    wanted = self._unattended_candidates()
+                if release_id not in wanted:
+                    del self._release_tried[release_id]
+                    continue
+                at = now + _RELEASE_RETRY_MIN
+            due.append(at)
         if not due:
             return None
         return max(1.0, min(due) - now)
+
+    def _unattended_candidates(self) -> set[bytes]:
+        """The packages something here would install on its own."""
+        return {entry["release_id"]
+                for entry in map(self._releases.get, (
+                    listed["key"] for listed in self._releases.list()))
+                if entry is not None
+                and self._release_state(entry)[0] == "available"
+                and self.may_auto_install(entry)[0]}
+
+    def _subscribers_agreement(self, entry: dict) -> tuple[bool, bytes | None]:
+        """Does this release have the agreement the operator asked for on this
+        node's own software? ``(agreed, source digest it rests on)``.
+
+        A subscription asking for several keys holds whichever way the release
+        arrived: gossip used to walk around it. Keys that signed these exact
+        bytes settle it alone. Otherwise the agreement is over the *source*, and
+        then the digest comes back, because a record only **says** what its
+        package holds: it is worth something once the bytes have been read."""
+        subscription = self._subscriptions.for_package(_PKG_CORE, _CORE_NAME)
+        needed = subscription["quorum"] if subscription else 1
+        if needed <= 1:
+            return True, None
+        signers = self._releases.attesters(entry["version"], entry["sha256"])
+        chosen = set(self._publishers.endorsed_among(signers))
+        if self._chose_publisher(entry["publisher"]):
+            chosen.add(entry["publisher_id"].hex())
+        if len(chosen) >= needed:
+            return True, None
+        for row in self._package_book.holders(entry["key"]):
+            if (row["kind"] == _PKG_CORE and row["published"]
+                    and row["signer"] == entry["publisher"]
+                    and self._package_agreement(row)[0] >= needed):
+                return True, row["src"]
+        return False, None
 
     def _release_sweep_delay(self) -> float:
         """How long until the next sweep for an installable update.
@@ -10071,8 +10144,11 @@ Hints come first (the ``have`` byte on an announce, from an
             # unlike everything else a node hears about another node, no
             # messenger's honesty is in it — see `src/equivocation.py`.
             return False, "this publisher has signed two different programs as one version"
-        if self._releases.contradicts(version, digest):
+        if self._releases.contradicts(version, digest,
+                                      among=self._chose_publisher):
             return False, "another publisher signed different content for this version"
+        if not self._subscribers_agreement(entry)[0]:
+            return False, "not enough chosen publishers have signed this code"
         attesters = self._releases.attesters(version, digest)
         if self._publishers.auto_for(publisher):
             return True, "signed by a publisher pinned for automatic install"
@@ -10184,6 +10260,9 @@ Hints come first (the ``have`` byte on an announce, from an
         sat uninstalled until somebody restarted the node by hand. The release
         bytes are kept once they arrive, so a retry after a failure past the
         download costs no network at all."""
+        from . import updater
+        if updater.pending_version():
+            return None     # one at a time: the last one has to prove itself
         candidates = []
         for listed in self._releases.list():
             entry = self._releases.get(listed["key"])
@@ -10200,7 +10279,7 @@ Hints come first (the ``have`` byte on an announce, from an
             release_id = entry["release_id"]
             if not self._may_try(release_id):
                 continue        # waiting out its back-off, or done with
-            if self._auto_journal.exhausted(release_id.hex()):
+            if self._auto_journal.exhausted(release_id.hex(), entry["version"]):
                 # Installed before, and this node is still not running it.
                 # Trying again would only cost another restart. Said once, and
                 # in the log the operator already reads: an automatic update
@@ -10261,7 +10340,11 @@ Hints come first (the ``have`` byte on an announce, from an
         if note.get("restored"):
             detail = (f"{note.get('reason') or 'it did not stay up'} — back on "
                       f"{note.get('previous') or _running_version()}")
-            self._auto_journal.abandon(version)
+            if note.get("interrupted"):
+                # Cut short, not found bad: it may be tried again, not for ever.
+                self._auto_journal.interrupted(version)
+            else:
+                self._auto_journal.abandon(version)
             self._note_release(version, "rolled back", detail)
             self.alert(f"update:rollback:{version}",
                        f"the update to {version} was rolled back",
@@ -10279,6 +10362,17 @@ Hints come first (the ``have`` byte on an announce, from an
         """The tree an update put in place has stayed up: it is the tree now."""
         self._note_release(_running_version(), "confirmed",
                            "stayed up after the update")
+        self._auto_journal.settle(_running_version())
+        self._wake_release_pass()       # whatever waited for this may go on
+
+    def linked(self) -> bool:
+        """Is this node on the mesh: at least one authenticated link?"""
+        return bool(self._authenticated_peers())
+
+    def leave_for_the_previous_version(self) -> None:
+        """The guard gave up on the tree in place: restart, and the start puts
+        the previous one back (`src/boot_guard.py`)."""
+        self._restart_after_install("the previous version")
 
     def set_restart_hook(self, hook) -> None:
         """Who can make this process leave so something starts it again.
@@ -11991,9 +12085,7 @@ Hints come first (the ``have`` byte on an announce, from an
                     entry["published"], entry["ts"])
 
         best = None
-        for entry in self._package_book.search(subscription["name"], limit=64):
-            if entry["kind"] != subscription["kind"] or entry["folded"] != folded:
-                continue
+        for entry in self._package_book.named(subscription["kind"], folded):
             if best is None or rank(entry) > rank(best):
                 best = entry
         return best
@@ -12131,6 +12223,9 @@ Hints come first (the ``have`` byte on an announce, from an
 
         One package per pass, like the release sweep beside it: an install ends
         in a restart, and a loop that could start two has one too many."""
+        from . import updater
+        if updater.pending_version():
+            return
         for subscription in self._subscriptions.list():
             if not subscription["auto"]:
                 continue
@@ -12150,6 +12245,13 @@ Hints come first (the ``have`` byte on an announce, from an
                 if installed is not None and installed.get("version") == entry["version"]:
                     continue
                 try:
+                    if needed > 1:
+                        # What was agreed on is a digest the record *says* its
+                        # package has. Read the package before believing it.
+                        fetched = await self.fetch_signed_app(entry["release"])
+                        if (fetched is None or
+                                _pkg_source_digest(fetched[1]) != entry["src"]):
+                            continue
                     await self.install_package(entry["id"].hex())
                 except Exception:
                     continue
@@ -12169,7 +12271,8 @@ Hints come first (the ``have`` byte on an announce, from an
             allowed, _why = self.may_auto_install(release)
             if not allowed or not self._may_try(release["release_id"]):
                 continue
-            if self._auto_journal.exhausted(release["release_id"].hex()):
+            if self._auto_journal.exhausted(release["release_id"].hex(),
+                                            release["version"]):
                 continue      # the release pass says so, once
             await self._install_unattended(release)
             return

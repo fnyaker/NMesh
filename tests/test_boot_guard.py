@@ -165,7 +165,7 @@ class TestTheLaunchers:
         """Run for real in `tests/test_start_script.py`; here, that nothing —
         not even a definition — comes before it."""
         source = open(os.path.join(ROOT, "start.sh")).read()
-        guarded = source.index("src/boot_guard.py begin")
+        guarded = source.index('"$guard_file" begin')
         assert guarded < source.index("ok()")
         assert "NMESH_BOOT_COUNTED=1" in source[guarded:source.index("ok()")]
 

@@ -403,14 +403,29 @@ def _settle_the_trial(node) -> None:
     if note is not None:
         node.note_rollback(note)
 
+    loop = asyncio.get_running_loop()
+    waited_since = loop.time()
+
     def healthy() -> None:
         try:
+            current = guard.trial(ROOT)
+            if current is None:
+                return
+            if current["needs_link"] and not node.linked():
+                # Up, and alone: a version that cannot talk to the others would
+                # pass for a good one, on every machine that takes it.
+                if loop.time() - waited_since < guard.LINK_WITHIN:
+                    loop.call_later(guard.LINK_AGAIN, healthy)
+                    return
+                if guard.give_up(ROOT, "it never got back on the mesh"):
+                    node.leave_for_the_previous_version()
+                return
             if guard.confirm(ROOT):
                 node.note_trial_passed()
         except Exception:
             pass
 
-    asyncio.get_running_loop().call_later(guard.HEALTHY_AFTER, healthy)
+    loop.call_later(guard.HEALTHY_AFTER, healthy)
 
 
 # ---------------------------------------------------------------------------
