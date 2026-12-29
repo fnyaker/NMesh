@@ -156,7 +156,7 @@ async function open(browser, server, where){
 // What a card keeps folded: opened by its key, so a test reads as a person clicks.
 const unfold = (page, key) => page.evaluate((wanted) => {
   const held = document.querySelector('[data-fold="' + wanted + '"]');
-  if(held) held.open = true;
+  if(held && !held.open) held.querySelector("summary").click();
 }, key);
 const customise = (page, box) => page.evaluate((id) => {
   document.querySelector(id + " details.fold").open = true;
@@ -1147,6 +1147,19 @@ scenarios.the_rail_shows_where_the_page_is = async (browser, server) => {
   await page.locator("#nav-tools > summary").click();
   await page.locator('#nav-tools [data-tab="docker"]').click();
   check(!(await page.locator('#nav-tools [data-tab="docker"]').isVisible()), "the menu stays over the page");
+};
+
+// `toggle` is told a moment after the click; a card drawn again in between must
+// still know what was opened.
+scenarios.what_was_unfolded_stays_open_when_the_card_is_drawn_again = async (browser, server) => {
+  const page = await open(browser, server, "/fleet");
+  const kept = await page.evaluate((id) => {
+    const at = '[data-fold="machine ' + id + '"]';
+    document.querySelector(at + " > summary").click();
+    ST.managed[0].label = "renamed"; paintNodes();
+    return document.querySelector(at).open;
+  }, A);
+  check(kept, "it folded under the reader");
 };
 
 (async () => {

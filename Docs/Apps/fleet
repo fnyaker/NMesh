@@ -302,11 +302,35 @@ Rights are not frozen at enrolment. Two moves, **deliberately asymmetric**:
 handing a right back concerns only whoever holds it, granting one commits the
 machine that bears it.
 
-### The "Who controls this node" view
+### Three levels, and the list behind them
 
-The **Who controls this node** section on `/fleet`: the list of nodes that can
-act on this machine, with their capabilities as checkboxes. **Apply rights**
-applies the ticked box immediately — additions included. That is legitimate and
+A grant is a list of capabilities: that is what travels and what is stored. The
+page shows a **level**, three lists with a name, and keeps the capabilities
+behind **Customise**:
+
+| Level | Capabilities |
+|---|---|
+| See | `status`, `logs`, `links` |
+| Maintain | See, and `update`, `invite`, `scan`, `manage` |
+| Full control | `full` |
+
+The lists are the console's when its snapshot carries `levels`, and these when it
+does not (an older node). A level only ticks boxes; the boxes are the answer. A
+grant that is none of the three reads "Customised", never the nearest level, and a
+level needing a capability that is not on offer (an approval can only narrow)
+cannot be chosen. `full`, and `shell`, `docker` or `provision` in any list, show
+in red as full control, because that is what each of them gives.
+
+A machine's card says both directions on two lines, each with its own **Change**:
+**What you can do there** (`caps`, granted by that machine) and **What it can do
+here** (granted here).
+
+### The "Who can act on this machine" view
+
+The **Who can act on this machine** section on `/fleet`: the list of nodes that can
+act on this machine, each with its level. **Change what it can do** opens the
+choice in a sheet of its own, since the cards are redrawn whenever something
+moves; **Apply** applies it immediately — additions included. That is legitimate and
 it is the only place a right is added: the person ticking is on the machine that
 carries the consequence, and already holds the authority the right delegates.
 Unticking everything ends that node's rights **here**, and only those: what this
@@ -323,7 +347,7 @@ other: then the grant is restated **empty** (`caps: []`), which ends that half
 alone. A node of 0.4.123 or earlier ignores an empty grant, so its list goes on
 showing rights this one refuses; it loses nothing it should keep.
 
-### Asking for one more right (the **Rights** button, operator side)
+### Asking for one more right (**What you can do there → Change**, operator side)
 
 Ticking a capability you do not have sends an `ENROL_REQUEST` carrying **the
 complete set** you want. On the target side that is exactly the enrolment
@@ -489,16 +513,37 @@ than acting as Meta. Modified keys carry their modifier (Ctrl-Left is
 |---|---|
 | Ctrl-C | copies while something is selected, `^C` otherwise |
 | Ctrl-Shift-C | copies the selection |
-| Ctrl-V, Ctrl-Shift-V, Shift-Insert | paste — bracketed when the program asked for it, with any bracket markers *inside* the pasted text removed so a clipboard cannot close the bracket early and run what follows |
+| Ctrl-V, Ctrl-Shift-V, Shift-Insert | paste — see below |
 | Shift-PageUp / PageDown, the wheel | scroll the scrollback |
 | double / triple click | select a word (a path, an address, an identifier) / a line |
 | Enter, after a session ended | opens a new one on the same machine |
 
+**What is pasted is text.** Every control character except tab and end of line is
+taken out (`pasteText`), escape and the 8-bit ones included: removing only the
+bracket marker was not enough, since a marker hidden inside another
+(`ESC[20` `ESC[201~` `1~`) leaves one behind. When the program asked for bracketed
+paste the text goes between the marks. When it did not, a text of several lines
+would run line by line, so it is shown and asked about first. A text dropped,
+or put in by a keyboard's clipboard strip, takes the same way, and so does the line field of
+the Fleet page.
+
+**What is sent is sent in order, and its answer is read.** One request at a time,
+each at most `SHELL_CHUNK` bytes, well under the size the far node drops without a
+word; a paste over `SHELL_PASTE_MAX` is refused and says to send a file. If a
+piece is refused, the rest is dropped, the reason is shown once, and the end mark
+is still owed, so the program does not stay inside a paste.
+
+**What a program prints cannot hold the page.** A count in an escape sequence is
+the program's (`CSI 999999999 b`); the work is bounded by the screen. Output is
+drawn in slices of a few milliseconds with the page let through in between, an
+unterminated string sequence is not read again from its start at each chunk, and a
+cell keeps at most `T_CELL_MAX` characters.
+
 ### When the session ends, or the link does
 
 What the session is doing is said **over** the screen, never painted into it:
-"Opening a shell…", "Connection lost — trying again…", "Session closed (exit
-1). Press Enter to open a new one." — the way a terminal window offers to
+"Opening…", "Connection lost, trying again…", "This session is over: 1", with
+**Open a new one** (or Enter) — the way a terminal window offers to
 reconnect rather than going dead. A page that opened a shell reads it by the
 **request's id** (`?rid=`), not by node: reading by node picked up whichever
 shell on that machine was newest, a forgotten one from another tab as readily
@@ -507,7 +552,8 @@ too many open — comes back at once with its reason (409, `failed: true`)
 instead of twenty empty reads and "That session is gone".
 
 Re-attaching to a shell this console already holds replays its recent output
-into a fresh screen **without answering** the questions in it: they were asked
+into a fresh screen (signing in again on `/term` does this too: it resumes the
+session of the page instead of building a second one over it) **without answering** the questions in it: they were asked
 of a terminal that is gone, and answering them again types the answers into
 whatever is running now.
 
@@ -516,7 +562,7 @@ whatever is running now.
 A picker beside a terminal is read as its title, so while a session is held the
 picker names **its** machine and a chip beside it says "Connected to …". Choosing
 another one is a question; a yes closes the shell first, a no leaves everything
-where it was. The same goes for the **Shell** button on another machine's card,
+where it was. The same goes for **Open a terminal** on another machine's card,
 and for a machine that leaves the list while its shell is open: it stays named.
 A session that merely ended is forgotten when another machine is chosen, so
 Enter cannot reopen it under the wrong name.
@@ -764,8 +810,7 @@ network.
 grant in its Apps page — the fleet app reads the machine's log through the data
 connector like any app, and is not trusted with the machine's diary because of
 its name. A machine missing the second answers every follow with a refusal; the
-panel says so **once, on that machine's line** ("followed but sending nothing:
-…"), rather than as an error in the activity feed every time the follow is
+panel says so **once, on that machine's line** ("It sends nothing: …"), rather than as an error in the activity feed every time the follow is
 renewed.
 
 **Following keeps the machine's log on.** Nothing is kept there by default, and
@@ -778,7 +823,9 @@ console or app following it".
 
 **Which machines are followed** is a policy per machine with a fleet-wide
 default: `always`, `active` (only while a page is open on it — the default), or
-`never` (asked only when somebody presses *Ask this machine now*). Follows are
+`never` (asked only when somebody presses *Ask this machine now*). It is chosen on
+the machine's card, which reads the policies when the page opens rather than when
+the Logs panel does; the default is under **What is collected**. Follows are
 reconciled and renewed every minute (`_FOLLOW_INTERVAL`) and expire on the
 machine unless renewed (`LOG_FOLLOW_TTL`), so a console that died stops costing
 anything without the machine having to notice.
@@ -1034,7 +1081,7 @@ restart, so a stop and a start), else compose with the file, else container by
 container with dependencies (`com.docker.compose.depends_on`) started first and
 stopped last. *Down* needs the compose file and is refused for a Portainer stack.
 
-**File** shows the compose file a stack came from: Portainer's through its API, or
+**Compose file** shows the compose file a stack came from: Portainer's through its API, or
 read out of the Portainer container through the Engine's archive route when none
 is connected (the volume's files are root's on the host; the node's account is
 not), or the file on disk. Only the compose file: the `stack.env` beside it holds
@@ -1044,6 +1091,20 @@ the stack's variables, and values do not travel — names do.
 (`<state>/stacks/<name>/docker-compose.yml`, mode 600) and runs `compose up -d`;
 or, with Portainer connected, hands it to Portainer on this machine's environment,
 which then owns it.
+
+Stopping, restarting and removing ask first, for a stack and for a container, and
+the question names the machine and the thing: two machines often have a stack of
+the same name.
+
+**Run a container** reads its lines strictly, and a line it does not understand
+stops the whole thing. A port is `[address:]host:container[/udp]`; the address is
+an IPv4 one, a bracketed IPv6 one or `localhost`, and it travels as `address`,
+which every version of the engine side reads. Under the field, each port says who
+will be able to reach it. A second line for the same container port is refused
+here, because the engine side keeps one per port. This window and **Deploy a
+stack** stay open until the machine has answered; a refusal is shown in them with
+what was typed still there. Closed by hand, the work goes on, the end is a toast,
+and what was typed comes back the next time unless it succeeded.
 
 ### On the page
 
@@ -1066,6 +1127,10 @@ per machine *and* stack, since two machines often have a stack of the same name;
 result for a machine no longer shown is announced with its name, and every
 confirmation says which machine it is about.
 
+The switch that adds a stack to the machine's *Update* sends the **whole** list each
+time. Two quick ticks are therefore kept in the page (`CHOSEN`) and sent one after
+the other, or the second would undo the first.
+
 What a machine answers is read as what it was supposed to be (`dockerAnswer`): a
 row that is not one is left out, a word of the wrong type is empty. Numbers
 included, everything is escaped where it is drawn.
@@ -1084,13 +1149,16 @@ why the whole of it lives in our ledger.
 - A group only ever names nodes this console still manages: a membership
   pointing at a node whose grant is gone is a row that looks like a machine and
   is not one, so revoking removes it.
-- **Update group** runs the same act as *Update* on each node in turn, each with
+- Every edit reads its answer. A refusal stays in the window, a name another group
+  holds is refused before anything is sent, and a rename removes the old group only
+  once the new one is accepted.
+- **Update the group** runs the same act as *Update* on each node in turn, each with
   its own chosen stacks. A node that never granted `update` is skipped and said
   so, rather than sent a request that can only come back denied.
 
 ## LAN discovery and provisioning
 
-The **Discover & deploy** section. The scan can run **locally** or on any
+The **Install on a new machine** section. The scan can run **locally** or on any
 managed node holding `scan` — which is what makes deploying onto a remote site's
 LAN possible.
 
@@ -1209,6 +1277,13 @@ both** (both are tried). Local private keys are detected in `~/.ssh` —
 never enters the app's state, it is `ssh -i` that reads the file at connection
 time.
 
+**The machine is recognised before the password leaves.** The search brings back
+each host's keys with their fingerprints. Unless the console marks a key as
+`known`, the page shows the fingerprints and asks, once per machine and key while
+it is open. The keys agreed to are sent as `known_hosts` and are the only ones the
+installation accepts. A machine that showed no key is refused, and nothing is
+sent.
+
 #### Giving a key to a containerised node
 
 A container has no `~/.ssh`: detection finds nothing. Two routes, your choice,
@@ -1216,7 +1291,7 @@ described in [`docker/docker-compose.yml`](../../docker/docker-compose.yml):
 
 1. **Mount your keys read-only** (`- ${HOME}/.ssh:/root/.ssh:ro`, or a single
    key). Read-only on purpose: the node only reads a key.
-2. **Import a key from the console** — *Fleet → Discover & deploy → "Upload a
+2. **Import a key from the console** — *Fleet → Install on a new machine → "Load a
    key…"*. The block is visible **without scanning first**, since giving your
    key comes before looking for machines.
 
@@ -1666,7 +1741,7 @@ kept as they were.
 An action sent to a remote node answers **asynchronously**: the HTTP request
 returns at once, the answer arrives later over the mesh. The console bridge
 therefore keeps a register of operations (`jobs` in the snapshot): `rid`, type,
-the node targeted, state (`running` / `ok` / `failed`) and a detail. The
+the node targeted, state (`running` / `ok` / `failed` / `timeout`) and a detail. The
 deployment and scan panels follow their own instead of staying frozen on "in
 progress", and a request the console refuses outright is shown as refused, with
 the reason — never as running.
@@ -1682,6 +1757,10 @@ concerned.
 > with every operation — the one place on the page whose height must not move.
 > The list is bounded (`NOTIF_MAX`), and so is the set of read keys
 > (`NOTIF_SEEN_MAX`).
+
+A machine that never answered (`timeout`) is neither a success nor a refusal: its
+card says "no answer" for that act, with **Retry**, until the same act gets an
+answer.
 
 Two properties not to break:
 

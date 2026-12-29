@@ -425,7 +425,7 @@ running, this account cannot reach its socket, here is the switch — rather tha
 something an operator fixes in a minute.
 
 The same choice is offered where a machine is **installed from another node**:
-*Fleet → Discover & deploy → Install options*, ticked by default like the local
+*Fleet → Install on a new machine → Install options*, ticked by default like the local
 installer. A machine installed from there is one nobody will log into
 afterwards, so an untick reaches its installer as `--no-docker` and is
 remembered there.

@@ -309,5 +309,75 @@
     "tests": [
       "tests/test_settings_rights.py"
     ]
+  },
+  {
+    "id": "S68-repeat",
+    "what": "A program in the terminal repeats a character as many times as it says.",
+    "file": "src/webassets/terminal.py",
+    "old": "n < Math.min(first, this.cols); n++) this.put",
+    "new": "n < first; n++) this.put",
+    "tests": [
+      "tests/test_webassets.py"
+    ]
+  },
+  {
+    "id": "S68-paste-control",
+    "what": "Pasted text carries escapes, and the mark that ends its own bracket.",
+    "file": "src/webassets/terminal.py",
+    "old": "\n    .replace(/[\\x00-\\x08\\x0b\\x0c\\x0e-\\x1f\\x7f-\\x9f]/g, \"\")",
+    "new": "",
+    "tests": [
+      "tests/test_fleet_page.py"
+    ]
+  },
+  {
+    "id": "S68-paste-lines",
+    "what": "Several pasted lines run as commands with no question.",
+    "file": "src/webassets/terminal.py",
+    "old": "if(!bracketed() && text.includes(\"\\r\")){",
+    "new": "if(false){",
+    "tests": [
+      "tests/test_fleet_page.py"
+    ]
+  },
+  {
+    "id": "B11-port-address",
+    "what": "A port asked for on 127.0.0.1 is published on every address.",
+    "file": "src/webassets/fleet.py",
+    "old": "ports.push(address ? {host, container, proto, address} : {host, container, proto});",
+    "new": "ports.push({host, container, proto});",
+    "tests": [
+      "tests/test_fleet_page.py"
+    ]
+  },
+  {
+    "id": "B11-port-strict",
+    "what": "A port line that is not understood is left out, and the container started.",
+    "file": "src/webassets/fleet.py",
+    "old": "const wrong = bad.concat(read.bad, vars.bad);",
+    "new": "const wrong = read.bad.concat(vars.bad);",
+    "tests": [
+      "tests/test_fleet_page.py"
+    ]
+  },
+  {
+    "id": "SSH-key-agreed",
+    "what": "A password is sent to a machine whose key nobody recognised.",
+    "file": "src/webassets/fleet.py",
+    "old": "  if(!await agreeOnKeys(hosts)) return;\n",
+    "new": "",
+    "tests": [
+      "tests/test_fleet_page.py"
+    ]
+  },
+  {
+    "id": "stop-asks",
+    "what": "A container or a stack is stopped with no question.",
+    "file": "src/webassets/fleet.py",
+    "old": "  if(!await dockerAgreed(node, action, name, stack)) return;\n",
+    "new": "",
+    "tests": [
+      "tests/test_fleet_page.py"
+    ]
   }
 ]

@@ -502,6 +502,8 @@ FLEET_PAGE_CSS = """
 .check .risk{display:inline-block;color:var(--danger);font-size:var(--fs-xs);font-weight:600}
 .exposed{display:flex;flex-direction:column;gap:2px;font-size:var(--fs-xs);color:var(--text-muted)}
 .exposed .open{color:var(--warn);font-weight:600}
+#nodes,#operators{grid-template-columns:repeat(auto-fill,minmax(min(330px,100%),1fr))}
+#logs-count:empty{display:none}
 .node-card .who-can{margin:0;display:grid;gap:var(--s-2)}
 .node-card .who-can>div{display:flex;align-items:center;flex-wrap:wrap;gap:var(--s-2)}
 .node-card .who-can dt{color:var(--text-muted);font-size:var(--fs-sm);flex:1 1 150px}
@@ -672,10 +674,18 @@ function needsARight(box, button, note){
 // What is left open is left open: a card is drawn again when its machine reports,
 // and what somebody unfolded to read must not fold under them.
 const OPENED = new Set();
+function keepFold(key, open){
+  if(!open) OPENED.delete(key); else if(OPENED.size < 500) OPENED.add(key);
+}
+// Noted at the click: `toggle` comes a moment later, and a card drawn again in
+// between closed what had just been opened.
+document.addEventListener("click", (event) => {
+  const held = event.target.closest("summary") && event.target.closest("[data-fold]");
+  if(held && event.target.closest("summary").parentElement === held) keepFold(held.dataset.fold, !held.open);
+}, true);
 document.addEventListener("toggle", (event) => {
   const key = event.target.dataset && event.target.dataset.fold;
-  if(!key || !event.target.isConnected) return;
-  if(event.target.open){ if(OPENED.size < 500) OPENED.add(key); } else OPENED.delete(key);
+  if(key && event.target.isConnected) keepFold(key, event.target.open);
 }, true);
 function fold(key, inside, label){
   return '<details class="fold" data-fold="' + esc(key) + '"' + (OPENED.has(key) ? " open" : "") +
