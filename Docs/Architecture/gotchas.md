@@ -2356,6 +2356,17 @@ heterogeneous blocks, ask the block, not the snapshot.**
 - **Replayed history must not be answered.** Re-attaching replays the recent
   output into a fresh screen, questions included; answering them types the
   answers into whatever runs *now*. The replay is written with `term.quiet`.
+- **A held read outlives the session that asked.** The read is parked while the
+  shell is quiet, so closing one shell and opening another left the first read in
+  flight: its answer gave the new session the old one's `sid` and drew one
+  machine's output under another's name, and the "already reading" flag kept the
+  new session from reading at all until then. Keys queued behind a slow `POST`
+  followed the same way, to the other machine. Every session now has a turn, and
+  everything asynchronous compares its own before it touches the screen. **A flag
+  that says "busy" without saying for whom has this bug.**
+- **A dialog that closes gives back the focus without a caret.** Chromium
+  refocuses the terminal's field, fires `keydown` in it, and delivers no `input`:
+  every key pressed, none typed. The caret is set on `focus`.
 - **A click is not an empty selection.** A press and release on one spot kept
   `{from, to}` equal and non-null, and the cursor is hidden while a selection
   exists — so focusing the pane with a click hid the cursor for good.
