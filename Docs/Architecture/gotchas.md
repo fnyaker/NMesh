@@ -2343,6 +2343,11 @@ heterogeneous blocks, ask the block, not the snapshot.**
   request ceiling (70 kB) while a control reply may be 512 kB; the first large
   `node.state` would have ended the connection as a protocol violation. A client
   reads with `_MAX_REPLY_FRAME`; the node still reads requests with the smaller one.
+- **A reply matched by order is matched to whoever asks next.** A client that
+  timed out on one question left its answer in flight, and the next question of
+  that kind was handed it; every one after was one behind. The client now lets a
+  `WHOAMI` go past before it asks again (`ConnectorClient._catch_up`). Cancelling
+  a question is giving up on it too — `wait_for` around a client call is enough.
 - **The shared token is not an identity.** Grants keyed by an app id the client
   merely *declared* were grants to anyone holding the shared token. Only an app's
   own token (`token_for`) is answered anything above the normal set.

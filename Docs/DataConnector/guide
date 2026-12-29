@@ -365,6 +365,15 @@ replies carry no request id, so they are matched by order — which is why: with
 a ceiling, one answer that never comes back holds every question the app will
 ever ask.
 
+**An answer that comes too late goes to nobody.** A question given up on — timed
+out, or cancelled by the app — still has an answer on its way, and matched by
+order it would be handed to the next question of its kind, shifting every one
+after it. So the next question first sends a `WHOAMI` and waits for its answer:
+the node answers a client's frames in turn, so nothing older can follow it. Until
+that marker is answered the next question times out as well, without being sent.
+This is the client's doing and holds against any node. **A client written in
+another language has to do the same**, or close the connection after a timeout.
+
 They are **read-only, deliberately**: there is no frame that renames the node. A
 pseudo is shown in the node's console and used by every app on it, so choosing
 it belongs to whoever runs the node, not to an app holding a connector token.

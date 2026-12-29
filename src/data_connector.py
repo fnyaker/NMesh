@@ -1484,6 +1484,10 @@ class ConnectorClient:
         self._arrived: asyncio.Event | None = None
         self._asking: asyncio.Lock | None = None
         self._dead: Exception | None = None
+        # A question was given up on, so its answer may still arrive; and the
+        # marker that says every such answer has gone past (`_catch_up`).
+        self._behind = False
+        self._fence: asyncio.Future | None = None
         self._names: dict[str, str] = {}    # node id (hex) -> pseudo, bounded
         # Log lines pushed to this client because it subscribed. Bounded like
         # every other queue: an app that subscribes and never reads loses the
@@ -1533,6 +1537,9 @@ class ConnectorClient:
         self._arrived = asyncio.Event()
         self._asking = asyncio.Lock()
         self._dead = None
+        self._behind = False
+        self._fence = None
+        self._waiting.clear()
         self._pump_task = asyncio.create_task(self._pump())
 
     async def _pump(self) -> None:
@@ -1839,7 +1846,13 @@ class ConnectorClient:
         back holds every other question this app will ever ask. There was no
         timeout at all, and a directory lookup on a mesh with a slow peer is
         exactly the question that takes its time — so an app searching for a
-        name could stop being able to send a message."""
+        name could stop being able to send a message.
+
+        Matching by order only holds while nobody gives up. A question
+        abandoned — timed out, or cancelled by the app — leaves an answer on
+        its way, which the next question of that kind would take for its own,
+        and every one after it. So whoever abandons one says so, and the next
+        question first waits for that answer to have gone past."""
         if self._dead is not None:
             raise self._dead
         if self._asking is None:
@@ -1847,17 +1860,54 @@ class ConnectorClient:
         async with self._asking:
             if self._dead is not None:
                 raise self._dead
-            future = asyncio.get_event_loop().create_future()
-            self._waiting.setdefault(resp_type, []).append(future)
+            if self._behind:
+                await self._catch_up(timeout)
+            future = self._expect(resp_type)
             try:
                 await _write_frame(self._writer, req_type, req_body)
-                return await asyncio.wait_for(asyncio.shield(future), timeout)
+                return await self._answer_to(future, timeout)
             finally:
-                waiters = self._waiting.get(resp_type)
-                if waiters and future in waiters:
-                    waiters.remove(future)
                 if not future.done():
+                    self._behind = True
                     future.cancel()
+                    # `WHOAMI` is answered once and always, so its place in the
+                    # line is kept: that answer is on its way and must not be
+                    # taken for the marker. No other answer is that certain — a
+                    # malformed question gets none — and the marker bounds them.
+                    if resp_type != _WHOAMI_RESP:
+                        self._waiting[resp_type].remove(future)
+
+    def _expect(self, resp_type: int) -> asyncio.Future:
+        """A place in line for the next answer of this type."""
+        future = asyncio.get_running_loop().create_future()
+        # Read, so that a link lost while nobody waits is not reported as an
+        # exception nobody retrieved.
+        future.add_done_callback(lambda f: f.cancelled() or f.exception())
+        self._waiting.setdefault(resp_type, []).append(future)
+        return future
+
+    @staticmethod
+    async def _answer_to(future: asyncio.Future, timeout: float) -> bytes:
+        done, _ = await asyncio.wait({future}, timeout=timeout)
+        if not done:
+            raise asyncio.TimeoutError
+        return future.result()
+
+    async def _catch_up(self, timeout: float) -> None:
+        """Wait until every abandoned answer has gone past. Under the lock.
+
+        A node reads one client's frames in turn and answers each before the
+        next, so once `WHOAMI` is answered nothing older can follow, and what
+        came before it found nobody waiting and was dropped. Every released node
+        answers that frame, whatever the app may do, so nothing is negotiated.
+        One marker at a time: a node that is stuck is asked nothing more until
+        it answers this."""
+        if self._fence is None:
+            self._fence = self._expect(_WHOAMI_RESP)
+            await _write_frame(self._writer, _WHOAMI, b"")
+        await self._answer_to(self._fence, timeout)
+        self._fence = None
+        self._behind = False
 
     async def set_profile(self, target, profile: str | None,
                           ttl: float = 60.0) -> bool:
