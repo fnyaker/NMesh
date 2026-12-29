@@ -35,7 +35,7 @@ may still be an adversary.
 - **167 — low — A shared-directory peer known before the update is not dialled again** — open
 - **P20 — 128 MiB of DHT and 16 MiB of session store are large defaults** — partly fixed
 
-20 of 176 findings are open or partly open.
+20 of 177 findings are open or partly open.
 
 ## Open findings in full
 
@@ -844,6 +844,7 @@ Open. None of them costs a node its identity or its membership.
 | 166 | low | A manual connect block does not list the public UDP address STUN found | open |
 | 167 | low | A shared-directory peer known before the update is not dialled again | open |
 | 168 | medium | A write the disk refused, or a table that changed under it, was taken for done | fixed: said, and tried again after a minute (`tests/test_membership_on_disk.py`) |
+| 169 | high | A new version that died on an exception was never undone: its orderly stop took the start off the count | fixed: `Shutdown.asked` (`tests/lab/test_versions.py`) |
 | P1 | perf | The packet dispatch table is rebuilt for every packet | fixed |
 | P2 | perf | `NodeID.distance` is a Python loop over 20 bytes | fixed |
 | P3 | perf | `get_closest` materialises and sorts the whole routing table | fixed |
