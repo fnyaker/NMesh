@@ -19,6 +19,7 @@ before anything else of the node exists.
 from __future__ import annotations
 
 import os
+import re
 import tempfile
 import time
 
@@ -30,6 +31,7 @@ except ImportError:                       # no POSIX locks on this platform
 # Copies of a damaged file kept beside the original, oldest dropped first.
 MAX_DAMAGED_COPIES = 3
 _DAMAGED = ".damaged-"
+_UNFINISHED = re.compile(r"\..+\.[a-z0-9_]{8}\.tmp")     # as `mkstemp` names them
 LOCK_FILE = ".nmesh-instance.lock"
 
 
@@ -85,6 +87,22 @@ def write_atomic(path: str, data, mode: int = 0o600) -> None:
             pass
         raise
     sync_directory(directory)
+
+
+def clear_unfinished(directory: str) -> None:
+    """Remove what a write cut by a power failure left behind. Only for whoever
+    holds the directory (:func:`lock_instance`): these are somebody's bytes on
+    their way otherwise. Not litter alone — one may hold a private key."""
+    try:
+        names = os.listdir(directory)
+    except OSError:
+        return
+    for name in names:
+        if _UNFINISHED.fullmatch(name):
+            try:
+                os.unlink(os.path.join(directory, name))
+            except OSError:
+                pass
 
 
 def read(path: str, max_bytes: int) -> bytes | None:

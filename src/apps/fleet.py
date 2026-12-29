@@ -607,6 +607,15 @@ class FleetApp:
         self._task = asyncio.create_task(self._loop())
         self._reaper = asyncio.create_task(self._reap_loop())
         self._names_task = asyncio.create_task(self._names_loop())
+        if fleet_docker.available():
+            self._spawn(self._recover_containers())
+
+    async def _recover_containers(self) -> None:
+        """Finish what a recreate left half-done when this node went away."""
+        try:
+            await fleet_stacks.recover()
+        except fleet_docker.DockerError:
+            pass
 
     async def stop(self) -> None:
         for task in (self._task, self._reaper, self._names_task):
@@ -626,7 +635,7 @@ class FleetApp:
             shell.close()
         self._shells.clear()
         for upload in list(self._uploads.values()):
-            upload.abort()
+            fleet_host.discard(upload.abort)
         self._uploads.clear()
         for pump in ("_log_pump", "_link_pump"):
             task = getattr(self, pump)
@@ -728,7 +737,7 @@ class FleetApp:
                     self._close_shell(sid, status=-1)
             for key, upload in list(self._uploads.items()):
                 if now - upload.last_active > fleet_files.UPLOAD_IDLE:
-                    upload.abort()
+                    fleet_host.discard(upload.abort)
                     self._uploads.pop(key, None)
 
     def _dispatch(self, src: NodeID, payload: bytes) -> None:
@@ -2880,7 +2889,7 @@ class FleetApp:
         node_hex = src.raw.hex()
         for key, upload in list(self._uploads.items()):
             if key[0] == node_hex:
-                upload.abort()
+                fleet_host.discard(upload.abort)
                 self._uploads.pop(key, None)
 
     def _on_file_reply(self, src: NodeID, document: dict) -> None:

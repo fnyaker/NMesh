@@ -97,3 +97,21 @@ def test_one_node_per_identity(tmp_path):
         safe_file.lock_instance(str(tmp_path))
     lock.release()
     assert other() == "free"
+
+
+def test_what_a_power_cut_left_is_cleared_and_nothing_else(tmp_path, monkeypatch):
+    path = tmp_path / "node.key"
+    monkeypatch.setattr(safe_file.os, "replace", lambda *_a: os._exit(9))
+    child = os.fork()
+    if child == 0:
+        safe_file.write_atomic(str(path), b"half a key")
+        os._exit(0)
+    os.waitpid(child, 0)
+    (left,) = os.listdir(tmp_path)
+    keep = {"node.key", "node.key.tmp", ".hidden", "notes.12345678.tmp"}
+    for name in keep:
+        (tmp_path / name).write_text("mine")
+    safe_file.clear_unfinished(str(tmp_path))
+    assert left not in os.listdir(tmp_path)
+    assert set(os.listdir(tmp_path)) == keep
+    safe_file.clear_unfinished(str(tmp_path / "nowhere"))

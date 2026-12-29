@@ -84,7 +84,7 @@ kept: the post-update message gives the backup path.
 
 ## Installation & startup
 
-### `PermissionError: [Errno 13] … '/…/node.key.tmp'`
+### `PermissionError: [Errno 13] … '/…/node.key'`
 
 The state directory belongs to root while the node runs under another account —
 typically an installation done with `sudo` before the node had its own service

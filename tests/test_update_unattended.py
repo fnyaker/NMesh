@@ -156,6 +156,8 @@ class TestTheJournal:
             cut.note_rollback({**note, "interrupted": True})
             bad.note_rollback(note)
             assert not cut._auto_journal.exhausted(self.BAD, "2.0.0")
+            cut.note_rollback({**note, "interrupted": True})
+            assert cut._auto_journal.exhausted(self.BAD, "2.0.0")
             assert bad._auto_journal.exhausted(self.BAD, "2.0.0")
         finally:
             await cut.stop(); await bad.stop()
@@ -186,6 +188,8 @@ async def _ready(tmp_path, monkeypatch, versions=("9.9.9",), *, auto=True):
         node._releases.offer(
             publisher._releases.get(info["release"])["release"],
             node._identity.verify, node._trusts_publisher)
+        release = publisher._releases.get(info["release"])
+        node._dht_store.put(release["key"], release["release"])
     node._packages = publisher._packages
     node.trust_publisher(publisher._identity.dsa_public_key.hex(), "them",
                          auto=auto)
@@ -263,6 +267,30 @@ class TestOneUpdateAtATime:
             await publisher.stop(); await node.stop()
 
 
+    async def test_a_version_given_up_on_stays_so_for_a_subscription(
+            self, tmp_path, monkeypatch):
+        publisher, node, installed = await _ready(tmp_path, monkeypatch)
+        node.subscribe_package(node.find_packages("nmesh")[0]["id"], auto=True)
+        try:
+            node._auto_journal.abandon("9.9.9")
+            await node._subscribed_install_pass()
+            assert installed == []
+            node._auto_journal.forget("", "9.9.9")
+            await node._subscribed_install_pass()
+            assert [version for version, _ in installed] == ["9.9.9"]
+        finally:
+            await publisher.stop(); await node.stop()
+
+    async def test_going_back_restarts_the_node(self):
+        node, restarts = _node(), []
+        node.set_restart_hook(lambda: restarts.append(1) or True)
+        try:
+            node.leave_for_the_previous_version()
+            assert restarts == [1]
+        finally:
+            await node.stop()
+
+
 class TestTheAgreementAsked:
     """A subscription asking for two keys means two, whichever way the release
     came, and over code that was read rather than described."""
@@ -306,6 +334,46 @@ class TestTheAgreementAsked:
             self._second_party(node, _entry(node), record["src"])
             assert await node._release_pass() == "9.9.9"
             assert [version for version, _ in installed] == ["9.9.9"]
+        finally:
+            await publisher.stop(); await node.stop()
+
+    async def test_two_signatures_over_the_same_bytes_are_enough(
+            self, tmp_path, monkeypatch):
+        publisher, node, installed, _record = await self._quorum_of_two(
+            tmp_path, monkeypatch)
+        friend, entry = CryptoIdentity(), _entry(node)
+        try:
+            package = publisher._packages.get(entry["release_id"].hex())
+            node._releases.offer(
+                cr.build_release(package, "9.9.9", friend.dsa_public_key,
+                                 friend.sign),
+                node._identity.verify, node._trusts_publisher)
+            assert await node._release_pass() is None      # nobody chose them
+            node.trust_publisher(friend.dsa_public_key.hex(), "friend",
+                                 endorsed=True, code=False)
+            assert await node._release_pass() == "9.9.9"
+        finally:
+            await publisher.stop(); await node.stop()
+
+    async def test_only_the_releases_own_signer_says_what_is_in_it(
+            self, tmp_path, monkeypatch):
+        """Two chosen keys agree on some source and one of them files a record
+        pointing at a third party's release: that release gains nothing."""
+        publisher, node, installed, _record = await self._quorum_of_two(
+            tmp_path, monkeypatch)
+        entry = _entry(node)
+        try:
+            for release in (entry["key"], b"\x07" * 20):
+                key = CryptoIdentity()
+                node.trust_publisher(key.dsa_public_key.hex(), "chosen",
+                                     endorsed=True, code=False)
+                raw = pkg_dir.build_record(
+                    pkg_dir.KIND_CORE, "NMesh", "9.9.9", release, b"\x42" * 32,
+                    key.dsa_public_key, key.sign,
+                    signer_pub=key.dsa_public_key, signer_sign=key.sign)
+                node._package_book.offer(
+                    pkg_dir.parse_record(raw, node._identity.verify), raw)
+            assert node.may_auto_install(entry)[0] is False
         finally:
             await publisher.stop(); await node.stop()
 
@@ -378,8 +446,15 @@ class TestTheAgreementAsked:
                                      "node_id": bytes([n]) * 20}
                      for n in range(70)}
             node._package_book._entries = {**crowd, **node._package_book._entries}
-            best = node._best_for_subscription(node._subscriptions.list()[0])
+            subscription = node._subscriptions.list()[0]
+            best = node._best_for_subscription(subscription)
             assert best["signer"] == real["signer"]
+            # Same name, other kind; same kind, other name: other packages.
+            newer = {**real, "ts": real["ts"] + 60}
+            node._package_book._entries = {
+                b"1": {**newer, "kind": pkg_dir.KIND_CORE},
+                b"2": {**newer, "folded": "sketchpads"}, b"3": real}
+            assert node._best_for_subscription(subscription) == real
         finally:
             await node.stop()
 

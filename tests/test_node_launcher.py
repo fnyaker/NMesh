@@ -635,3 +635,19 @@ class TestRestartWorker:
                                asyncio.get_running_loop())
         await asyncio.to_thread(run)
         assert did == expected
+
+
+def test_a_damaged_identity_is_said_and_never_replaced(tmp_path):
+    data = tmp_path / "data"
+    data.mkdir()
+    (data / "node.key").write_bytes(b"not a key")
+    done = subprocess.run(
+        [sys.executable, SCRIPT, "--data", str(data), "--no-udp",
+         "--listen", f"127.0.0.1:{_free_port()}"],
+        capture_output=True, text=True, timeout=60, cwd=tmp_path,
+        env=dict(os.environ, NMESH_BOOT_COUNTED="1",
+                 NMESH_CONFIG=str(tmp_path / "nmesh.conf")))
+    assert done.returncode == 1
+    assert "cannot use its identity" in done.stderr
+    assert "Traceback" not in done.stderr
+    assert (data / "node.key").read_bytes() == b"not a key"

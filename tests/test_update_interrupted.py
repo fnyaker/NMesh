@@ -155,6 +155,70 @@ class TestAPowerCut:
         note = guard.take_note(str(root))
         assert note["interrupted"] and "interrupted" in note["reason"]
 
+    def test_still_so_when_the_way_back_is_cut_as_well(self, tmp_path):
+        root = _installed(tmp_path)
+        guard.start_swap(str(root), "new", "good")
+        (root / guard.BACKUP_DIR).mkdir()
+        os.replace(root / "src", root / guard.BACKUP_DIR / "src")
+        (root / guard.BACKUP_DIR / "start.sh").write_text("good")
+        assert _cut_at(9, lambda: guard.begin(str(root)))
+        assert guard.trial(str(root))["state"] == guard.ROLLING_BACK
+        _next_start(root)
+        assert _labels(root) == _whole("good")
+        assert guard.take_note(str(root))["interrupted"]
+
+    def test_an_older_failure_is_not_mixed_with_this_one(self, tmp_path):
+        root = _installed(tmp_path)
+        (root / guard.FAILED_DIR / "Docs").mkdir(parents=True)
+        _install(root, "bad")
+        for _ in range(guard.MAX_TRIAL_BOOTS + 1):
+            guard.begin(str(root))
+        assert (root / guard.FAILED_DIR / "src").exists()
+        assert not (root / guard.FAILED_DIR / "Docs").exists()
+
+    def test_a_node_that_went_on_running_finishes_it_before_the_next(
+            self, tmp_path):
+        """The way back is there and nothing restarted: the half-moved tree must
+        not be taken for the one to go back to."""
+        root = _installed(tmp_path)
+        guard.start_swap(str(root), "half", "good")
+        (root / guard.BACKUP_DIR).mkdir()
+        os.replace(root / "src", root / guard.BACKUP_DIR / "src")
+        _install(root, "next")
+        assert _labels(root) == _whole("next")
+        for _ in range(guard.MAX_TRIAL_BOOTS + 1):
+            guard.begin(str(root))
+        assert _labels(root) == _whole("good")
+
+    def test_what_moves_is_on_the_disk_and_written_down_first(self, tmp_path,
+                                                              monkeypatch):
+        root, events = _installed(tmp_path), []
+        real_sync, real_move = os.fsync, updater.shutil.move
+
+        def sync(descriptor):
+            events.append(os.path.basename(
+                os.readlink(f"/proc/self/fd/{descriptor}")))
+            return real_sync(descriptor)
+
+        def move(source, target):
+            events.append("MOVE")
+            return real_move(source, target)
+        monkeypatch.setattr(os, "fsync", sync)
+        monkeypatch.setattr(updater.shutil, "move", move)
+        _install(root, "new")
+        first, last = events.index("MOVE"), len(events) - events[::-1].index("MOVE")
+        before, after = events[:first], events[last:]
+        assert {"node.py", "start.sh", "src", "tree", "install"} <= set(before)
+        assert any(name.startswith(guard.TRIAL_FILE) for name in before)
+        assert guard.BACKUP_DIR in after and "install" in after
+        assert any(name.startswith(guard.TRIAL_FILE) for name in after)
+
+    def test_the_bytecode_is_ready_and_names_the_real_place(self, tmp_path):
+        root = _installed(tmp_path)
+        _install(root, "label = 1")
+        (compiled,) = (root / "src" / "__pycache__").glob("node.*.pyc")
+        assert str(root / "src" / "node.py").encode() in compiled.read_bytes()
+
     def test_a_start_while_an_installation_runs_touches_nothing(self, tmp_path):
         root = _installed(tmp_path)
         guard.start_swap(str(root), "new", "good")
@@ -238,7 +302,8 @@ class TestWhatCountsAsAFailedStart:
         assert guard.trial(str(root))["needs_link"] is True
         guard.begin(str(root))
         assert guard.give_up(str(root), "it never found the mesh again")
-        guard.clean_stop(str(root))
+        for _ in range(3):
+            guard.clean_stop(str(root))
         assert guard.begin(str(root)) == guard.ROLLED_BACK
         assert guard.take_note(str(root))["reason"] == "it never found the mesh again"
         assert not guard.give_up(str(root), "again")

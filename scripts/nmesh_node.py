@@ -66,6 +66,7 @@ if __name__ == "__main__":
     _count_this_start()
 
 from src import MeshNode
+from src.crypto import CryptoError
 from src.transports.manager import TransportManager
 from src.transports.registry import register_all
 from src.reputation import DEFAULT_HALFLIFE, DEFAULT_HOSTILE, DEFAULT_SUSPECT
@@ -446,7 +447,9 @@ def _claim_identity(data_dir):
     if not data_dir:
         return None
     try:
-        return safe_file.lock_instance(data_dir)
+        lock = safe_file.lock_instance(data_dir)
+        safe_file.clear_unfinished(data_dir)
+        return lock
     except safe_file.AlreadyLocked:
         _clean_stop()       # says nothing about the tree on trial
         print(f"NMesh is already running on {os.path.abspath(data_dir)} — one "
@@ -956,6 +959,13 @@ async def main() -> None:
         await _run(args, settled, shutdown)
         shutdown.started = True
         await shutdown.requested.wait()
+    except CryptoError as exc:
+        # The identity is there and cannot be used. Never replaced on its own: a
+        # new one is a stranger to every node that knew this one.
+        print(f"NMesh cannot use its identity: {exc}\nNothing was changed. "
+              f"Put back a copy of node.key, or move it away to start as a new "
+              f"node.", file=sys.stderr, flush=True)
+        raise SystemExit(1) from None
     except asyncio.CancelledError:
         if shutdown.signal is None:
             raise

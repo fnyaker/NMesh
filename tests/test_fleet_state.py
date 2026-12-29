@@ -375,16 +375,17 @@ class TestTheLedgerSurvivesItsSize:
         from src import app_storage
         state = FleetState(drawer())
         accepted = 0
-        app_storage_put = app_storage.AppStorage._save
+        real_store = app_storage.AppStorage._store
         try:                      # the disk is not what is measured here
-            app_storage.AppStorage._save = lambda *_args: None
+            app_storage.AppStorage._store = lambda self, app_id, drawer: (
+                self._drawers.__setitem__(app_id, drawer) or True)
             for i in range(MAX_MANAGED):
                 if state.add_managed(f"{i:040x}", caps=["shell"],
                                      grant=b"\x22" * 60_000) is None:
                     break
                 accepted += 1
         finally:
-            app_storage.AppStorage._save = app_storage_put
+            app_storage.AppStorage._store = real_store
         assert 50 < accepted < MAX_MANAGED and "full" in state.refusal
         assert state.set_update_stacks(f"{0:040x}", ["web"]) == ["web"]
         again = FleetState(drawer())

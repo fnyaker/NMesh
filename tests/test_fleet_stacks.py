@@ -1053,3 +1053,35 @@ class TestNamingImages:
         await stacks.name_images(rows)
         assert [row["image"] for row in rows] == [
             "registry.example/app:latest", "alpine:3.20", "sha256:" + "2" * 64]
+
+
+async def test_an_app_that_starts_finishes_what_was_cut(monkeypatch):
+    """`recover` is only worth something if somebody calls it."""
+    from src.app_auth import AppAuth
+    from src.apps import fleet, fleet_docker, fleet_stacks
+    from src.crypto import CryptoIdentity
+    from src.node_id import NodeID
+    import asyncio
+    called = asyncio.Event()
+
+    async def recover():
+        called.set()
+        raise fleet_docker.DockerError("no daemon")
+    monkeypatch.setattr(fleet_docker, "available", lambda: True)
+    monkeypatch.setattr(fleet_stacks, "recover", recover)
+    identity = CryptoIdentity()
+
+    class Client:
+        async def recv(self):
+            await asyncio.sleep(3600)
+
+        async def close(self):
+            pass
+    app = fleet.FleetApp(Client(), AppAuth(
+        identity, fleet.FLEET_APP_ID,
+        NodeID.from_public_key(identity.dsa_public_key)), auto_status=False)
+    await app.start()
+    try:
+        await asyncio.wait_for(called.wait(), 5)
+    finally:
+        await app.stop()

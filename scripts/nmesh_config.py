@@ -153,11 +153,13 @@ def main() -> int:
         for problem in problems:
             print(f"config: {problem}", file=sys.stderr)
         return 0
-    values, unhandled, problems = merge(path, sys.argv[2:])
-    for problem in problems:
-        print(f"config: {problem}", file=sys.stderr)
     try:
-        write(path, values)
+        # Held across both: a console saving in between would be undone.
+        with config.locked(path):
+            values, unhandled, problems = merge(path, sys.argv[2:])
+            for problem in problems:
+                print(f"config: {problem}", file=sys.stderr)
+            write(path, values)
     except OSError as exc:
         print(f"config: could not write {path}: {exc.strerror or 'error'}",
               file=sys.stderr)
