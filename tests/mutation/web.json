@@ -309,5 +309,105 @@
     "tests": [
       "tests/test_settings_rights.py"
     ]
+  },
+  {
+    "id": "S67-count",
+    "what": "A count a driven node answers is written into the page as markup.",
+    "file": "src/webassets/console_diagnostics.py",
+    "old": "esc(row.packets)",
+    "new": "row.packets",
+    "tests": [
+      "tests/test_console_browser.py::test_driving_another_machine[hostile]"
+    ]
+  },
+  {
+    "id": "S67-value",
+    "what": "A value repainted in place is written as markup.",
+    "file": "src/webassets/ui.py",
+    "old": "if(slot.textContent !== shown) slot.textContent = shown;",
+    "new": "if(slot.textContent !== shown) slot.innerHTML = shown;",
+    "tests": [
+      "tests/test_console_browser.py::test_driving_another_machine[hostile]"
+    ]
+  },
+  {
+    "id": "S70-build",
+    "what": "The build of a driven node is taken for the build of this page.",
+    "file": "src/webassets/ui.py",
+    "old": "if((!CONTEXT.node || local(path)) && !this.agrees(data)) return null;",
+    "new": "if(!this.agrees(data)) return null;",
+    "tests": [
+      "tests/test_console_browser.py::test_driving_another_machine[build]"
+    ]
+  },
+  {
+    "id": "B8-renew",
+    "what": "A page that is not the console stays as it was when the driven node changes.",
+    "file": "src/webassets/ui.py",
+    "old": "    if(this.renew()) return;\n",
+    "new": "",
+    "tests": [
+      "tests/test_console_browser.py::test_driving_another_machine[build]"
+    ]
+  },
+  {
+    "id": "A14-typed",
+    "what": "What was typed for one node stays in the fields under the next one.",
+    "file": "src/webassets/console.py",
+    "old": "  forgetTyped();\n",
+    "new": "",
+    "tests": [
+      "tests/test_console_browser.py::test_driving_another_machine[left]"
+    ]
+  },
+  {
+    "id": "A14-question",
+    "what": "A yes given for one node is taken as a yes for the next.",
+    "file": "src/webassets/ui.py",
+    "old": "resolve(answer && CONTEXT.epoch === at);",
+    "new": "resolve(answer);",
+    "tests": [
+      "tests/test_console_browser.py::test_driving_another_machine[left]"
+    ]
+  },
+  {
+    "id": "A7-session",
+    "what": "This console's own session ending goes unsaid while another node is driven.",
+    "file": "src/webassets/channel.py",
+    "old": "if(response.status === 401){",
+    "new": "if(response.status === 401 && !CONTEXT.node){",
+    "tests": [
+      "tests/test_console_browser.py::test_driving_another_machine[small]"
+    ]
+  },
+  {
+    "id": "A7-conflict",
+    "what": "Any conflict a driven node answers ends the context.",
+    "file": "src/webassets/ui.py",
+    "old": "if(!target || !target.connected) this.lost(reason);",
+    "new": "this.lost(reason);",
+    "tests": [
+      "tests/test_console_browser.py::test_driving_another_machine[refused]"
+    ]
+  },
+  {
+    "id": "C13-hidden",
+    "what": "A tab nobody looks at keeps its stream open.",
+    "file": "src/webassets/ui.py",
+    "old": "if(document.hidden){ this.close(); this.dropped = true; return; }",
+    "new": "if(document.hidden) return;",
+    "tests": [
+      "tests/test_console_browser.py::test_driving_another_machine[hidden]"
+    ]
+  },
+  {
+    "id": "A13-token",
+    "what": "The token of an app stays in the page after its window closed.",
+    "file": "src/webassets/console_apps.py",
+    "old": "addEventListener(\"close\"",
+    "new": "addEventListener(\"closed\"",
+    "tests": [
+      "tests/test_console_browser.py::test_driving_another_machine[small]"
+    ]
   }
 ]

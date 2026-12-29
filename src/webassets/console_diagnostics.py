@@ -284,7 +284,7 @@ function paintTrace(data){
   pill.className = "badge " + (status.running ? "ok" : "");
   $("trace-start").disabled = !!status.running;
   $("trace-stop").disabled = !status.running;
-  const bits = summary.bits_per_second || 0;
+  const bits = Number(summary.bits_per_second) || 0;
   const rate = bits >= 1000 ? (bits / 1000).toFixed(1) + " kbit/s" : bits.toFixed(0) + " bit/s";
   setMessage("trace-status", status.events
     ? [t("console.trace_seen", {count: status.events, seconds: summary.window_seconds, rate}),

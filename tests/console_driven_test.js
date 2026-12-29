@@ -200,7 +200,12 @@ const SCENARIOS = {
   // S67. Whatever a driven machine says is text, on every screen.
   async hostile(page){
     Object.assign(far.answer, APPS);
+    let round = false;
+    await page.route('**/api/store/installed**', (route) => route.fulfill({json: poison(
+      {total: 1, items: [{app_id: 'zz', name: 'tool', version: '1', publisher: id(1),
+       publisher_name: 'p', running: true, size: 4, path: '/x', description: 'd'}]}, round)}));
     for(const numbers of [false, true]){
+      round = numbers;
       far.edit = (op, result) => {
         // What it can do is a list of names to compare, not something shown.
         if(op === 'control.catalogue' || op === 'control.changes') return null;
@@ -291,6 +296,13 @@ const SCENARIOS = {
     check('nor a window about it', await page.locator('dialog[open]').count() === 0);
     check('a question about the last one is answered no',
           await page.evaluate(() => window.ANSWER) === false);
+    // The yes that was on its way when the page moved on.
+    check('and so is a yes that crosses the switch', await page.evaluate((node) => {
+      const asked = confirmHere({title: 'Forget it?', lines: []});
+      $('confirm-ok').click();
+      CONTEXT.set(node, 'garage', ['manage']);
+      return asked;
+    }, FAR) === false);
     // This browser's own choices are not that machine's.
     await page.evaluate(() => { document.getElementById('pref-theme').value = 'dark'; });
     await page.evaluate(() => CONTEXT.set('', ''));
@@ -323,6 +335,11 @@ const SCENARIOS = {
     page.on('framenavigated', (frame) => { if(frame === page.mainFrame() && !frame.url().includes('#')) loads++; });
     await goFar(page);
     await page.waitForTimeout(2500);
+    // Its own answers carry its build, which is not the one this page came from.
+    await page.route('**/api/fleet/state**', (route) =>
+      route.fulfill({json: {build: 'another', proto: 1, sections: {}}}));
+    await page.evaluate(() => { NEEDS_GRANT.length = 0; return FEED.read('/api/fleet/state', {}); });
+    await page.waitForTimeout(800);
     check('driving an older one does not load the page again', loads === 0, loads);
     check('and it is still driven', await page.evaluate(() => CONTEXT.node) === FAR);
     // A page that only follows the choice loads itself again, once.
@@ -519,8 +536,9 @@ const SCENARIOS = {
     await page.waitForTimeout(200);
     check('the token is there', await text(page, '#perm-secret-text') === 'tok-123');
     await page.click('#perm-close');
-    check('and gone with the window', await page.evaluate(() =>
-      $('perm-secret-text').textContent) === '');
+    check('and gone with the window', await page.waitForFunction(() =>
+      $('perm-secret-text').textContent === '', null, {timeout: 3000})
+      .then(() => true, () => false));
     // A17: what happened to an app is a sentence, not a verb with a letter on it.
     far.edit = (op, result) => op === 'node.state' ? Object.assign(result, {
       trust: {standing: 'root', root_ids: [id(8), id(9)], roots: 2},
