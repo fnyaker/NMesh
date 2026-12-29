@@ -35,6 +35,52 @@ _RETRY = 60.0           # one dial per known address, bounded by the node
 _SPEEDTEST = 25.0
 
 
+def reachable(snapshot: dict) -> dict:
+    """Can another node open a connection to this one? ``{"ok", "why"}``.
+
+    ``ok`` is ``None`` where nothing says either way — a listener nobody has
+    tried is not a closed door. Read off the snapshot, so the answer and the
+    details under it cannot disagree. ``why`` is one of:
+
+    ``internet``        an address of ours answered from outside our networks
+    ``local``           somebody reached us, from our own networks at least
+    ``listen_failed``   nothing is open: the port or address could not be had
+    ``not_listening``   nothing is open, and nothing was asked for
+    ``this_machine_only``  only a loopback address is open
+    ``no_network``      no network is connected
+    ``unproven``        open, linked to others, and nobody has come in yet
+    ``untested``        open, and there is nobody yet to try it
+    """
+    def said(ok, why: str) -> dict:
+        return {"ok": ok, "why": why}
+
+    listening = snapshot.get("listening") or []
+    if not listening:
+        return said(False, "listen_failed" if snapshot.get("listen_failures")
+                    else "not_listening")
+    if all(_loopback_only(uri) for uri in listening):
+        return said(False, "this_machine_only")
+    proved = [row for row in snapshot.get("reachability") or []
+              if row.get("confirmed")]
+    if any(row.get("scope") == "world" for row in proved):
+        return said(True, "internet")
+    if proved:
+        return said(True, "local")
+    if (all(uri.startswith(_IP_SCHEMES) for uri in listening)
+            and not snapshot.get("local_ips") and not snapshot.get("link_count")):
+        return said(False, "no_network")
+    return said(None, "unproven" if snapshot.get("node_count") else "untested")
+
+
+_IP_SCHEMES = ("tcp://", "udp://", "veil://")
+
+
+def _loopback_only(uri: str) -> bool:
+    host = uri.partition("://")[2].rpartition(":")[0].strip("[]")
+    return uri.startswith(_IP_SCHEMES) and (
+        host.startswith("127.") or host in ("::1", "localhost"))
+
+
 class NodeModule:
     """The core's own management surface."""
 
@@ -94,12 +140,8 @@ class NodeModule:
         the node itself rejected is the *caller's* mistake, and telling an
         operator "the node did not answer" about an id they mistyped sends them
         looking at the wrong thing."""
-        try:
-            return self._context.ask(coro, timeout)
-        except ControlError:
-            raise
-        except (PseudoError, ValueError) as exc:
-            raise ControlError("bad_request", str(exc)) from None
+        return self._context.run(coro, timeout, "the node",
+                                 mistakes=(PseudoError,))
 
     # -- reading ----------------------------------------------------------
 
@@ -117,6 +159,10 @@ class NodeModule:
         can, why = updater.restart_possible()
         snapshot["can_restart"] = can
         snapshot["restart_blocked"] = why
+        # The settings a restart is still needed for: kept by the node, so a
+        # reload of the page does not make them look in force.
+        snapshot["restart_needed"] = self._context.in_force.waiting()
+        snapshot["reachable"] = reachable(snapshot)
         return snapshot
 
     def op_list(self, scope: str, query: str, limit: int, offset: int) -> dict:

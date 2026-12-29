@@ -31,7 +31,7 @@ from ..context import on_loop
 from ..errors import ControlError
 from ..params import param
 from ..plane import operation
-from .settings import load_merged, write_settings
+from .settings import load_merged, remember
 
 _SET = 10.0
 # A probe to every peer, or opening a listener: real work on the loop, still
@@ -108,25 +108,17 @@ class NetworkModule:
     def _remember(self, **updates) -> dict:
         """Write what was just applied. Best effort, and never the reason a
         change fails — but the answer carries what came of it."""
-        saved, note = write_settings(self._context.config_path, updates)
+        saved, note = remember(self._context, updates)
         return {"persisted": saved, "note": note}
 
     def _apply(self, call, *args, timeout: float = _SET):
-        try:
-            return self._context.ask(on_loop(call, *args), timeout)
-        except ControlError:
-            raise
-        except (TypeError, ValueError) as exc:
-            # The node's own sentence about the value it was given. It is the
-            # caller's mistake, and it is the one thing they need to read.
-            raise ControlError("bad_request", str(exc)[:200]) from None
-        except Exception as exc:
-            raise ControlError("failed", f"{type(exc).__name__}") from None
+        return self._context.run(on_loop(call, *args), timeout, "network")
 
     # -- reachability ------------------------------------------------------
 
     def op_probe(self) -> dict:
-        sent = self._context.ask(self._node.probe_reachability(), _PROBE)
+        sent = self._context.run(self._node.probe_reachability(), _PROBE,
+                                 "network")
         return {"ok": True, "sent": sent}
 
     def op_recheck(self) -> dict:
@@ -202,14 +194,8 @@ class NetworkModule:
     # -- what is listened to ----------------------------------------------
 
     def op_discovery(self, enabled: bool) -> dict:
-        started = (self._node.start_lan_discovery() if enabled
-                   else self._node.stop_lan_discovery())
-        try:
-            self._context.ask(started, _SET)
-        except ControlError:
-            raise
-        except Exception as exc:
-            raise ControlError("failed", str(exc)[:200]) from None
+        self._run(self._node.start_lan_discovery() if enabled
+                  else self._node.stop_lan_discovery())
         if enabled and getattr(self._node, "_lan_discovery", self) is None:
             # The node does not raise for a port it could not open.
             raise ControlError("failed", "the discovery port could not be opened")
@@ -273,11 +259,4 @@ class NetworkModule:
 
     def _run(self, coro):
         """A coroutine of the node's, with its refusals phrased for a caller."""
-        try:
-            return self._context.ask(coro, _SET)
-        except ControlError:
-            raise
-        except (TypeError, ValueError) as exc:
-            raise ControlError("bad_request", str(exc)[:200]) from None
-        except Exception as exc:
-            raise ControlError("failed", f"{type(exc).__name__}") from None
+        return self._context.run(coro, _SET, "network")

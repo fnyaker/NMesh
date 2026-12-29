@@ -185,12 +185,8 @@ class AppsModule:
         host = self._context.host()
         if host is None:
             raise ControlError("conflict", "this node hosts no built-in apps")
-        try:
-            done = self._context.ask(getattr(host, action)(app), _LIFECYCLE)
-        except ControlError:
-            raise
-        except Exception as exc:
-            raise ControlError("failed", str(exc)[:200]) from None
+        done = self._context.run(getattr(host, action)(app), _LIFECYCLE,
+                                 f"app {action}")
         if not done:
             raise ControlError("bad_request", f"no app called {app[:32]!r}")
         # The list comes back with the answer: a page that just toggled an app

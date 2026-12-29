@@ -73,18 +73,10 @@ class KeysModule:
         return self._context.node
 
     def _ask(self, coro, timeout: float):
-        try:
-            return self._context.ask(coro, timeout)
-        except ControlError:
-            raise
-        except (KeyShareError, PublisherKeyError, TypeError, ValueError) as exc:
-            # The key layer's own sentence — "that is not a key file", "the
-            # passphrase does not unlock it", "there is nowhere to keep it" —
-            # which is exactly what whoever typed it needs to read, and always
-            # about what they did rather than about this machine.
-            raise ControlError("bad_request", str(exc)[:200]) from None
-        except Exception as exc:
-            raise ControlError("failed", f"{type(exc).__name__}") from None
+        # The key layer's own sentence — "that is not a key file", "the
+        # passphrase does not unlock it" — is about what somebody typed.
+        return self._context.run(coro, timeout, "publisher keys",
+                                 mistakes=(KeyShareError, PublisherKeyError))
 
     def _confirmed(self, confirm: bool) -> None:
         if confirm is not True:

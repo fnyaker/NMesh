@@ -22,10 +22,11 @@ import time
 
 import pytest
 
-from src import updater
+from src import updater, webconsole
 from src.node import MeshNode
 from src.node_id import NodeID
-from src.webconsole import (WebConsole, _Changes, _MAX_STREAMS)
+from src.webconsole import (WebConsole, _Changes, _MAX_STREAMS,
+                            _MAX_STREAMS_PER_SESSION, _Stream)
 from src.console_throttle import FREE_FAILURES
 from src.apps.fleet_console import REPLAY_HEADER
 from tests.conftest import make_manager
@@ -869,6 +870,44 @@ class TestHardening:
         finally:
             console.stop(); await node.stop()
 
+    async def test_a_whole_file_too_big_still_hears_why(self):
+        """Answered and closed at once, the connection was reset under a client
+        still sending: a page said "the network failed" about a file it could
+        have called too big."""
+        node, console = await _make_console()
+        try:
+            _, token = await _login(console)
+            status, _, _, body = await asyncio.to_thread(
+                _request, console, "POST", "/api/trust", token, None,
+                b"x" * (6 * 1024 * 1024))
+            assert status == 413
+            assert body["cause"] == "too_big" and body["limit"] == 64 * 1024
+            assert "too big" in body["error"]
+        finally:
+            console.stop(); await node.stop()
+
+    async def test_nor_is_a_stranger_cut_off_mid_sentence(self):
+        node, console = await _make_console()
+        try:
+            status, _, _, body = await asyncio.to_thread(
+                _request, console, "POST", "/api/packages/import", None, None,
+                b"x" * (6 * 1024 * 1024))
+            assert status == 401 and body["error"]
+        finally:
+            console.stop(); await node.stop()
+
+    @pytest.mark.parametrize("length", ["-1", "ten"])
+    async def test_a_length_that_is_not_one_is_refused(self, length):
+        node, console = await _make_console()
+        try:
+            _, token = await _login(console)
+            status, _, _, body = await asyncio.to_thread(
+                _request, console, "POST", "/api/trust", token, None, None,
+                headers={"Content-Length": length})
+            assert status == 400 and body["error"]
+        finally:
+            console.stop(); await node.stop()
+
     async def test_static_index_served(self):
         node, console = await _make_console()
         try:
@@ -914,6 +953,72 @@ class TestApps:
         finally:
             console.stop(); await node.stop()
 
+    async def test_downloads_at_once_are_few(self, monkeypatch):
+        """Each is held whole in memory until it is sent."""
+        node, console = await _make_console()
+        started, go = [], asyncio.Event()
+
+        async def slow(*_args, **_kwargs):
+            started.append(1)
+            await go.wait()
+            return None
+        monkeypatch.setattr(node, "fetch_app", slow)
+        try:
+            _, token = await _login(console)
+
+            def ask():
+                return asyncio.create_task(asyncio.to_thread(
+                    _request, console, "POST", "/api/app/fetch", token,
+                    {"app_id": "ab" * 20}))
+            first = [ask(), ask()]
+            while len(started) < 2:
+                await asyncio.sleep(0.01)
+            status, _, _, body = await ask()
+            assert status == 503 and "downloads" in body["error"]
+            assert len(started) == 2
+            go.set()
+            assert [(await task)[0] for task in first] == [404, 404]
+            assert (await ask())[0] == 404          # and the places came back
+        finally:
+            go.set(); console.stop(); await node.stop()
+
+    async def test_one_too_big_for_a_page_is_said_to_be(self, monkeypatch):
+        node, console = await _make_console()
+        monkeypatch.setattr(webconsole, "_MAX_DOWNLOAD", 1000)
+
+        async def big(*_args, **_kwargs):
+            return {"name": "big"}, {"a": bytes(600), "b": bytes(600)}
+        monkeypatch.setattr(node, "fetch_app", big)
+        try:
+            _, token = await _login(console)
+            status, _, _, body = await asyncio.to_thread(
+                _request, console, "POST", "/api/app/fetch", token,
+                {"app_id": "ab" * 20})
+            assert (status, body["cause"], body["limit"]) == (413, "too_big", 1000)
+        finally:
+            console.stop(); await node.stop()
+
+    async def test_one_nobody_waits_for_is_stopped(self, monkeypatch):
+        node, console = await _make_console()
+        stopped = asyncio.Event()
+
+        async def endless(*_args, **_kwargs):
+            try:
+                await asyncio.Event().wait()
+            finally:
+                stopped.set()
+        monkeypatch.setattr(node, "fetch_app", endless)
+        monkeypatch.setattr(webconsole, "_APP_CALL_TIMEOUT", 0.2)
+        try:
+            _, token = await _login(console)
+            status, _, _, body = await asyncio.to_thread(
+                _request, console, "POST", "/api/app/fetch", token,
+                {"app_id": "ab" * 20})
+            assert status == 503 and body["cause"] == "too_slow"
+            await asyncio.wait_for(stopped.wait(), 2)
+        finally:
+            console.stop(); await node.stop()
+
     async def test_publish_requires_auth(self):
         node, console = await _make_console()
         try:
@@ -954,6 +1059,19 @@ class TestTLS:
                 assert os.path.exists(os.path.join(d, "console_cert.pem"))
             finally:
                 console.stop(); await node.stop()
+
+    async def test_without_a_state_directory_no_key_is_left_behind(
+            self, tmp_path, monkeypatch):
+        monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+        node = MeshNode(transport_manager=make_manager())
+        console = WebConsole(node, host="127.0.0.1", port=0, use_tls=True,
+                             password=PW)
+        console.start(loop=asyncio.get_running_loop())
+        try:
+            assert (await _tls_login(console))[0] == 200
+            assert list(tmp_path.iterdir()) == []
+        finally:
+            console.stop(); await node.stop()
 
     async def test_password_generated_and_persisted(self):
         node = MeshNode(transport_manager=make_manager())
@@ -1746,13 +1864,75 @@ class TestTheChangeStream:
         node, console = await _make_console()
         try:
             _status, token = await _login(console)
-            console._streams = _MAX_STREAMS
+            console._streams = [_Stream(f"browser {n}")
+                                for n in range(_MAX_STREAMS)]
             status, _, _, body = await asyncio.to_thread(
                 _request, console, "GET", "/api/events", token)
             assert status == 503
             assert "streams" in body["error"]
         finally:
-            console._streams = 0
+            console._streams = []
+            console.stop(); await node.stop()
+
+    async def test_one_browser_too_many_tabs_gives_up_its_oldest(self):
+        """Sixteen tabs took every stream, for everybody. Each browser now has
+        two, the oldest gives way, and is told when to ask again."""
+        node, console = await _make_console()
+        opened = []
+        try:
+            _status, one = await _login(console)
+            _status, two = await _login(console)
+
+            def open_and_wait(token):
+                connection, response = self._open(console, token)
+                opened.append(connection)
+                assert response.status == 200
+                while not response.fp.readline().startswith(b"data:"):
+                    pass
+                return response
+
+            other = await asyncio.to_thread(open_and_wait, two)
+            mine = [await asyncio.to_thread(open_and_wait, one)
+                    for _ in range(_MAX_STREAMS_PER_SESSION + 1)]
+            farewell = await asyncio.wait_for(
+                asyncio.to_thread(mine[0].fp.read), 5)
+            assert farewell.strip() == b"retry: 15000"
+            # The rest, and the other browser's, still hear the node.
+            node._note_change("links")
+            for response in (other, *mine[1:]):
+                line = b""
+                while not line.startswith(b"event: change"):
+                    line = await asyncio.wait_for(
+                        asyncio.to_thread(response.fp.readline), 5)
+        finally:
+            for connection in opened:
+                connection.close()
+            console.stop(); await node.stop()
+
+    async def test_a_browser_is_told_how_soon_to_come_back(self):
+        node, console = await _make_console()
+        try:
+            _status, token = await _login(console)
+
+            def first():
+                connection, response = self._open(console, token)
+                try:
+                    return response.fp.readline()
+                finally:
+                    connection.close()
+            assert await asyncio.to_thread(first) == b"retry: 3000\n"
+        finally:
+            console.stop(); await node.stop()
+
+    async def test_terminals_of_one_browser_leave_room_for_another(self):
+        node, console = await _make_console()
+        try:
+            held = [console._hold_shell("one") for _ in range(5)]
+            assert held == [True, True, True, False, False]
+            assert console._hold_shell("two") is True
+            console._release_shell("one")
+            assert console._hold_shell("one") is True
+        finally:
             console.stop(); await node.stop()
 
     async def test_it_is_never_relayed_to_another_node(self):
@@ -3041,3 +3221,21 @@ class TestTheReplayedGrants:
             assert reply["ok"] is False and reply["code"] == "bad_request"
         finally:
             console.stop(); await node.stop()
+
+
+class TestRestartingOnce:
+    async def test_a_second_click_is_the_same_restart(self, monkeypatch):
+        node, console = await _make_console()
+        ran, go = [], threading.Event()
+
+        def worker(mode):
+            ran.append(mode)
+            go.wait(5)
+        monkeypatch.setattr(console, "_restart_worker", worker)
+        monkeypatch.setattr(updater, "restart_plan", lambda: ("exec", [], ""))
+        try:
+            assert [console.restart() for _ in range(3)] == [True] * 3
+            await asyncio.sleep(0.05)
+            assert len(ran) == 1
+        finally:
+            go.set(); console.stop(); await node.stop()

@@ -6,6 +6,7 @@ process (a signal, an exit code, a second instance, a re-exec), and imported
 for the pieces that decide.
 """
 import asyncio
+import http.client
 import importlib.util
 import json
 import os
@@ -99,6 +100,47 @@ class Running:
         if self.process.poll() is None:
             self.process.kill()
         self.process.wait(10)
+
+
+def _console(node, method, path, body=None, token=None):
+    """One request to a running node's console, as its page makes it."""
+    connection = http.client.HTTPConnection("127.0.0.1", node.console_port,
+                                            timeout=10)
+    headers = {"Content-Type": "application/json"}
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    try:
+        connection.request(method, path, json.dumps(body or {}), headers)
+        response = connection.getresponse()
+        return response.status, json.loads(response.read())
+    finally:
+        connection.close()
+
+
+class TestWhatTheConsoleIsTold:
+    def test_a_flag_is_a_setting_nobody_can_save(self, tmp_path):
+        """Saved, it changed the file, and the next start read the flag again."""
+        with Running(tmp_path, env={"NMESH_CONSOLE_PASSWORD": PASSWORD}) as node:
+            node.up()
+            _status, answer = _console(node, "POST", "/api/login",
+                                       {"password": PASSWORD})
+            token = answer["token"]
+            _status, shown = _console(node, "GET", "/api/config", token=token)
+            assert shown["fixed_by_launch"] == ["console_port", "data", "listen",
+                                                "no_tls"]
+            assert shown["restart_needed"] == []
+            port = next(row for row in shown["settings"]
+                        if row["name"] == "console_port")
+            assert (port["value"], port["editable"]) == (node.console_port, False)
+            status, refused = _console(node, "POST", "/api/config", {
+                "settings": {"console_port": _free_port()}}, token)
+            assert status == 409 and "command line" in refused["error"]
+            status, saved = _console(node, "POST", "/api/config", {
+                "settings": {"no_chat": True},
+                "revision": shown["revision"]}, token)
+            assert status == 200, saved
+            _status, state = _console(node, "GET", "/api/state", token=token)
+            assert state["restart_needed"] == ["no_chat"]
 
 
 # A launched program that says who it is and what it was given, then waits.

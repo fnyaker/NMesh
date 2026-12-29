@@ -712,7 +712,7 @@ class TestConfigurationFile:
         path = self._file(tmp_path)
         disk.breaks(path)
         saved, why = settings.write_settings(str(path), {"fleet": False})
-        assert saved is False and "Too many open files" in why
+        assert saved is False and "too many files" in why
         with pytest.raises(OSError):
             config.save(str(path), config.defaults())
         disk.heals()
@@ -802,7 +802,7 @@ class TestConfigurationFile:
 
         def meanwhile(merged, changed):
             settings.write_settings(str(path), {"console_port": 9200})
-            return {}, []
+            return {}, [], set()
 
         monkeypatch.setattr(module, "_apply", meanwhile)
         module.op_save({"pseudo": "Ada",

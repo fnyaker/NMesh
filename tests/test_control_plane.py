@@ -167,7 +167,10 @@ class TestDispatch:
         reply = _plane().dispatch(control.Request("sample.boom"))
         assert reply.ok is False and reply.code == "failed"
         assert "secret" not in reply.error
-        assert "RuntimeError" in reply.error
+        # A class name is nothing an operator can act on: the cause, and where
+        # the rest of it is.
+        assert "RuntimeError" not in reply.error and "log" in reply.error
+        assert reply.detail == {"cause": "unexpected"}
 
     def test_an_answer_that_is_not_a_mapping_still_is_one(self):
         assert _plane().dispatch(control.Request("sample.plain")).result == {"result": 42}
@@ -2508,8 +2511,8 @@ class TestTransfer:
 class TestAFailureIsWrittenDownWhereItHappened:
     """A module that throws used to be invisible everywhere at once.
 
-    The reply carries a type name, deliberately — on some channels the reader is
-    a peer, and an exception's text is a description of this machine. But the
+    The reply carries nothing of the exception, deliberately — on some channels
+    the reader is a peer, and its text is a description of this machine. But the
     node's own log said nothing either, so "node.state failed: AttributeError"
     was the whole of what anybody, anywhere, could know about a console that had
     stopped working. The machine that owns the node is now told."""

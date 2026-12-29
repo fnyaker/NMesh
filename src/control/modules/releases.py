@@ -28,8 +28,9 @@ without being able to change it.
 """
 from __future__ import annotations
 
-from ... import updater
+from ... import faults, updater
 from ...core_release import ReleaseError
+from ..causes import cause_of, explain
 from ..context import on_loop
 from ..errors import ControlError
 from ..params import MAX_ID_HEX, param
@@ -102,18 +103,9 @@ class ReleasesModule:
         that is not one, a version nobody offers. An `UpdateError` is the far
         side's — GitHub, or a tree that would not come down — which is
         `unavailable` rather than a mistake anybody here made."""
-        try:
-            return self._context.ask(coro, timeout)
-        except ControlError:
-            raise
-        except ReleaseError as exc:
-            raise ControlError("bad_request", str(exc)[:200]) from None
-        except updater.UpdateError as exc:
-            raise ControlError("unavailable", str(exc)[:200]) from None
-        except (TypeError, ValueError) as exc:
-            raise ControlError("bad_request", str(exc)[:200]) from None
-        except Exception as exc:
-            raise ControlError("failed", f"{type(exc).__name__}") from None
+        return self._context.run(coro, timeout, "releases",
+                                 mistakes=(ReleaseError,),
+                                 elsewhere=(updater.UpdateError,))
 
     def _on_loop(self, call, *args):
         """A plain node method, run where node state may be touched."""
@@ -137,8 +129,10 @@ class ReleasesModule:
             return {"error": str(exc)[:256], "current": updater.__version__}
         except ControlError:
             raise
-        except Exception:
-            raise ControlError("unavailable", "the update check failed") from None
+        except Exception as exc:
+            faults.note("the update check", exc)
+            raise ControlError("unavailable", explain(exc),
+                               {"cause": cause_of(exc)}) from None
         can, reason = updater.updatable()
         result["can_apply"] = can
         result["blocked"] = reason

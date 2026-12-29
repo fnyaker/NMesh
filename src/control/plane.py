@@ -80,6 +80,7 @@ from __future__ import annotations
 import re
 
 from .. import faults
+from .causes import refusal
 from .errors import ControlError
 from .frame import Reply, Request
 from .params import bind
@@ -451,18 +452,10 @@ class ControlPlane:
         except Exception as exc:                # noqa: BLE001 — never leak
             # A module that throws must not hand its internals to whoever
             # called: on some channels that is a peer, and an exception's text
-            # is a description of this machine. So it is written down here
-            # instead — on the machine that owns the node, which is the one
-            # able to do anything about it.
-            faults.note(f"control operation {op}", exc)
-            # The sentence names where the rest of it is. Not an internal —
-            # an instruction, and the difference between an operator who can
-            # act and one reading the word "AttributeError" about their own
-            # node with nowhere to go.
-            raise ControlError(
-                "failed",
-                f"{op} failed: {type(exc).__name__} — this node's log says "
-                f"where") from None
+            # is a description of this machine. The caller reads what it means
+            # and where the rest of it is; the rest is written down here, on
+            # the machine able to do something about it.
+            raise refusal(exc, f"control operation {op}") from None
         return result if isinstance(result, dict) else {"result": result}
 
     # -- mods ---------------------------------------------------------------
@@ -516,11 +509,7 @@ class ControlPlane:
         except ControlError:
             raise
         except Exception as exc:                # noqa: BLE001 — never leak
-            faults.note(f"control operation {op}", exc)
-            raise ControlError(
-                "failed",
-                f"{op} failed: {type(exc).__name__} — this node's log says "
-                f"where") from None
+            raise refusal(exc, f"control operation {op}") from None
         result = result if isinstance(result, dict) else {"result": result}
         if mode == "after":
             answer = self._ask_hook(hook, op, {"params": public, "result": result})

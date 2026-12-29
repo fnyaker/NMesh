@@ -199,11 +199,7 @@ def _connector_secret(data_dir) -> bytes | None:
         pass
     secret = os.urandom(32)
     try:
-        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        try:
-            os.write(descriptor, secret)
-        finally:
-            os.close(descriptor)
+        safe_file.write_atomic(path, secret)
     except OSError as exc:
         print(f"  NOTE          : app tokens will change on restart ({exc.strerror})")
     return secret
@@ -436,9 +432,11 @@ def _settle(args) -> tuple:
     settled = config.defaults()
     settled.update(values)
     overridden = []
+    args.fixed_by_launch = []       # what the file cannot change at a restart
     for name in config.SETTINGS:
         given = getattr(args, name, None)
         if given is not None and given != []:
+            args.fixed_by_launch.append(name)
             # `data` comes from start.sh on every launch; saying it is overriding
             # the file every time would be noise, not information.
             if name in values and name != "data":
@@ -1235,7 +1233,10 @@ async def _run(args, settled, shutdown) -> None:
         console = WebConsole(node, host=args.console_host, port=args.console_port,
                              state_dir=args.data, use_tls=not args.no_tls,
                              password=args.console_password, app_host=host,
-                             config_path=config_path)
+                             config_path=config_path,
+                             started_with={name: getattr(args, name)
+                                           for name in config.SETTINGS},
+                             fixed_by_launch=args.fixed_by_launch)
         for problem in console.problems:
             _warn_operator(node, *problem)
         console.attach(asyncio.get_running_loop())

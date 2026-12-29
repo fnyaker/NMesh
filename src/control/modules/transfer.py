@@ -31,6 +31,8 @@ should: nothing here had to learn what a job is, and neither did any page.
 """
 from __future__ import annotations
 
+from ...app_package import AppPackageError
+from ...core_release import ReleaseError
 from ..context import on_loop
 from ..errors import ControlError
 from ..params import param
@@ -212,18 +214,20 @@ class TransferModule:
 
     def _write_app(self, meta: dict, files: dict) -> dict:
         name, version = self._named(meta)
-        app_id = self._context.ask(
-            self._context.node.publish_app(name, version, files), _WORK)
+        app_id = self._context.run(
+            self._context.node.publish_app(name, version, files), _WORK,
+            "publishing an app", mistakes=(AppPackageError,))
         return {"app_id": app_id.hex() if isinstance(app_id, bytes) else app_id,
                 "files": len(files)}
 
     def _write_release(self, meta: dict, files: dict) -> dict:
         name, version = self._named(meta)
         notes = meta.get("notes")
-        info = self._context.ask(
+        info = self._context.run(
             self._context.node.publish_store_app(
                 name, version, files,
-                notes=notes if isinstance(notes, str) else ""), _WORK)
+                notes=notes if isinstance(notes, str) else ""), _WORK,
+            "publishing an app", mistakes=(AppPackageError, ReleaseError))
         return {"ok": True, **(info if isinstance(info, dict) else {})}
 
     @staticmethod

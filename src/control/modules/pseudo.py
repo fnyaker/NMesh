@@ -22,10 +22,9 @@ from __future__ import annotations
 
 from ...pseudo import MAX_PSEUDO, PseudoError
 from ..context import on_loop
-from ..errors import ControlError
 from ..params import param
 from ..plane import operation
-from .settings import write_settings
+from .settings import remember
 
 _LOCAL = 10.0           # this node's own name, or its own book
 _WIDE = 30.0            # a directory round: bounded by the node, not by us
@@ -75,19 +74,16 @@ class PseudoModule:
             self._node.search_pseudo(query), _WIDE), "wide": True}
 
     def op_save(self, pseudo: str) -> dict:
-        try:
-            adopted = self._context.ask(
-                on_loop(self._node.set_pseudo, pseudo), _LOCAL)
-        except PseudoError as exc:
-            raise ControlError("bad_request", str(exc)) from None
+        adopted = self._context.run(
+            on_loop(self._node.set_pseudo, pseudo), _LOCAL, "naming the node",
+            mistakes=(PseudoError,))
         # The name already survives a restart on its own — the node signed a
         # claim and its name store keeps it. What the file adds is that the
         # *declared* value agrees: a configuration still naming the old one
         # wins at startup, so leaving it stale is how a rename comes undone.
         saved, problem = (True, "")
         if self._context.config_path:
-            saved, problem = write_settings(self._context.config_path,
-                                            {"pseudo": adopted})
+            saved, problem = remember(self._context, {"pseudo": adopted})
         else:
             saved = False   # nothing declares a name here; the store keeps it
         return {"ok": True, "pseudo": adopted, "saved": saved,

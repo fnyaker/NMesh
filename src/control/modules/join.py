@@ -91,14 +91,7 @@ class JoinModule:
         return self._context.node
 
     def _ask(self, coro, timeout: float):
-        try:
-            return self._context.ask(coro, timeout)
-        except ControlError:
-            raise
-        except (TypeError, ValueError) as exc:
-            raise ControlError("bad_request", str(exc)[:200]) from None
-        except Exception as exc:
-            raise ControlError("failed", f"{type(exc).__name__}") from None
+        return self._context.run(coro, timeout, "joining")
 
     # -- getting in --------------------------------------------------------
 
