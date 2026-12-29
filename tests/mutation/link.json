@@ -95,7 +95,7 @@
     "old": "        if claimed_id != NodeID(packet.src_id):",
     "new": "        if False:",
     "tests": [
-      "tests/test_refusals_handshake.py::TestTheIdentity::test_an_id_that_is_not_the_key_presented_is_refused"
+      "tests/test_refusals_handshake.py::TestTheIdentity::test_a_member_signing_as_another_is_refused"
     ]
   },
   {

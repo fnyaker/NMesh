@@ -86,6 +86,14 @@ class TestTheIdentity:
                                        world.member_chain, src=world.member.id)
         assert sent.untouched
 
+    @every_signed_carrier
+    async def test_a_member_signing_as_another_is_refused(self, world, carrier):
+        """Everything it shows is its own and holds. Only the id in the header
+        is somebody else's, so only that comparison can refuse it."""
+        sent = await carrier().deliver(world, world.member, world.member_chain,
+                                       src=world.third.id)
+        assert sent.untouched
+
     async def test_an_entry_carrying_another_node_s_chain_is_refused(self, world):
         """TD9. The chain is good and is not the entry's: believed, it would
         file the member's key under an id of the sender's choosing."""
