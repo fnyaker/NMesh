@@ -161,6 +161,26 @@ class TestTheProofAnInvitationCarries:
         (count,) = struct.unpack_from("!H", body, off)
         assert body[off + 2:off + 2 + count * 20] == OWNER.raw + ME.raw
 
+    def test_a_group_or_an_owner_that_is_not_one_is_refused(self):
+        state = ChatState()
+        good = OWNER.raw.hex()
+        for gid, owner in (("zz", good), ("", good), (GID.hex(), "nobody"), (GID.hex(), "")):
+            assert state.join_group(gid, "x", [good], owner) is False
+        assert state.groups == {}
+
+    async def test_an_app_that_does_not_know_its_node_still_joins(self):
+        app = ChatApp(StubClient())
+        app._dispatch(OWNER, _invite(GID, "team", [OWNER, ME]))
+        assert _held(app) == ("team", [OWNER, ME])
+
+    async def test_a_file_for_a_group_from_outside_it_is_not_taken(self):
+        app = _app()
+        app._dispatch(OWNER, _invite(GID, "team", [OWNER, ME]))
+        app._dispatch(OUTSIDER, _offer(b"x", GID))
+        assert app._transfers == {}
+        app._dispatch(OWNER, _offer(b"x", GID))
+        assert len(app._transfers) == 1
+
 
 class TestInvitationsNeverFillTheTable:
     def _flood(self, app, senders, each):

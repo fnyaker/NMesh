@@ -312,6 +312,26 @@ class TestFilesDoNotOutliveTheNode:
         app._emit(FileReceived(PEER, "big", b"x" * 400, new_mid()))     # still handed over
         assert (await app.next_event()).name == "big"
 
+    async def test_a_reader_of_events_is_bounded_in_number(self, monkeypatch):
+        monkeypatch.setattr(chat, "_MAX_EVENTS", 3)
+        app = ChatApp(StubClient())
+        for i in range(5):
+            app._emit(TextMessage(PEER, str(i), new_mid()))
+        assert [app._events.get_nowait().text for _ in range(3)] == ["2", "3", "4"]
+        assert app._events.empty()
+        app._emit(TextMessage(PEER, "late", new_mid()))
+        app.listeners_only()
+        assert app._events.empty()
+
+    async def test_stopping_lets_go_of_every_file(self):
+        app, _ = await _started()
+        await app.send_file(PEER, "f", b"x")
+        app._dispatch(PEER, bytes([chat._FILE_OFFER]) + new_mid() + bytes(16)
+                      + chat._OFFER.pack(1, 1, 1, bytes(32), 1) + b"n")
+        assert app._sent and app._transfers
+        await app.stop()
+        assert app._sent == {} and app._transfers == {}
+
 
 class TestMissingPieces:
     """A piece lost on the way is asked for again, once the file went quiet."""
@@ -429,6 +449,87 @@ class TestMissingPieces:
         await _until(lambda: not a._jobs)
         b._dispatch(ME, a._client.sent[-1][1])
         assert (await b.next_event()).data == data
+
+    async def test_holes_side_by_side_are_one_run(self):
+        transfer = chat._Transfer("f", FILE_CHUNK_SIZE * 9, b"", 9, b"", None)
+        for index in (0, 4, 5):
+            transfer.accept(index, b"x")
+        assert transfer.missing() == [(1, 3), (6, 3)]
+
+    def _want(self, mid, runs, tid=1):
+        return (bytes([chat._FILE_WANT]) + mid + chat._WANT.pack(tid, len(runs))
+                + b"".join(chat._RUN.pack(*run) for run in runs))
+
+    async def test_a_request_for_another_transfer_or_of_the_wrong_length_is_dropped(self):
+        a, _, mid, _ = await self._lossy({1})
+        good = self._want(mid, [(1, 1)])
+        many = self._want(mid, [(0, 1)] * (chat._MAX_WANT_RUNS + 1))
+        for bad in (self._want(mid, [(1, 1)], tid=2), good + b"x", good[:-1], good[:10], many):
+            a._guard._gates.clear()
+            a._dispatch(PEER, bad)
+            assert not a._jobs and a._client.sent == []
+        a._dispatch(PEER, good)
+        await _until(lambda: not a._jobs)
+        assert len(a._client.sent) == 1
+
+    async def test_pieces_sent_again_wait_their_turn(self, monkeypatch):
+        """They share the pace of the files being sent to the same peer."""
+        a, _, mid, _ = await self._lossy({1})
+        turns = []
+
+        async def turn(lane):
+            turns.append(len(a._client.sent))
+        monkeypatch.setattr(chat._Lane, "turn", turn)
+        a._dispatch(PEER, self._want(mid, [(0, 3)]))
+        await _until(lambda: not a._jobs)
+        assert turns == [0, 1, 2] and len(a._client.sent) == 3
+
+    async def test_sending_again_stops_once_the_file_is_let_go(self):
+        a, _, mid, _ = await self._lossy({1})
+        send = a._client.send
+
+        async def send_then_forget(target, payload):
+            await send(target, payload)
+            a.forget_sent(mid, target)
+        a._client.send = send_then_forget
+        a._dispatch(PEER, self._want(mid, [(0, 5)]))
+        await _until(lambda: not a._jobs)
+        assert len(a._client.sent) == 1
+
+    async def test_letting_go_of_one_leaves_the_others(self):
+        a = ChatApp(StubClient(), node_id=ME)
+        first, second = new_mid(), new_mid()
+        for target in (PEER, OTHER):
+            for mid in (first, second):
+                await a.send_file(target, "f", b"x", mid=mid)
+        a._dispatch(PEER, bytes([chat._FILE_FAILED, chat._FAIL_CODES["stalled"]]) + first)
+        assert set(a._sent) == {(PEER.raw, second), (OTHER.raw, first), (OTHER.raw, second)}
+        a.forget_sent(second)
+        assert set(a._sent) == {(OTHER.raw, first)}
+
+    async def test_a_look_keeps_what_is_recent_or_being_sent(self):
+        a, _, mid, _ = await self._lossy({1})
+        (kept,) = a._sent.values()
+        a._sweep_transfers(kept.touched + chat._SENT_KEPT - 1)
+        assert a._sent
+        kept.busy = True
+        a._sweep_transfers(kept.touched + chat._SENT_KEPT)
+        assert a._sent
+        kept.busy = False
+        a._sweep_transfers(kept.touched + chat._SENT_KEPT)
+        assert a._sent == {}
+
+    async def test_only_so_many_files_are_kept(self, monkeypatch):
+        monkeypatch.setattr(chat, "_MAX_SENT", 3)
+        a = ChatApp(StubClient(), node_id=ME)
+        mids = [await a.send_file(PEER, "f", b"x") for _ in range(5)]
+        assert [mid for _, mid in a._sent] == mids[2:]
+
+    async def test_a_request_that_could_not_run_is_not_left_busy(self, monkeypatch):
+        a, _, mid, _ = await self._lossy({1})
+        monkeypatch.setattr(chat, "_MAX_JOBS", 0)
+        a._dispatch(PEER, self._want(mid, [(1, 1)]))
+        assert [kept.busy for kept in a._sent.values()] == [False]
 
 
 class TestWhatTheDiskSees:
