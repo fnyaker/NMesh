@@ -68,6 +68,7 @@ MAX_WHY = 200                 # characters of the reason given for one
 MAX_TITLE = 60
 MAX_DESCRIPTION = 400
 MAX_API = 32                  # operations an app may declare it exposes
+MAX_PROVED = 256              # app ids remembered as having used their own token
 _FILENAME = "app_perms.json"
 _FILE_MAX = 512 * 1024
 
@@ -394,6 +395,10 @@ class PermissionBook:
         self._path = os.path.join(state_dir, _FILENAME) if state_dir else None
         self._lock = threading.RLock()
         self._apps: dict[str, dict] = {}
+        # Ids that ever connected with their own token, oldest first. Apart
+        # from the manifests, because an app may prove itself without one and
+        # must not appear on the Apps page, or lose what it had, for doing so.
+        self._proved: dict[str, bool] = {}
         # Built-in apps are declared on every start rather than read back: what
         # chat asks for is in this build's source, not in a file.
         self._fixed: set[str] = set()
@@ -411,6 +416,10 @@ class PermissionBook:
                 document = json.load(handle)
         except (OSError, ValueError):
             return
+        proved = document.get("own") if isinstance(document, dict) else None
+        if isinstance(proved, list):
+            self._proved = {app_hex: True for app_hex in proved[:MAX_PROVED]
+                            if isinstance(app_hex, str) and _HEX_RE.match(app_hex)}
         apps = document.get("apps") if isinstance(document, dict) else None
         if not isinstance(apps, dict):
             return
@@ -440,7 +449,7 @@ class PermissionBook:
         if not self._path:
             return
         try:
-            blob = json.dumps({"apps": self._apps},
+            blob = json.dumps({"apps": self._apps, "own": list(self._proved)},
                               separators=(",", ":")).encode("utf-8")
             tmp = f"{self._path}.tmp.{os.getpid()}"
             descriptor = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -504,11 +513,37 @@ class PermissionBook:
 
     def forget(self, app_hex: str) -> bool:
         with self._lock:
-            if app_hex in self._fixed or app_hex not in self._apps:
+            if app_hex in self._fixed or not (app_hex in self._apps
+                                              or app_hex in self._proved):
                 return False
-            del self._apps[app_hex]
+            self._apps.pop(app_hex, None)
+            self._proved.pop(app_hex, None)
             self._save()
             return True
+
+    # -- whose an id is ---------------------------------------------------
+
+    def prove(self, app_hex: str) -> None:
+        """A client connected with this app's own token: the id is its own from
+        now on, and the shared token does not open it again."""
+        with self._lock:
+            if app_hex in self._proved or not _HEX_RE.match(app_hex):
+                return
+            while len(self._proved) >= MAX_PROVED:
+                del self._proved[next(iter(self._proved))]
+            self._proved[app_hex] = True
+            self._save()
+
+    def owned(self, app_hex: str) -> bool:
+        """Is this id some app's in particular? A built-in, one that proved
+        itself, or one a person granted something — the last also covers the
+        apps that had their own token before that was written down. A manifest
+        alone is not ownership: anybody attached may declare one."""
+        with self._lock:
+            if app_hex in self._fixed or app_hex in self._proved:
+                return True
+            entry = self._apps.get(app_hex)
+            return entry is not None and any(entry["grants"].values())
 
     # -- granting ---------------------------------------------------------
 

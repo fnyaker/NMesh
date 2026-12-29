@@ -3,10 +3,14 @@ Interactive chat client — a real app that plugs into a running node.
 
 Launch a node exposing a connector, then run this app wired to it. Usually the
 node's process launcher starts it for you (injecting the connector env); to run
-it by hand, export the connector coordinates first:
+it by hand, export the connector coordinates first. The chat section is chat's own:
+it takes chat's token, not the connector's shared one, and the node's built-in
+chat should be off (--no-chat) or both answer:
+
+    python scripts/nmeshctl.py call apps.token --params '{"app": "chat"}'
 
     NMESH_CONNECTOR_HOST=127.0.0.1 NMESH_CONNECTOR_PORT=8790 \
-    NMESH_CONNECTOR_TOKEN=<token> python scripts/chat_app.py --peer <node_id_hex>
+    NMESH_CONNECTOR_TOKEN=<chat's token> python scripts/chat_app.py --peer <node_id_hex>
 
 Commands while running:
     <text>            send a text message to the current peer

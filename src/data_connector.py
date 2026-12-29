@@ -27,7 +27,9 @@ client only ever sees its own section's traffic. Management traffic never rides
 the DATA plane, so it is structurally outside every app section.
 
 Security (see AGENTS.md): a token (constant-time compare) gates every action;
-nothing is accepted before AUTH. Frames are size-capped and the client count is
+nothing is accepted before AUTH. The shared token opens only sections that are
+nobody's in particular; an app's own section takes that app's own token
+(`DataConnector._needs_own_token`). Frames are size-capped and the client count is
 bounded. A message whose section header is missing/short is dropped, never
 delivered. Bind to loopback by default, or to a Unix socket (chmod 0600) for
 container IPC; an ``ssl_context`` may be supplied to wrap the TCP listener.
@@ -53,7 +55,8 @@ from . import app_perms
 from . import faults
 from . import logbook
 from .app_auth import CTX_LEN, MAX_PURPOSE_LEN
-from .app_channel import APP_ID_LEN, GENERIC_APP_ID, frame as _frame, unframe as _unframe
+from .app_channel import (APP_ID_LEN, GENERIC_APP_ID, builtin_id,
+                          frame as _frame, unframe as _unframe)
 from .ip_utils import wait_closed_bounded
 from .node_id import NodeID
 
@@ -172,6 +175,11 @@ _MAX_CONTROL_INFLIGHT = 4
 # not answer in time is answered *for*: a mod falls back to the node's own
 # operation, an app call is refused.
 _MAX_CALLS = 64
+# Launched programs holding a token at once (the launcher's own ceiling).
+_MAX_LAUNCH_TOKENS = 64
+# What an `AUTH_FAIL` says to a client whose token is good and whose claim is
+# not. Older clients ignore the body.
+_NEEDS_OWN_TOKEN = b"this app id is opened by the app's own token only"
 _MOD_TIMEOUT = 5.0
 _API_TIMEOUT = 10.0
 # What a client reads in one frame. Larger than what it may send: a control
@@ -291,6 +299,11 @@ class DataConnector:
         self._identified: set = set()
         # Names an attached app may not take for its API: the built-ins'.
         self._reserved = frozenset(reserved_names)
+        self._reserved_ids = frozenset(builtin_id(name) for name in self._reserved)
+        # Tokens given to launched programs -> the section each one opened,
+        # ``None`` until it has connected once.
+        self._launch_tokens: dict[str, bytes | None] = {}
+        self._token_file: str | None = None
         # The control plane apps drive the node through (`bind_plane`).
         self._plane = None
         self._control_inflight: dict = {}
@@ -358,6 +371,114 @@ class DataConnector:
         digest = hmac.new(self._app_secret, b"nmesh-app-token\x00" + bytes(app_id),
                           hashlib.sha256).digest()
         return "app-" + base64.urlsafe_b64encode(digest[:24]).decode("ascii")
+
+    def launch_token(self) -> str:
+        """A token for one launched program, instead of the shared one.
+
+        It opens the first section the program declares and no other: a launched
+        program may name its own id, so what it will be is not known here. It
+        proves no more than the shared token does — nobody said which app this
+        is — and it goes with the program (`revoke_launch_token`)."""
+        if len(self._launch_tokens) >= _MAX_LAUNCH_TOKENS:
+            raise RuntimeError("too many launched programs")
+        token = "run-" + secrets.token_urlsafe(24)
+        self._launch_tokens[token] = None
+        return token
+
+    def revoke_launch_token(self, token: str) -> None:
+        self._launch_tokens.pop(token, None)
+
+    def _launched_as(self, offered: bytes, app_id: bytes) -> str | None:
+        """The launch token offered, if it is one and may open this section."""
+        found = None
+        for token in self._launch_tokens:           # every one, in constant time
+            if hmac.compare_digest(offered, token.encode("ascii")):
+                found = token
+        if found is None or self._launch_tokens[found] not in (None, app_id):
+            return None
+        return found
+
+    def _needs_own_token(self, app_id: bytes, *, connecting: bool = False) -> bool:
+        """Is this section somebody's, so that only that app's token opens it?
+
+        Yes for a built-in, for an app that ever proved itself or that a person
+        granted something, for one attached with its own token now, and for an
+        installed package. No for the generic section, which is by definition
+        nobody's, and for any id nobody has claimed: that is every app written
+        against the shared token. The packages are looked at on connecting only;
+        the rest is cheap enough to be asked at every frame."""
+        if app_id == GENERIC_APP_ID:
+            return False
+        if app_id in self._reserved_ids or any(
+                self._clients.get(writer) == app_id for writer in self._identified):
+            return True
+        app_hex = app_id.hex()
+        owned = getattr(self._perms, "owned", None)
+        if owned is not None and owned(app_hex):
+            return True
+        listing = getattr(self._node, "installed_list", None)
+        if not connecting or listing is None:
+            return False
+        try:
+            return any(row.get("app_id") == app_hex for row in listing())
+        except Exception as exc:        # noqa: BLE001 — unknown is not nobody's
+            faults.note("connector installed apps", exc)
+            return True
+
+    def _lapsed(self, writer) -> bool:
+        """A client let in without its app's own token, whose section has
+        become somebody's since."""
+        app_id = self._clients.get(writer)
+        return (app_id is not None and writer not in self._identified
+                and self._needs_own_token(app_id))
+
+    def _refused_claim(self, app_id: bytes) -> None:
+        """Tell the operator: this is what an app that stopped working after an
+        update looks like. One line however many try, naming the last."""
+        book = getattr(self._node, "alerts", None)
+        if book is not None:
+            book.raise_alert(
+                "connector:own-token",
+                "an app was refused: its id needs its own connector token",
+                source="connector",
+                detail=f"app {app_id.hex()} used the shared token; its own is on "
+                       f"the Apps page, or from: nmeshctl call apps.token")
+
+    def _app_arrived(self, app_id: bytes) -> None:
+        """An app proved itself: from now on the section is its own, and
+        whoever sat on it without its token goes."""
+        if app_id == GENERIC_APP_ID:
+            return
+        prove = getattr(self._perms, "prove", None)
+        if prove is not None:
+            prove(app_id.hex())
+        for writer in [w for w, held in self._clients.items()
+                       if held == app_id and w not in self._identified]:
+            writer.close()          # its handler reads the end and unwinds
+
+    def write_token(self, state_dir: str | None) -> str | None:
+        """Put the shared token where the operator can read it: a 0600 file in
+        the state directory, for as long as this connector runs. Its path, or
+        ``None`` when there is nowhere to write it."""
+        if not state_dir:
+            return None
+        path = os.path.join(state_dir, "connector.token")
+        tmp = f"{path}.tmp.{os.getpid()}"
+        try:
+            # A new file, never one that was there: its mode is set on creation.
+            if os.path.lexists(tmp):
+                os.unlink(tmp)
+            descriptor = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            try:
+                os.write(descriptor, self._token_bytes + b"\n")
+            finally:
+                os.close(descriptor)
+            os.replace(tmp, path)
+        except OSError as exc:
+            faults.note("connector token file", exc)
+            return None
+        self._token_file = path
+        return path
 
     def bind_plane(self, plane) -> None:
         """Let identified clients drive the node through ``plane``."""
@@ -450,6 +571,12 @@ class DataConnector:
                 os.unlink(self._unix_path)
             except OSError:
                 pass
+        if self._token_file is not None:
+            try:
+                os.unlink(self._token_file)     # it opens nothing any more
+            except OSError:
+                pass
+            self._token_file = None
         drop = getattr(self._node, "drop_awake", None)
         if drop is not None:
             drop("app")     # a connector that has stopped holds nothing awake
@@ -530,7 +657,8 @@ class DataConnector:
             # constant time; the app id names this client's section. Either
             # token opens the connector: the shared one says "a local process",
             # the app's own says "this app" — and only that one is answered
-            # anything a human granted to the app (`_permitted`).
+            # anything a human granted to the app (`_permitted`). A section that
+            # is somebody's is opened by that app's own token alone.
             if ftype != _AUTH or len(body) < APP_ID_LEN:
                 await _write_frame(writer, _AUTH_FAIL, b"")
                 writer.close()
@@ -540,14 +668,25 @@ class DataConnector:
             shared = hmac.compare_digest(offered, self._token_bytes)
             own = hmac.compare_digest(offered,
                                       self.token_for(app_id).encode("ascii"))
-            if not (shared or own):
+            launched = self._launched_as(offered, app_id)
+            if not (shared or own or launched is not None):
                 await _write_frame(writer, _AUTH_FAIL, b"")
                 writer.close()
                 return
-            await _write_frame(writer, _AUTH_OK, b"")
+            if not own and self._needs_own_token(app_id, connecting=True):
+                self._refused_claim(app_id)
+                await _write_frame(writer, _AUTH_FAIL, _NEEDS_OWN_TOKEN)
+                writer.close()
+                return
+            if launched is not None:
+                self._launch_tokens[launched] = app_id
+            # Before the answer: what is judged here must still hold when the
+            # client is counted, and writing gives the loop away.
             self._clients[writer] = app_id
             if own:
                 self._identified.add(writer)
+                self._app_arrived(app_id)
+            await _write_frame(writer, _AUTH_OK, b"")
             queue: asyncio.Queue = asyncio.Queue(_MAX_CLIENT_QUEUE)
             self._outbox[writer] = queue
             self._writers[writer] = asyncio.create_task(
@@ -555,6 +694,8 @@ class DataConnector:
             self._pending -= 1
             while True:
                 ftype, body = await _read_frame(reader)
+                if self._lapsed(writer):
+                    break
                 needed = _FRAME_PERMISSION.get(ftype)
                 if needed is not None and not self._permitted(writer, needed):
                     refused = _REFUSED_ANSWER.get(ftype)
@@ -824,7 +965,7 @@ class DataConnector:
         anything not recognised, and never above ``normal`` for a client that
         holds only the shared token."""
         app_id = self._clients.get(writer)
-        if app_id is None:
+        if app_id is None or self._lapsed(writer):
             return False
         if self._perms is None:
             if app_perms.level(permission) == app_perms.NORMAL:
@@ -1484,6 +1625,10 @@ class ConnectorClient:
         self._arrived: asyncio.Event | None = None
         self._asking: asyncio.Lock | None = None
         self._dead: Exception | None = None
+        # A question was given up on, so its answer may still arrive; and the
+        # marker that says every such answer has gone past (`_catch_up`).
+        self._behind = False
+        self._fence: asyncio.Future | None = None
         self._names: dict[str, str] = {}    # node id (hex) -> pseudo, bounded
         # Log lines pushed to this client because it subscribed. Bounded like
         # every other queue: an app that subscribes and never reads loses the
@@ -1523,9 +1668,11 @@ class ConnectorClient:
     async def connect(self) -> None:
         self._reader, self._writer = await asyncio.open_connection(self._host, self._port)
         await _write_frame(self._writer, _AUTH, self._app_id + self._token.encode("utf-8"))
-        ftype, _ = await _read_frame(self._reader)
+        ftype, reason = await _read_frame(self._reader)
         if ftype != _AUTH_OK:
-            raise ConnectionError("connector authentication failed")
+            why = reason[:200].decode("utf-8", "replace")
+            raise ConnectionError("connector authentication failed"
+                                  + (f": {why}" if why else ""))
         if not self._attended:
             # Only when it is *not* the default: a frame nobody sends is a
             # frame an old node never has to understand.
@@ -1533,6 +1680,9 @@ class ConnectorClient:
         self._arrived = asyncio.Event()
         self._asking = asyncio.Lock()
         self._dead = None
+        self._behind = False
+        self._fence = None
+        self._waiting.clear()
         self._pump_task = asyncio.create_task(self._pump())
 
     async def _pump(self) -> None:
@@ -1839,7 +1989,13 @@ class ConnectorClient:
         back holds every other question this app will ever ask. There was no
         timeout at all, and a directory lookup on a mesh with a slow peer is
         exactly the question that takes its time — so an app searching for a
-        name could stop being able to send a message."""
+        name could stop being able to send a message.
+
+        Matching by order only holds while nobody gives up. A question
+        abandoned — timed out, or cancelled by the app — leaves an answer on
+        its way, which the next question of that kind would take for its own,
+        and every one after it. So whoever abandons one says so, and the next
+        question first waits for that answer to have gone past."""
         if self._dead is not None:
             raise self._dead
         if self._asking is None:
@@ -1847,17 +2003,54 @@ class ConnectorClient:
         async with self._asking:
             if self._dead is not None:
                 raise self._dead
-            future = asyncio.get_event_loop().create_future()
-            self._waiting.setdefault(resp_type, []).append(future)
+            if self._behind:
+                await self._catch_up(timeout)
+            future = self._expect(resp_type)
             try:
                 await _write_frame(self._writer, req_type, req_body)
-                return await asyncio.wait_for(asyncio.shield(future), timeout)
+                return await self._answer_to(future, timeout)
             finally:
-                waiters = self._waiting.get(resp_type)
-                if waiters and future in waiters:
-                    waiters.remove(future)
                 if not future.done():
+                    self._behind = True
                     future.cancel()
+                    # `WHOAMI` is answered once and always, so its place in the
+                    # line is kept: that answer is on its way and must not be
+                    # taken for the marker. No other answer is that certain — a
+                    # malformed question gets none — and the marker bounds them.
+                    if resp_type != _WHOAMI_RESP:
+                        self._waiting[resp_type].remove(future)
+
+    def _expect(self, resp_type: int) -> asyncio.Future:
+        """A place in line for the next answer of this type."""
+        future = asyncio.get_running_loop().create_future()
+        # Read, so that a link lost while nobody waits is not reported as an
+        # exception nobody retrieved.
+        future.add_done_callback(lambda f: f.cancelled() or f.exception())
+        self._waiting.setdefault(resp_type, []).append(future)
+        return future
+
+    @staticmethod
+    async def _answer_to(future: asyncio.Future, timeout: float) -> bytes:
+        done, _ = await asyncio.wait({future}, timeout=timeout)
+        if not done:
+            raise asyncio.TimeoutError
+        return future.result()
+
+    async def _catch_up(self, timeout: float) -> None:
+        """Wait until every abandoned answer has gone past. Under the lock.
+
+        A node reads one client's frames in turn and answers each before the
+        next, so once `WHOAMI` is answered nothing older can follow, and what
+        came before it found nobody waiting and was dropped. Every released node
+        answers that frame, whatever the app may do, so nothing is negotiated.
+        One marker at a time: a node that is stuck is asked nothing more until
+        it answers this."""
+        if self._fence is None:
+            self._fence = self._expect(_WHOAMI_RESP)
+            await _write_frame(self._writer, _WHOAMI, b"")
+        await self._answer_to(self._fence, timeout)
+        self._fence = None
+        self._behind = False
 
     async def set_profile(self, target, profile: str | None,
                           ttl: float = 60.0) -> bool:

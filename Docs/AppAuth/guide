@@ -64,7 +64,10 @@ Nothing here signs bytes supplied by the app:
 
 An app therefore cannot steer the signer outside the app-auth space, nor outside
 **its own section**: the `app_id` comes from the session (the connector's
-`AUTH`, or the node's `node.app_auth(...)` call), never from the frame.
+`AUTH`, or the node's `node.app_auth(...)` call), never from the frame. The
+section of an app that has its own connector token is opened by that token alone;
+one that only ever used the shared token is any local program's to speak for
+([`../DataConnector/guide`](../DataConnector/guide#two-tokens-a-local-process-and-this-app)).
 
 ## Verification — the order matters
 
