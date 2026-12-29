@@ -33,6 +33,10 @@ old_updater.apply_files_sync(files, "9.9.9", root=str(root))
 # of 60 s measured that ladder, not the update.
 LIVE_REDIAL = 120
 
+# Each restart may cost that wait, and the 120 s any test is given ran out on a
+# busy machine after the last of four. Each wait below still ends the test itself.
+SEVERAL_RESTARTS = 600
+
 
 def _all_reach_each_other(machines):
     for one in machines:
@@ -41,6 +45,7 @@ def _all_reach_each_other(machines):
                 assert one.reaches(other, timeout=15), f"{one.name} -> {other.name}"
 
 
+@pytest.mark.timeout(SEVERAL_RESTARTS)
 def test_a_live_network_is_updated_one_node_at_a_time(lab, live_tree):
     nodes = lab.network(3, tree=live_tree)
     names = [node.id for node in nodes]
@@ -52,6 +57,7 @@ def test_a_live_network_is_updated_one_node_at_a_time(lab, live_tree):
     assert [node.id for node in nodes] == names, "an update keeps every identity"
 
 
+@pytest.mark.timeout(SEVERAL_RESTARTS)
 def test_a_node_can_go_back_to_the_live_version(lab, live_tree):
     nodes = lab.network(2, tree=live_tree)
     before = nodes[1].id
@@ -71,6 +77,7 @@ def test_an_invitation_of_the_live_version_is_refused_by_name(lab, live_tree):
     assert not answer["ok"] and answer["why"], answer
 
 
+@pytest.mark.timeout(SEVERAL_RESTARTS)
 def test_a_live_network_goes_straight_to_this_version_and_lets_a_laptop_in(lab, live_tree):
     """The live version was never followed by the repaired one: root first, then
     a public node, and the laptop enters while two nodes are still old."""
