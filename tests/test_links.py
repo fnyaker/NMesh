@@ -14,7 +14,7 @@ import time
 
 import pytest
 
-from src.mesh.constants import _RECONNECT_WINDOW
+from src.mesh.constants import _RECONNECT_PATIENT_MAX, _RECONNECT_WINDOW
 from src.mesh.links import (LOST, MEDIUM, NEAR, RESCUE, RULES, SECOND, LinkBook,
                             Reason)
 from src.node import MeshNode, _Peer
@@ -140,6 +140,41 @@ class TestTheBook:
         book.drop(A, reason)
         assert not book.wants(A, reason)
         assert (book.failures(A, reason) == 1) is kept
+
+    @pytest.mark.parametrize("reason", list(Reason))
+    def test_a_dial_that_worked_owes_nothing_more(self, reason):
+        book = LinkBook()
+        for each in Reason:
+            book.want(A, each, 0.0)
+            _fail(book, A, each, 0.0)
+            book.want(A, each, 0.0)
+        book.started(A, reason)
+        book.ended(A, True, 0.0)
+        route = (LOST, NEAR, MEDIUM)
+        assert [r for r in Reason if book.get(A, r) is None] == [
+            r for r in Reason if r is reason or (reason in route and r in route)]
+        book.ended(A, True, 0.0)            # no dial is open: nothing to say
+
+    def test_only_a_chase_turns_patient_and_only_after_its_window(self):
+        book = LinkBook()
+        for reason in (LOST, RESCUE):
+            book.want(A, reason, 0.0)
+        late = _RECONNECT_WINDOW
+        for reason, at, wait in ((LOST, late - 1.0, RULES[LOST].first),
+                                 (LOST, late, _RECONNECT_PATIENT_MAX),
+                                 (RESCUE, late, RULES[RESCUE].first)):
+            _fail(book, A, reason, at)
+            assert book.get(A, reason).due == at + wait
+        assert book.backing_off(A, RESCUE, late)
+        assert not book.backing_off(A, RESCUE, late + RULES[RESCUE].first)
+        assert not book.backing_off(B, RESCUE, late)
+
+    def test_whoever_names_it_may_say_when_it_is_due(self):
+        book = LinkBook()
+        book.want(A, MEDIUM, 0.0, due=30.0)
+        assert book.next_due(0.0) == 30.0
+        book.want(A, MEDIUM, 0.0, due=10.0)
+        assert book.next_due(0.0) == 10.0
 
     def test_a_link_answers_only_what_a_link_answers(self):
         book = LinkBook()
