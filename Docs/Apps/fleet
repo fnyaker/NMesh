@@ -987,16 +987,26 @@ and never started, and puts them back. A `-stopped` at the end marks one that wa
 not running: it gets its name back and is not started. Where the replacement ran,
 the old one is only left over and is not touched.
 
+If the old container cannot be deleted once the new one runs, the update has
+succeeded all the same; the answer names what is left in `leftover`.
+
 **A node never does this to itself.** A node running in a container that can reach
 the daemon would stop its own program before the replacement exists, and
 `restart: unless-stopped` does not bring back what was stopped on purpose. Its own
-container is recognised from the files the runtime mounts into it
-(`/proc/self/mountinfo`), its cgroup, or, when neither names it, its hostname
-against each container's description. Recreating it is refused, and so is anything
-but *start* on its compose project, updating it, or deploying another file under
-its name. Update it from the machine: `docker compose pull && docker compose up
--d`. A stack that a connected Portainer owns is not concerned: Portainer does the
-work, and survives it.
+container is recognised (`fleet_docker.is_own`) from the files the runtime mounts
+into it (`/proc/self/mountinfo`), its cgroup, or, when neither names it, its
+hostname against each container's description. These are refused, with the code
+`own_container`:
+
+- on that container: stop, restart, kill, pause, remove, recreate;
+- on its compose project: everything but *start*, updating it, and deploying
+  another file under its name;
+- through Portainer: stop, and so restart, which is a stop and a start.
+
+Update it from the machine: `docker compose pull && docker compose up -d`. One way
+is safe from here and stays: the **update** of a stack a connected Portainer owns,
+since Portainer does the work and survives it. A container's row and a stack's row
+carry `own: true` for it, so that a page offers nothing that would be refused.
 
 ### Checking for updates
 
@@ -1042,12 +1052,21 @@ stopped last. *Down* needs the compose file and is refused for a Portainer stack
 read out of the Portainer container through the Engine's archive route when none
 is connected (the volume's files are root's on the host; the node's account is
 not), or the file on disk. Only the compose file: the `stack.env` beside it holds
-the stack's variables, and values do not travel — names do.
+the stack's variables, and values do not travel — names do. The path on disk comes
+from a label, which whoever created the container wrote, so the file has to be a
+compose file: `.yml` or `.yaml`, a regular file, still in the directory it is named
+in once links are followed, and with a `services` (or `include`) section. Anything
+else is `compose_file_unreadable`.
 
 **Deploy a stack** writes the file under the node's own state
 (`<state>/stacks/<name>/docker-compose.yml`, mode 600) and runs `compose up -d`;
 or, with Portainer connected, hands it to Portainer on this machine's environment,
-which then owns it.
+which then owns it. Compose would turn a stack that already has the name into this
+file, so a name in use, by containers running or not or by a file kept here, is
+refused (`stack_exists`) unless the request says `replace`; one Portainer deployed
+is refused either way (`stack_portainer`). When the stack does not come up, the
+file that was there before is put back, and a first one that created nothing leaves
+no file, so it can simply be tried again.
 
 ### On the page
 

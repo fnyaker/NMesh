@@ -30,6 +30,7 @@ import io
 import json
 import os
 import re
+import socket
 import tarfile
 from urllib.parse import quote
 
@@ -72,7 +73,16 @@ _RESTART = ("no", "on-failure", "always", "unless-stopped")
 
 
 class DockerError(Exception):
-    """Something a caller can be told. Never carries a traceback outward."""
+    """Something a caller can be told. Never carries a traceback outward.
+
+    ``code`` names a refusal a page can act on; empty for a plain failure."""
+
+    code = ""
+
+    def __init__(self, message: str = "", code: str | None = None) -> None:
+        super().__init__(message)
+        if code is not None:
+            self.code = code
 
 
 # ---------------------------------------------------------------------------
@@ -426,6 +436,75 @@ def _message(data: bytes, status: int) -> str:
 
 
 # ---------------------------------------------------------------------------
+# The container this node runs in
+# ---------------------------------------------------------------------------
+
+_MOUNTINFO = "/proc/self/mountinfo"
+_CGROUP = "/proc/self/cgroup"
+_CONTAINER_MARKS = ("/.dockerenv", "/run/.containerenv")
+# Files the runtime mounts into every container from that container's own
+# directory. Only these are read: on a machine that *hosts* containers, other
+# mounts carry the ids of others.
+_RUNTIME_FILES = ("/etc/hostname", "/etc/hosts", "/etc/resolv.conf")
+_ID_IN_PATH = re.compile(r"/(?:containers|overlay-containers)/([0-9a-f]{64})(?:/|\Z)")
+_ID_IN_CGROUP = re.compile(r"(?:/|docker-|libpod-|crio-|containerd-)([0-9a-f]{64})"
+                           r"(?:\.scope)?(?:/|\Z)")
+
+
+def _proc_lines(path: str) -> list[str]:
+    try:
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            return handle.read(256 * 1024).splitlines()
+    except OSError:
+        return []
+
+
+def own_ids() -> tuple[set[str], str]:
+    """The ids that may be this program's own container, and, when nothing
+    names one, the hostname to look for instead. ``(set(), "")`` outside a
+    container."""
+    ids: set[str] = set()
+    for line in _proc_lines(_MOUNTINFO):
+        fields = line.split()
+        if len(fields) > 4 and fields[4] in _RUNTIME_FILES:
+            ids.update(_ID_IN_PATH.findall(fields[3]))
+    for line in _proc_lines(_CGROUP):
+        # The last one: a container inside a container names both.
+        ids.update(_ID_IN_CGROUP.findall(line.partition(":")[2])[-1:])
+    if ids or not any(os.path.exists(mark) for mark in _CONTAINER_MARKS):
+        return ids, ""
+    try:
+        return ids, socket.gethostname()
+    except OSError:
+        return ids, ""
+
+
+def is_own(raw: dict, who: tuple[set[str], str] | None = None) -> bool:
+    """Whether this container is the one this program runs in. ``raw`` is its
+    inspection, or its row in the daemon's list, which says less: a hostname
+    somebody chose is only in the first.
+
+    One sharing the network of ours counts too: the runtime's files are then
+    the *other* container's, so which of the two we are cannot be told, and
+    the wrong guess stops the node."""
+    ids, hostname = own_ids() if who is None else who
+    ident = _short(raw.get("Id"), 64)
+    if ids:
+        mode = _short(_labels(raw.get("HostConfig")).get("NetworkMode"), 256)
+        return ident in ids or mode.partition("container:")[2] in ids
+    return bool(hostname) and (
+        _labels(raw.get("Config")).get("Hostname") == hostname
+        or (len(hostname) >= 12 and ident.startswith(hostname)))
+
+
+def own_refusal(what: str) -> DockerError:
+    return DockerError(
+        f"this node itself runs in {what}, and changing it from here would cut "
+        "this machine off: do it on the machine itself, with docker compose pull "
+        "&& docker compose up -d to update it", "own_container")
+
+
+# ---------------------------------------------------------------------------
 # What a console is shown
 # ---------------------------------------------------------------------------
 #
@@ -441,7 +520,7 @@ def _labels(raw) -> dict:
     return raw if isinstance(raw, dict) else {}
 
 
-def _container_row(entry: dict) -> dict:
+def _container_row(entry: dict, who: tuple = (set(), "")) -> dict:
     labels = _labels(entry.get("Labels"))
     names = entry.get("Names") if isinstance(entry.get("Names"), list) else []
     name = _short(names[0].lstrip("/")) if names and isinstance(names[0], str) else ""
@@ -465,6 +544,8 @@ def _container_row(entry: dict) -> dict:
         "image_id": _short(entry.get("ImageID"), 80),
         "project": _short(labels.get(LABEL_PROJECT), 64),
         "service": _short(labels.get(LABEL_SERVICE), 64),
+        # The container answering this: a page offers no Stop on it.
+        "own": any(who) and is_own(entry, who),
     }
 
 
@@ -476,7 +557,8 @@ async def raw_containers(all_of_them: bool = True) -> list[dict]:
 
 
 async def containers(all_of_them: bool = True) -> list[dict]:
-    return [_container_row(entry) for entry in await raw_containers(all_of_them)]
+    who = own_ids()
+    return [_container_row(entry, who) for entry in await raw_containers(all_of_them)]
 
 
 async def images() -> list[dict]:
@@ -670,6 +752,13 @@ _ACTIONS = {
 }
 
 
+# What the container this node runs in can be asked for from here: it runs, so
+# neither changes anything. The rest ends or freezes the program that would have
+# to finish the job, and `restart: unless-stopped` does not bring back a
+# container stopped on purpose.
+_SAFE_ON_OWN = ("start", "unpause")
+
+
 async def act(container: str, action: str) -> dict:
     ident = clean_id(container)
     if not ident:
@@ -677,6 +766,10 @@ async def act(container: str, action: str) -> dict:
     route = _ACTIONS.get(action)
     if route is None:
         raise DockerError("that is not something to do to a container")
+    if action not in _SAFE_ON_OWN and any(own_ids()):
+        raw = await container_raw(ident)
+        if is_own(raw):
+            raise own_refusal(f"the container {_short(raw.get('Name'), 128).lstrip('/')}")
     method, path = route
     await call(method, path % ident, timeout=90.0)
     return {"container": ident, "action": action}

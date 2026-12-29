@@ -3196,6 +3196,9 @@ the code, and each looked right from reading it.
   `/etc/hosts` and `/etc/resolv.conf` in `/proc/self/mountinfo` name the container
   a process is in — only those three: on a Docker *host*, other mounts carry other
   containers' ids, and with `network_mode: host` the hostname is the machine's.
+  Ask in the call that does the harm (`fleet_docker.act`), not in each caller:
+  stacks were checked and the Stop button of a single container was not, nor was a
+  stop asked of Portainer.
 - **`docker` on the PATH is not compose.** The CLI is very often installed
   without the compose plugin; `compose_available()` answered from
   `shutil.which("docker")` and offered updates that then failed. Compose is

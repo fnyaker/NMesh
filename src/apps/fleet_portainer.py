@@ -39,6 +39,7 @@ import json
 import re
 import ssl
 
+from . import fleet_stacks
 from .fleet_docker import DockerError, build_request, read_response
 
 CALL_TIMEOUT = 30.0
@@ -290,6 +291,11 @@ class Portainer:
     async def act(self, stack_id: int, endpoint_id: int, action: str) -> dict:
         if action not in ("start", "stop"):
             raise PortainerError("that is not something to do to a stack")
+        if action == "stop":
+            # Portainer survives it and this node does not, so nobody is left to
+            # start it again. A redeploy is another matter: Portainer brings the
+            # stack back up itself.
+            await fleet_stacks.refuse_own_portainer_stack(_id(stack_id))
         await self.call(
             "POST",
             f"/api/stacks/{_id(stack_id)}/{action}?endpointId={_id(endpoint_id)}",
