@@ -264,6 +264,7 @@ class ContactsApp:
         if meta is None or meta["role"] != "write":
             return
         rows = self.state.dirty_entries(book_id, 200)
+        self.state.rotate_dirty(book_id, 200)
         if rows:
             await self._push_to(meta["owner"], book_id, rows)
 
@@ -375,14 +376,16 @@ class ContactsApp:
             return
         count = body.get("count")
         meta = self.state.book(body["book"])
-        if meta is not None:
+        if meta is not None and meta["role"] != cs.OWNER:
             # A book we already follow: the owner is telling us what we may do.
-            if meta["role"] != cs.OWNER and meta["owner"] == src:
+            if meta["owner"] == src:
                 self.state.set_role(body["book"], role)
             return
         if self.state.receive_offer(src, body["book"], name,
                                     body.get("color") if isinstance(body.get("color"), str) else "",
                                     role, count if isinstance(count, int) else 0):
+            # Who offers it is a name on the page, not only an id.
+            self._spawn(self.refresh_names(force=True))
             self._spawn(self.notify(
                 "contacts-offer", "A contact book was shared with this node"))
 
@@ -409,6 +412,7 @@ class ContactsApp:
             self.state.activate_member(book_id, src)
         since = body.get("since")
         since = since if isinstance(since, int) and not isinstance(since, bool) and since >= 0 else 0
+        self.state.note_seen(book_id, src, since)
         entries, top, more = self.state.changes_since(book_id, since, PAGE_ENTRIES)
         await self._push_to(src, book_id, entries, page=True, top=top, more=more)
 
@@ -424,15 +428,22 @@ class ContactsApp:
             member = meta["members"].get(src)
             if member is None or member["state"] != "active" or member["role"] != "write":
                 return
-            taken = self.state.merge(book_id, entries, from_owner=False, writer=src)
-            ids = [e.get("id") for e in entries if isinstance(e, dict) and cs.is_cid(e.get("id"))]
+            taken, refused = self.state.fold(book_id, entries, from_owner=False, writer=src)
+            # Only what this book has, or has something newer than. An edit it
+            # could not take stays unsent over there, and is offered again.
+            ids = [e.get("id") for e in entries if isinstance(e, dict)
+                   and cs.is_cid(e.get("id")) and e["id"] not in refused]
             await self._send(src, _ACK, {"book": book_id, "ids": ids})
             if taken:
                 await self.after_change(book_id, taken, skip=src)
             return
         if meta["owner"] != src:
             return
-        self.state.merge(book_id, entries, from_owner=True)
+        _, refused = self.state.fold(book_id, entries, from_owner=True)
+        if refused:
+            # No room here. Saying "I have everything up to there" would make
+            # sure it is never sent again; the next round asks from where we are.
+            return
         if body.get("page") is True:
             top = body.get("top")
             top = top if isinstance(top, int) and not isinstance(top, bool) else 0
