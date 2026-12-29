@@ -31,11 +31,35 @@ from ... import updater
 from ..context import on_loop
 from ..errors import ControlError
 from ..params import param
-from ..plane import operation
+from ..plane import app_of, operation, reaches
 
 _FILE = 10.0            # reading or writing the configuration file
 _CONFIGURE = 10.0       # applying one transport's settings on the loop
 _LIVE = 15.0            # applying a whole form to the running node
+
+# Which right an edit needs, setting by setting. `manage` drives a node; what a
+# node *trusts* — whose code it takes, what it signs in its own name, whose word
+# it counts, who can reach the door it is managed through — is `govern`'s, and a
+# setting that decides one of those would otherwise be that decision under
+# another name. The list is of the ones `manage` may write: a setting added
+# tomorrow and not named here needs `govern` until somebody decides otherwise.
+MANAGED = frozenset({
+    "listen", "no_listen", "also_listen", "udp", "no_udp", "stun", "no_punch",
+    "punch_keepalive", "lan_discovery", "transport_balance", "dynamic_address",
+    "route_hold_minutes", "leaf_size", "finger_links", "link_idle_minutes",
+    "mlo_always", "mlo_skew_ms", "mlo_drop_percent",
+    "keepalive_fast_min_ms", "keepalive_fast_max_ms",
+    "keepalive_slow_min_ms", "keepalive_slow_max_ms",
+    "veil", "spool", "pseudo", "language", "no_chat", "fleet",
+    "update_check_minutes", "update_when_active", "recommend_version",
+})
+# The same question asked of an app, whose rights are permissions rather than a
+# distance: what decides this machine's program is `control.updates`, and what
+# decides whose word counts is `control.trust`, never `control.config`.
+_APP_NEEDS = {"release_quorum": "control.updates",
+              "release_auto_publish": "control.updates",
+              "update_branch": "control.updates",
+              "no_abuse_gossip": "control.trust"}
 
 # How the live settings reach the node, in groups. A group is applied in one
 # call because its members only make sense together: the four keepalive bounds
@@ -56,7 +80,7 @@ _UPDATES = {"update_check_minutes": "check_minutes",
 # writing the file is the whole of applying it.
 _FROM_FILE = ("update_branch", "language")
 LIVE_GROUPS = (_KEEPALIVE, _MLO, tuple(_UPDATES), _FROM_FILE,
-               ("punch_keepalive",), ("lan_discovery",),
+               ("no_punch",), ("punch_keepalive",), ("lan_discovery",),
                ("transport_balance",), ("dynamic_address",),
                ("mlo_always",), ("pseudo",), ("no_abuse_gossip",),
                ("route_hold_minutes",), ("leaf_size", "finger_links", "link_idle_minutes"))
@@ -97,8 +121,11 @@ async def apply_live(node, values: dict, changed) -> tuple[dict, list]:
             adjusted.update({"mlo_skew_ms": judged["skew_ms"],
                              "mlo_drop_percent": judged["drop_percent"]})
     if changed & set(_UPDATES):
+        # Only what changed: the rest of the file may disagree with the running
+        # node, and whoever moved the cadence did not ask for that to be settled.
         await attempt("updates", lambda: node.set_update_policy(
-            **{_UPDATES[name]: values[name] for name in _UPDATES}))
+            **{_UPDATES[name]: values[name] for name in _UPDATES
+               if name in changed}))
     if "mlo_always" in changed:
         await attempt("mlo_always", lambda: node.set_mlo_always(values["mlo_always"]))
     if "route_hold_minutes" in changed:
@@ -114,6 +141,9 @@ async def apply_live(node, values: dict, changed) -> tuple[dict, list]:
     if "transport_balance" in changed:
         await attempt("transport_balance",
                       lambda: node.set_transport_balance(values["transport_balance"]))
+    if "no_punch" in changed:
+        await attempt("no_punch",
+                      lambda: node.console_set_punch_enabled(not values["no_punch"]))
     if "punch_keepalive" in changed:
         await attempt("punch_keepalive",
                       lambda: node.console_set_punch_keepalive(values["punch_keepalive"]))
@@ -170,10 +200,10 @@ class ConfigModule:
 
     OPERATIONS = (
         operation("get", "The configuration file, its values and its problems",
-                  remote=True, timeout=_FILE),
+                  remote=True, timeout=_FILE, wants_origin=True),
         operation("save", "Apply what a running node can take, write the file",
                   [param("settings", "document")],
-                  changes=True, remote=True, timeout=_LIVE),
+                  changes=True, remote=True, timeout=_LIVE, wants_origin=True),
         operation("profile", "Move to one of the ten consumption/performance steps",
                   [param("step", "count")],
                   changes=True, remote=True, timeout=_LIVE),
@@ -182,23 +212,41 @@ class ConfigModule:
     def __init__(self, context) -> None:
         self._context = context
 
-    def op_get(self) -> dict:
+    def _may_write(self, origin: str, name: str) -> bool:
+        """May ``origin`` change this setting? :data:`MANAGED` says why some
+        need more than the operation itself does."""
+        if name in MANAGED:
+            return True
+        app_hex = app_of(origin)
+        if app_hex:
+            need = _APP_NEEDS.get(name)
+            perms = self._context.provided("perms")
+            return need is None or (perms is not None
+                                    and perms.allows(app_hex, need))
+        return reaches(origin, {"reach": "govern"})
+
+    def op_get(self, origin: str) -> dict:
         path = self._context.config_path
         if not path:
             return {"available": False,
                     "reason": "this node was not started from a configuration file",
                     "profiles": power.describe()}
         merged, problems = load_merged(path)
+        shown = node_config.public(merged)
+        for row in shown:
+            # What this console may not write is shown and not offered.
+            row["editable"] = (row["editable"]
+                               and self._may_write(origin, row["name"]))
         return {"available": True,
                 "path": path,
-                "settings": node_config.public(merged),
+                "settings": shown,
                 "problems": problems[:16],
                 "profile": power.match(merged),
                 "profiles": power.describe(),
                 "restart_required": False,
                 "can_restart": updater.restart_possible()[0]}
 
-    def op_save(self, settings: dict) -> dict:
+    def op_save(self, settings: dict, origin: str) -> dict:
         """Every field validated before anything is applied or written.
 
         A rejected value leaves the stored one alone, so one bad entry in a
@@ -217,6 +265,17 @@ class ConfigModule:
             # that were wrong and leave the rest of what was typed alone.
             raise ControlError("bad_request", "some settings were refused",
                                {"rejected": rejected[:16]})
+        # What *changes*, not what was sent: a form sends back every field it
+        # was shown, and leaving a value alone takes no right at all.
+        beyond = sorted(name for name in node_config.SETTINGS
+                        if merged.get(name) != before.get(name)
+                        and not self._may_write(origin, name))
+        if beyond:
+            need = "this app's permissions do not cover it" if app_of(origin) \
+                else "needs the govern capability"
+            raise ControlError("refused", "some settings were refused",
+                               {"rejected": [f"{name}: {need}"
+                                             for name in beyond[:16]]})
         return self._commit(path, before, merged)
 
     def op_profile(self, step: int) -> dict:
@@ -272,6 +331,8 @@ class ConfigModule:
                 self._tell_apps(merged.get("language", ""))
         try:
             node_config.save(path, merged)
+        except node_config.ConfigError as exc:
+            raise ControlError("failed", str(exc)[:200]) from None
         except OSError as exc:
             raise ControlError(
                 "failed",

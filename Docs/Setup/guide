@@ -240,8 +240,24 @@ expose cannot be invented from the browser. Most settings apply to the running
 node as soon as they are saved (`config.LIVE`: addressing, multi-link and
 keepalive bounds, the update sweep, the name, abuse gossip…); the ones read only
 at startup — listeners, ports, the console, the apps — wait for a restart, and
-the page lists them apart. Above the form, a ten-step *Energy and performance*
+the page lists them apart. A value carrying a control character or any kind of
+line break is refused, on the way in and in a file edited by hand. Above the form, a ten-step *Energy and performance*
 bar sets the live ones a battery cares about in one move.
+
+**Network → Reachability** writes the same file: hole punching (`no_punch`), the
+NAT keepalive, LAN discovery, UDP (`udp`, `no_udp`), and the addresses listened
+on. The first TCP address is `listen`; removing it sets `no_listen` rather than
+losing it. Every other address goes in `also_listen`, URIs separated by spaces:
+
+```
+no_listen = false
+also_listen = tcp://0.0.0.0:9100 veil://0.0.0.0:9443
+```
+
+One that cannot be opened at startup is reported and skipped. Each of those
+operations answers `persisted`, and a `note` when it is false: a node without a
+file, a file that cannot be written, or an address that came from the command
+line and will be back with it.
 
 #### Transport settings (`scheme.option`)
 

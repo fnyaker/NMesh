@@ -416,6 +416,12 @@ async def main() -> None:
                     help="UDP listen port for hole punching (default 9001)")
     ap.add_argument("--no-udp", action="store_true", default=None,
                     help="disable the UDP listener (punching stays controllable from the console)")
+    ap.add_argument("--no-listen", action="store_true", default=None,
+                    help="do not open the TCP address --listen names")
+    ap.add_argument("--also-listen", default=None, metavar="URIS",
+                    help="more addresses to listen on, separated by spaces")
+    ap.add_argument("--no-punch", action="store_true", default=None,
+                    help="never open a path through a NAT by hole punching")
     ap.add_argument("--stun", action="store_true", default=None,
                     help="use STUN to discover public UDP address (fallback)")
     ap.add_argument("--punch-keepalive", action="store_true", default=None,
@@ -528,7 +534,7 @@ async def main() -> None:
     # rather than building "tcp://tcp://…", which binds but prints an address
     # nobody can connect to.
     listen_addr = args.listen.removeprefix("tcp://")
-    listen_uris = [f"tcp://{listen_addr}"]
+    listen_uris = [] if args.no_listen else [f"tcp://{listen_addr}"]
     if args.spool:
         listen_uris.append(f"spool://{args.spool}")
     if args.veil:
@@ -536,13 +542,26 @@ async def main() -> None:
             listen_uris.append(f"veil://{args.veil.removeprefix('veil://')}")
         else:
             print("  Veil          : not listening — set veil.key (12 characters or more) in the config file")
+    # Added from the console, or by hand. One the node cannot open is said and
+    # skipped: it must not cost the others.
+    also_listen = [uri for uri in str(args.also_listen or "").split()
+                   if uri not in listen_uris]
     await node.start(listen_uris)
+    for uri in also_listen:
+        try:
+            await node.console_add_listen(uri)
+        except Exception as exc:
+            print(f"  Listener      : {uri} not opened — {str(exc) or type(exc).__name__}")
+    if args.no_punch:
+        node.console_set_punch_enabled(False)
     # Discover public IP before printing so advertised URIs include it
     pub_ip = await node.discover_public_ip()
     if args.udp is not None and not args.no_udp:
         await node.start_udp(args.udp)
-        if args.punch_keepalive:
-            node.console_set_punch_keepalive(True)
+    # Outside the test above: with UDP off it is kept, and holds from the moment
+    # somebody starts the listener.
+    if args.punch_keepalive:
+        node.console_set_punch_keepalive(True)
     if args.transport_balance is not None:
         try:
             node.set_transport_balance(args.transport_balance)
@@ -650,7 +669,9 @@ async def main() -> None:
                               console.generated_password)
 
     print("=" * 60)
-    print(f"  NMesh node    : {node.id.raw.hex()[:16]}…  listening tcp://{listen_addr}")
+    print(f"  NMesh node    : {node.id.raw.hex()[:16]}…  "
+          + (f"listening tcp://{listen_addr}" if not args.no_listen
+             else "no TCP address (no_listen)"))
     print(f"  Config        : {config_path}")
     # An ignored configuration file is how a node ends up running settings
     # nobody chose. Say it here, where the operator is already looking, not in a

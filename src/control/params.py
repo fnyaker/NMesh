@@ -89,6 +89,9 @@ MAX_BLOB = 32 * 1024
 # hash already decides.
 MAX_ID_HEX = 256
 
+# Everything some reader takes for the end of a line (`str.splitlines`), not
+# only the two a keyboard makes.
+_BREAKS_RE = re.compile("[\n\r\x0b\x0c\x1c-\x1e\x85\u2028\u2029]")
 _HEX_RE = re.compile(r"^[0-9a-f]*$")
 _KEY_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_.:-]{0,%d}$" % (MAX_KEY - 1))
 _NAME_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
@@ -148,7 +151,7 @@ def _scalar(raw, where: str):
                 "bad_request", f"{where} is longer than {MAX_VALUE} characters")
         if "\x00" in raw:
             raise ControlError("bad_request", f"{where} contains a null byte")
-        if "\n" in raw or "\r" in raw:
+        if _BREAKS_RE.search(raw):
             # The same refusal `line` makes, and for the sharper version of the
             # same reason: these values are written into a configuration file,
             # one `name = value` per line, so a newline in one does not make a
@@ -225,7 +228,7 @@ def coerce(field: dict, raw):
         if len(text) > MAX_LINE:
             raise ControlError("bad_request",
                                f"longer than {MAX_LINE} characters")
-        if "\n" in text or "\r" in text or "\x00" in text:
+        if "\x00" in text or _BREAKS_RE.search(text):
             raise ControlError("bad_request", "must be a single line")
         return text
     if kind == "document":

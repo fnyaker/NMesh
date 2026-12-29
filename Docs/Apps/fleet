@@ -68,7 +68,7 @@ which is the one grant whose meaning *is* "every other one".
 | `shell` | opening an interactive shell as the node's user — **and browsing, downloading and uploading its files**, which is the same authority through a different door |
 | `docker` | driving that machine's docker: containers, images, compose stacks, and the Portainer in front of them. **Equivalent to root** — the docker socket is |
 | `manage` | driving this node's **web console** remotely — **the target's console password is still required** |
-| `govern` | deciding what that node **trusts**: pinning signing keys, installing and publishing releases, minting invitations, holding private keys. Needs `manage` to be of any use |
+| `govern` | deciding what that node **trusts**: pinning signing keys, installing and publishing releases, minting invitations, holding private keys, pinning roots and witnesses, granting apps their permissions, exposing the console. Needs `manage` to be of any use |
 | `passwordless` | opening this node's console **without** its password: the grant is the second key. Needs `manage` to be of any use |
 | `apps` | using this node's **apps** from a remote console: chat's page, and every operation an app declares — not only those it marked as travelling. Needs `manage` to be of any use |
 | `full` | **everything**: every capability above, every console operation answered as if the operator sat at this machine (those that never travel included), and the nodes this one manages, reached *through* it |
@@ -131,6 +131,9 @@ it is the handful of things that are not operation but judgement:
 | pinning and subscribing to a **package** | the same decision, reached through a record |
 | **private keys** this node holds, and the passphrases over them | custody, not configuration |
 | minting an **invitation**, a ticket or a block | who is let into its network — a credential, not a setting |
+| **roots, witnesses**, revoking a membership, forgiving a node | whose word it takes, and what it holds against whom |
+| what an **app** may do there | a permission is given by whoever answers for the node |
+| the **settings** that decide any of it: automatic publishing, the quorum, the branch followed, abuse gossip, where the console listens and whether over TLS | the same decisions, under a setting's name |
 
 Handing somebody the console so they can restart a service should not hand them
 the choice of what the machine is allowed to run next. So it is a second word,
@@ -140,7 +143,7 @@ on its own — `manage` is what carries the call.
 With it, **everything a node can do is reachable from a console anywhere**, the
 four-hundred-second operations included: those travel as *jobs* rather than as
 calls (`Docs/Architecture/control-plane.md`). Without it, a console reaches
-every read and every operational write, and none of the five rows above.
+every read and every operational write, and none of the rows above.
 
 One consequence worth stating plainly: a passphrase typed into a console
 managing another node now **travels** — inside the mesh session, to a machine
@@ -224,7 +227,7 @@ offering an action (the fleet snapshot's `managed` rows and `fleet.relation`).
 The target node does not answer by itself: it **replays the call against its own
 console**, over HTTP on loopback, exactly as a browser on that machine would
 (`src/apps/fleet_console.py`). So the session check, the body caps, **the
-login's anti-bruteforce lockout**, every route and every refusal are the ones
+login's slowing of guesses**, every route and every refusal are the ones
 already written and already tested. The app is a pipe, not an authority. The
 console's self-signed certificate is **pinned** by fingerprint: a process
 squatting the port cannot answer in its place.
@@ -1222,7 +1225,7 @@ behind a NAT on the other side of the world.
 > minutes on a small machine: `generate_invite(ttl)` therefore allows a longer
 > window (3 h at provisioning, bounded by `invite._MAX_TTL`). It stays
 > **single-use**, delivered to a single machine over an authenticated SSH
-> channel, and the anti-bruteforce lockout applies unchanged.
+> channel, and guesses are slowed as at the login page.
 
 The pre-authorisation carries the **operator's node id and public key**
 (delivered over the authenticated SSH channel, which is that side's root of

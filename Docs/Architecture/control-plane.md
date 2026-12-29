@@ -173,9 +173,11 @@ refused the 8 kB signing key `releases.publish` takes. So its shape is checked
 is handed on untouched for the target operation's own `bind` to judge. One
 authority per argument, and it is the operation that declared it.
 
-A `document`'s leaves may not contain a newline, and that is not a nicety.
-These values are written into a configuration file, one `name = value` per
-line, so a newline in a value makes a **second setting** rather than a longer
+A `document`'s leaves (and a `line`) may not contain a line break, and that is
+not a nicety — nor is it only `\n`: the vertical tab, the form feed, `\x1c` to
+`\x1e`, `\x85` and the Unicode separators U+2028 and U+2029 each end a line for
+somebody. These values are written into a configuration file, one `name = value`
+per line, so a break in a value makes a **second setting** rather than a longer
 one — which is how a value for `spool`, editable here, wrote a `launch` line,
 which deliberately is not (`gotchas.md`, "a value with a newline in it is not
 one value"). The file layer refuses it too: a check in one layer is a check
@@ -354,6 +356,30 @@ What each of them covers:
 | `packages.trust` `subscribe` `install` | the same decision, reached through a record |
 | `keys.*` (bar the overview) | private keys this node holds, and the passphrases over them |
 | `join.invite` `ticket` `block` | who is let into its network — a credential, not a setting |
+| `trust.*` | which roots it accepts, whose memberships and grudges it drops, whose word it counts |
+| `apps.permit` `grant` `forget` | what an app may do here (`grant` is `permit` under its older name) |
+| some settings of `config.save` | the same decisions under a setting's name, below |
+
+**A setting is classified like an operation.** `config.save` is one operation
+over the whole file, and while it asked for `manage` alone, `release_quorum`,
+`release_auto_publish` and `update_branch` were the first two rows of this table
+through another door. So `MANAGED` (`src/control/modules/settings.py`) names the
+settings `manage` may write; every other one — those three, `no_abuse_gossip`,
+and what opens or moves the door the node is managed through (`console_host`,
+`console_port`, `no_tls`, `connector_port`) — needs `govern`, and so does one
+added tomorrow until somebody classifies it. What counts is what *changes*: a
+form sends every field back, and leaving a value alone takes no right. A refused
+save applies nothing, names the settings in `detail.rejected`, and `config.get`
+answers `editable: false` for them to a console that may not write them. An app
+is asked for the permission that names the decision instead: `control.updates`
+for the first three, `control.trust` for the gossip. `launch` and the other
+file-only settings are nobody's to write from here, whatever they hold.
+
+**The older routes outside the plane ask for the same.** `/api/relay/invite` and
+`/api/connect/accept` hand out a way into the network, `/api/app/publish` and
+`/api/store/publish` sign in the node's name; the relay reaches them by path, so
+the console holds a replayed call to `govern` there itself
+(`webconsole._GOVERN_ROUTES`).
 
 `store` stays on `manage`, and the distinction is worth stating: installing a
 **node release** replaces the code this process is running, while installing an
@@ -431,7 +457,7 @@ keeps working, with one implementation behind it.
 | Module | Operations | Older route |
 |---|---|---|
 | `node` | `state` `list` `ping` `ping_node` `speedtest`~ `forget` `rootcert` `restart` `retry`~ | `/api/state`, `/api/nodes`, `/api/ping`, `/api/ping/node`, `/api/nodes/forget`, `/api/rootcert`, `/api/restart`, `/api/peers/retry` |
-| `trust` | `add` `untrust` `revoke` `forgive` `accept_change` `witness` | `/api/trust`, `/api/trust/*` |
+| `trust` | `add`\* `untrust`\* `revoke`\* `forgive`\* `accept_change`\* `witness`\* | `/api/trust`, `/api/trust/*` |
 | `network` | `probe` `recheck` `dynamic` `balance` `mlo` `punch` `punch_keepalive` `punch_open` `discovery` `udp` `listen` `unlisten` | `/api/reachability/probe`, `/api/net/recheck`, `/api/addressing/*`, `/api/mlo`, `/api/punch*`, `/api/lan/discovery`, `/api/udp`, `/api/listen`, `/api/unlisten` |
 | `config` | `get` `save` `profile` | `/api/config` |
 | `transports` | `options` `save` | `/api/transports` |
@@ -441,7 +467,7 @@ keeps working, with one implementation behind it.
 | `pseudo` | `get` `search` `save` `lookup`~ | `/api/pseudo` (`?q=`, `?wide=1`) |
 | `control` | `catalogue` `changes` | — |
 | `jobs` | `start` `poll` `list` `forget` | — (new) |
-| `apps` | `catalogue` `call` `list` `set` `grant` `permissions` `permit`\* `forget`\* `token`° `api` | `/api/app-api`, `/api/app-call`, `/api/apps/*` |
+| `apps` | `catalogue` `call` `list` `set` `grant`\* `permissions` `permit`\* `forget`\* `token`° `api` | `/api/app-api`, `/api/app-call`, `/api/apps/*` |
 | `releases` | `overview` `check`~ `apply`\*~ `publish`\*~ `install`\*~ `trust`\* `untrust`\* `auto`\* `endorse`\* | `/api/releases`, `/api/releases/*`, `/api/update/check`, `/api/update/apply` |
 | `packages` | `search` `held` `entry` `lookup`~ `describe`~ `install`\*~ `trust`\* `subscribe`\* | `/api/packages`, `/api/packages/<id>`, `/api/packages/*` |
 | `keys` | `overview` `create`\*~ `adopt`\*~ `offer`\*~ `accept`\*~ `refuse`\* `forget`\* | `/api/keys`, `/api/keys/*` |
