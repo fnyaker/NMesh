@@ -21,7 +21,7 @@ import zlib
 from src import (accusation, app_auth, app_package, app_perms, console_feed,
                  core_release, features, join_ticket, key_share, lan_discovery,
                  pkg_dir, pseudo_dir, revocation, stop_relay, stun)
-from src.apps import call, fleet_provision
+from src.apps import call, chat, fleet_provision
 from src.cert import Certificate
 from src.control import frame
 from src.crypto import CryptoIdentity
@@ -305,6 +305,40 @@ def _call_seeds():
     return [lambda: call.encode_header(call.AudioFormat(48000, 1, 2), 960)]
 
 
+class _NoClient:
+    """A chat app's connector that goes nowhere."""
+
+    async def send(self, _target, _payload):
+        pass
+
+
+def _chat_message(data: bytes):
+    """One payload from a peer, whatever its type, on an app that already has a
+    transfer open — with the chunk and the notice that would end it."""
+    app = chat.ChatApp(_NoClient())
+    for payload in (_chat_seeds()[0](), data):
+        app._dispatch(NodeID(b"\x01" * 20), payload)
+    app._sweep_transfers(float("inf"))
+    assert not app._transfers
+
+
+def _chat_seeds():
+    mid = b"m" * chat.MSG_ID_LEN
+    scope = b"\x00" * chat.GROUP_ID_LEN
+    name = b"photo.png"
+    return [
+        lambda: (bytes([chat._FILE_OFFER]) + mid + scope
+                 + chat._OFFER.pack(1, 1, 4, b"\x00" * 32, len(name)) + name),
+        lambda: bytes([chat._FILE_CHUNK]) + chat._CHUNK.pack(1, 0) + b"data",
+        lambda: bytes([chat._FILE_FAILED, 1]) + mid,
+        lambda: bytes([chat._TEXT]) + mid + scope + b"hello",
+        lambda: bytes([chat._RECEIPT, 1]) + scope + struct.pack("!H", 1) + mid,
+        lambda: bytes([chat._PROFILE]) + struct.pack("!H", 3) + b"bio" + b"avatar",
+        lambda: (bytes([chat._GROUP_INVITE]) + mid + struct.pack("!H", 4) + b"team"
+                 + struct.pack("!H", 1) + b"\x02" * 20),
+    ]
+
+
 def _have_seeds():
     return [lambda: b"managed:1a2b3c4d,jobs:00ff00ff,log:deadbeef"]
 
@@ -368,6 +402,7 @@ TARGETS = [
     Target("stun", _stun_parse, (), _seeds(_stun_seeds)),
     Target("lan_answer", lan_discovery._decode_answer, (), _seeds(_lan_seeds)),
     Target("call_header", call.decode_header, (), _seeds(_call_seeds)),
+    Target("chat_message", _chat_message, (), _seeds(_chat_seeds)),
     Target("console_have", _console_have, (), _seeds(_have_seeds)),
 ]
 

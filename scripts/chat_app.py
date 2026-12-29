@@ -23,7 +23,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from src.data_connector import ConnectorClient
 from src.app_channel import CHAT_APP_ID
 from src.node_id import NodeID
-from src.apps.chat import ChatApp, TextMessage, FileReceived, Frame
+from src.apps.chat import (ChatApp, FileFailed, FileNotReceived, FileReceived,
+                           Frame, TextMessage)
 from src.apps.chat_web import ChatWebServer
 
 
@@ -38,6 +39,10 @@ async def _print_events(app: ChatApp) -> None:
             with open(path, "wb") as f:
                 f.write(ev.data)
             print(f"\n[{who}] sent file {ev.name} ({len(ev.data)} B) → saved {path}\n> ",
+                  end="", flush=True)
+        elif isinstance(ev, FileFailed):
+            what = "a file you sent" if ev.outgoing else f"file {ev.name}"
+            print(f"\n[{who}] {what} was not received ({ev.reason})\n> ",
                   end="", flush=True)
         elif isinstance(ev, Frame):
             print(f"\n[{who}] frame #{ev.seq} ({ev.latency_ms:.1f} ms)\n> ",
@@ -83,10 +88,13 @@ async def main() -> None:
                     print("set a peer first (/peer <hex>)")
                 else:
                     path = line[6:].strip()
-                    with open(path, "rb") as f:
-                        data = f.read()
-                    await app.send_file(peer, os.path.basename(path), data)
-                    print(f"sent {path} ({len(data)} B)")
+                    try:
+                        with open(path, "rb") as f:
+                            data = f.read()
+                        await app.send_file(peer, os.path.basename(path), data)
+                        print(f"sent {path} ({len(data)} B)")
+                    except (OSError, ValueError, FileNotReceived) as exc:
+                        print(f"not sent: {exc}")
             elif line and peer is not None:
                 await app.send_text(peer, line)
             elif line:

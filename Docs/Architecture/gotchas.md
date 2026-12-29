@@ -2748,6 +2748,21 @@ the list looked right wherever anybody looked. Bounded lists now go through
 turn. → When a list is cut, check what the cut keeps, not only what the full
 list holds.
 
+## A slot whose release depends on the other side finishing
+
+Chat freed an inbound file's slot when its last chunk arrived, and nowhere else.
+A sender that lost its link eight times left eight slots taken until the node
+restarted, and every later file from it — five bytes included — was dropped with
+neither side told. Its neighbour: the receiver counts 2000 chunks per ten
+seconds and the sender did not know, so a 100 MB file on a fast link lost the
+chunks past the count and never completed.
+
+> **Whatever a peer can open has to end without it:** a deadline that only
+> *progress* moves (not any packet, or repeating one holds it for free), a byte
+> budget, and a word to both ends. And a limit the receiver enforces is one the
+> sender has to pace itself under. Chat's answer is in
+> [`Docs/Apps/chat`](../Apps/chat), *A file that does not arrive*.
+
 ## Integration tests that shared a port
 
 Two integration failures read as load for months and were not: `test_fleet` and
