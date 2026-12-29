@@ -154,6 +154,7 @@ class TestAPowerCut:
         """The same package, prepared, dropped by a step that is cut, and asked
         for again."""
         world = World(tmp_path).fresh("0.5.0")
+        world.step()                    # what a step sets aside is there already
         prepared = world.prepare(*world.package("0.6.0"))
         assert killed_at(2, world._tidy)
         assert not world._ready(prepared)

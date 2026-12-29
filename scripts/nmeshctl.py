@@ -809,15 +809,20 @@ def _send_package(node: Node, path: str) -> None:
     _send(node, "artifact", data)
 
 
+def _plain(text) -> str:
+    """What another node says, without what would drive this terminal."""
+    return "".join(c if c.isprintable() else " " for c in str(text))[:500]
+
+
 def _show_offer(node: Node, current: str, offer: dict) -> None:
-    print(f"{node.name}: {current} -> {offer['version']}  (from {offer.get('source')})")
+    print(_plain(f"{node.name}: {current} -> {offer['version']}  (from {offer.get('source')})"))
     for signer in offer.get("signers") or []:
-        print(f"  signed by {signer.get('name') or signer['key_id'][:16]}"
+        print(f"  signed by {_plain(signer.get('name') or signer['key_id'][:16])}"
               + ("" if signer.get("accepted") else "  NOT ACCEPTED HERE"))
     if not offer.get("signers"):
         print("  signed by nobody")
     for line in str(offer.get("notes") or "").splitlines():
-        print(f"  | {line}")
+        print(f"  | {_plain(line)}")
 
 
 def _convert(node: Node, yes: bool) -> None:

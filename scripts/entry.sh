@@ -2,6 +2,7 @@
 # nmesh-entry: the stable <prefix>/start.sh. Settles which version runs
 # (boot.py), then starts it. Options go to scripts/nmesh_node.py.
 #   NMESH_STEP_ONLY=1       settle and stop: what a service runs as root
+#   NMESH_STEP_DONE=1       the service has just taken the step: once is one start
 #   NMESH_SERVICE_MANAGED=1 something else starts the node again when it dies
 prefix=$(cd "$(dirname "$0")" && pwd) && cd "$prefix" || exit 1
 DATA=${NMESH_DATA:-$prefix/data}
@@ -38,7 +39,8 @@ launch() {
 if [ -n "${NMESH_STEP_ONLY:-}" ]; then step; exit 0; fi
 [ -z "${NMESH_UDP_PORT:-}" ] || set -- --udp "$NMESH_UDP_PORT" "$@"
 watch="" stopping="" child="" status=0
-step; state=$?
+state=0
+[ -n "${NMESH_STEP_DONE:-}" ] && [ -n "${NMESH_SERVICE_MANAGED:-}" ] || { step; state=$?; }
 if [ "$state" -ne 10 ] || [ -n "${NMESH_SERVICE_MANAGED:-}" ]; then launch "$@"; fi
 
 # On trial with nothing to start it again: stay, and do it.

@@ -93,6 +93,11 @@ be shown, never added.
 | the node installs on its own (`updates = auto`) | **two different** accepted keys, a newer version, not one refused here |
 | no key is accepted here at all | nothing can be verified: only a person, with an explicit "unsigned", and never where root owns the program |
 
+In a system install `person` is the node's word, because the console is the node's.
+A node somebody took over can therefore claim it: it can have any version signed
+**once** installed, and by going back first, one older than the version it ran.
+It can never have anything installed that no accepted key signed.
+
 An installation always moves to a **newer** version. Going back is a different
 operation, and only ever to `previous`.
 
@@ -151,9 +156,12 @@ whatever goes wrong is printed and the current version starts. In order, under
    that fails leaves a readable reason in `state.json` and changes nothing.
 4. **Count** this start, if a trial is open.
 5. **Repair** the environment if `cryptography` no longer loads in it: a
-   distribution upgrade took its Python away. The old one is kept until the new
+   distribution upgrade took its Python away, or a repair was cut. The old one is kept until the new
    one is there.
 6. **Clean** leftovers.
+
+`<prefix>/.room` is 256 KiB set aside: given back when `state.json` cannot be
+written, so a full disk does not keep a version that fails, and made again after.
 
 It exits with 0, 10 (a trial is open) or 11 (it just went back). A stage that
 fails is said and does not stop the next.
@@ -219,8 +227,10 @@ A tree installed by an older version has its files directly in `<prefix>` and
 becomes the stable one. An old service unit calls `<prefix>/start.sh` and needs no
 change. That first step is the root `start.sh`'s: an update made by an older version
 leaves the new tree on the *old* trial (`src/boot_guard.py`), which must end first,
-with the tree still where that guard can put the other one back. So the first start
-after it converts, and a node restarting itself goes through `start.sh` for it.
+with the tree still where that guard can put the other one back. So
+`src/boot_guard.py`, the part of `start.sh` that calls it and `clean_stop` stay for
+as long as a node may arrive from 0.4.x: they are what puts such a node back. The
+first start after it converts, and a node restarting itself goes through `start.sh` for it.
 
 Keys pinned for this node's own program become `keys.json`.
 `sudo ./install.sh` then turns an old system install into a root-owned one.

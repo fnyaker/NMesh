@@ -241,5 +241,35 @@
     "tests": [
       "tests/test_boot_step.py::TestTheEntryScript::test_three_failures_in_a_terminal_go_back"
     ]
+  },
+  {
+    "id": "boot-room",
+    "what": "On a full disk a version that fails is started for ever.",
+    "file": "src/boot.py",
+    "old": "            os.unlink(self._path(\".room\"))\n            _write",
+    "new": "            _write",
+    "tests": [
+      "tests/test_boot_step.py::TestInstalling::test_a_full_disk_does_not_keep_a_version_that_fails"
+    ]
+  },
+  {
+    "id": "boot-cut-rebuild",
+    "what": "An environment whose rebuild was cut is taken for a whole one.",
+    "file": "src/boot.py",
+    "old": "            self._set_environment(tree)     # made again, and cut half-way\n",
+    "new": "            pass\n",
+    "tests": [
+      "tests/test_boot_step.py::TestNothingPreventsAStart::test_an_environment_whose_rebuild_was_cut"
+    ]
+  },
+  {
+    "id": "entry-step-once",
+    "what": "A start prepared by the service is counted twice.",
+    "file": "scripts/entry.sh",
+    "old": "[ -n \"${NMESH_STEP_DONE:-}\" ] &&",
+    "new": "[ -n \"\" ] &&",
+    "tests": [
+      "tests/test_boot_step.py::TestTheEntryScript::test_a_start_the_service_prepared_is_counted_once"
+    ]
   }
 ]

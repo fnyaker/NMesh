@@ -597,6 +597,16 @@ class TestSigningKeys:
         assert run("keys", "remove", row["key_id"], "--yes")[0] == 0
         assert json.loads(path.read_text()) == {"keys": []} and not node.asked
 
+    def test_an_offer_cannot_drive_the_terminal(self, capsys):
+        class There:
+            name = "far"
+        ctl._show_offer(There, "0.5.0", {
+            "version": "0.6.0\x1b[2J", "source": "mesh", "notes": "one\x1b]0;x\x07\ntwo",
+            "signers": [{"name": "A\x1b[1A\u202e", "key_id": "", "accepted": False}]})
+        out = capsys.readouterr().out
+        assert "\x1b" not in out and "\u202e" not in out and "\x07" not in out
+        assert "NOT ACCEPTED HERE" in out and out.count("  | ") == 2
+
     def test_help_on_keys_asks_no_console(self, capsys):
         with pytest.raises(SystemExit) as stop:
             ctl.main(["keys", "--help"])

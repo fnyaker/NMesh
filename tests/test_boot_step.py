@@ -143,6 +143,19 @@ class TestInstalling:
         monkeypatch.setattr(boot, "_write", full)
         assert world.step() == boot.ON_TRIAL and world.whole() == "0.6.0"
 
+    def test_a_full_disk_does_not_keep_a_version_that_fails(self, world, monkeypatch):
+        world.install("0.6.0")
+        write, room = boot._write, world._path(".room")
+        assert os.path.getsize(room) == boot.ROOM
+
+        def full(path, *rest):
+            if os.path.exists(room):
+                raise OSError(28, "No space left on device")
+            write(path, *rest)
+        monkeypatch.setattr(boot, "_write", full)
+        assert [world.start() for _ in range(3)] == ["0.6.0", "0.6.0", "0.5.0"]
+        assert world.is_refused("", "0.6.0") and os.path.exists(room)
+
     def test_the_same_request_twice_is_one_installation(self, world):
         world.install("0.6.0")
         world.install("0.6.0")
@@ -287,6 +300,16 @@ class TestNothingPreventsAStart:
         os.unlink(python)
         os.symlink("/nonexistent/python3.12", python)
         assert world.start() == "0.5.0" and len(world.built) == 2
+
+    @pytest.mark.parametrize("kept", (True, False))
+    def test_an_environment_whose_rebuild_was_cut(self, world, kept):
+        """Its first half loads, so trying it says nothing."""
+        env_dir = os.path.realpath(os.path.join(world.tree(world.current()), ".env"))
+        if kept:
+            shutil.copytree(env_dir, env_dir + ".old", symlinks=True)
+        os.unlink(os.path.join(env_dir, ".ready"))
+        assert world.start() == "0.5.0" and len(world.built) == (1 if kept else 2)
+        assert os.path.isfile(os.path.join(env_dir, ".ready"))
 
     def test_or_kept_when_it_cannot_be(self, world):
         python = world._python(world.current())
@@ -498,7 +521,7 @@ class TestTheLayoutBefore:
         old.confirm()
         old.step()
         assert sorted(os.listdir(old.prefix)) == [
-            "boot.py", "current", "envs", "keys.json"][:3] + [
+            ".room", "boot.py", "current", "envs"] + [
             "lock", "nmesh.conf", "previous", "start.sh", "state.json", "versions"]
 
     def test_a_checkout_that_became_one_keeps_its_files(self, old):
@@ -660,6 +683,15 @@ class TestTheEntryScript:
             [["0.6.0", "--udp", "9009", "--no-udp", "a", "b"]] * 3
             + [["0.5.0", "--udp", "9009", "--no-udp", "a", "b"]])
         assert "back to 0.5.0" in out
+
+    def test_a_start_the_service_prepared_is_counted_once(self, installed):
+        """A node that runs as root could take the step a second time."""
+        write_tree(installed.data, {"act-0.6.0": "7"})
+        for boots in (1, 2):
+            installed.step()
+            self._start(installed, NMESH_SERVICE_MANAGED="1",
+                        NMESH_STEP_DONE="1").communicate(timeout=60)
+            assert installed._load()["trial"]["boots"] == boots
 
     def test_a_service_is_started_again_by_its_manager(self, installed):
         write_tree(installed.data, {"act-0.6.0": "7"})

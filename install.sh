@@ -817,10 +817,10 @@ $(if [ -n "$python" ]; then cat <<STEP
 Environment="HOME=$data"
 Environment=NMESH_STEP_DONE=1
 # As root, before the node: installs the version asked for, or puts the last one
-# back. It never stops the node from starting. An hour, because a small machine
-# may have liboqs to compile.
+# back. It never stops the node from starting. Two hours, because a small machine
+# may take one to compile liboqs, and the step must be there to say it failed.
 ExecStartPre=+-/usr/bin/env "HOME=$ROOT_HOME" $python -I -B "$prefix/boot.py" step --prefix "$prefix" --data "$data"${user:+ --user $user}
-TimeoutStartSec=3600
+TimeoutStartSec=7200
 STEP
 fi)
 ExecStart="$prefix/start.sh" $args

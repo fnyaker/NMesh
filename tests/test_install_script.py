@@ -17,6 +17,8 @@ from pathlib import Path
 
 import pytest
 
+from src import boot
+
 ROOT = Path(__file__).resolve().parent.parent
 INSTALL = ROOT / "install.sh"
 BASH = shutil.which("bash")
@@ -214,7 +216,7 @@ class TestServiceUnits:
         home = re.search(r'"HOME=([^"]*)"', step).group(1)
         assert home and not home.startswith("/var/lib/my nmesh")
         # Compiling liboqs outlasts systemd's 90 seconds.
-        assert int(re.search(r"^TimeoutStartSec=(\d+)$", out, re.M).group(1)) >= 1800
+        assert int(re.search(r"^TimeoutStartSec=(\d+)$", out, re.M).group(1)) >= 2 * boot.BUILD_TIMEOUT
         assert "Environment=NMESH_STEP_DONE=1\n" in out
 
     def test_a_personal_unit_leaves_the_step_to_start_sh(self, tmp_path):

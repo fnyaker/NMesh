@@ -52,6 +52,7 @@ MAX_DEPTH = 32
 LOCK_WAIT = 10.0             # what a start waits for an installation under way
 CHECK_TIMEOUT = 120.0
 TRY_TIMEOUT = 120.0
+ROOM = 256 * 1024            # kept on the disk for the day it is full
 BUILD_TIMEOUT = 3600.0       # liboqs compiled on a small machine
 
 # What `boot.py step` exits with. Anything else is a step that failed, and the
@@ -466,7 +467,14 @@ class Versions:
             return empty_state()
 
     def _save(self, state: dict) -> None:
-        _write(self._path("state.json"), json.dumps(state, indent=1).encode() + b"\n", 0o644)
+        content = json.dumps(state, indent=1).encode() + b"\n"
+        try:
+            _write(self._path("state.json"), content, 0o644)
+        except OSError:
+            # A full disk must not keep a version that fails: what was set aside
+            # for this moment makes the room.
+            os.unlink(self._path(".room"))
+            _write(self._path("state.json"), content, 0o644)
 
     def trial(self) -> dict | None:
         """The trial the running version still has to pass, or None."""
@@ -533,7 +541,8 @@ class Versions:
     def _update_dir(self, *names: str) -> int | None:
         """``<data>/update``, or a directory in it, reached without a link."""
         try:
-            here = os.open(self.data, os.O_RDONLY | getattr(os, "O_CLOEXEC", 0))
+            here = os.open(self.data, os.O_RDONLY | getattr(os, "O_CLOEXEC", 0)
+                           | getattr(os, "O_DIRECTORY", 0))     # a pipe would wait
         except OSError:
             return None
         for name in ("update", *names):
@@ -804,6 +813,8 @@ class Versions:
         if not self._ours(current):
             return
         tree = self.tree(current)
+        if not os.path.isfile(os.path.join(tree, ".env", ".ready")):
+            self._set_environment(tree)     # made again, and cut half-way
         env = self._environ(tree)
         status, _ = self._run([self._python(current), "-I", "-c", "import cryptography"],
                               tree, env, TRY_TIMEOUT, as_node=True)
@@ -1284,6 +1295,9 @@ class Versions:
     def _tidy(self) -> None:
         """Remove every version and environment that is neither current nor the
         way back, and what is left of the layout before with its last version."""
+        if not os.path.exists(self._path(".room")):
+            with contextlib.suppress(OSError):
+                _write(self._path(".room"), bytes(ROOM), 0o600)
         kept = {self.current(), self._linked("previous")} - {None}
         if self.current() is None or self._load()["switch"] is not None:
             return
