@@ -96,6 +96,8 @@ CSS = """
   border-radius:var(--r-md);background:var(--surface);color:var(--text);
   border:1px solid var(--border);box-shadow:var(--shadow-2);
   font:var(--fs-sm)/1.4 var(--font)}
+.t-paste{max-height:40vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;
+  font:var(--fs-xs)/1.5 var(--mono)}
 .term .t-status[hidden],.term .t-status button[hidden]{display:none}
 """
 
@@ -239,6 +241,7 @@ const T_DEC_GRAPHICS = {
 
 const T_SCROLLBACK = 2000;      // lines kept above the screen
 const T_PENDING_MAX = 4096;     // an unterminated escape is dropped, never grown
+const T_CELL_MAX = 32;          // combining marks kept on one cell
 
 function Term(cols, rows){
   this.cols = Math.max(2, cols | 0); this.rows = Math.max(1, rows | 0);
@@ -270,10 +273,11 @@ Term.prototype.touch = function(y){
 };
 Term.prototype.touchAll = function(){ this.allDirty = true; };
 Term.prototype.blankRow = function(){
-  const row = new Array(this.cols);
-  for(let i = 0; i < this.cols; i++) row[i] = {c:" ", s:T_PLAIN, w:1};
-  return row;
+  return new Array(this.cols).fill({c:" ", s:T_PLAIN, w:1});
 };
+// The cells of a blank row are one object: a cell is replaced, never written into,
+// and a program can ask for a blank screen in three bytes.
+//
 // Erasing paints the *current* background, which is how a full-screen program
 // fills a panel: it sets a background and erases. Without this every painted
 // area comes back the colour of the page.
@@ -283,9 +287,7 @@ Term.prototype.eraseCell = function(){
   return {c:" ", s:style, w:1};
 };
 Term.prototype.eraseRow = function(){
-  const row = new Array(this.cols), cell = this.eraseCell();
-  for(let i = 0; i < this.cols; i++) row[i] = {c:cell.c, s:cell.s, w:1};
-  return row;
+  return new Array(this.cols).fill(this.eraseCell());
 };
 Term.prototype.blankGrid = function(rows){
   const grid = [];
@@ -345,22 +347,24 @@ Term.prototype.pushScrollback = function(row){
 };
 // Scrolling happens inside the region, never over the whole screen: that is the
 // difference between a pane a program can animate and one that jumps.
-Term.prototype.scrollUp = function(count){
-  const grid = this.screen();
-  for(let n = 0; n < count; n++){
-    const gone = grid.splice(this.top, 1)[0];
-    if(!this.alt() && this.top === 0) this.pushScrollback(gone);
-    grid.splice(this.bot, 0, this.eraseRow());
-  }
+//
+// Every count below is the program's to choose, and one with fifteen digits is
+// still nine bytes on the wire. What is done is bounded by the screen it is done
+// to: past the height of the region, one more line changes nothing.
+Term.prototype.moveRows = function(top, bot, count, up){
+  const grid = this.screen(), some = Math.min(count, bot - top + 1), fresh = [];
+  for(let n = 0; n < some; n++) fresh.push(this.eraseRow());
+  const gone = grid.splice(up ? top : bot - some + 1, some);
+  grid.splice(up ? bot - some + 1 : top, 0, ...fresh);
   this.touchAll();
+  return gone;
+};
+Term.prototype.scrollUp = function(count){
+  const gone = this.moveRows(this.top, this.bot, count, true);
+  if(!this.alt() && this.top === 0) gone.forEach((row) => this.pushScrollback(row));
 };
 Term.prototype.scrollDown = function(count){
-  const grid = this.screen();
-  for(let n = 0; n < count; n++){
-    grid.splice(this.bot, 1);
-    grid.splice(this.top, 0, this.eraseRow());
-  }
-  this.touchAll();
+  this.moveRows(this.top, this.bot, count, false);
 };
 Term.prototype.newline = function(){
   if(this.y === this.bot) this.scrollUp(1);
@@ -374,7 +378,7 @@ Term.prototype.put = function(ch, width){
   if(width === 0){                       // a combining mark joins the cell before
     const row = this.screen()[this.y];
     const at = this.x > 0 ? this.x - 1 : 0;
-    if(row[at] && row[at].c) row[at] = {c:row[at].c + ch, s:row[at].s, w:row[at].w};
+    if(row[at] && row[at].c && row[at].c.length < T_CELL_MAX) row[at] = {c:row[at].c + ch, s:row[at].s, w:row[at].w};
     this.touch(this.y);
     return;
   }
@@ -402,7 +406,7 @@ Term.prototype.eraseLine = function(mode){
   const row = this.screen()[this.y];
   const from = mode === 0 ? this.x : 0;
   const to = mode === 1 ? this.x + 1 : this.cols;
-  for(let i = from; i < to && i < this.cols; i++) row[i] = this.eraseCell();
+  row.fill(this.eraseCell(), from, Math.min(to, this.cols));
   this.touch(this.y);
 };
 Term.prototype.eraseDisplay = function(mode){
@@ -422,38 +426,28 @@ Term.prototype.eraseDisplay = function(mode){
 };
 Term.prototype.eraseChars = function(count){
   const row = this.screen()[this.y];
-  for(let i = this.x; i < Math.min(this.cols, this.x + count); i++) row[i] = this.eraseCell();
+  row.fill(this.eraseCell(), this.x, Math.min(this.cols, this.x + count));
   this.touch(this.y);
 };
 Term.prototype.deleteChars = function(count){
   const row = this.screen()[this.y];
-  for(let n = 0; n < count && this.x < this.cols; n++){
-    row.splice(this.x, 1); row.push(this.eraseCell());
-  }
+  row.copyWithin(this.x, this.x + count);
+  row.fill(this.eraseCell(), Math.max(this.x, this.cols - count));
   this.touch(this.y);
 };
 Term.prototype.insertChars = function(count){
   const row = this.screen()[this.y];
-  for(let n = 0; n < count; n++){
-    row.splice(this.cols - 1, 1); row.splice(this.x, 0, this.eraseCell());
-  }
+  row.copyWithin(this.x + count, this.x);
+  row.fill(this.eraseCell(), this.x, Math.min(this.cols, this.x + count));
   this.touch(this.y);
 };
 Term.prototype.insertLines = function(count){
   if(this.y < this.top || this.y > this.bot) return;
-  const grid = this.screen();
-  for(let n = 0; n < count; n++){
-    grid.splice(this.bot, 1); grid.splice(this.y, 0, this.eraseRow());
-  }
-  this.touchAll();
+  this.moveRows(this.y, this.bot, count, false);
 };
 Term.prototype.deleteLines = function(count){
   if(this.y < this.top || this.y > this.bot) return;
-  const grid = this.screen();
-  for(let n = 0; n < count; n++){
-    grid.splice(this.y, 1); grid.splice(this.bot, 0, this.eraseRow());
-  }
-  this.touchAll();
+  this.moveRows(this.y, this.bot, count, true);
 };
 Term.prototype.setAttrs = function(params){
   // Only the attributes a program can actually be seen to use. Anything else is
@@ -600,7 +594,7 @@ Term.prototype.goto = function(row, col){
   this.touch(this.y);
 };
 Term.prototype.nextTab = function(count){
-  for(let n = 0; n < count; n++){
+  for(let n = 0; n < Math.min(count, this.cols); n++){
     let at = this.x + 1;
     while(at < this.cols - 1 && !(this.tabs[at] || at % 8 === 0)) at++;
     this.x = Math.min(this.cols - 1, at);
@@ -609,7 +603,7 @@ Term.prototype.nextTab = function(count){
   this.touch(this.y);
 };
 Term.prototype.prevTab = function(count){
-  for(let n = 0; n < count; n++){
+  for(let n = 0; n < Math.min(count, this.cols); n++){
     let at = this.x - 1;
     while(at > 0 && !(this.tabs[at] || at % 8 === 0)) at--;
     this.x = Math.max(0, at);
@@ -622,7 +616,7 @@ Term.prototype.prevTab = function(count){
 // a frame, which is exactly the thing a full-screen program sends.
 const T_CSI = /\x1b\[([\x30-\x3f]*)([\x20-\x2f]*)([\x40-\x7e])/y;
 const T_OSC = /\x1b\](\d*);?([^\x07\x1b]*)(\x07|\x1b\\)/y;
-const T_STR = /\x1b[P^_X][\s\S]*?(\x1b\\|\x07)/y;
+const T_STR_END = /\x1b\\|\x07/g;
 const T_ESC2 = /\x1b([()*+%#])([0-9A-Za-z@])/y;
 // A CSI that has not finished yet: parameter and intermediate bytes and then
 // the end of what arrived. Told apart from a malformed one, which is dropped
@@ -632,6 +626,7 @@ const T_CSI_PART = /\x1b\[[\x30-\x3f]*[\x20-\x2f]*$/y;
 Term.prototype.write = function(text){
   const data = this.pending + text;
   this.pending = "";
+  this.endless = false;
   const length = data.length;
   let i = 0;
   while(i < length){
@@ -679,9 +674,14 @@ Term.prototype.escape = function(data, start, length){
     }
     return T_OSC.lastIndex;
   }
-  T_STR.lastIndex = start;
-  match = T_STR.exec(data);
-  if(match) return T_STR.lastIndex;
+  // A string sequence, whatever it says. Its end is looked for once: with none
+  // left in this read, none of the openings that follow has one either, and
+  // asking again at each of them is a scan of the whole read for every two bytes.
+  if("P^_X".includes(data[start + 1] || " ") && !this.endless){
+    T_STR_END.lastIndex = start + 2;
+    if(T_STR_END.test(data)) return T_STR_END.lastIndex;
+    this.endless = true;
+  }
   T_ESC2.lastIndex = start;
   match = T_ESC2.exec(data);
   if(match){
@@ -761,7 +761,7 @@ Term.prototype.csi = function(paramText, intermediate, final){
     case "X": this.eraseChars(first); break;
     case "S": this.scrollUp(first); break;
     case "T": this.scrollDown(first); break;
-    case "b": if(this.lastGlyph) for(let n = 0; n < Math.min(first, this.cols * this.rows); n++) this.put(this.lastGlyph, this.lastWidth); break;
+    case "b": if(this.lastGlyph) for(let n = 0; n < Math.min(first, this.cols); n++) this.put(this.lastGlyph, this.lastWidth); break;
     case "h": this.setMode(params, true, false); break;
     case "l": this.setMode(params, false, false); break;
     case "m": this.setAttrs(params); break;
@@ -1018,7 +1018,7 @@ function TermScreen(host){
   this.input.className = "t-input";
   for(const [name, value] of [["autocapitalize", "off"], ["autocorrect", "off"],
                               ["autocomplete", "off"], ["spellcheck", "false"],
-                              ["aria-label", "Terminal input"], ["tabindex", "-1"]]){
+                              ["aria-label", t("term.input")], ["tabindex", "-1"]]){
     this.input.setAttribute(name, value);
   }
   host.appendChild(this.input);
@@ -1419,6 +1419,23 @@ TermScreen.prototype.selected = function(){
 const SHELL_RETRY = 700;        // after a failed read, before trying again
 const SHELL_MISSES = 20;        // …and how many in a row before giving up
 const SHELL_SHAKY = 3;          // misses before the screen says the link is shaky
+// What one request types, in UTF-16 units: a machine takes 8192 bytes at a time
+// and drops a longer one whole, and a unit is at most three bytes.
+const SHELL_CHUNK = 2700;
+const SHELL_PASTE_MAX = 1 << 20;      // a longer text goes as a file
+const SHELL_REPLIES_MAX = 1 << 16;    // answers owed to a program that asks without reading
+// What is drawn in one go, and for how long, before the page gets its turn: the
+// bytes are a program's, and a screenful of the dearest ones must not hold a tab.
+const SHELL_SLICE = 2048, SHELL_SLICE_MS = 12;
+
+// Text from a clipboard, as typing: line ends as Enter sends them, and no other
+// control character. A page can put one in what it lets somebody copy; an escape
+// would drive the terminal, and the mark that ends a bracketed paste would let
+// the rest run as though it had been typed.
+function pasteText(text){
+  return String(text || "").replace(/\r?\n/g, "\r")
+    .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/g, "");
+}
 
 function t_ctrlChar(text){
   const code = text.toUpperCase().charCodeAt(0);
@@ -1437,7 +1454,7 @@ function ShellSession(box, handlers){
   // Every session has a turn of its own: an answer that comes back in another
   // turn belongs to a shell — often a machine — no longer on this screen.
   this.turn = 0; this.reading = 0; this.stopped = true; this.retry = null;
-  this.pending = ""; this.sending = null; this.frame = null;
+  this.pending = ""; this.owed = ""; this.sending = null; this.frame = null; this.refused = false;
   this.decoder = null; this.lastCell = null; this.misses = 0;
   this.dragging = false; this.composing = false; this.replaying = false;
   // Ctrl and Alt held for the next key by a page's key row — a touch screen
@@ -1448,6 +1465,8 @@ function ShellSession(box, handlers){
   this.ended = null;
   this.bind();
 }
+const t_notOpened = (reason) => reason
+  ? t("term.could_not_open_because", {reason: String(reason)}) : t("term.could_not_open");
 ShellSession.prototype.say = function(text, action, onAction){
   this.screen.say(text, action, onAction);
 };
@@ -1456,7 +1475,7 @@ ShellSession.prototype.say = function(text, action, onAction){
 // the next machine.
 ShellSession.prototype.begin = function(){
   this.turn += 1;
-  this.pending = ""; this.sending = null;
+  this.pending = ""; this.sending = null; this.owed = "";
   return this.turn;
 };
 // "live", "opening", "ended" or "idle": what a page says about this session is
@@ -1471,7 +1490,9 @@ ShellSession.prototype.newTerm = function(){
   this.term = new Term(fit.cols, fit.rows);
   // A program that asks the terminal a question waits for the answer, so the
   // reply goes back up the same pipe the keystrokes do.
-  this.term.onReply = (text) => { this.send(text); };
+  this.term.onReply = (text) => {
+    if(this.pending.length < SHELL_REPLIES_MAX) this.send(text);
+  };
   this.decoder = new TextDecoder();
   this.screen.attach(this.term);
   this.screen.say("");
@@ -1485,7 +1506,7 @@ ShellSession.prototype.open = async function(node){
   this.node = node; this.sid = null; this.rid = null; this.off = 0;
   this.stopped = false; this.misses = 0; this.ended = null; this.replaying = false;
   this.newTerm();
-  this.say("Opening a shell…");
+  this.say(t("term.opening"));
   this.told();
   let answer;
   try{
@@ -1499,9 +1520,8 @@ ShellSession.prototype.open = async function(node){
   if(!answer.ok){
     this.node = null; this.stopped = true; this.ended = node;
     this.told();
-    this.say("Could not open a shell on that node" +
-             (answer.data && answer.data.error ? ": " + answer.data.error : "."),
-             "Try again", () => this.reopen());
+    this.say(t_notOpened(answer.data && answer.data.error),
+             t("common.retry"), () => this.reopen());
     return false;
   }
   // The open answers over the mesh, later. Reading by *this request's* id is
@@ -1574,7 +1594,7 @@ ShellSession.prototype.read = async function(turn){
   if(turn !== this.turn) return;
   if(!answer.ok && answer.data && answer.data.failed){
     // The far node refused, or could not start one: a reason, not a delay.
-    return this.end("Could not open a shell: " + (answer.data.error || "refused"));
+    return this.end(t_notOpened(answer.data.error));
   }
   if(!answer.ok || !answer.data) return this.miss();   // not open yet, or gone
   if(this.misses >= SHELL_SHAKY) this.say("");
@@ -1592,16 +1612,33 @@ ShellSession.prototype.read = async function(turn){
     let text;
     try{ text = this.decoder.decode(t_bytes(data.data), {stream:true}); }
     catch(_){ text = ""; }
-    this.term.quiet = this.replaying;
-    this.term.write(text);
-    this.term.quiet = false;
-    this.paint();
+    await this.feed(turn, text);
+    if(turn !== this.turn) return;
   }
   this.replaying = false;
   this.off = data.seq;
   if(!data.open){
-    this.end("Session closed" + (data.status ? " (exit " + data.status + ")" : "") +
-             ". Press Enter to open a new one.");
+    this.end(data.status ? t("term.session_ended_with", {status: String(data.status)})
+                         : t("term.session_ended"));
+  }
+};
+// What came in, drawn a slice at a time. The next read waits for the last slice,
+// so a program that draws faster than it can be shown is slowed, not queued.
+ShellSession.prototype.feed = async function(turn, text){
+  const term = this.term, quiet = this.replaying;
+  let at = 0;
+  while(at < text.length && turn === this.turn){
+    const until = performance.now() + SHELL_SLICE_MS;
+    do{
+      let end = at + SHELL_SLICE;
+      if(/[\ud800-\udbff]/.test(text[end - 1] || "")) end++;        // one character, not two halves
+      term.quiet = quiet;
+      term.write(text.slice(at, end));
+      term.quiet = false;
+      at = end;
+    }while(at < text.length && performance.now() < until);
+    this.paint();
+    if(at < text.length) await new Promise((resolve) => setTimeout(resolve));
   }
 };
 ShellSession.prototype.end = function(message){
@@ -1609,7 +1646,7 @@ ShellSession.prototype.end = function(message){
   this.begin();
   this.ended = this.node;
   this.node = null; this.sid = null; this.rid = null; this.stopped = true;
-  this.say(message, "Open a new shell", () => this.reopen());
+  this.say(message, t("term.open_a_new_one"), () => this.reopen());
   this.told();
 };
 // A read that answered nothing. Retried, but not for ever: a session the
@@ -1619,10 +1656,10 @@ ShellSession.prototype.end = function(message){
 ShellSession.prototype.miss = function(){
   this.misses += 1;
   if(this.misses < SHELL_MISSES){
-    if(this.misses === SHELL_SHAKY && this.sid) this.say("Connection lost — trying again…");
+    if(this.misses === SHELL_SHAKY && this.sid) this.say(t("term.connection_lost"));
     return new Promise((resolve) => { this.retry = setTimeout(resolve, SHELL_RETRY); });
   }
-  this.end(this.sid ? "Disconnected from that node." : "That shell did not open.");
+  this.end(this.sid ? t("term.disconnected") : t("term.could_not_open"));
   return Promise.resolve();
 };
 // Repaints are coalesced to one a frame, by the browser's own clock: a program
@@ -1645,10 +1682,12 @@ ShellSession.prototype.draw = function(){
 // Keystrokes are queued, never fired in parallel. One request per key looks
 // fine and is not: two POSTs in flight reach a threaded server in whichever
 // order they finish, so typing quickly delivers `panle` instead of `panel`.
-// Draining a buffer keeps the order and coalesces a burst into one request.
+// Draining a buffer keeps the order and coalesces a burst into one request; a
+// long one goes in pieces, each no longer than a machine takes.
 ShellSession.prototype.send = function(text){
   if(!this.sid || !text) return Promise.resolve();
-  this.pending += text;
+  this.pending += this.owed + text;
+  this.owed = "";
   if(!this.sending){
     // One turn of the event loop before the first send: two keys pressed in the
     // same tick — a paste, a key repeat — then cost one request rather than
@@ -1661,14 +1700,30 @@ ShellSession.prototype.send = function(text){
 ShellSession.prototype.drain = async function(turn){
   try{
     while(turn === this.turn && this.pending && this.sid){
-      const text = this.pending;
-      this.pending = "";
+      let size = Math.min(this.pending.length, SHELL_CHUNK);
+      if(size < this.pending.length && /[\ud800-\udbff]/.test(this.pending[size - 1])) size--;
+      const text = this.pending.slice(0, size);
+      this.pending = this.pending.slice(size);
+      let answer = null;
       try{
-        await api("/api/fleet/input", "POST",
-                  {node:this.node, sid:this.sid, data:t_b64(text)});
-      }catch(_){}                               // the read will show it went
+        answer = await apiJson("/api/fleet/input", "POST",
+                               {node:this.node, sid:this.sid, data:t_b64(text)});
+      }catch(_){}
+      if(turn !== this.turn) return;
+      if(answer && answer.ok && answer.data.ok !== false){ this.refused = false; continue; }
+      this.notTaken(text, answer && answer.data.error);
     }
   }finally{ if(turn === this.turn) this.sending = null; }
+};
+// A piece the machine did not take. What follows it is dropped with it — half a
+// command is another command — and it is said, once until something gets through.
+// A program left waiting for the end of a paste is given it before the next key.
+ShellSession.prototype.notTaken = function(text, reason){
+  if((text + this.pending).includes(T_PASTE_END)) this.owed = T_PASTE_END;
+  this.pending = "";
+  if(!this.refused) toast(t("term.not_delivered"), "danger",
+                          reason ? String(reason) : t("term.that_node_could_not_be_reached"));
+  this.refused = true;
 };
 // Something a person typed, from whichever path it came by. The sticky
 // modifiers of a page's key row apply here, once; typing takes the view back
@@ -1786,7 +1841,7 @@ ShellSession.prototype.onKey = function(event){
   // are for a key row, and must not be applied twice.
   this.typed(bytes, event.ctrlKey || event.altKey || event.metaKey);
 };
-ShellSession.prototype.onText = function(){
+ShellSession.prototype.onText = function(kind){
   if(this.composing) return;
   const input = this.screen.input;
   const text = input.value;
@@ -1796,6 +1851,9 @@ ShellSession.prototype.onText = function(){
     if(this.ended && /[\r\n]/.test(text)) this.reopen();
     return;
   }
+  // Dropped on the pane, or offered by a phone's keyboard: a paste all the same,
+  // and one with a line inside it runs that line.
+  if(/^insertFrom/.test(kind || "") || /[\r\n]+[^\r\n]/.test(text)) return this.paste(text);
   // Enter arrives as a line break from a soft keyboard; a pty wants a return.
   this.typed(text.replace(/\r?\n/g, "\r"));
 };
@@ -1805,14 +1863,29 @@ ShellSession.prototype.copy = function(){
 };
 // Bracketed paste: a program that asked for it wants to know the text arrived
 // as a paste rather than as typing — which is what stops an editor
-// auto-indenting every line of it. The markers are taken *out* of what is
-// pasted first: clipboard text carrying its own end marker would close the
-// bracket early, and whatever followed it would run as though it were typed.
-ShellSession.prototype.paste = function(text){
-  if(!text) return Promise.resolve();
-  text = text.replace(/\x1b\[20[01]~/g, "").replace(/\r?\n/g, "\r");
-  if(this.term && this.term.bracketed) text = "\x1b[200~" + text + "\x1b[201~";
-  return this.typed(text, true);
+// auto-indenting every line of it, and a shell running each one. `pasteText` has
+// already taken out whatever could end the bracket early. Without a bracket a
+// line end *is* Enter, so a text that holds one is shown and asked about first.
+const T_PASTE_START = "\x1b[200~", T_PASTE_END = "\x1b[201~";
+ShellSession.prototype.paste = async function(raw){
+  const text = pasteText(raw), turn = this.turn;
+  if(!text || !this.sid) return;
+  if(text.length > SHELL_PASTE_MAX){
+    toast(t("term.too_long_to_paste", {size: fmtBytes(text.length)}), "warn");
+    return;
+  }
+  const bracketed = () => !!(this.term && this.term.bracketed);
+  if(!bracketed() && text.includes("\r")){
+    const shown = text.replace(/\r/g, "\n");
+    const agreed = await confirmAction({title:t("term.paste_and_run"),
+      body:'<p class="small">' + esc(t("term.each_line_runs")) + '</p><pre class="t-paste">' +
+        esc(shown.slice(0, 4000) + (shown.length > 4000 ? "…" : "")) + "</pre>",
+      confirmLabel:t("term.paste"), danger:true});
+    if(turn !== this.turn || !this.sid) return;
+    this.focus();
+    if(!agreed) return;
+  }
+  return this.typed(bracketed() ? T_PASTE_START + text + T_PASTE_END : text, true);
 };
 // Selection and scrollback, for when no program asked for the pointer. Both are
 // the screen's, not the browser's — there is no text in the DOM to select.
@@ -1881,7 +1954,7 @@ ShellSession.prototype.bind = function(){
     this.composing = false;
     this.onText();
   });
-  input.addEventListener("input", () => this.onText());
+  input.addEventListener("input", (event) => this.onText(event.inputType));
   input.addEventListener("beforeinput", (event) => {
     // Backspace on an empty field produces no `input` event at all, so on a
     // phone — whose keyboard names no key — it has to be caught here.
@@ -1913,6 +1986,14 @@ ShellSession.prototype.halt = function(){
   if(this.retry){ clearTimeout(this.retry); this.retry = null; }
   if(this.frame){ cancelAnimationFrame(this.frame); this.frame = null; }
 };
+// The same session, read again from where it was: signing in a second time gives
+// back the page, not another terminal on the same pane.
+ShellSession.prototype.resume = function(){
+  if(!this.node) return;
+  this.begin();
+  this.stopped = false; this.misses = 0;
+  this.loop();
+};
 ShellSession.prototype.stop = async function(){
   this.halt();
   this.begin();
@@ -1920,7 +2001,7 @@ ShellSession.prototype.stop = async function(){
   this.node = null; this.sid = null; this.rid = null; this.ended = null;
   this.told();
   if(!sid){ if(rid) this.discard(node, "", rid); return; }
-  this.say("Closed.");
+  this.say(t("term.press_open"));
   await this.discard(node, sid);
 };
 // The session that ended, no longer offered again: the machine being pointed at
@@ -2016,7 +2097,7 @@ PAGE_HTML = """<!doctype html>
     <p class="muted small" data-i18n="term.the_terminal_uses_the_console">The terminal uses the console password of this node.</p>
     <label class="field"><span data-i18n="console.console_password">Console password</span>
       <input id="password" type="password" autocomplete="current-password" autofocus></label>
-    <button type="submit" class="primary wide" data-i18n="fleet.enter">Enter</button>
+    <button type="submit" class="primary wide" data-i18n="fleet.sign_in">Sign in</button>
     <p id="err" class="msg error" role="alert"></p>
   </form>
 </div>
@@ -2049,7 +2130,7 @@ PAGE_HTML = """<!doctype html>
       <button id="files-up" class="ghost sm" data-i18n="term.up">Up</button>
       <button id="files-new" class="ghost sm" data-i18n="term.new_folder">New folder</button>
       <button id="files-send" class="ghost sm" data-i18n="term.upload">Upload</button>
-      <button id="files-close" class="icon sm" aria-label="Close" data-i18n="term.text" data-i18n-attr="aria-label:common.close">&times;</button>
+      <button id="files-close" class="icon sm" aria-label="Close" data-i18n-attr="aria-label:common.close"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
     </div>
     <div class="sheet-body">
       <p id="files-path" class="mono tiny muted"></p>
@@ -2162,7 +2243,10 @@ async function loadNodes(){
   if(!data) return;
   NODES = (data.managed || []).filter((entry) => (entry.allows || []).includes("shell"));
   const select = $("node");
-  const wanted = new URLSearchParams(location.search).get("node") || select.value;
+  // A terminal that is open stays named, whatever the list says now.
+  const held = TERM_SESSION && TERM_SESSION.node, name = held ? optionName(select, held) : "";
+  const wanted = held || new URLSearchParams(location.search).get("node") || select.value;
+  if(held && !NODES.some((entry) => entry.id === held)) NODES.push({id:held, label:name});
   select.innerHTML = NODES.map((entry) =>
     '<option value="' + esc(entry.id) + '">' +
     esc(entry.label || entry.pseudo || shortId(entry.id)) + "</option>").join("");
@@ -2192,14 +2276,15 @@ const KEYROW = [
   ["-", "-"], ["/", "/"], ["|", "|"], ["~", "~"],
   ["paste", "#paste"],
 ];
-const ARROWS = {arrowLeft:"Left", arrowUp:"Up", arrowDown:"Down", arrowRight:"Right"};
+const ARROWS = {arrowLeft:t("term.left"), arrowUp:t("term.up_arrow"),
+                arrowDown:t("term.down"), arrowRight:t("term.right")};
 
 function paintKeys(){
   const held = TERM_SESSION ? TERM_SESSION.sticky : {ctrl:false, alt:false};
   $("keys").innerHTML = KEYROW.map(([label, payload]) => {
     const sticky = payload === "#ctrl" || payload === "#alt";
     const pressed = sticky ? held[payload.slice(1)] : false;
-    const body = ARROWS[label] ? icon(label, ARROWS[label] + " arrow") : esc(label);
+    const body = ARROWS[label] ? icon(label, ARROWS[label]) : esc(label);
     return '<button type="button" data-key="' + esc(payload) + '"' +
       (sticky ? ' aria-pressed="' + (pressed ? "true" : "false") + '"' : "") +
       ' title="' + esc(ARROWS[label] || label) + '">' + body + "</button>";
@@ -2271,7 +2356,6 @@ $("open").addEventListener("click", (event) => withBusy(event.target, async () =
 
 $("stop").addEventListener("click", async () => {
   await TERM_SESSION.stop();
-  TERM_SESSION.say(t("term.press_open"));
 });
 
 $("node").addEventListener("change", async () => {
@@ -2348,7 +2432,7 @@ async function loadFiles(path){
   if(asked !== FILES.asked) return;         // another folder, or another machine
   if(!answer){ setMessage("files-msg", t("term.that_node_could_not_be_reached"), true); return; }
   if(!answer.ok){
-    setMessage("files-msg", answer.data.error || "That directory could not be read.", true);
+    setMessage("files-msg", answer.data.error || t("term.that_folder_could_not_be_read"), true);
     return;
   }
   const data = answer.data;
@@ -2357,11 +2441,10 @@ async function loadFiles(path){
   $("files-path").textContent = data.path;
   $("files-up").disabled = !data.parent;
   $("files-list").innerHTML = (data.entries || []).map(fileRow).join("")
-    || emptyHTML("Nothing here", "This directory is empty.");
+    || emptyHTML(t("term.this_folder_is_empty"));
   setMessage("files-msg", data.truncated
-    ? "Showing the first " + (data.entries || []).length + " entries — " +
-      data.truncated + " more are not listed."
-    : (data.writable ? "" : "Read-only for that node's account."));
+    ? t("term.list_cut_short", {shown: (data.entries || []).length, hidden: data.truncated})
+    : (data.writable ? "" : t("term.read_only")));
 }
 
 $("files-open").addEventListener("click", async () => {
@@ -2387,7 +2470,7 @@ async function download(path, name){
                                "&path=" + encodeURIComponent(path));
     if(!response.ok){
       const data = await response.json().catch(() => ({}));
-      setMessage("files-msg", data.error || "That file could not be fetched.", true);
+      setMessage("files-msg", data.error || t("term.that_file_could_not_be_fetched"), true);
       return;
     }
     const blob = await response.blob();
@@ -2418,7 +2501,7 @@ $("mkdir-form").addEventListener("submit", async (event) => {
   const answer = await apiJson("/api/fleet/mkdir", "POST",
     {node:FILES.node, path:FILES.path, name});
   if(!answer.ok){
-    setMessage("files-msg", answer.data.error || "That folder was refused.", true);
+    setMessage("files-msg", answer.data.error || t("term.that_folder_was_refused"), true);
     return;
   }
   $("mkdir-name").value = "";
@@ -2445,12 +2528,12 @@ $("files-file").addEventListener("change", async (event) => {
       return;
     }
     if(!answer.ok){
-      setMessage("files-msg", answer.data.error || "That upload was refused.", true);
+      setMessage("files-msg", answer.data.error || t("term.that_upload_was_refused"), true);
       return;
     }
   }
   if(FILES.node === node) await loadFiles(FILES.path);
-  toast(plural(files.length, "file") + " sent");
+  toast(t("term.files_sent", {count: files.length}), "ok");
 });
 // An upload replaces a file of the same name, and nothing brings the old one
 // back. So the folder is read again first — not the listing on screen, which may
@@ -2514,6 +2597,7 @@ async function enter(token){
     }
   }catch(_){}
   await loadNodes();
+  if(TERM_SESSION){ TERM_SESSION.resume(); return true; }
   TERM_SESSION = new ShellSession($("term"), {
     state: (session) => paintShellState(session, $("node"), $("state")),
     sticky: () => paintKeys(),

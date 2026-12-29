@@ -27,7 +27,7 @@ SAME = frozenset({
     "compose", "yaml", "tls", "https", "http", "lan", "qr", "id", "ed25519", "rsa"})
 
 _WORD = re.compile(r"[A-Za-z][A-Za-z'’]+")
-_CODE = re.compile(r"[{}=;]|^[.#\[(:]|--|::|\w_\w|\w\.\w|^[a-z][\w-]*(?: [a-z][\w-]*)*-[\w -]*$")
+_CODE = re.compile(r"[{}=;]|^/\S*$|^[.#\[(:]|--|::|\w_\w|\w\.\w|^[a-z][\w-]*(?: [a-z][\w-]*)*-[\w -]*$")
 _REGEX_AFTER = set("(,=:[!&|?{};+\n")
 _SILENT = ("script", "style", "code", "pre", "kbd", "samp")
 
