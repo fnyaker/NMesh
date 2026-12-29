@@ -91,6 +91,7 @@ class TestALateAnswerGoesToNobody:
             asyncio.get_running_loop().call_later(0.1, late.set)
             for key in ("b", "c", "b"):
                 assert await client.store_get(key) == b"value of " + key.encode()
+            assert node.whoami == 1         # caught up once, and for good
 
     async def test_after_the_app_gave_up_by_itself(self):
         async with OldNode() as (node, client):
@@ -116,10 +117,11 @@ class TestALateAnswerGoesToNobody:
     async def test_when_the_question_was_who_am_i(self):
         """The one question whose answer looks like the marker."""
         async with OldNode() as (node, client):
-            late = node.stall("whoami1")
+            late, marker = node.stall("whoami1"), node.stall("whoami2")
             with pytest.raises(asyncio.TimeoutError):
                 await client._roundtrip(_WHOAMI, b"", _WHOAMI_RESP, 0.1)
             late.set()
+            asyncio.get_running_loop().call_later(0.1, marker.set)
             assert (await client.whoami()).raw == b"\x03" * 20
             assert await client.store_get("b") == b"value of b"
 

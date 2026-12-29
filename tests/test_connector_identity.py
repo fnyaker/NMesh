@@ -165,12 +165,17 @@ class TestTheSharedTokenIsNobodyInParticular:
     async def test_the_generic_section_is_never_anybodys(self):
         """An operator granting the generic section something must not close it
         to every program that names no section."""
-        node, conn = await _make()
+        book = PermissionBook()
+        node, conn = await _make(book)
+        own = await _client(conn, GENERIC_APP_ID)
+        shared = await _client(conn, GENERIC_APP_ID, TOKEN)
         try:
-            await (await _client(conn, GENERIC_APP_ID)).close()
+            await own.declare({"name": "demo", "permissions": ["readstate"]})
+            assert book.set_grant(GENERIC_APP_ID.hex(), "readstate", True)
+            assert await shared.whoami() == node.id
             await (await _client(conn, GENERIC_APP_ID, TOKEN)).close()
         finally:
-            await _close(node, conn)
+            await _close(node, conn, own, shared)
 
     async def test_a_squatter_goes_when_the_app_itself_arrives(self):
         node, conn = await _make()
@@ -318,6 +323,8 @@ class TestTheSharedTokenIsReadNotPrinted:
             stale = tmp_path / "connector.token"
             stale.write_text("old")
             stale.chmod(0o644)
+            # What a start killed half way left, under the same process id.
+            (tmp_path / f"connector.token.tmp.{os.getpid()}").write_text("half")
             banner = _launcher_script()._connector_token_note(
                 conn, str(tmp_path), terminal=True)
             assert TOKEN not in banner and str(stale) in banner
@@ -326,6 +333,7 @@ class TestTheSharedTokenIsReadNotPrinted:
             assert os.listdir(tmp_path) == ["connector.token"]
         finally:
             await _close(node, conn)
+        assert os.listdir(tmp_path) == []       # it opens nothing any more
 
     async def test_without_a_state_directory_only_a_terminal_sees_it(self):
         node, conn = await _make()
