@@ -144,6 +144,7 @@ class TestTheBuildRefuses:
         assert "not a full commit id" in result.stderr
 
 
+@pytest.mark.real_network
 @pytest.mark.skipif(os.environ.get("NMESH_NETWORK_TESTS") != "1",
                     reason="fetches liboqs from GitHub; NMESH_NETWORK_TESTS=1")
 def test_the_locked_archive_is_the_one_github_serves(tmp_path):
