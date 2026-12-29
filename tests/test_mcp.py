@@ -17,6 +17,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import urllib.error
 import urllib.request
 
@@ -125,9 +126,11 @@ class TestToolsComeFromTheCatalogue:
         tools = build_tools(CATALOGUE, APPS, PAGES)
         assert {"node_state", "node_retry", "node_ping_node", "trace_set",
                 "apps_list"} <= set(tools)
-        for machinery in ("control_catalogue", "jobs_start", "jobs_poll",
+        for machinery in ("control_catalogue", "jobs_start",
                           "apps_call", "web_request"):
             assert machinery not in tools
+        # An answer that says "poll that job" names something the client can call.
+        assert "jobs_poll" in tools
         assert "app_chat_peer" in tools
         assert {"web_chat_post_send", "web_chat_get_messages"} <= set(tools)
 
@@ -383,17 +386,87 @@ class TestTheStdioBridge:
             await app.stop()
 
 
-class TestTheStdioBridgeEndpoint:
-    @pytest.fixture
-    def bridge(self):
-        import importlib.util
-        path = os.path.join(os.path.dirname(os.path.dirname(__file__)),
-                            "scripts", "nmesh_mcp_stdio.py")
-        spec = importlib.util.spec_from_file_location("nmesh_mcp_stdio", path)
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        return module
+class _Elsewhere:
+    """A server that is not the node's, and writes down what reaches it."""
 
+    def __init__(self, location=None):
+        import http.server
+        seen = self.seen = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                seen.append((self.path, self.headers.get("Authorization")))
+                self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                self.send_response(302 if location else 200)
+                if location:
+                    self.send_header("Location", location)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            do_GET = do_POST
+
+            def log_message(self, *_args):
+                pass
+
+        self._server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        self.url = "http://127.0.0.1:%d" % self._server.server_port
+        threading.Thread(target=self._server.serve_forever, daemon=True).start()
+
+    def close(self):
+        self._server.shutdown()
+        self._server.server_close()
+
+
+class TestWhereTheTokenGoes:
+    """The bearer token drives this node. It goes to the address the operator
+    wrote, and to nobody else on the way."""
+
+    MESSAGE = b'{"jsonrpc":"2.0","id":1,"method":"ping"}'
+
+    @pytest.mark.parametrize("name", ["http_proxy", "HTTP_PROXY", "all_proxy"])
+    async def test_a_proxy_in_the_environment_never_sees_it(self, name):
+        app, proxy = await _running(), _Elsewhere()
+        script = os.path.join(os.path.dirname(os.path.dirname(__file__)),
+                              "scripts", "nmesh_mcp_stdio.py")
+        quiet = {key: value for key, value in os.environ.items()
+                 if not key.lower().endswith("_proxy")}
+        try:
+            result = await asyncio.to_thread(
+                subprocess.run, [sys.executable, script],
+                input=self.MESSAGE.decode() + "\n", capture_output=True,
+                text=True, timeout=30,
+                env={**quiet, name: proxy.url, "NMESH_MCP_TOKEN": app.token,
+                     "NMESH_MCP_URL": f"http://127.0.0.1:{app.port}/mcp"})
+            assert json.loads(result.stdout)["result"] == {}
+            assert proxy.seen == []
+        finally:
+            proxy.close()
+            await app.stop()
+
+    def test_a_redirection_is_not_followed(self, bridge):
+        other = _Elsewhere()
+        first = _Elsewhere(location=other.url + "/mcp")
+        try:
+            answer = bridge.forward(first.url + "/mcp", "mcp-x", self.MESSAGE)
+            assert "302" in answer["error"]["message"]
+            assert len(first.seen) == 1 and other.seen == []
+        finally:
+            first.close()
+            other.close()
+
+
+@pytest.fixture
+def bridge():
+    import importlib.util
+    path = os.path.join(os.path.dirname(os.path.dirname(__file__)),
+                    "scripts", "nmesh_mcp_stdio.py")
+    spec = importlib.util.spec_from_file_location("nmesh_mcp_stdio", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class TestTheStdioBridgeEndpoint:
     @pytest.mark.parametrize("url", ["file:///etc/passwd", "ftp://192.0.2.1/x",
                                      "http:///mcp", "127.0.0.1:8790/mcp", "",
                                      "http://[::1/mcp"])

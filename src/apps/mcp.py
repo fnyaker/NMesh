@@ -79,11 +79,12 @@ _CATALOGUE_TTL = 5.0
 _SETTINGS_KEY = "mcp.settings"
 _TOKEN_KEY = "mcp.token"
 
-# The operations that are machinery rather than tools: listing and polling are
-# what this server does *for* the client, and an app operation or a page route
+# The operations that are machinery rather than tools: listing is what this
+# server does *for* the client (polling too, but for the job that outlasts one
+# call), and an app operation or a page route
 # is offered as its own tool rather than through the door that carries it.
 _NOT_TOOLS = frozenset({"control.catalogue", "control.changes", "jobs.start",
-                        "jobs.poll", "jobs.list", "jobs.forget", "apps.call",
+                        "jobs.list", "jobs.forget", "apps.call",
                         "web.request", "web.routes", "apps.catalogue"})
 
 
@@ -442,7 +443,8 @@ class McpApp:
                         "error": state.get("error") or "the job did not finish"}
             time.sleep(_POLL)
         return {"ok": False, "code": "unavailable",
-                "error": f"{op} is still running; poll job {job} with jobs.poll"}
+                "error": f"{op} is still running: call jobs_poll with job {job} "
+                         "to see how it ended"}
 
     # -- JSON-RPC -----------------------------------------------------------------
 
