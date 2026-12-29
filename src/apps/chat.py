@@ -23,7 +23,7 @@ import hashlib
 import secrets
 import struct
 import time
-from collections import deque
+from collections import OrderedDict, deque
 from dataclasses import dataclass, field
 
 from ..accusation import KIND_FLOOD as ABUSE_FLOOD
@@ -46,6 +46,9 @@ _REACTION = 0x0E       # set/clear my emoji reaction on a message
 # "That file of yours will not arrive." A node that does not know the type drops
 # it like any other unknown one, and is then where it always was: not told.
 _FILE_FAILED = 0x0F
+# "These pieces of your file never came: send them again." Ignored the same way
+# by a node that does not know it, and the transfer then ends as it always did.
+_FILE_WANT = 0x10
 
 MSG_ID_LEN = 16
 GROUP_ID_LEN = 16
@@ -83,6 +86,7 @@ _LIMITS = {
     "profile updates":   Limit(5, 10.0, weight=3),
     # One per transfer of ours, so far above what a correct peer has to say.
     "file reports": Limit(32, 10.0),
+    "file requests": Limit(32, 10.0),
 }
 
 # Which allowance each message type draws on.
@@ -100,15 +104,22 @@ _KINDS = {
     _DELETE: "deletions",
     _REACTION: "reactions",
     _FILE_FAILED: "file reports",
+    _FILE_WANT: "file requests",
 }
 
 # FILE_OFFER body: msg_id(16) | reply_to(16) | transfer_id(4) | total_chunks(4)
-#                  | size(8) | sha256(32) | name_len(2) | name
+#                  | size(8) | sha256(32) | name_len(2) | name [| group_id(16)]
+# The group id comes last because every earlier version reads the name by its
+# length and ignores what follows: it shows the file as a direct message.
 _OFFER = struct.Struct("!IIQ32sH")
 # FILE_CHUNK body: transfer_id(4) | index(4) | data
 _CHUNK = struct.Struct("!II")
 # STREAM body: stream_id(4) | seq(4) | ts_ns(8) | payload
 _FRAME = struct.Struct("!IIQ")
+
+# FILE_WANT body: msg_id(16) | transfer_id(4) | count(2) | count x (first, how many)
+_WANT = struct.Struct("!IH")
+_RUN = struct.Struct("!II")
 
 FILE_CHUNK_SIZE = 48_000
 # A file of several chunks is declared bulk traffic while it goes, renewed this
@@ -130,6 +141,15 @@ _MAX_TRANSFERS_PER_PEER = 8
 # this also bounds the life of a transfer somebody drips to hold its slot.
 _TRANSFER_IDLE = 120.0
 _TRANSFER_SWEEP = 10.0      # seconds between two looks for idle transfers
+# Quiet this long, a transfer asks its sender for the chunks it is missing, and
+# again as often until it ends. Longer than the pause a paced sender makes.
+_RESUME_AFTER = 15.0
+_MAX_WANT_RUNS = 256        # runs of missing chunks one request may name
+# What the sender keeps to answer it: files sent lately, until the receipt.
+_SENT_KEPT = 180.0
+_MAX_SENT = 32
+_MAX_SENT_BYTES = 96 * 1024 * 1024
+_RESEND_FACTOR = 2          # chunks resent for one file, in times its own count
 # What inbound transfers may take, in bytes. One peer is held to what it
 # *declared*, before anything is buffered: over-declaring costs only itself.
 # Everybody together is held to what is really in memory, because a budget
@@ -161,7 +181,11 @@ _FAIL_REASONS = {code: reason for reason, code in _FAIL_CODES.items()}
 
 _DELIVERED = 1
 _READ = 2
-_MAX_JOBS = 16          # short background jobs alive at once (abuse reports)
+_MAX_JOBS = 16          # short background jobs alive at once
+# Events nobody has asked for yet (`next_event`): how many, and how many bytes
+# of file contents among them.
+_MAX_EVENTS = 1000
+_MAX_EVENT_BYTES = 32 * 1024 * 1024
 
 
 # ---------------------------------------------------------------------------
@@ -198,6 +222,7 @@ class FileFailed:
     size: int = 0
     reply_to: bytes | None = None
     outgoing: bool = False
+    group_id: bytes | None = None
 
 
 class FileNotReceived(Exception):
@@ -286,19 +311,21 @@ class _Transfer:
     whole thing is in memory, which is too late to be a bound at all."""
 
     __slots__ = ("name", "size", "digest", "total", "chunks", "mid",
-                 "reply_to", "held", "touched")
+                 "reply_to", "group_id", "held", "touched", "asked")
 
     def __init__(self, name: str, size: int, digest: bytes, total: int,
-                 mid: bytes, reply_to: bytes | None) -> None:
+                 mid: bytes, reply_to: bytes | None,
+                 group_id: bytes | None = None) -> None:
         self.name = name
         self.size = size
         self.digest = digest
         self.total = total
         self.mid = mid
         self.reply_to = reply_to
+        self.group_id = group_id
         self.chunks: dict[int, bytes] = {}
         self.held = 0
-        self.touched = time.monotonic()
+        self.touched = self.asked = time.monotonic()
 
     def accept(self, index: int, data: bytes) -> bool:
         """Take one chunk. False when it does not belong to this transfer —
@@ -318,6 +345,37 @@ class _Transfer:
 
     def assemble(self) -> bytes:
         return b"".join(self.chunks[i] for i in range(self.total))
+
+    def missing(self) -> list[tuple[int, int]]:
+        """The chunks not here, as (first, how many) runs, bounded."""
+        runs: list[tuple[int, int]] = []
+        for index in range(self.total):
+            if index in self.chunks:
+                continue
+            if runs and sum(runs[-1]) == index:
+                runs[-1] = (runs[-1][0], runs[-1][1] + 1)
+            elif len(runs) == _MAX_WANT_RUNS:
+                break
+            else:
+                runs.append((index, 1))
+        return runs
+
+
+class _Sent:
+    """A file that went out, kept for a while in case pieces of it did not."""
+
+    __slots__ = ("data", "tid", "total", "budget", "touched", "busy")
+
+    def __init__(self, data: bytes, tid: int, total: int) -> None:
+        self.data = data
+        self.tid = tid
+        self.total = total
+        self.budget = total * _RESEND_FACTOR
+        self.touched = time.monotonic()
+        self.busy = False
+
+    def piece(self, index: int) -> bytes:
+        return self.data[index * FILE_CHUNK_SIZE:(index + 1) * FILE_CHUNK_SIZE]
 
 
 class _Lane:
@@ -345,12 +403,27 @@ class _Lane:
             await asyncio.sleep(_PACE_PERIOD - (now - self.sent[0]))
 
 
+def _weight(event) -> int:
+    """Bytes of file contents an event carries."""
+    return len(event.data) if isinstance(event, FileReceived) else 0
+
+
 def _gid_or_none(raw: bytes) -> bytes | None:
     return None if raw == _ZERO_GID else raw
 
 
 def new_mid() -> bytes:
     return secrets.token_bytes(MSG_ID_LEN)
+
+
+def group_id_for(owner: NodeID, nonce: bytes) -> bytes:
+    """The id of the group ``owner`` founded with ``nonce``.
+
+    Derived rather than drawn, so an invitation that carries the nonce proves
+    who founded the group: nobody else can find a nonce that gives this id with
+    their own node id in it."""
+    return hashlib.sha256(b"nmesh-chat-group-v1\x00" + owner.raw
+                          + nonce).digest()[:GROUP_ID_LEN]
 
 
 class ChatApp:
@@ -364,12 +437,15 @@ class ChatApp:
         self.node_id = node_id
         self.state = state or ChatState()
         self._events: asyncio.Queue = asyncio.Queue()
+        self._event_bytes = 0           # file contents waiting in it
+        self._queued = True
         self._listeners: list = []
         self._transfers: dict[tuple[bytes, int], _Transfer] = {}
         self._next_tid = 1
         self._lanes: dict[bytes, _Lane] = {}
         # Files being sent right now -> why the peer said it lost it, if it did.
         self._outgoing: dict[tuple[bytes, bytes], str | None] = {}
+        self._sent: "OrderedDict[tuple[bytes, bytes], _Sent]" = OrderedDict()
         self._task: asyncio.Task | None = None
         self._sweep_task: asyncio.Task | None = None
         self._names_task: asyncio.Task | None = None
@@ -392,13 +468,27 @@ class ChatApp:
         except ValueError:
             pass
 
-    def _emit(self, event) -> None:
-        if self._events.qsize() >= 1000:
-            try:
-                self._events.get_nowait()
-            except asyncio.QueueEmpty:
-                pass
+    def listeners_only(self) -> None:
+        """Stop queueing for `next_event`: this app's events are listened to.
+
+        A queue nobody reads keeps the last thousand events, files included."""
+        self._queued = False
+        while not self._events.empty():
+            self._events.get_nowait()
+        self._event_bytes = 0
+
+    def _enqueue(self, event) -> None:
+        size = _weight(event)
+        while (self._events.qsize() >= _MAX_EVENTS
+               or (size and self._event_bytes + size > _MAX_EVENT_BYTES
+                   and not self._events.empty())):
+            self._event_bytes -= _weight(self._events.get_nowait())
+        self._event_bytes += size
         self._events.put_nowait(event)
+
+    def _emit(self, event) -> None:
+        if self._queued:
+            self._enqueue(event)
         for fn in list(self._listeners):
             try:
                 fn(event)
@@ -428,6 +518,13 @@ class ChatApp:
             job.cancel()
         if jobs:
             await asyncio.gather(*jobs, return_exceptions=True)
+        self._transfers.clear()
+        self._sent.clear()
+        # An app that is off holds no place on the connector, and nothing piles
+        # up in a client nobody reads.
+        close = getattr(self._client, "close", None)
+        if close is not None:
+            await close()
 
     async def _names_loop(self) -> None:
         """Keep the mirrored names fresh.
@@ -443,16 +540,18 @@ class ChatApp:
             except Exception:
                 pass
             await asyncio.sleep(_NAMES_REFRESH)
-        await self._client.close()
 
     async def next_event(self):
-        return await self._events.get()
+        event = await self._events.get()
+        self._event_bytes = max(0, self._event_bytes - _weight(event))
+        return event
 
     # -- sending: text, replies, files ------------------------------------
 
     async def send_text(self, target: NodeID, text: str, *,
-                        reply_to: bytes | None = None) -> bytes:
-        mid = new_mid()
+                        reply_to: bytes | None = None,
+                        mid: bytes | None = None) -> bytes:
+        mid = mid or new_mid()
         body = (bytes([_TEXT]) + mid + (reply_to or _ZERO_GID)
                 + text.encode("utf-8")[:_MAX_TEXT])
         await self._client.send(target, body)
@@ -460,19 +559,21 @@ class ChatApp:
 
     async def send_file(self, target: NodeID, name: str, data: bytes, *,
                         reply_to: bytes | None = None,
-                        mid: bytes | None = None) -> bytes:
+                        mid: bytes | None = None,
+                        group_id: bytes | None = None) -> bytes:
         """Send one file, chunk by chunk, no faster than a receiver accepts.
 
         Files to the same peer go one after the other, so several large ones
         together stay under the allowance one alone does. Raises
         :class:`FileNotReceived` as soon as the peer says it is not taking it.
         Returning means every chunk was handed to the node; the peer having the
-        file is what its delivered receipt says."""
+        file is what its delivered receipt says. Until that receipt, and for
+        ``_SENT_KEPT`` seconds, the peer may ask for pieces that were lost."""
         if len(data) > _MAX_FILE:
             raise ValueError("file too large")
         mid = mid or new_mid()
         name_b = name.encode("utf-8")[:_MAX_NAME]
-        pieces = [data[i:i + FILE_CHUNK_SIZE] for i in range(0, len(data), FILE_CHUNK_SIZE)]
+        total = -(-len(data) // FILE_CHUNK_SIZE)
         digest = hashlib.sha256(data).digest()
         lane = self._lane(target)
         key = (target.raw, mid)
@@ -480,25 +581,93 @@ class ChatApp:
             tid = self._next_tid
             self._next_tid += 1
             offer = (bytes([_FILE_OFFER]) + mid + (reply_to or _ZERO_GID)
-                     + _OFFER.pack(tid, len(pieces), len(data), digest, len(name_b))
-                     + name_b)
-            bulk = len(pieces) > 1
+                     + _OFFER.pack(tid, total, len(data), digest, len(name_b))
+                     + name_b + (group_id or b""))
+            kept = _Sent(data, tid, total)
+            bulk = total > 1
             self._outgoing[key] = None
             try:
                 await self._client.send(target, offer)
-                for i, piece in enumerate(pieces):
+                for i in range(total):
                     await lane.turn()
                     self._check_outgoing(key)
                     if bulk and i % _PROFILE_RENEW_CHUNKS == 0:
                         await self.declare_traffic(target, "bulk")
                     await self._client.send(
-                        target, bytes([_FILE_CHUNK]) + _CHUNK.pack(tid, i) + piece)
+                        target,
+                        bytes([_FILE_CHUNK]) + _CHUNK.pack(tid, i) + kept.piece(i))
                 self._check_outgoing(key)
+                if total:
+                    self._keep_sent(key, kept)
             finally:
                 self._outgoing.pop(key, None)
                 if bulk:
                     await self.declare_traffic(target, None)
         return mid
+
+    def _keep_sent(self, key: tuple[bytes, bytes], kept: _Sent) -> None:
+        kept.touched = time.monotonic()
+        self._sent[key] = kept
+        self._sent.move_to_end(key)
+        # One file sent to a whole group is one copy, however many hold it.
+        while len(self._sent) > 1 and (
+                len(self._sent) > _MAX_SENT
+                or sum({id(s.data): len(s.data) for s in self._sent.values()}.values())
+                > _MAX_SENT_BYTES):
+            self._sent.popitem(last=False)
+
+    def forget_sent(self, mid: bytes, target: NodeID | None = None) -> None:
+        """Stop offering a sent file again: it arrived, or it was deleted."""
+        for key in [key for key in self._sent if key[1] == mid
+                    and (target is None or key[0] == target.raw)]:
+            del self._sent[key]
+
+    def _on_file_want(self, src: NodeID, body: bytes) -> None:
+        if len(body) < MSG_ID_LEN + _WANT.size:
+            return
+        mid = body[:MSG_ID_LEN]
+        tid, count = _WANT.unpack_from(body, MSG_ID_LEN)
+        off = MSG_ID_LEN + _WANT.size
+        if not 0 < count <= _MAX_WANT_RUNS or len(body) != off + count * _RUN.size:
+            return
+        # Keyed by who it was sent to: nobody else is answered.
+        kept = self._sent.get((src.raw, mid))
+        if kept is None or kept.busy or kept.tid != tid:
+            return
+        wanted: list[int] = []
+        last = 0
+        for i in range(count):
+            first, many = _RUN.unpack_from(body, off + i * _RUN.size)
+            # In order and inside the file, or it is not a list of what is missing.
+            if many == 0 or first < last or first + many > kept.total:
+                return
+            last = first + many
+            wanted.extend(range(first, last))
+        # Asking is cheap and answering is not, so what one file may cost is
+        # bounded over its whole life.
+        wanted = wanted[:kept.budget]
+        if not wanted:
+            return
+        kept.budget -= len(wanted)
+        kept.busy = self._spawn(self._resend(src, mid, kept, wanted))
+
+    async def _resend(self, target: NodeID, mid: bytes, kept: _Sent,
+                      wanted: list[int]) -> None:
+        lane = self._lane(target)
+        try:
+            async with lane.lock:
+                for index in wanted:
+                    await lane.turn()
+                    if self._sent.get((target.raw, mid)) is not kept:
+                        return          # received, deleted, or given up on
+                    kept.touched = time.monotonic()
+                    await self._client.send(
+                        target, bytes([_FILE_CHUNK]) + _CHUNK.pack(kept.tid, index)
+                        + kept.piece(index))
+        except Exception:
+            pass                        # the peer asks again, or gives up
+        finally:
+            kept.busy = False
 
     def _lane(self, target: NodeID) -> _Lane:
         now = time.monotonic()
@@ -615,8 +784,7 @@ class ChatApp:
             names = await resolve(ids)
         except Exception:
             return
-        for id_hex, pseudo in names.items():
-            self.state.learn_pseudo(id_hex, pseudo)
+        self.state.learn_pseudos(names)
 
     async def search_pseudo(self, query: str, *, wide: bool = False) -> list[dict]:
         """Find nodes by pseudo, whole or partial, best match first. ``wide``
@@ -628,10 +796,7 @@ class ChatApp:
             results = await fn(query, wide=wide)
         except Exception:
             return []
-        for r in results:
-            nid, ps = r.get("id"), r.get("pseudo")
-            if isinstance(nid, str) and isinstance(ps, str):
-                self.state.learn_pseudo(nid, ps)
+        self.state.learn_pseudos({r.get("id"): r.get("pseudo") for r in results})
         return results
 
     async def add_contact(self, target: NodeID, *, announce: bool = True) -> bool:
@@ -652,32 +817,43 @@ class ChatApp:
                 for h in self.state.group_members(group_id.hex())]
 
     async def create_group(self, name: str, members: list[NodeID]) -> bytes:
-        gid = secrets.token_bytes(GROUP_ID_LEN)
-        roster = list(members)
-        if self.node_id is not None and self.node_id not in roster:
+        """Found a group and invite its members. ``ValueError`` when this node
+        holds as many groups as it may."""
+        roster = [m for m in dict.fromkeys(members) if m != self.node_id]
+        nonce = secrets.token_bytes(GROUP_ID_LEN)
+        gid = nonce
+        owner = ""
+        if self.node_id is not None:
+            # First, always: it is where a node that recorded no owner looks.
             roster.insert(0, self.node_id)
+            gid = group_id_for(self.node_id, nonce)
+            owner = self.node_id.raw.hex()
         roster = roster[:_MAX_GROUP_MEMBERS]
-        self.state.add_group(gid.hex(), name, [n.raw.hex() for n in roster])
+        if not self.state.add_group(gid.hex(), name, [n.raw.hex() for n in roster],
+                                    owner=owner, proven=bool(owner)):
+            raise ValueError("too many groups")
         for m in roster:
             if self.node_id is None or m != self.node_id:
                 try:
-                    await self._send_group_invite(m, gid, name, roster)
+                    await self._send_group_invite(m, gid, name, roster, nonce)
                 except Exception:
                     pass
         return gid
 
     async def _send_group_invite(self, target: NodeID, gid: bytes, name: str,
-                                 roster: list[NodeID]) -> None:
+                                 roster: list[NodeID], nonce: bytes = b"") -> None:
         name_b = name.encode("utf-8")[:_MAX_GROUP_NAME_BYTES]
         body = (bytes([_GROUP_INVITE]) + gid
                 + struct.pack("!H", len(name_b)) + name_b
                 + struct.pack("!H", len(roster))
-                + b"".join(n.raw for n in roster))
+                # Past the roster, where every earlier version stops reading.
+                + b"".join(n.raw for n in roster) + nonce)
         await self._client.send(target, body)
 
     async def send_group_text(self, group_id: bytes, text: str, *,
-                             reply_to: bytes | None = None) -> bytes:
-        mid = new_mid()
+                             reply_to: bytes | None = None,
+                             mid: bytes | None = None) -> bytes:
+        mid = mid or new_mid()
         payload = (bytes([_GROUP_TEXT]) + group_id + mid + (reply_to or _ZERO_GID)
                    + text.encode("utf-8")[:_MAX_TEXT])
         for m in self._roster_ids(group_id):
@@ -701,22 +877,24 @@ class ChatApp:
             except Exception:
                 pass  # malformed app message — drop, keep going
 
-    def _spawn(self, coro) -> None:
+    def _spawn(self, coro) -> bool:
         """Run a short job off the receive loop, bounded, cancelled at stop.
+        False when it will not run.
 
-        There is exactly one caller today — reporting a flood to the node — and
-        it is precisely the call that must not be awaited inline: the peer being
-        reported is the one whose messages we are in the middle of reading."""
+        Reporting a flood, telling a peer its file is lost, sending it pieces
+        again: none may be awaited inline, because the peer concerned is the one
+        whose messages we are in the middle of reading."""
         if len(self._jobs) >= _MAX_JOBS:
             coro.close()
-            return
+            return False
         try:
             task = asyncio.create_task(coro)
         except RuntimeError:
             coro.close()      # no running loop (teardown) — nothing to run on
-            return
+            return False
         self._jobs.add(task)
         task.add_done_callback(self._jobs.discard)
+        return True
 
     def _dispatch(self, src: NodeID, payload: bytes) -> None:
         if not payload:
@@ -751,12 +929,18 @@ class ChatApp:
         reply = _gid_or_none(body[MSG_ID_LEN:MSG_ID_LEN + GROUP_ID_LEN])
         off = MSG_ID_LEN + GROUP_ID_LEN
         tid, total, size, digest, name_len = _OFFER.unpack_from(body, off)
-        name = body[off + _OFFER.size:off + _OFFER.size + name_len].decode("utf-8", "replace")
+        end = off + _OFFER.size + name_len
+        name = body[off + _OFFER.size:end].decode("utf-8", "replace")
+        gid = body[end:end + GROUP_ID_LEN]
+        if len(gid) != GROUP_ID_LEN:
+            gid = None
+        elif not self._in_group(src, gid):
+            return
         if size > _MAX_FILE or total > _MAX_CHUNKS:
             return
         if total == 0:
             if size == 0 and digest == hashlib.sha256(b"").digest():
-                self._emit(FileReceived(src, name, b"", mid, reply))
+                self._emit(FileReceived(src, name, b"", mid, reply, gid))
             return
         # The two numbers have to describe the same file. Without this a
         # one-byte offer can declare the maximum chunk count and the buffer
@@ -771,7 +955,7 @@ class ChatApp:
             # A sender that restarted counts its transfers from the start again.
             self._fail(key, FAILED_STALLED)
         self._sweep_transfers()
-        offered = _Transfer(name, size, digest, total, mid, reply)
+        offered = _Transfer(name, size, digest, total, mid, reply, gid)
         mine = [t for k, t in self._transfers.items() if k[0] == src.raw]
         if (len(self._transfers) >= _MAX_TRANSFERS
                 or len(mine) >= _MAX_TRANSFERS_PER_PEER
@@ -797,7 +981,8 @@ class ChatApp:
             self._transfers.pop(key, None)
             assembled = t.assemble()
             if len(assembled) == t.size and hashlib.sha256(assembled).digest() == t.digest:
-                self._emit(FileReceived(src, t.name, assembled, t.mid, t.reply_to))
+                self._emit(FileReceived(src, t.name, assembled, t.mid, t.reply_to,
+                                        t.group_id))
             else:
                 self._report_lost([(src, t, FAILED_DAMAGED)])
 
@@ -816,13 +1001,28 @@ class ChatApp:
                            key=lambda k: self._transfers[k].held), FAILED_BUSY)
 
     def _sweep_transfers(self, now: float | None = None) -> None:
-        """Give back the slots and the memory of transfers that stopped."""
+        """Give back the slots and the memory of transfers that stopped, and
+        ask for what is missing from those that only paused."""
         now = time.monotonic() if now is None else now
         lost = []
         for key in [k for k, t in self._transfers.items()
                     if now - t.touched >= _TRANSFER_IDLE]:
             lost.append((NodeID(key[0]), self._transfers.pop(key), FAILED_STALLED))
         self._report_lost(lost)
+        for key in [k for k, kept in self._sent.items()
+                    if not kept.busy and now - kept.touched >= _SENT_KEPT]:
+            del self._sent[key]
+        requests = []
+        for (raw, tid), t in self._transfers.items():
+            if now - max(t.touched, t.asked) < _RESUME_AFTER:
+                continue
+            t.asked = now
+            runs = t.missing()
+            requests.append((NodeID(raw), bytes([_FILE_WANT]) + t.mid
+                             + _WANT.pack(tid, len(runs))
+                             + b"".join(_RUN.pack(*run) for run in runs)))
+        if requests:
+            self._spawn(self._send_all(requests))
 
     async def _sweep_loop(self) -> None:
         while True:
@@ -837,13 +1037,14 @@ class ChatApp:
         if not lost:
             return
         for src, t, reason in lost:
-            self._emit(FileFailed(src, t.mid, reason, t.name, t.size, t.reply_to))
+            self._emit(FileFailed(src, t.mid, reason, t.name, t.size, t.reply_to,
+                                  group_id=t.group_id))
         # One job for all of them: a sweep may end more than may run at once.
-        self._spawn(self._tell_lost([
+        self._spawn(self._send_all([
             (src, bytes([_FILE_FAILED, _FAIL_CODES[reason]]) + t.mid)
             for src, t, reason in lost]))
 
-    async def _tell_lost(self, notices: list) -> None:
+    async def _send_all(self, notices: list) -> None:
         for target, payload in notices:
             await self._safe_send(target, payload)
 
@@ -857,6 +1058,7 @@ class ChatApp:
         # Keyed by who we are sending to: nobody else can stop that transfer.
         if (src.raw, mid) in self._outgoing:
             self._outgoing[(src.raw, mid)] = reason
+        self.forget_sent(mid, src)
         self._emit(FileFailed(src, mid, reason, outgoing=True))
 
     def _on_frame(self, src: NodeID, body: bytes) -> None:
@@ -903,6 +1105,8 @@ class ChatApp:
         if count > _MAX_RECEIPT_IDS or off + count * MSG_ID_LEN > len(body):
             return
         mids = [body[off + i * MSG_ID_LEN:off + (i + 1) * MSG_ID_LEN] for i in range(count)]
+        for mid in mids:
+            self._sent.pop((src.raw, mid), None)
         self._emit(Receipt(src, kind, gid, mids))
 
     def _on_typing(self, src: NodeID, body: bytes) -> None:
@@ -940,13 +1144,30 @@ class ChatApp:
         if count > _MAX_GROUP_MEMBERS or off + count * 20 > len(body):
             return
         members = [NodeID(body[off + i * 20:off + i * 20 + 20]) for i in range(count)]
-        self.state.add_group(gid.hex(), name, [m.raw.hex() for m in members])
+        off += count * 20
+        # An invitation to a group its sender is not in, or that we are not in,
+        # is not one.
+        if src not in members or (self.node_id is not None
+                                  and self.node_id not in members):
+            return
+        nonce = body[off:off + GROUP_ID_LEN]
+        proven = len(nonce) == GROUP_ID_LEN and group_id_for(src, nonce) == gid
+        if not self.state.join_group(gid.hex(), name, [m.raw.hex() for m in members],
+                                     src.raw.hex(), proven=proven,
+                                     me=self.node_id.raw.hex() if self.node_id else ""):
+            return
         self._emit(GroupInvited(gid, name, members))
+
+    def _in_group(self, src: NodeID, gid: bytes) -> bool:
+        """Knowing a group's id is not being in it."""
+        return self.state.in_group(gid.hex(), src.raw.hex())
 
     def _on_group_text(self, src: NodeID, body: bytes) -> None:
         if len(body) < GROUP_ID_LEN + MSG_ID_LEN + GROUP_ID_LEN:
             return
         gid = body[:GROUP_ID_LEN]
+        if not self._in_group(src, gid):
+            return
         off = GROUP_ID_LEN
         mid = body[off:off + MSG_ID_LEN]
         off += MSG_ID_LEN
@@ -976,4 +1197,5 @@ _HANDLERS = {
     _DELETE: ChatApp._on_delete,
     _REACTION: ChatApp._on_reaction,
     _FILE_FAILED: ChatApp._on_file_failed,
+    _FILE_WANT: ChatApp._on_file_want,
 }

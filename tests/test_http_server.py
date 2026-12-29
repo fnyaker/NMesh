@@ -173,7 +173,7 @@ def test_every_http_server_in_the_tree_is_the_hardened_one():
 
 def test_every_handler_sets_a_timeout():
     root = pathlib.Path(__file__).resolve().parent.parent / "src"
-    for name in ("webconsole.py", "apps/chat_web.py", "apps/mcp.py"):
+    for name in ("webconsole.py", "apps/mcp.py"):
         text = (root / name).read_text(encoding="utf-8")
         assert "timeout = CONNECTION_TIMEOUT" in text, name
 

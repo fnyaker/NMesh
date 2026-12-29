@@ -348,8 +348,11 @@ class _NoClient:
 
 def _chat_message(data: bytes):
     """One payload from a peer, whatever its type, on an app that already has a
-    transfer open — with the chunk and the notice that would end it."""
+    transfer open and a file sent — with the chunk and the notice that would
+    end it."""
     app = chat.ChatApp(_NoClient())
+    app._keep_sent((b"\x01" * 20, b"m" * chat.MSG_ID_LEN), chat._Sent(b"data", 1, 1))
+    app.state.add_group((b"m" * chat.GROUP_ID_LEN).hex(), "g", ["01" * 20])
     for payload in (_chat_seeds()[0](), data):
         app._dispatch(NodeID(b"\x01" * 20), payload)
     app._sweep_transfers(float("inf"))
@@ -364,6 +367,9 @@ def _chat_seeds():
         lambda: (bytes([chat._FILE_OFFER]) + mid + scope
                  + chat._OFFER.pack(1, 1, 4, b"\x00" * 32, len(name)) + name),
         lambda: bytes([chat._FILE_CHUNK]) + chat._CHUNK.pack(1, 0) + b"data",
+        lambda: (bytes([chat._FILE_OFFER]) + mid + scope
+                 + chat._OFFER.pack(1, 1, 4, b"\x00" * 32, len(name)) + name + mid),
+        lambda: bytes([chat._FILE_WANT]) + mid + chat._WANT.pack(1, 1) + chat._RUN.pack(0, 1),
         lambda: bytes([chat._FILE_FAILED, 1]) + mid,
         lambda: bytes([chat._TEXT]) + mid + scope + b"hello",
         lambda: bytes([chat._RECEIPT, 1]) + scope + struct.pack("!H", 1) + mid,

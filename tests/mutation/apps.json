@@ -783,5 +783,76 @@
     "tests": [
       "tests/test_console_contacts.py::TestNamesThatAreNotProof::test_a_stranger_wearing_a_contacts_name_is_marked_in_a_search"
     ]
+  },
+  {
+    "id": "chat-group-owner",
+    "what": "Anybody may replace the name and members of a group.",
+    "file": "src/apps/chat_state.py",
+    "old": "                if _owner_of(held) != owner and (held[\"proven\"] or not proven):",
+    "new": "                if False:",
+    "tests": [
+      "tests/test_chat_trust.py::TestWhoMayChangeAGroup::test_nobody_but_its_owner",
+      "tests/test_chat_trust.py::TestTheProofAnInvitationCarries::test_nobody_else_can_prove_it"
+    ]
+  },
+  {
+    "id": "chat-group-proof",
+    "what": "An invitation's proof of who founded the group is taken without checking it.",
+    "file": "src/apps/chat.py",
+    "old": "proven = len(nonce) == GROUP_ID_LEN and group_id_for(src, nonce) == gid",
+    "new": "proven = len(nonce) == GROUP_ID_LEN",
+    "tests": [
+      "tests/test_chat_trust.py::TestTheProofAnInvitationCarries::test_a_nonce_that_proves_nothing_changes_nothing"
+    ]
+  },
+  {
+    "id": "chat-group-members",
+    "what": "Whoever knows a group's id may write in it.",
+    "file": "src/apps/chat_state.py",
+    "old": "            return g is not None and id_hex in g[\"members\"]",
+    "new": "            return g is not None",
+    "tests": [
+      "tests/test_chat_trust.py::TestWhoseWordCountsAboutAMessage::test_a_group_is_spoken_in_only_by_its_members"
+    ]
+  },
+  {
+    "id": "chat-group-share",
+    "what": "One stranger's invitations fill the group table.",
+    "file": "src/apps/chat_state.py",
+    "old": "                and owners.count(owner) < _MAX_GROUPS_PER_OWNER\n",
+    "new": "",
+    "tests": [
+      "tests/test_chat_trust.py::TestInvitationsNeverFillTheTable::test_one_stranger_gets_a_few"
+    ]
+  },
+  {
+    "id": "chat-receipt-sender",
+    "what": "A receipt is believed whoever sent it.",
+    "file": "src/apps/chat_web.py",
+    "old": "                    and self._takes_part(src_hex, rec[\"conv\"])):\n                if",
+    "new": "                    and True):\n                if",
+    "tests": [
+      "tests/test_chat_trust.py::TestWhoseWordCountsAboutAMessage::test_a_receipt_counts_only_from_who_the_message_went_to"
+    ]
+  },
+  {
+    "id": "chat-id-taken-over",
+    "what": "A second message takes over the id of one already held.",
+    "file": "src/apps/chat_web.py",
+    "old": "        if held[\"src\"] != ev.src.raw.hex() or held[\"conv\"] != conv:\n            return False",
+    "new": "        if held[\"src\"] != ev.src.raw.hex() or held[\"conv\"] != conv:\n            return True",
+    "tests": [
+      "tests/test_chat_trust.py::TestWhoseWordCountsAboutAMessage::test_an_id_already_held_is_not_taken_over"
+    ]
+  },
+  {
+    "id": "chat-resend-budget",
+    "what": "A small request makes this node send the same file for ever.",
+    "file": "src/apps/chat.py",
+    "old": "        kept.budget -= len(wanted)\n",
+    "new": "",
+    "tests": [
+      "tests/test_chat_delivery.py::TestMissingPieces::test_answers_are_bounded_over_the_life_of_the_file"
+    ]
   }
 ]
