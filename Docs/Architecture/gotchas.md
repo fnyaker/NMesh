@@ -2815,6 +2815,9 @@ something else from outside.
   starts at zero loses a link whose first datagram was lost.
 - **A relayed virtual link has no medium to time out.** It needs a deadline of
   its own, or one failed join blocks the next.
+- **Copy on the loop, write in the thread.** A table that changes while a thread
+  walks it raises, the guard swallows it, and the write never happened. Clear the
+  dirty flag when copying, set it again when the disk refuses.
 - **One thread per write is no order.** `asyncio.to_thread` twice is two writes
   racing: hold a lock across the write, and never close a descriptor under one.
 

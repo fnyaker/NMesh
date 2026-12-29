@@ -32,7 +32,7 @@ may still be an adversary.
 - **167 — low — A shared-directory peer known before the update is not dialled again** — open
 - **P20 — 128 MiB of DHT and 16 MiB of session store are large defaults** — partly fixed
 
-17 of 159 findings are open or partly open. Numbers 122 to 149 belong
+17 of 160 findings are open or partly open. Numbers 122 to 149 belong
 to work landing beside this one.
 
 ## Open findings in full
@@ -755,6 +755,7 @@ fixed: 151, 156 and 157 in the index.
 | 157 | high | A membership was lost by stopping the node within two seconds of joining | fixed: `_keep_membership` (`tests/test_membership_on_disk.py`, and the lab) |
 | 158 | medium | liboqs-python pads short inputs, so two different ciphertexts could be one | fixed: exact lengths in `crypto.py` |
 | 159 | low | A shared-directory link could close its file under a write in progress | fixed: `_close_out` |
+| 168 | medium | A write the disk refused, or a table that changed under it, was taken for done | fixed: said, and tried again after a minute (`tests/test_membership_on_disk.py`) |
 | 160 | high | An end-to-end answer can be replayed as a link handshake answer | open |
 | 161 | high | An invitation can be relayed by a machine in the middle | open |
 | 162 | medium | A far end that vanishes is noticed after about 80 seconds | open |
