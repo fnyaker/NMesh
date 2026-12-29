@@ -541,5 +541,186 @@
     "tests": [
       "tests/test_fleet_bridge.py::TestWhatThePageIsTold::test_one_browser_connected_is_not_the_other"
     ]
+  },
+  {
+    "id": "S19-unconfirmed-host",
+    "what": "A password goes to a machine whose key nobody confirmed.",
+    "file": "src/apps/fleet_ssh.py",
+    "old": "        raise HostKeyUnknown()\n    with",
+    "new": "        pass\n    with",
+    "tests": [
+      "tests/test_fleet_install.py::TestAMachineNobodyConfirmed"
+    ]
+  },
+  {
+    "id": "S19-fails-closed",
+    "what": "ssh accepts whichever key answers when none was pinned.",
+    "file": "src/apps/fleet_ssh.py",
+    "old": "\"-o\", \"StrictHostKeyChecking=yes\",",
+    "new": "\"-o\", \"StrictHostKeyChecking=accept-new\",",
+    "tests": [
+      "tests/test_fleet_install.py::TestAMachineNobodyConfirmed"
+    ]
+  },
+  {
+    "id": "TA2-passphrase-is-local",
+    "what": "The key's passphrase is not typed to ssh-add on this machine, before the connection.",
+    "file": "src/apps/fleet_ssh.py",
+    "old": "        if not self._key or not self._creds._key_passphrase:\n",
+    "new": "        if True:\n",
+    "tests": [
+      "tests/test_fleet_install.py::TestAPassphrase"
+    ]
+  },
+  {
+    "id": "TA2-never-to-ssh",
+    "what": "A key's passphrase is typed to whatever the far machine writes.",
+    "file": "src/apps/fleet_ssh.py",
+    "old": "        self._tail = text[-_PROMPT_TAIL:]\n",
+    "new": "        self._tail = text[-_PROMPT_TAIL:]\n        if _PASSPHRASE_PROMPT.search(self._tail) and self._creds._key_passphrase:\n            return self._creds._key_passphrase.encode() + b\"\\n\"\n",
+    "tests": [
+      "tests/test_fleet_install.py::TestAPassphrase"
+    ]
+  },
+  {
+    "id": "D3-far-side-words",
+    "what": "The far shell takes the command apart, prints its environment and drops set -eu.",
+    "file": "src/apps/fleet_ssh.py",
+    "old": "[shlex.quote(word) for word in command]",
+    "new": "list(command)",
+    "tests": [
+      "tests/test_fleet_install.py::TestTheScriptIsHeldToItsWord"
+    ]
+  },
+  {
+    "id": "D3-announced-prompts-only",
+    "what": "The administrator's password is typed at a prompt nobody announced.",
+    "file": "src/apps/fleet_ssh.py",
+    "old": "        if sudo and self._answer_sudo and creds.elevate_secret:",
+    "new": "        if creds.elevate_secret:",
+    "tests": [
+      "tests/test_fleet_deploy.py::TestPromptOrdering",
+      "tests/test_fleet_install.py::TestTheScriptIsHeldToItsWord"
+    ]
+  },
+  {
+    "id": "D3-after-root",
+    "what": "The administrator's password is typed at a prompt a root process shows.",
+    "file": "src/apps/fleet_ssh.py",
+    "old": "self._asking = mark.group(1) == b\"ask\"",
+    "new": "self._asking = True",
+    "tests": [
+      "tests/test_fleet_deploy.py::TestPromptOrdering"
+    ]
+  },
+  {
+    "id": "D3-refused-is-said",
+    "what": "A refused administrator password leaves the run waiting for half an hour.",
+    "file": "src/apps/fleet_ssh.py",
+    "old": "        if prompts.refused:\n            _kill(proc)\n",
+    "new": "",
+    "tests": [
+      "tests/test_fleet_install.py::TestAPasswordThatIsWrong::test_the_administrators_through_sudo"
+    ]
+  },
+  {
+    "id": "D3-sudo-behind-su",
+    "what": "sudo looks for a terminal that what su starts does not have.",
+    "file": "src/apps/fleet_provision.py",
+    "old": "$(by_sudo -S)",
+    "new": "$(by_sudo)",
+    "tests": [
+      "tests/test_fleet_install.py::TestOneEscalation::test_another_account_that_can_sudo"
+    ]
+  },
+  {
+    "id": "TB5-rename-refused",
+    "what": "An update the daemon refuses half way leaves the old container down.",
+    "file": "src/apps/fleet_stacks.py",
+    "old": "        problem = await asyncio.shield(back)\n",
+    "new": "        back.cancel()\n        problem = \"\"\n",
+    "tests": [
+      "tests/test_fleet_stacks.py::TestAnUpdateThatIsInterrupted"
+    ]
+  },
+  {
+    "id": "TB7-name-in-use",
+    "what": "Deploying under a name in use replaces somebody else's stack.",
+    "file": "src/apps/fleet_stacks.py",
+    "old": "        if (held or os.path.lexists(path)) and not replace:",
+    "new": "        if False:",
+    "tests": [
+      "tests/test_fleet_stacks.py::TestDeployingAStack"
+    ]
+  },
+  {
+    "id": "TB7-file-put-back",
+    "what": "A deployment that fails loses the file that worked.",
+    "file": "src/apps/fleet_stacks.py",
+    "old": "        if not up:\n            await _undo_file(name, directory, path, before)\n",
+    "new": "        pass\n",
+    "tests": [
+      "tests/test_fleet_stacks.py::TestDeployingAStack"
+    ]
+  },
+  {
+    "id": "TB8-link",
+    "what": "A container's label names a link out of the stack's directory, and it is read.",
+    "file": "src/apps/fleet_stacks.py",
+    "old": "    if os.path.dirname(real) != os.path.realpath(os.path.dirname(path)):",
+    "new": "    if False:",
+    "tests": [
+      "tests/test_fleet_stacks.py::TestReadingAStacksFile"
+    ]
+  },
+  {
+    "id": "TB8-any-yml",
+    "what": "A container's label names any .yml on the machine, and it is read.",
+    "file": "src/apps/fleet_stacks.py",
+    "old": "    if not _LISTS_SERVICES.search(raw):",
+    "new": "    if False:",
+    "tests": [
+      "tests/test_fleet_stacks.py::TestReadingAStacksFile"
+    ]
+  },
+  {
+    "id": "D7-single-container",
+    "what": "Fleet stops the container this node runs in.",
+    "file": "src/apps/fleet_docker.py",
+    "old": "    if action not in _SAFE_ON_OWN and any(own_ids()):",
+    "new": "    if False:",
+    "tests": [
+      "tests/test_fleet_stacks.py::TestANodeNeverTouchesItsOwnContainer"
+    ]
+  },
+  {
+    "id": "D7-through-portainer",
+    "what": "Portainer is asked to stop the stack this node runs in.",
+    "file": "src/apps/fleet_portainer.py",
+    "old": "            await fleet_stacks.refuse_own_portainer_stack(_id(stack_id))\n",
+    "new": "            pass\n",
+    "tests": [
+      "tests/test_fleet_stacks.py::TestANodeNeverTouchesItsOwnContainer"
+    ]
+  },
+  {
+    "id": "TE4-sample-width",
+    "what": "A peer's audio header decides that writing the call raises.",
+    "file": "src/apps/call.py",
+    "old": "not 1 <= sampwidth <= MAX_SAMPWIDTH",
+    "new": "sampwidth < 1",
+    "tests": [
+      "tests/test_call.py::TestAHeaderNoSinkCouldPlay"
+    ]
+  },
+  {
+    "id": "D23-homebrew",
+    "what": "Homebrew is run through sudo, which it refuses.",
+    "file": "src/apps/fleet_host.py",
+    "old": "    if facts.package_manager in _NEVER_ROOT:\n        return commands\n",
+    "new": "",
+    "tests": [
+      "tests/test_fleet_deploy.py::TestHomebrew"
+    ]
   }
 ]

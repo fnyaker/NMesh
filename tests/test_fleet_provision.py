@@ -100,39 +100,35 @@ class TestSshOptions:
 
 
 class TestPromptAnswering:
-    def _answer(self, tail, creds, answered=None):
-        return fleet_ssh._prompt_answer(
-            tail, creds,
-            answered or {"password": 0, "passphrase": 0, "elevate": 0,
-                         "may_elevate": 0})
+    def test_a_password_asked_again_was_wrong(self):
+        """Replaying it just burns attempts against a lockout."""
+        prompts = fleet_ssh._Prompts(SshCredentials("root", password="pw"))
+        assert prompts.feed(b"root@host's password: ") == b"pw\n"
+        assert prompts.feed(b"root@host's password: ") is None
+        assert prompts.refused == ("authentication failed", "auth_failed")
 
-    def test_password_prompt_is_answered_once(self):
-        creds = SshCredentials("root", password="pw")
-        answered = {"password": 0, "passphrase": 0, "elevate": 0,
-                    "may_elevate": 0}
-        assert self._answer(b"root@host's password:", creds, answered) == b"pw\n"
-        # A re-prompt means the secret was wrong; replaying it just burns
-        # attempts against a lockout.
-        assert self._answer(b"root@host's password:", creds, answered) is None
-
-    def test_passphrase_prompt_is_answered_once(self):
-        creds = SshCredentials("root", key_path="/k", key_passphrase="pp")
-        answered = {"password": 0, "passphrase": 0, "elevate": 0,
-                    "may_elevate": 0}
-        assert self._answer(b"enter passphrase for key '/k':", creds,
-                            answered) == b"pp\n"
-        assert self._answer(b"enter passphrase for key '/k':", creds,
-                            answered) is None
+    def test_a_prompt_split_across_two_reads_is_one(self):
+        prompts = fleet_ssh._Prompts(SshCredentials("root", password="pw"))
+        assert prompts.feed(b"root@host's pass") is None
+        assert prompts.feed(b"word: ") == b"pw\n"
 
     def test_nothing_typed_without_a_secret(self):
-        creds = SshCredentials("root", key_path="/k")
-        assert self._answer(b"root@host's password:", creds) is None
+        prompts = fleet_ssh._Prompts(SshCredentials("root", key_path="/k"))
+        assert prompts.feed(b"root@host's password: ") is None
 
     def test_ordinary_output_answers_nothing(self):
-        creds = SshCredentials("root", password="pw")
+        prompts = fleet_ssh._Prompts(SshCredentials("root", password="pw"))
         for line in (b"welcome to the machine", b"last login: today",
-                     b"", b"\x00\xff garbage"):
-            assert self._answer(line, creds) is None
+                     b"your password: see the wiki\n", b"", b"\x00\xff garbage"):
+            assert prompts.feed(line) is None
+        assert prompts.refused is None
+
+    def test_a_passphrase_is_never_typed_to_ssh(self):
+        prompts = fleet_ssh._Prompts(SshCredentials(
+            "root", key_path="/k", key_passphrase="pp", password="pw"),
+            escalates=True)
+        assert prompts.feed(b"enter passphrase for key '/k': ") is None
+
 
 
 class TestKnownHosts:
@@ -594,10 +590,10 @@ class TestBootstrap:
             # Phase two carries the installation options; phase one only ever
             # delivers. Return them joined so a test can assert about either.
             return (fleet_provision.build_bootstrap(b"payload-bytes", document,
-                                                    stage=stage)
+                                                    stage=stage, install="true")
                     + fleet_provision.build_install_phase(stage=stage, **kwargs))
         return fleet_provision.build_bootstrap(b"payload-bytes", document,
-                                               stage=stage)
+                                               stage=stage, install="true")
 
     def test_script_verifies_before_writing(self):
         script = self._script()
@@ -612,7 +608,7 @@ class TestBootstrap:
         assert self._script().startswith("#!/bin/sh")
         assert "\nset -eu\n" in self._script()
         assert fleet_provision.build_install_phase(
-            stage="stagedir").startswith("set -eu")
+            stage="stagedir").startswith("#!/bin/sh\nset -eu\n")
 
     def test_preauth_is_written_private(self):
         script = self._script()
@@ -635,7 +631,8 @@ class TestBootstrap:
             fleet_provision.make_preauth(b"\x01" * 20, b"\x02" * 32,
                                          capabilities=["status"], join_uris=[],
                                          join_code=None)[0],
-            stage="stagedir")
+            stage="stagedir", install="echo hi")
+        assert base64.b64encode(b"echo hi").decode() in script
         body = script.split("<<'NMESH_PAYLOAD_EOF'\n", 1)[1]
         body = body.split("\nNMESH_PAYLOAD_EOF", 1)[0]
         assert base64.b64decode(body.replace("\n", "")) == b"the-real-payload"
@@ -684,6 +681,27 @@ class TestProvisionRun:
         assert result["ok"] is True
         assert seen == ["unpacked", "staged", "done"]
 
+    async def test_steps_cut_in_two_or_without_end(self, monkeypatch):
+        """A read ends anywhere, and the target writes what it likes."""
+        async def fake_run(host, creds, command, **kwargs):
+            say = kwargs["on_output"]
+            if kwargs.get("request_tty"):
+                for _ in range(2000):
+                    say("::step::again\n")
+                say("progress ... ::st")
+                say("ep::done\r\n")
+            else:
+                say("::step::sta")
+                say("ged\n")
+            return 0, ""
+
+        monkeypatch.setattr(fleet_ssh, "run", fake_run)
+        result = await fleet_provision.provision_host(
+            "10.0.0.1", SshCredentials("root", password="p"),
+            payload=b"x", preauth={"v": 1},
+            known_hosts_lines=["10.0.0.1 ssh-ed25519 AAAA"])
+        assert result["ok"] is True and len(result["steps"]) < 300
+
     async def test_missing_done_marker_is_a_failure(self, monkeypatch):
         """Exit status 0 without reaching the end is still not a success."""
         async def fake_run(host, creds, command, **kwargs):
@@ -698,42 +716,6 @@ class TestProvisionRun:
             "10.0.0.1", SshCredentials("root", password="p"),
             payload=b"x", preauth=document)
         assert result["ok"] is False
-
-
-class TestHostKeyPinning:
-    """Pinning is the difference between informed trust-on-first-use and a
-    shrug. When there is nothing to pin, that has to be visible."""
-
-    async def test_unpinned_run_announces_itself(self, monkeypatch):
-        async def fake_run(host, creds, command, **kwargs):
-            kwargs.get("on_output")("::step::done\n")
-            return 0, ""
-
-        monkeypatch.setattr(fleet_ssh, "run", fake_run)
-        document, _token = fleet_provision.make_preauth(
-            b"\x01" * 20, b"\x02" * 32, capabilities=["status"], join_uris=[],
-            join_code=None)
-        result = await fleet_provision.provision_host(
-            "10.0.0.1", SshCredentials("root", password="p"),
-            payload=b"x", preauth=document, known_hosts_lines=[])
-        assert result["pinned"] is False
-        assert any("no host key to pin" in step for step in result["steps"])
-
-    async def test_pinned_run_says_nothing_extra(self, monkeypatch):
-        async def fake_run(host, creds, command, **kwargs):
-            kwargs.get("on_output")("::step::done\n")
-            return 0, ""
-
-        monkeypatch.setattr(fleet_ssh, "run", fake_run)
-        document, _token = fleet_provision.make_preauth(
-            b"\x01" * 20, b"\x02" * 32, capabilities=["status"], join_uris=[],
-            join_code=None)
-        result = await fleet_provision.provision_host(
-            "10.0.0.1", SshCredentials("root", password="p"),
-            payload=b"x", preauth=document,
-            known_hosts_lines=["10.0.0.1 ssh-ed25519 AAAA"])
-        assert result["pinned"] is True
-        assert not any("no host key" in step for step in result["steps"])
 
 
 class TestMaterialisedKey:
@@ -842,7 +824,7 @@ class TestInstallOptions:
         assert "INSTALL_DIR='/srv/nmesh'" in phase
         assert "SERVICE='edge'" in phase
         # And nothing here is a second installer.
-        assert "./install.sh $ARGS" in phase
+        assert './install.sh "$@"' in phase
 
     def test_nothing_chosen_leaves_the_defaults_alone(self):
         phase = fleet_provision.build_install_phase(stage="s")
@@ -854,6 +836,5 @@ class TestInstallOptions:
         phase = fleet_provision.build_install_phase(stage="s",
                                                     options={"docker": False})
         assert "WANT_DOCKER=0" in phase
-        assert '[ "$WANT_DOCKER" = "0" ] && ARGS="$ARGS --no-docker"' in phase
         assert "ALLOW_UPDATE=1" in phase
         assert "NODE_FLAGS=''" in phase
