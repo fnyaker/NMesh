@@ -63,9 +63,10 @@ _VERSION_LINE = re.compile(rb"^__version__\s*=\s*[\"']([^\"'\r\n]{1,64})[\"']", 
 _PLATFORM = re.compile(r"any|[a-z0-9_]{1,32}-[a-z0-9_]{1,32}")
 _PYTHON = re.compile(r"3\.[0-9]{1,3}")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
-# Control characters and direction overrides: notes and names reach a terminal.
+# Control characters but tab and newline, and direction overrides: notes and
+# names reach a terminal.
 _UNPRINTABLE = re.compile(
-    "[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069\ud800-\udfff]")
+    "(?![\t\n])[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069\ud800-\udfff]")
 
 
 class PackageError(Exception):

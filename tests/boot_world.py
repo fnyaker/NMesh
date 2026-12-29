@@ -30,7 +30,7 @@ def write_tree(root, content):
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w", encoding="utf-8") as handle:
             handle.write(text)
-        os.chmod(path, 0o755 if name.endswith(".sh") else 0o644)
+        os.chmod(path, 0o700 if name.endswith(".sh") else 0o600)
     return str(root)
 
 
