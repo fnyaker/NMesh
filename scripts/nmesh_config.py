@@ -12,6 +12,10 @@ them. Everything else goes to stderr, so that stdout stays parseable.
 
     python scripts/nmesh_config.py nmesh.conf --fleet --console-host 0.0.0.0
 
+    python scripts/nmesh_config.py --unhandled --fleet --other
+
+only prints what would be left over, and touches no file.
+
 ``--option=value`` is accepted too, and is the only way to say no to a yes/no
 option (``--fleet=false``). The exit status is 1 when the file was not written;
 every option is then on stdout, because the file holds none of them.
@@ -58,7 +62,7 @@ def merge(path: str, argv: list) -> tuple[dict, list, list]:
     is preserved. An option whose value does not validate is left out and
     reported rather than written — the file must never be the reason a node
     refuses to start."""
-    stored, problems = config.load(path)
+    stored, problems = config.load(path) if path else ({}, [])
     values = config.defaults()
     values.update(stored)
 
@@ -144,6 +148,10 @@ def main() -> int:
         print("usage: nmesh_config.py <file> [launcher options…]", file=sys.stderr)
         return 2
     path = sys.argv[1]
+    if path == "--unhandled":
+        for token in merge(None, sys.argv[2:])[1]:
+            print(token)
+        return 0
     if sys.argv[2:3] == ["--seed"]:
         try:
             problems = seed(path, sys.argv[3:])

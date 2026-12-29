@@ -8,8 +8,9 @@ covers, and the traps that make a green run lie. The charter itself is in
 ## Quick start
 
 ```bash
-NMESH_SETUP_ONLY=1 ./start.sh   # installs everything, starts no node
+NMESH_SETUP_ONLY=1 ./start.sh   # installs what a node needs, starts none
 . .venv/bin/activate
+pip install -r requirements-dev.txt   # pytest and its plugins
 
 pytest -q                       # unit tests: fast, no real network
 pytest tests/integration -q     # real nodes, real crypto, real sockets

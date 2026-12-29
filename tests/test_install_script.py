@@ -98,8 +98,8 @@ class TestPrivileges:
 
 
 class TestTheCommandLine:
-    """`nmeshctl` is copied out of the install, which is mode 700 to the node's
-    account: an administrator over SSH must be able to run it."""
+    """`nmeshctl` runs the script of the version in place, for an administrator
+    over SSH as for anybody."""
 
     def test_where_it_goes(self, tmp_path):
         root = run_snippet(tmp_path, "cli_path",
@@ -109,19 +109,41 @@ class TestTheCommandLine:
                            fake_bins=[("id", "#!/bin/sh\necho 1000\n")], isolate=True)
         assert user.stdout.strip() == str(tmp_path / "home" / ".local/bin/nmeshctl")
 
-    def test_it_is_the_file_itself_and_runnable(self, tmp_path):
-        tree = tmp_path / "tree" / "scripts"
-        tree.mkdir(parents=True)
-        (tree / "nmeshctl.py").write_text("#!/usr/bin/env python3\nprint('hi')\n")
+    def _install(self, tmp_path, tree):
         result = run_snippet(
-            tmp_path, f'install_cli "{tmp_path / "tree"}"',
+            tmp_path, f'install_cli "{tree}"',
             fake_bins=[("id", "#!/bin/sh\necho 1000\n")],
             env={"PATH": f"{tmp_path / 'stubbin'}:/usr/bin:/bin"})
         assert result.returncode == 0, result.stderr
-        placed = Path(result.stdout.strip())
-        assert placed.read_text().endswith("print('hi')\n")
-        assert os.access(placed, os.X_OK)
-        assert not placed.is_symlink()
+        return Path(result.stdout.strip())
+
+    def test_it_runs_the_version_in_place(self, tmp_path):
+        tree = tmp_path / "it's a tree" / "current"
+        for name, version in (("a", 1), ("b", 2)):
+            scripts = tree.parent / name / "scripts"
+            scripts.mkdir(parents=True)
+            (scripts / "nmeshctl.py").write_text(f"import sys\nprint({version}, sys.argv[1:])\n")
+        tree.symlink_to("a")
+        placed = self._install(tmp_path, tree)
+        def run():
+            return subprocess.run([str(placed), "x y"], capture_output=True, text=True,
+                                  timeout=30, env={"PATH": "/usr/bin:/bin:/usr/local/bin"}).stdout
+        assert run() == "1 ['x y']\n"
+        tree.unlink()
+        tree.symlink_to("b")
+        assert run() == "2 ['x y']\n"
+
+    def test_a_link_in_its_place_is_replaced_not_followed(self, tmp_path):
+        (tmp_path / "tree" / "scripts").mkdir(parents=True)
+        (tmp_path / "tree" / "scripts" / "nmeshctl.py").write_text("")
+        mine = tmp_path / "mine"
+        mine.write_text("precious")
+        bin_dir = tmp_path / "home" / ".local/bin"
+        bin_dir.mkdir(parents=True)
+        for name in ("nmeshctl", "nmeshctl.tmp"):
+            (bin_dir / name).symlink_to(mine)
+        assert not self._install(tmp_path, tmp_path / "tree").is_symlink()
+        assert mine.read_text() == "precious"
 
     def test_the_shipped_one_starts_with_a_shebang(self):
         assert (ROOT / "scripts" / "nmeshctl.py").read_text().startswith(
@@ -144,33 +166,77 @@ class TestPaths:
         assert not prefix.startswith("/opt")
 
     def test_root_state_lives_in_var_lib(self, tmp_path):
-        result = run_snippet(tmp_path, "default_data /opt/nmesh",
+        result = run_snippet(tmp_path, "default_data",
                              fake_bins=[("id", "#!/bin/sh\necho 0\n")],
                              isolate=True)
         assert result.stdout.strip() == "/var/lib/nmesh"
 
+    def test_a_user_s_state_is_apart_from_the_program(self, tmp_path):
+        """And each service has its own: two nodes never share an identity."""
+        fakes = [("id", "#!/bin/sh\necho 1000\n")]
+        ask = lambda snippet, **env: run_snippet(
+            tmp_path, snippet, fake_bins=fakes, isolate=True, env=env).stdout.strip()
+        state = tmp_path / "home/.local/state/nmesh"
+        assert ask("default_data") == str(state)
+        assert ask("SERVICE=two; default_data") == f"{state}-two"
+        assert ask("default_data", XDG_STATE_HOME="/s") == "/s/nmesh"
+
 
 class TestServiceUnits:
+    ROOT_UNIT = ('systemd_unit /opt/nmesh "/var/lib/my nmesh" nm "--fleet" '
+                 'multi-user.target false false /usr/bin/python3')
+
     def test_systemd_unit_runs_start_sh(self, tmp_path):
-        """The service points at start.sh, never at python: a node that starts
-        re-checks its dependencies and repairs itself."""
-        out = run_snippet(
-            tmp_path,
-            'systemd_unit /opt/nmesh /var/lib/nmesh nm "--fleet" multi-user.target'
-        ).stdout
-        assert "ExecStart=/opt/nmesh/start.sh --fleet" in out
-        assert "Environment=NMESH_DATA=/var/lib/nmesh" in out
-        assert "User=nm" in out
+        out = run_snippet(tmp_path, self.ROOT_UNIT).stdout
+        assert 'ExecStart="/opt/nmesh/start.sh" --fleet\n' in out
+        assert 'Environment="NMESH_DATA=/var/lib/my nmesh"\n' in out
+        assert 'Environment="NMESH_CONFIG=/var/lib/my nmesh/nmesh.conf"\n' in out
+        assert "User=nm\n" in out
         assert "Restart=always" in out
         assert "NoNewPrivileges=yes" in out
-        # The updater restarts the node only when it knows something will bring
-        # it back.
-        assert "Environment=NMESH_SERVICE_MANAGED=1" in out
-        # liboqs is built *inside* the prefix: a system account has no home
-        # where the node could find its crypto library again.
-        assert "Environment=HOME=/opt/nmesh" in out
-        assert "Environment=OQS_INSTALL_PATH=/opt/nmesh/_oqs" in out
+        # The node leaves to come back on another version only when it knows
+        # something will start it again.
+        assert "Environment=NMESH_SERVICE_MANAGED=1\n" in out
         assert "ProtectSystem=full" in out
+        # Which liboqs is start.sh's to say: it goes with the version.
+        assert "OQS_INSTALL_PATH" not in out
+
+    def test_root_takes_the_step_before_the_node_starts(self, tmp_path):
+        out = run_snippet(tmp_path, self.ROOT_UNIT).stdout
+        step = next(line for line in out.splitlines() if line.startswith("ExecStartPre="))
+        # "+": as root whatever User= says; "-": a failure is no reason not to start.
+        assert step.startswith("ExecStartPre=+-/usr/bin/env ")
+        assert step.endswith('/usr/bin/python3 -I -B "/opt/nmesh/boot.py" step '
+                             '--prefix "/opt/nmesh" --data "/var/lib/my nmesh" --user nm')
+        # Not the node's HOME, which this unit sets for everything it runs: root's
+        # pip would take its settings from a file the node wrote.
+        assert 'Environment="HOME=/var/lib/my nmesh"\n' in out
+        home = re.search(r'"HOME=([^"]*)"', step).group(1)
+        assert home and not home.startswith("/var/lib/my nmesh")
+        # Compiling liboqs outlasts systemd's 90 seconds.
+        assert int(re.search(r"^TimeoutStartSec=(\d+)$", out, re.M).group(1)) >= 1800
+        assert "Environment=NMESH_STEP_DONE=1\n" in out
+
+    def test_a_personal_unit_leaves_the_step_to_start_sh(self, tmp_path):
+        out = run_snippet(tmp_path, 'systemd_unit /p /d "" "" default.target').stdout
+        for word in ("ExecStartPre", "NMESH_STEP_DONE", "HOME=", "TimeoutStartSec"):
+            assert word not in out, word
+
+    @pytest.mark.skipif(shutil.which("systemd-analyze") is None,
+                        reason="needs systemd-analyze")
+    def test_systemd_accepts_it(self, tmp_path):
+        prefix = tmp_path / "opt"
+        prefix.mkdir()
+        (prefix / "start.sh").write_text("#!/bin/sh\n")
+        (prefix / "start.sh").chmod(0o755)
+        unit = run_snippet(tmp_path, self.ROOT_UNIT.replace("/opt/nmesh", str(prefix))
+                           .replace(" nm ", " daemon ")).stdout
+        path = tmp_path / "nmesh.service"
+        path.write_text(unit)
+        result = subprocess.run(["systemd-analyze", "verify", str(path)],
+                                capture_output=True, text=True, timeout=60)
+        ours = [line for line in result.stderr.splitlines() if "nmesh.service" in line]
+        assert not ours, ours
 
     def test_the_unit_says_nothing_about_docker_unless_granted(self, tmp_path):
         """An account that can reach the docker socket can start a privileged
@@ -199,15 +265,18 @@ class TestServiceUnits:
         assert "User=" not in out
         assert "WantedBy=default.target" in out
 
-    def test_openrc_service_runs_start_sh(self, tmp_path):
+    def test_openrc_runs_the_wrapper(self, tmp_path):
+        """supervise-daemon starts its command again without start_pre, so what it
+        runs has to take the step itself, as root, before becoming the node."""
         out = run_snippet(
-            tmp_path,
-            'openrc_service /opt/nmesh /var/lib/nmesh nm "--fleet" nmesh').stdout
-        assert 'command="/opt/nmesh/start.sh"' in out
-        assert 'command_args="--fleet"' in out
-        assert 'NMESH_DATA="/var/lib/nmesh"' in out
-        assert "NMESH_SERVICE_MANAGED=1" in out
-        assert 'OQS_INSTALL_PATH="/opt/nmesh/_oqs"' in out
+            tmp_path, 'openrc_service /opt/nmesh /var/lib/nmesh nm nmesh').stdout
+        assert 'command="/opt/nmesh/service"' in out
+        assert "command_user" not in out and "start_pre" not in out
+
+    def test_the_wrapper_of_a_node_that_runs_as_root(self, tmp_path):
+        out = run_snippet(tmp_path, 'service_wrapper /o /d "" "--fleet" python3').stdout
+        assert out.endswith('exec "$prefix/start.sh" --fleet\n')
+        assert "setuid" not in out
 
     def test_openrc_starts_the_node_again_when_it_leaves(self, tmp_path):
         """The unit tells the node something will restart it, so it must be
@@ -215,7 +284,7 @@ class TestServiceUnits:
         a node that exited to come back on an update stayed down for good."""
         out = run_snippet(
             tmp_path,
-            'openrc_service /opt/nmesh /var/lib/nmesh nm "--fleet" nmesh').stdout
+            'openrc_service /opt/nmesh /var/lib/nmesh nm nmesh').stdout
         assert "supervisor=supervise-daemon" in out
         assert "respawn_max=0" in out
         assert "command_background" not in out
@@ -231,7 +300,7 @@ class TestServiceUnits:
         assert "exec ./start.sh --fleet" in out
         assert 'export NMESH_DATA="/var/lib/nmesh"' in out
         assert "export NMESH_SERVICE_MANAGED=1" in out
-        assert 'export OQS_INSTALL_PATH="/opt/nmesh/_oqs"' in out
+        assert 'export NMESH_CONFIG="/var/lib/nmesh/nmesh.conf"' in out
 
     def test_launchd_plist_is_well_formed(self, tmp_path):
         out = run_snippet(
@@ -242,7 +311,12 @@ class TestServiceUnits:
         assert "/opt/nmesh/start.sh" in out
         assert "<string>--fleet</string>" in out
         assert "NMESH_SERVICE_MANAGED" in out
-        assert "OQS_INSTALL_PATH" in out
+        assert "<string>/var/lib/nmesh/nmesh.conf</string>" in out
+
+    def test_as_root_launchd_runs_the_wrapper_too(self, tmp_path):
+        out = run_snippet(
+            tmp_path, 'launchd_plist /opt/nmesh /d org.nmesh.x "" service').stdout
+        assert "<string>/opt/nmesh/service</string>" in out and "start.sh" not in out
 
 
 class TestServiceAccount:
@@ -395,56 +469,6 @@ class TestDirectories:
         assert marker.exists()
 
 
-class TestTreeCopy:
-    def test_copies_the_runtime_tree_only(self, tmp_path):
-        src = tmp_path / "src_tree"
-        (src / "src").mkdir(parents=True)
-        (src / "src" / "node.py").write_text("code")
-        (src / "src" / "__pycache__").mkdir()
-        (src / "src" / "__pycache__" / "x.pyc").write_text("junk")
-        (src / "start.sh").write_text("#!/bin/sh\n")
-        (src / ".git").mkdir()
-        (src / ".git" / "HEAD").write_text("ref")
-        (src / ".venv").mkdir()
-        (src / ".venv" / "marker").write_text("venv")
-        (src / "data").mkdir()
-        (src / "data" / "node.key").write_text("IDENTITY")
-        dst = tmp_path / "dst"
-        result = run_snippet(tmp_path, f'copy_tree "{src}" "{dst}"')
-        assert result.returncode == 0, result.stderr
-
-        assert (dst / "src" / "node.py").read_text() == "code"
-        assert (dst / "start.sh").exists()
-        # Neither the history, nor the venv, nor the node's state is to be copied.
-        assert not (dst / ".git").exists()
-        assert not (dst / ".venv").exists()
-        assert not (dst / "data").exists()
-        assert not (dst / "src" / "__pycache__").exists()
-
-    def test_an_empty_source_is_refused(self, tmp_path):
-        empty = tmp_path / "empty"
-        empty.mkdir()
-        result = run_snippet(tmp_path,
-                             f'copy_tree "{empty}" "{tmp_path}/out" || echo REFUSED')
-        assert "REFUSED" in result.stdout
-
-
-class TestOrdering:
-    """The tree and the config file are written *by* the node's account. Written
-    by root and handed over afterwards, each of those writes followed whatever
-    that account had put in the way — and a file forgotten by the hand-over was
-    unreadable to the node, which then ran on its defaults."""
-
-    def test_the_account_exists_before_a_file_is_placed(self):
-        main = INSTALL.read_text().split("─ MAIN ─", 1)[1]
-        account = main.index('create_service_user "$RUN_USER"')
-        assert account < main.index('own_dir "$INSTALL_DIR"') < main.index("copy_tree ")
-
-    def test_the_config_is_written_by_the_account(self):
-        main = INSTALL.read_text().split("─ MAIN ─", 1)[1]
-        assert re.search(r'as_account \S+ "\$INSTALL_DIR/scripts/nmesh_config.py"', main)
-
-
 class TestAsAccount:
     """What runs a command as the node's account, and with what."""
 
@@ -454,7 +478,7 @@ class TestAsAccount:
 
     def _run(self, tmp_path, snippet, *fakes, **env):
         return run_snippet(
-            tmp_path, f'RUN_USER=nmesh; INSTALL_DIR=/i; SYSTEM_PATH=/s; {snippet}',
+            tmp_path, f'RUN_USER=nmesh; DATA=/i; SYSTEM_PATH=/s; {snippet}',
             fake_bins=[self._ROOT, *fakes], env=env).stdout.strip()
 
     def test_it_changes_account_and_keeps_only_the_way_out(self, tmp_path):
@@ -666,7 +690,7 @@ class TestOwnership:
         hint = text[text.index("No supported init system found"):]
         hint = hint[:hint.index("esac")]
         assert 'owner_is_me "$RUN_USER"' in hint
-        assert "cd $INSTALL_DIR && NMESH_DATA=$DATA ./start.sh" in hint
+        assert "cd $INSTALL_DIR && NMESH_DATA=$DATA NMESH_CONFIG=$CONFIG_FILE ./start.sh" in hint
 
 
 class TestEscalation:
@@ -691,7 +715,7 @@ class TestEscalation:
         reset = text[text.index('if [ "$RESET_PASSWORD" = true ]; then'):]
         reset = reset[:reset.index("New console password")]
         assert "run_priv" not in reset
-        assert 'as_account "$PYTHON_BIN" "$SCRIPT" "$DATA"' in reset
+        assert 'as_account "$PYTHON" "$SCRIPT" "$DATA"' in reset
 
 
 class TestTheUpdateGrantIsTheDefault:
@@ -749,3 +773,46 @@ class TestTheUpdateGrantIsTheDefault:
                         "no package manager this node knows how to drive"):
             where = next(i for i, line in enumerate(lines) if message in line)
             assert 'ALLOW_UPDATE_ASKED' in lines[where - 1], message
+
+
+class TestHomebrewIsNeverRoot:
+    """`sudo brew` is refused by brew itself, and a grant to run it as root would
+    be a grant to run what the account that owns it can rewrite."""
+
+    def _facts(self, escalation):
+        from src.apps import fleet_host
+        return fleet_host, fleet_host.HostFacts(
+            package_manager="brew", escalation=escalation,
+            plan={"refresh": ["brew", "update"], "upgrade": ["brew", "upgrade"]})
+
+    @pytest.mark.parametrize("escalation", ["sudo", "doas", "none"])
+    def test_it_runs_as_the_account(self, escalation, monkeypatch, tmp_path):
+        host, facts = self._facts(escalation)
+        wrapper = tmp_path / "wrapper"
+        wrapper.write_text("")
+        monkeypatch.setattr(host, "UPDATE_WRAPPER", str(wrapper))
+        assert facts.can_update and not facts.update_blocked
+        assert host.update_plan(facts) == [["brew", "update"], ["brew", "upgrade"]]
+
+    def test_a_node_that_is_root_says_why_it_cannot(self):
+        host, facts = self._facts(None)
+        assert not facts.can_update and "Homebrew" in facts.update_blocked
+        assert host.update_plan(facts) is None
+
+    def test_no_grant_is_written_for_it(self, tmp_path):
+        import sys
+        (tmp_path / "brew").write_text("#!/bin/sh\n")
+        (tmp_path / "brew").chmod(0o755)
+        result = subprocess.run(
+            [sys.executable, str(ROOT / "scripts" / "nmesh_sudoers.py"), "--wrapper"],
+            capture_output=True, text=True, timeout=30, env={"PATH": str(tmp_path)})
+        assert result.returncode != 0 and not result.stdout
+
+
+def test_the_package_builds_with_a_backend_that_exists():
+    """`setuptools.backends.legacy` never did."""
+    import tomllib
+    text = (ROOT / "pyproject.toml").read_text()
+    build = tomllib.loads(text)["build-system"]
+    assert build["build-backend"] == "setuptools.build_meta"
+    assert tomllib.loads(text)["tool"]["setuptools"]["packages"]["find"]["include"] == ["src*"]

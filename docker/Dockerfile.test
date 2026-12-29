@@ -3,7 +3,8 @@
 # Never published and never what a node runs. The base stays as small as it was:
 # node (the pages' scripts), a real browser, and the tools the network lab lays
 # its cables with (tests/lab) are added here, on top of the base that was
-# verified (.github/scripts/provide-base.sh).
+# verified (.github/scripts/provide-base.sh). pytest and its plugins too: a node
+# never installs them (requirements-dev.txt).
 ARG BASE_IMAGE=ghcr.io/fnyaker/nmesh-base:latest
 FROM ${BASE_IMAGE}
 

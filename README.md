@@ -97,16 +97,16 @@ refuse installs into the system Python):
 
 ```bash
 python3 -m venv .venv && . .venv/bin/activate      # Python 3.11 or newer
-pip install -r requirements.txt
+pip install --require-hashes -r scripts/requirements.lock
 bash scripts/build_liboqs.sh "$HOME/_oqs"          # needs cmake and a C compiler
 python scripts/nmesh_node.py --data ./data
 ```
 
 ## Installing for good (the recommended way)
 
-For a machine that is meant to **host** a node, `install.sh` copies the tree to
-a durable location, enables start-at-boot (systemd, OpenRC or launchd) and then
-starts the node:
+For a machine that is meant to **host** a node, `install.sh` lays this version
+down in a durable location, enables start-at-boot (systemd, OpenRC or launchd) and
+then starts the node:
 
 ```bash
 ./install.sh                       # install, enable at boot, start
@@ -115,26 +115,26 @@ starts the node:
 ./install.sh --uninstall --purge   # …and the node's identity, for good
 ```
 
-`--uninstall` keeps the identity, the state and `nmesh.conf`; running
+`--uninstall` keeps the state (identity, settings) and nothing else; running
 `./install.sh` again finds that node, wherever it was.
 
-It reimplements nothing from `start.sh`: it delegates dependencies to it, and
-the service it writes points at `start.sh`, so a node that restarts re-checks
-and repairs its own installation. Running `install.sh` again updates in place —
-**the node's state is never touched**, and no flag has to be repeated: it reads
-back where this service was installed.
+Versions sit side by side and installing one is replacing a link, so the previous
+one is always there to go back to
+([`Docs/Architecture/updates.md`](Docs/Architecture/updates.md)). Running
+`install.sh` again updates — **the node's state is never touched**, and no flag has
+to be repeated: it reads back where this service was installed.
 
-As root, the node gets **a system account of its own** (`nmesh`, no shell, no
-password) which alone owns the installation and the state, mode 700: the
-identity key is unreadable by any other account on the machine. Use
-`--run-as root` or `--run-as someone` to decide otherwise.
+As root, the program **belongs to root** and the node cannot change it. The node
+runs as **a system account of its own** (`nmesh`, no shell, no password) that owns
+the state alone, mode 700: the identity key is unreadable by any other account on
+the machine. Use `--run-as root` or `--run-as someone` to decide otherwise.
 
 ### Where the files live
 
 | | Installation | Configuration | State (identity, certs, sessions) |
 |---|---|---|---|
-| root | `/opt/nmesh` | `/opt/nmesh/nmesh.conf` | `/var/lib/nmesh` |
-| user | `~/.local/share/nmesh` | `~/.local/share/nmesh/nmesh.conf` | `~/.local/share/nmesh/data` |
+| root | `/opt/nmesh` | `/var/lib/nmesh/nmesh.conf` | `/var/lib/nmesh` |
+| user | `~/.local/share/nmesh` | `~/.local/state/nmesh/nmesh.conf` | `~/.local/state/nmesh` |
 | from a checkout (`./start.sh`) | the current directory | `./nmesh.conf` | `./data` |
 
 The configuration file carries **every launch option**. The installer writes it
@@ -142,7 +142,7 @@ and the console edits it (**Settings → Configuration**) — no more opening a
 systemd unit to change a port. It survives updates and reinstalls.
 
 ```bash
-./install.sh --prefix /srv/nmesh          # move the installation, and the config with it
+./install.sh --prefix /srv/nmesh          # move the program; state and settings stay
 NMESH_CONFIG=/etc/nmesh.conf ./start.sh   # or name the file directly
 ./start.sh --config /etc/nmesh.conf       # same, as an argument
 ```

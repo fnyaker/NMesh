@@ -122,7 +122,7 @@ A version directory is complete once it holds `.ready`, written last. Anything i
 
 | | program and `state.json` | data | who runs the step |
 |---|---|---|---|
-| **system** install (`sudo ./install.sh`) | root, read-only for the node | the node's account | root, before each start (systemd `ExecStartPre=+`, OpenRC `start_pre`, runit/launchd wrapper) |
+| **system** install (`sudo ./install.sh`) | root, read-only for the node | the node's account | root, before each start (systemd `ExecStartPre=+`; OpenRC and launchd: the wrapper `<prefix>/service`) |
 | **personal** install, Termux | the same account | the same account | `start.sh`, before each start |
 
 Same code in both. In a system install the node can only leave a request; root
@@ -247,6 +247,23 @@ Operations, for the console and Fleet alike: `updates.status`, `updates.check`,
                       "can_install": bool, "why": "<code>"},
  "refused": [{"version", "reason", "at"}], "progress": null | {"done", "total"}}
 ```
+
+## What `install.sh` adds in a system install
+
+Where a wrapper starts the node it takes the step as root, then becomes the node's account: OpenRC's
+`supervise-daemon` starts its command again without going through `start_pre`, and
+launchd has no such hook. The step runs with root's own `HOME`, never the node's:
+pip, git and cargo take settings, and code to run, from there. `install.sh` refuses
+a prefix that anybody but root could replace, checks every directory above it, and
+removes whatever an older layout, which the node could write, already named like
+something root is about to trust.
+
+The settings are data: `nmesh.conf` is in `<data>`, with a link at
+`<prefix>/nmesh.conf`; `<prefix>/data` is a link to `<data>`.
+
+A container is neither: an image is one version, nothing in it runs the step, and
+it is updated by replacing the image. The node runs as `nmesh` there too
+(`docker/entrypoint.sh`).
 
 ## Between nodes
 

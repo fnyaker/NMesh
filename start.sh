@@ -535,7 +535,7 @@ ensure_build_tools() {
     # Unknown distro, or one whose cmake is too old: pip ships official cmake
     # and ninja wheels, and the venv is ours to install into.
     if [ -n "${VIRTUAL_ENV:-}" ]; then
-        info "Getting cmake/ninja from pip (no usable system build tooling)…"
+        warn "No usable system build tooling — taking cmake and ninja from pip, at whatever version it has"
         python -m pip install --quiet cmake ninja >/dev/null 2>&1 || true
         hash -r
         have_build_tools && return 0
@@ -667,7 +667,9 @@ build_liboqs_into() {
     ensure_build_tools || return 1
     jobs="$(liboqs_build_jobs)"
     info "Building liboqs with $jobs parallel job(s) (capped by available RAM)…"
-    build_dir="${LIBOQS_BUILD_DIR:-$(node_home)/_oqs_build}"
+    # Beside where it goes, never under HOME: root builds for the node's account
+    # too, and must not compile in a directory that account can write.
+    build_dir="${LIBOQS_BUILD_DIR:-$prefix.build}"
     LIBOQS_BUILD_DIR="$build_dir" bash "$NMESH_TREE/scripts/build_liboqs.sh" "$prefix" "$jobs" || return 1
     rm -rf "$build_dir"
 }
@@ -740,6 +742,13 @@ liboqs_candidates() {
             [ -n "$item" ] && [ "$item" != "$OQS_PREFIX" ] && echo "$item"
         done
     fi
+    # The other environments beside this one (envs/<digest>/oqs): a new version of
+    # a Python package is no reason to compile this again.
+    case "$OQS_PREFIX" in
+        */envs/*/oqs) for item in "${OQS_PREFIX%/*/oqs}"/*/oqs; do
+                          [ "$item" != "$OQS_PREFIX" ] && [ -d "$item" ] && echo "$item"
+                      done;;
+    esac
     for item in "$(node_home)/_oqs" "/opt/nmesh/_oqs"; do
         [ "$item" != "$OQS_PREFIX" ] && echo "$item"
     done
@@ -860,6 +869,82 @@ termux_cryptography() {
     python -m pip uninstall -y cryptography >/dev/null 2>&1 || true
     hash -r
     crypto_ready
+}
+
+# ── the Python packages ──────────────────────────────────────────────────────
+# scripts/requirements.lock names each package at one version, with the digest of
+# every file it may be. pip takes nothing else.
+REQUIREMENTS_LOCK="$NMESH_TREE/scripts/requirements.lock"
+
+pip_locked() {
+    python -m pip install --require-hashes "$@" -r "$REQUIREMENTS_LOCK"
+}
+
+# Is there a prebuilt file for this machine in the lock? Decided by what the
+# machine is, never by "the locked install failed": whoever can make it fail
+# would be choosing what gets installed instead.
+wheels_locked() {
+    case "$(uname -s)-$(uname -m)" in
+        Linux-x86_64|Linux-aarch64|Linux-arm64|Darwin-arm64) [ "$PKG" != termux ];;
+        *) return 1;;
+    esac
+}
+
+# Termux provides cryptography itself, at its own version. The wrapper, the only
+# other thing a node imports, still comes from the lock.
+pip_locked_wrapper() {
+    local one rc=0
+    one="$(mktemp)" || return 1
+    awk '/^[a-z]/{on = /^liboqs-python==/} on' "$REQUIREMENTS_LOCK" > "$one"
+    [ -s "$one" ] && python -m pip install --quiet --no-deps --require-hashes -r "$one" || rc=1
+    rm -f "$one"
+    return $rc
+}
+
+have_packages() { pq_lib_on_disk && pq_ready && crypto_ready; }
+
+pip_unlocked() { python -m pip install -r "$NMESH_TREE/requirements.txt"; }
+
+install_packages() {
+    local locked=true
+    if [ ! -f "$REQUIREMENTS_LOCK" ]; then
+        # An updater older than the lock wrote this tree and may have left it out.
+        warn "scripts/requirements.lock is missing from this tree — installing whatever versions pip finds, unverified"
+        locked=false
+        pip_unlocked && return 0
+    elif [ "$PKG" = termux ] && crypto_ready; then
+        pip_locked_wrapper && return 0
+    else
+        pip_locked --quiet --only-binary :all: && return 0
+    fi
+    # Offline, with everything a node runs on already here, is no reason for a
+    # node to stay down.
+    if have_packages; then
+        warn "pip install failed — going on with the packages already installed"
+        return 0
+    fi
+    # No prebuilt file (32-bit ARM, RISC-V…): cryptography is compiled, which
+    # needs Rust and the OpenSSL/FFI headers.
+    warn "pip install failed — installing what a build from source needs and retrying…"
+    pkg_install_role build || true
+    pkg_install_role native || true
+    hash -r
+    if [ "$locked" = true ]; then
+        warn "Building from the locked sources; the build's own helpers are what pip finds, unverified"
+        pip_locked && return 0
+        wheels_locked && return 1
+        warn "The locked packages do not install on this platform ($(uname -s) $(uname -m)) — taking whatever versions pip finds, unverified"
+    fi
+    pip_unlocked
+}
+
+# The same packages again, past the pip cache, when what is installed will not load.
+reinstall_packages() {
+    if [ -f "$REQUIREMENTS_LOCK" ]; then
+        pip_locked --force-reinstall --no-cache-dir "$@"
+    else
+        python -m pip install --force-reinstall --no-cache-dir "$@" cryptography
+    fi
 }
 
 # ── verifying an import ──────────────────────────────────────────────────────
@@ -989,26 +1074,7 @@ else
         termux_cryptography && ok "cryptography from Termux's own package" \
             || warn "Termux's python-cryptography did not take — falling back to pip"
     fi
-    python -m pip install --quiet --upgrade pip \
-        || warn "pip could not be upgraded — continuing with the bundled one"
-    # A venv on Python ≥3.12 has no setuptools, which some sdists still assume.
-    python -m pip install --quiet --upgrade setuptools wheel >/dev/null 2>&1 || true
-
-    if ! python -m pip install --quiet -r requirements.txt; then
-        # No wheel for this platform (musl, 32-bit ARM, RISC-V…) means pip falls
-        # back to compiling cryptography, which needs Rust and the OpenSSL/FFI
-        # headers. Install those once, then retry.
-        warn "pip install failed — installing native build dependencies and retrying…"
-        pkg_install_role build || true
-        pkg_install_role native || true
-        hash -r
-        # Offline, with everything a node runs on already here, is no reason
-        # for a node to stay down.
-        python -m pip install -r requirements.txt \
-            || { pq_lib_on_disk && pq_ready && crypto_ready \
-                 && warn "pip install failed — going on with the packages already installed"; } \
-            || fail "pip install failed (see output above)"
-    fi
+    install_packages || fail "pip install failed (see output above)"
 
     # pip is satisfied by a *version*, so a cryptography that installs cleanly
     # and cannot load is a state it will never leave on its own: nothing is
@@ -1018,7 +1084,7 @@ else
     # build is what it takes, put the headers and the Rust toolchain in first.
     if ! crypto_ready; then
         warn "cryptography is installed but its binding will not load — reinstalling it past the pip cache…"
-        python -m pip install --quiet --force-reinstall --no-cache-dir cryptography \
+        reinstall_packages --quiet --only-binary :all: \
             || warn "the reinstall failed — trying a source build next"
     fi
     if ! crypto_ready; then
@@ -1045,8 +1111,7 @@ else
                 export RUSTFLAGS="${RUSTFLAGS:-} -C link-arg=-L${PREFIX}/lib -C link-arg=-lpython${TERMUX_PY_VER}"
             fi
         fi
-        python -m pip install --force-reinstall --no-cache-dir --no-binary cryptography cryptography \
-            || true
+        reinstall_packages --no-binary cryptography || true
     fi
 
     if ! pq_ready && [[ "$(uname -s)" == "Darwin" ]] && command -v brew &>/dev/null; then

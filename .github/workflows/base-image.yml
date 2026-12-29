@@ -11,7 +11,7 @@ on:
     branches: [ main ]
     paths:
       - requirements.txt
-      - docker/requirements.lock
+      - scripts/requirements.lock
       - scripts/liboqs.lock
       - scripts/build_liboqs.sh
       - docker/Dockerfile.base

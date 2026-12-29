@@ -1,4 +1,6 @@
-# What the tests need beyond requirements.txt: a real browser's driver.
-# Locked in requirements-test.lock, with:
-#   uv pip compile --generate-hashes docker/requirements-test.in -o docker/requirements-test.lock
+# What docker/Dockerfile.test installs: the test tools, and a real browser's
+# driver. Locked in requirements-test.lock, with the node's own packages held at
+# the versions of scripts/requirements.lock:
+#   uv pip compile --universal --generate-hashes --python-version 3.11 --no-header -c scripts/requirements.lock docker/requirements-test.in -o docker/requirements-test.lock
+-r ../requirements-dev.txt
 playwright
