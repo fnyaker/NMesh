@@ -1315,7 +1315,7 @@ off (`note_wrong_address`, "it answers as somebody else").
   another member before a short code is made of one.
 - **When a collision happens anyway, the cause is named.** "It answers as
   somebody else" is true and useless; `_wrong_node_detail` says *both nodes are
-  behind 93.184.216.33, and one port can only reach one of them*.
+  behind 203.0.113.33, and one port can only reach one of them*.
 
 `console_snapshot` carries the whole table under `own_addresses`.
 
