@@ -1420,7 +1420,7 @@ accepted only if they answer a `rid` **we** issued, for that kind of action,
 | `MAX_REQUESTS` / `REQUEST_WINDOW` | 64 signed requests per 10 s from a sender this node granted nothing; a breach is reported to the node at weight 2 |
 | `MAX_OPERATOR_REQUESTS` | 1024 per 10 s from a node a human here granted a capability to (`FleetState.is_operator`), reported at weight 1 — see below |
 | `MAX_OPERATORS` / `MAX_MANAGED` | 64 / 4096 |
-| `MAX_PENDING` | 256 pending requests (TTL 7 days) |
+| `MAX_PENDING_IN` / `MAX_PENDING` | 32 requests waiting for a human here / 256 of ours waiting for an answer (TTL 7 days) |
 | `UPDATE_TIMEOUT` / `SCAN_TIMEOUT` | 1800 s / 300 s |
 | `MAX_PAYLOAD` | 16 MB pushed at provisioning |
 | `MAX_SSH_KEYS` / `MAX_SSH_KEY_BYTES` | 8 imported keys / 64 KB per key |
@@ -1462,10 +1462,48 @@ transfer at full speed. Which ceiling applies is read from **our ledger**, keyed
 by the end-to-end session's identity — never from the frame — so a stranger
 cannot claim it, and revoking a grant makes that node a stranger again at once.
 
-The ledger **fails closed**: a corrupt or tampered blob yields an **empty**
-ledger (we forget who we believed, rather than trusting a forged list), and an
-unknown capability name is dropped at load — a doctored file cannot slip a
-capability through.
+The ledger **fails closed**: what cannot be read grants nothing (we forget who we
+believed, rather than trusting a forged list), and an unknown capability name is
+dropped at load — a doctored file cannot slip a capability through.
+
+### How the ledger is stored
+
+In the app's encrypted drawer, **one entry per row**: `operator:<id>`,
+`managed:<id>`, `pending:<id>`, `asked:<id>`, `provisioned:<digest>`,
+`sshkey-info:<id>`, `group:<name>`. A change writes the rows that changed.
+
+- **Full means refused.** The drawer holds 8 MiB, and a relation weighs about
+  7 KiB (its signed proof), so it fills near a thousand of them, well before
+  `MAX_MANAGED`. A relation that does not fit is not made: `add_operator` and
+  `add_managed` return `None`, and `FleetState.refusal` says why. Nothing is ever
+  accepted in memory and forgotten at the next start.
+- **Strangers come last.** Requests waiting for a human are capped at
+  `MAX_PENDING_IN`, and their stored copies are the first thing erased when
+  anything else needs the room. A trusted operator asking for one more right
+  takes a stranger's place in a full queue. A request repeated unchanged is not
+  written again.
+- **A damaged entry costs itself.** It is ignored, named on stderr and in
+  `FleetState.problems()`, and the rest of the ledger loads. A drawer that cannot
+  be read at all grants nothing and is not written at load.
+- **Last reports are a cache.** `fleet-status` keeps them, written at most once a
+  minute: they are asked for again within seconds, and each write rewrites the
+  drawer.
+
+**Older versions.** They kept the whole ledger in one document, `fleet-state`, and
+cut it at 200 KiB — in the middle of a row, so that the next start read nothing.
+At the first start on this version the document is split into entries; one already
+cut gives back every row before the cut (operators come first in it).
+
+`fleet-state` is still written, for a node put back on an older version: the
+settings (they live only there), then keys, operators, managed nodes, groups and
+the rest while they fit in 120 KiB, without the signed proofs — which that version
+keeps but never checks. The margin is what lets it add rows without reaching its
+own cut. Rows left out are named in `fleet-left-out`, and requests from strangers
+are never copied. The document carries `format: 2`; an older version writes it
+back without, which is how this one knows that it was in charge meanwhile. What it
+then no longer lists, it **took away**: a right revoked there stays revoked here,
+proofs are put back from the entries, and only the rows it was never shown are
+kept as they were.
 
 ## Tracking operations
 
@@ -1555,8 +1593,9 @@ All behind the console session (Bearer or cookie). Details:
   slices in and out, an upload that lands only when it is whole, and transfers
   dropped when the right goes.
 - [`tests/test_fleet_state.py`](../../tests/test_fleet_state.py) — the ledger
-  (failing closed, bounds, `narrow_only` that can only take away) and machine
-  facts.
+  (failing closed, bounds, `narrow_only` that can only take away), its storage
+  against the real drawer (a fleet past the old 200 KiB, a full drawer, a damaged
+  entry, the way to and from an older version) and machine facts.
 - [`tests/test_fleet_files.py`](../../tests/test_fleet_files.py) — the file
   surface on its own: a path that is not a path, a name carrying a separator, a
   fifo pretending to be a file, a listing that is bounded and says so, and an

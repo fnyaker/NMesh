@@ -2600,6 +2600,21 @@ bounds them now); these were the others.
   chosen for a shell. `fd_limit.raise_soft_limit()` raises it to the hard limit
   (capped at 65 536) at start.
 
+## A document cut to fit is a document lost
+
+Fleet kept its trust ledger as one JSON document and stored
+`blob[:200 * 1024]`. A signed proof weighs 7 KiB, so the 28th managed node — or
+eighteen requests from strangers nobody had accepted — made the cut fall inside a
+row. Memory stayed right, so nothing showed until the next start read invalid
+JSON, trusted nobody, and the following save erased the rest.
+
+Two rules came out of it. **Refuse at the door**: a store with a ceiling says no
+to the new row, where somebody is there to hear it, and never shortens what it
+already accepted. **What a stranger can make you store is bounded apart** from
+what you decided to keep. The chat's history had the same shape: one budget for
+everybody, the oldest half dropped when it was spent, so five long messages from
+a stranger erased a year of a friend's (`ChatBridge._trim_locked`).
+
 ## Miscellaneous
 
 - **A per-link ceiling that closed what the tarpit had muted.** The receive loop
