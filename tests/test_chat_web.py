@@ -1,12 +1,9 @@
 """
-Chat web UI tests.
+The chat bridge: what a page is shown, and what becomes of what it sends.
 
-The web UI is an option of the chat app: it subscribes to the app's events and
-sends through the app. These check the auth boundary, that incoming messages are
-surfaced (via the app's listener), and that sending routes back through the app.
+The routes and their authentication are the console's (`test_console_chat.py`).
 """
 import asyncio
-import http.client
 import json
 import os
 import shutil
@@ -17,11 +14,10 @@ import pytest
 from src.apps.chat import (ChatApp, Deleted, Edited, FileFailed, FileNotReceived,
                            FileReceived, Reaction, Receipt, TextMessage,
                            _DELIVERED)
-from src.apps.chat_web import ChatBridge, ChatWebServer
+from src.apps.chat_web import ChatBridge
 from src.node_id import NodeID
 from src.version import __version__
 
-TOKEN = "chat-token-xyz"
 PEER = NodeID(os.urandom(20))
 SRC = NodeID(os.urandom(20))
 DST = NodeID(os.urandom(20))
@@ -41,96 +37,9 @@ class StubClient:
 
 async def _make():
     app = ChatApp(StubClient())
-    server = ChatWebServer(app, host="127.0.0.1", port=0, token=TOKEN, peer=PEER)
-    server.start(loop=asyncio.get_running_loop())
-    return app, server
-
-
-def _request(server, method, path, token=None, body=None):
-    conn = http.client.HTTPConnection(server.host, server.port, timeout=8)
-    headers = {}
-    if token:
-        headers["Authorization"] = "Bearer " + token
-    data = None
-    if body is not None:
-        data = json.dumps(body).encode()
-        headers["Content-Type"] = "application/json"
-    conn.request(method, path, body=data, headers=headers)
-    r = conn.getresponse()
-    payload = r.read()
-    conn.close()
-    try:
-        parsed = json.loads(payload) if payload else None
-    except Exception:
-        parsed = None
-    return r.status, payload, parsed
-
-
-class TestChatWeb:
-    async def test_messages_require_auth(self):
-        app, server = await _make()
-        try:
-            status, _, _ = await asyncio.to_thread(_request, server, "GET", "/api/messages")
-            assert status == 401
-        finally:
-            server.stop()
-
-    async def test_bad_token_rejected(self):
-        app, server = await _make()
-        try:
-            status, _, _ = await asyncio.to_thread(
-                _request, server, "GET", "/api/messages", "nope")
-            assert status == 401
-        finally:
-            server.stop()
-
-    async def test_incoming_message_surfaced(self):
-        app, server = await _make()
-        try:
-            # An event the chat app receives must appear in the web feed.
-            app._emit(TextMessage(SRC, "hello from the mesh"))
-            status, _, j = await asyncio.to_thread(
-                _request, server, "GET", "/api/messages?since=0", TOKEN)
-            assert status == 200
-            texts = [m["text"] for m in j["messages"] if m["kind"] == "text"]
-            assert "hello from the mesh" in texts
-            assert j["peer"] == PEER.raw.hex()
-        finally:
-            server.stop()
-
-    async def test_send_routes_through_app(self):
-        app, server = await _make()
-        try:
-            status, _, j = await asyncio.to_thread(
-                _request, server, "POST", "/api/send", TOKEN, {"text": "yo"})
-            assert status == 200 and j["ok"] is True
-            # The message went out through the chat app → its client.
-            assert app._client.sent[-1][0] == PEER
-            payload = app._client.sent[-1][1]
-            assert payload[0] == 0x01 and payload.endswith(b"yo")  # _TEXT | mid | reply | text
-            # And it's echoed in the feed as an outgoing message.
-            _, _, feed = await asyncio.to_thread(
-                _request, server, "GET", "/api/messages?since=0", TOKEN)
-            assert any(m["src"] == "me" and m["text"] == "yo" for m in feed["messages"])
-        finally:
-            server.stop()
-
-    async def test_send_requires_auth(self):
-        app, server = await _make()
-        try:
-            status, _, _ = await asyncio.to_thread(
-                _request, server, "POST", "/api/send", None, {"text": "x"})
-            assert status == 401
-        finally:
-            server.stop()
-
-    async def test_index_served_with_csp(self):
-        app, server = await _make()
-        try:
-            status, body, _ = await asyncio.to_thread(_request, server, "GET", "/")
-            assert status == 200 and b"NMesh" in body
-        finally:
-            server.stop()
+    bridge = ChatBridge(app, peer=PEER)
+    bridge.start(asyncio.get_running_loop())
+    return app, bridge
 
 
 class TestArrivingOutOfOrder:
@@ -143,8 +52,7 @@ class TestArrivingOutOfOrder:
     nothing anywhere saying why."""
 
     def _bridge(self):
-        return ChatWebServer(ChatApp(StubClient()), host="127.0.0.1", port=0,
-                             token=TOKEN, peer=PEER).bridge
+        return ChatBridge(ChatApp(StubClient()), peer=PEER)
 
     async def test_an_edit_that_arrives_first_is_applied_when_it_can_be(self):
         bridge = self._bridge()
@@ -232,8 +140,7 @@ class TestWhatThePageHolds:
     underneath it."""
 
     def _bridge(self):
-        return ChatWebServer(ChatApp(StubClient()), host="127.0.0.1", port=0,
-                             token=TOKEN, peer=PEER).bridge
+        return ChatBridge(ChatApp(StubClient()), peer=PEER)
 
     async def test_a_reader_that_asks_for_nothing_gets_the_flat_shape(self):
         """Every page written before this one, still answered as it was."""
@@ -248,7 +155,7 @@ class TestWhatThePageHolds:
         got = self._bridge().snapshot(0, proto=2)
         assert got["proto"] == 2 and got["full"] is True
         assert set(got["revs"]) == {
-            "peer", "me", "pseudo", "bio", "has_avatar",
+            "peer", "me", "pseudo", "bio", "has_avatar", "avatar_rev",
             "contacts", "contacts_access", "known", "groups", "unread", "typing"}
         assert set(got["sections"]) == set(got["revs"])
 
@@ -262,19 +169,15 @@ class TestWhatThePageHolds:
         assert again["revs"] == first["revs"]
 
     async def test_a_section_that_moved_comes_back(self):
-        app, server = await _make()
-        try:
-            bridge = server.bridge
-            first = bridge.snapshot(0, proto=2)
-            have = ",".join(n + ":" + r for n, r in first["revs"].items())
-            app._emit(TextMessage(SRC, "one nobody has read"))
-            again = bridge.snapshot(0, have=have, proto=2)
-            assert "unread" in again["sections"]
-            assert again["revs"]["unread"] != first["revs"]["unread"]
-            # And what did not move stayed where it was.
-            assert "pseudo" not in again["sections"]
-        finally:
-            server.stop()
+        app, bridge = await _make()
+        first = bridge.snapshot(0, proto=2)
+        have = ",".join(n + ":" + r for n, r in first["revs"].items())
+        app._emit(TextMessage(SRC, "one nobody has read"))
+        again = bridge.snapshot(0, have=have, proto=2)
+        assert "unread" in again["sections"]
+        assert again["revs"]["unread"] != first["revs"]["unread"]
+        # And what did not move stayed where it was.
+        assert "pseudo" not in again["sections"]
 
     async def test_the_messages_travel_beside_the_sections(self):
         bridge = self._bridge()
@@ -298,23 +201,6 @@ class TestWhatThePageHolds:
         bridge = self._bridge()
         assert bridge.snapshot(0)["build"] == __version__
         assert bridge.snapshot(0, proto=2)["build"] == __version__
-
-    async def test_the_route_reads_the_shape_the_page_asked_for(self):
-        app, server = await _make()
-        try:
-            _, _, flat = await asyncio.to_thread(
-                _request, server, "GET", "/api/messages?since=0", TOKEN)
-            assert flat["proto"] == 1 and "sections" not in flat
-            _, _, sectioned = await asyncio.to_thread(
-                _request, server, "GET", "/api/messages?since=0&proto=2", TOKEN)
-            assert sectioned["proto"] == 2 and "contacts" in sectioned["sections"]
-            have = "contacts:" + sectioned["revs"]["contacts"]
-            _, _, held = await asyncio.to_thread(
-                _request, server, "GET",
-                "/api/messages?since=0&proto=2&have=" + have, TOKEN)
-            assert "contacts" not in held["sections"]
-        finally:
-            server.stop()
 
 
 class TestVoiceMessages:
@@ -343,14 +229,12 @@ class TestVoiceMessages:
         assert voice_length(name, size) is None
 
     async def test_the_record_carries_the_length_the_name_gave(self):
-        bridge = ChatWebServer(ChatApp(StubClient()), host="127.0.0.1", port=0,
-                               token=TOKEN, peer=PEER).bridge
+        bridge = ChatBridge(ChatApp(StubClient()), peer=PEER)
         rec = bridge._file_rec(b"\x01" * 8, "voice-4200.webm", 900, None)
         assert rec["kind"] == "voice" and rec["duration_ms"] == 4200
 
     async def test_a_file_that_borrows_the_name_is_a_plain_file(self):
-        bridge = ChatWebServer(ChatApp(StubClient()), host="127.0.0.1", port=0,
-                               token=TOKEN, peer=PEER).bridge
+        bridge = ChatBridge(ChatApp(StubClient()), peer=PEER)
         huge = bridge._file_rec(b"\x01" * 8, "voice-4200.webm", 9 * 1024 * 1024, None)
         assert huge["kind"] == "file" and "duration_ms" not in huge
         picture = bridge._file_rec(b"\x01" * 8, "voice-4200.png", 100, None)

@@ -118,6 +118,7 @@ class TestReceive:
     async def test_group_text_emitted(self):
         app = _app()
         gid = bytes([0x07]) * GROUP_ID_LEN
+        app.state.add_group(gid.hex(), "g", [ME.raw.hex(), B.raw.hex()])
         mid = b"\x05" * MSG_ID_LEN
         body = bytes([_GROUP_TEXT]) + gid + mid + bytes(GROUP_ID_LEN) + b"yo group"
         app._dispatch(B, body)

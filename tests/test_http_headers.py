@@ -57,15 +57,6 @@ async def test_the_server_line_names_no_interpreter(console):
     assert headers["server"].strip() == "nmesh-console"
 
 
-def test_chat_s_server_uses_the_same_policy_and_line():
-    import inspect
-
-    from src.apps import chat_web
-    source = inspect.getsource(chat_web)
-    assert "SECURITY_HEADERS.items()" in source
-    assert 'sys_version = ""' in source
-
-
 def test_no_hsts_on_a_self_signed_console():
     """Pinned by fingerprint; HSTS would make a regenerated certificate a
     console nobody can open."""

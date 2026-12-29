@@ -163,12 +163,13 @@ class TestAStrangerCannotEraseAConversation:
 
     def test_a_group_a_stranger_made_is_a_stranger(self, tmp_path):
         bridge = _bridge(_store(str(tmp_path), CryptoIdentity()))
+        bridge._chat.state.add_group("07" * 16, "spam", [STRANGER])
         for i in range(100):
             _incoming(bridge, FRIEND, f"friend {i}")
         for _ in range(30):
             bridge._on_event(TextMessage(NodeID(bytes.fromhex(STRANGER)), FULL_TEXT,
                                          new_mid(), group_id=b"\x07" * 16))
-        assert len(_kept(bridge, FRIEND)) == 100
+        assert len(_kept(bridge, FRIEND)) == 100 and _kept(bridge, "g:" + "07" * 16)
 
     def test_somebody_we_answered_is_not_a_stranger(self):
         bridge = _bridge(friends=())

@@ -79,6 +79,24 @@ class TestConsoleChat:
         finally:
             console.stop(); await node.stop()
 
+    async def test_the_route_reads_the_shape_the_page_asked_for(self):
+        node, console, _ = await _make_console_with_chat()
+        try:
+            _, token = await _login(console)
+
+            async def read(query):
+                _, _, _, j = await asyncio.to_thread(
+                    _request, console, "GET", "/api/chat/messages?since=0" + query, token)
+                return j
+            flat = await read("")
+            assert flat["proto"] == 1 and "sections" not in flat
+            sectioned = await read("&proto=2")
+            assert sectioned["proto"] == 2 and "contacts" in sectioned["sections"]
+            held = await read("&proto=2&have=contacts:" + sectioned["revs"]["contacts"])
+            assert "contacts" not in held["sections"]
+        finally:
+            console.stop(); await node.stop()
+
     async def test_send_routes_through_app(self):
         node, console, app = await _make_console_with_chat()
         try:
@@ -204,9 +222,11 @@ class TestConsoleSocial:
     async def test_social_requires_auth(self):
         node, console, _ = await _make_console_social()
         try:
-            st, _, _, _ = await asyncio.to_thread(
-                _post, console, None, "/api/chat/pseudo", {"pseudo": "x"})
-            assert st == 401
+            for route in ("contact", "group", "search", "profile", "edit", "delete",
+                          "react", "read", "typing", "file", "send"):
+                st, _, _, _ = await asyncio.to_thread(
+                    _post, console, None, "/api/chat/" + route, {})
+                assert st == 401, route
         finally:
             console.stop(); await node.stop()
 
