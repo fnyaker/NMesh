@@ -30,6 +30,9 @@ _MAGIC = b"NAUD"
 _HDR = struct.Struct("!4sIBBI")   # magic | rate | channels | sampwidth | samples/frame
 _MAX_FRAMES = 200_000             # per stream, ~1h at 20ms frames — bounded
 _MAX_STREAMS = 32
+MAX_SAMPWIDTH = 4                 # 32-bit samples
+MAX_CHANNELS = 8
+MAX_RATE = 384_000                # Hz
 # How often a call renews its realtime declaration, well inside the minute it
 # is declared for.
 _PROFILE_RENEW_S = 20.0
@@ -125,7 +128,11 @@ def decode_header(data: bytes) -> tuple[AudioFormat, int] | None:
     if len(data) < _HDR.size:
         return None
     magic, rate, channels, sampwidth, spf = _HDR.unpack_from(data, 0)
-    if magic != _MAGIC or channels < 1 or sampwidth < 1 or rate < 1:
+    # Only what a sink can play. The width reaches the `wave` module, which
+    # raises on any other: a peer's header must not decide that.
+    if (magic != _MAGIC or not 1 <= sampwidth <= MAX_SAMPWIDTH
+            or not 1 <= channels <= MAX_CHANNELS or not 1 <= rate <= MAX_RATE
+            or spf < 1):
         return None
     return AudioFormat(rate, channels, sampwidth), spf
 
