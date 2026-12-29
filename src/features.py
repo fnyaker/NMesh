@@ -78,16 +78,6 @@ CATALOG = "catalog"        # app-store catalogue gossip
 RELEASE = "release"        # the node's own code: gossip and transfer
 PUNCH = "punch"            # UDP hole punching
 REACH = "reach"            # reachability probes
-RELAY = "relay"            # relayed invitation and carry
-# A rendezvous left with a relay: "expect a seek for this code, and here is the
-# proof I authorised it". Separate from `relay` because it is the half that lets
-# an invitation fit in a QR code, and a node that predates it has to keep
-# working — it simply never receives one.
-RENDEZVOUS = "rdv"
-# Answering an offer: "I hold it" or "I do not". Its own name because a relay
-# from before it stays silent either way, and silence must be told apart from an
-# answer that got lost.
-RENDEZVOUS_ANSWER = "rdvanswer"
 RENEW = "certren"          # membership renewal
 REVOKE = "revoke"          # membership revocation gossip
 ABUSE = "abuse"            # signed abuse reports
@@ -128,16 +118,14 @@ STOP_RELAY = "stoprelay"
 LINK_RELEASE = "linkrelease"
 
 SPOKEN = frozenset({CORE, KADEMLIA, E2E, DIRECTORY, PSEUDO, CATALOG, RELEASE,
-                    PUNCH, REACH, RELAY, RENDEZVOUS, RENDEZVOUS_ANSWER, RENEW,
-                    REVOKE, ABUSE, KEEPALIVE, MLO, PACKAGES, HANDOVER, SPEEDTEST,
+                    PUNCH, REACH, RENEW, REVOKE, ABUSE, KEEPALIVE, MLO, PACKAGES, HANDOVER, SPEEDTEST,
                     BLAKE2B_IDS, STOP_RELAY, LINK_RELEASE})
 
 # Planes added *after* this negotiation existed. Silence about one of these is
 # not a node from before the name — it is a node that has never heard of it,
 # and sending it the new thing is exactly what rule 2 forbids. See
 # ``MeshNode.peer_announces``, which is the predicate these are asked through.
-SINCE_NEGOTIATION = frozenset({KEEPALIVE, MLO, PACKAGES, HANDOVER, RENDEZVOUS,
-                               RENDEZVOUS_ANSWER,
+SINCE_NEGOTIATION = frozenset({KEEPALIVE, MLO, PACKAGES, HANDOVER,
                                SPEEDTEST, BLAKE2B_IDS, STOP_RELAY, LINK_RELEASE})
 
 

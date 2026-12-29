@@ -13,7 +13,6 @@ import re
 from dataclasses import dataclass, field
 from enum import Enum
 
-from .. import join_ticket
 from ..ip_utils import split_host_port
 from ..mesh.constants import V2_INVITE_HOSTS, V2_INVITE_TEXT_MAX, V2_SHORT_SLOTS
 from ..uri import _validate_uri
@@ -419,11 +418,14 @@ def _is_old(text: str) -> bool:
     # short code cut there is printed in capitals and in groups of four.
     if re.fullmatch(r"(?=.*[a-z])(?=.*[A-Z])[A-Za-z0-9]{10}|[A-Z2-7]{13}", text):
         return True
+    # A ticket: base32 whose last two bytes are the checksum of the rest.
+    clean = "".join(text.split()).replace("-", "")
     try:
-        join_ticket.decode(text)
-    except join_ticket.TicketError:
+        raw = base64.b32decode(clean + "=" * (-len(clean) % 8), casefold=True)
+    except ValueError:
         return False
-    return True
+    return len(clean) <= 128 and len(raw) >= 21 and raw[-2:] == hashlib.sha256(
+        b"nmesh-join-ticket-v1" + raw[:-2]).digest()[:2]
 
 
 # -- keys (§8.3, §8.5) -------------------------------------------------------

@@ -10,9 +10,15 @@ import time
 import pytest
 from src.transport import BaseTransport, BaseServer
 from src.transport_manager import TransportManager
-from src.packet import Packet
+from src.packet import Packet, read_frame
 from src.node import MeshNode
 from typing import TYPE_CHECKING
+
+
+def on_the_wire(packet):
+    """What the far end reads of something sent: a sealed link hands its medium
+    an object that becomes bytes, and gets its number, only as it leaves."""
+    return packet if isinstance(packet, Packet) else read_frame(packet.pack())
 
 
 class FakeTransport(BaseTransport):
@@ -30,7 +36,7 @@ class FakeTransport(BaseTransport):
     async def close(self) -> None: ...
 
     async def send(self, packet: Packet) -> None:
-        self.sent.append(packet)
+        self.sent.append(on_the_wire(packet))
 
     async def receive(self) -> Packet:
         return await self._queue.get()
@@ -125,6 +131,7 @@ class LinkedFakeTransport(BaseTransport):
     async def close(self) -> None: ...
 
     async def send(self, packet: Packet) -> None:
+        packet = on_the_wire(packet)
         self.sent.append(packet)
         if self.partner is not None:
             self.partner._recv_queue.put_nowait(packet)

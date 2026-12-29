@@ -18,8 +18,7 @@ FOUND_VALUE   = 0x06
 STORE         = 0x07
 HANDSHAKE     = 0x08
 HANDSHAKE_ACK = 0x09
-INVITE        = 0x0A
-INVITE_ACK    = 0x0B
+# 0x0A, 0x0B, 0x14, 0x15 and 0x30 were the invitations of version 1: never reused.
 CHALLENGE         = 0x0C
 E2E_HANDSHAKE     = 0x0D
 E2E_HANDSHAKE_ACK = 0x0E
@@ -28,8 +27,6 @@ PUNCH_REQUEST     = 0x10
 PUNCH_RELAY       = 0x11
 PUNCH_PROBE       = 0x12
 PUNCH_ACK         = 0x13
-INVITE_SEEK       = 0x14   # relayed invitation seek — routable PRE-auth, token-gated
-RELAY_CARRY       = 0x15   # carries a handshake packet between two nodes via a relay
 REACH_PROBE       = 0x16   # ask a peer to dial us back and confirm we're reachable
 REACH_PROBE_ACK   = 0x17   # reply: did the dial-back succeed?
 CATALOG_ANNOUNCE  = 0x18   # gossip a signed app-store release descriptor
@@ -56,11 +53,12 @@ PKG_ANNOUNCE      = 0x2C   # gossip a signed record: "this key publishes that"
 KEY_OFFER         = 0x2D   # "I hold this publisher key and offer it to you"
 KEY_ACCEPT        = 0x2E   # "I want it — seal it to this KEM key" (signed)
 KEY_GRANT         = 0x2F   # the publisher secret, sealed to that key
-INVITE_OFFER      = 0x30   # "expect a seek for this code" — the inviter, to a relay
 SPEED_PROBE       = 0x31   # padding, to measure a link by loading it
 SPEED_ECHO        = 0x32   # the same padding back — one for one, never more
 STOP_RELAY        = 0x33   # a destination's signed "stop relaying that node to me"
 LINK_RELEASE      = 0x34   # "I am closing this link on purpose — do not chase me"
+LINK2             = 0x35   # one step of the v2 key exchange, or of new keys
+GOV               = 0x36   # who belongs to the network: signed documents (v2)
 
 # Built from this module's own constants so a message type added above can never
 # be missing here — a trace showing "0x1e" for a type the code knows the name of
@@ -92,14 +90,12 @@ __all__ = [
     "FIND_VALUE",
     "FOUND_NODE",
     "FOUND_VALUE",
+    "GOV",
     "HANDSHAKE",
     "HANDSHAKE_ACK",
-    "INVITE",
-    "INVITE_ACK",
-    "INVITE_OFFER",
-    "INVITE_SEEK",
     "KA_PROPOSE",
     "KA_REQUEST",
+    "LINK2",
     "LINK_RELEASE",
     "KEY_ACCEPT",
     "KEY_GRANT",
@@ -119,7 +115,6 @@ __all__ = [
     "PUNCH_REQUEST",
     "REACH_PROBE",
     "REACH_PROBE_ACK",
-    "RELAY_CARRY",
     "RELEASE_ANNOUNCE",
     "RELEASE_DATA",
     "RELEASE_FETCH",

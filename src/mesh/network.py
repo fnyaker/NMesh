@@ -1,0 +1,564 @@
+"""
+Who belongs to the network, as the node lives it (protocol v2, §4 and §9).
+
+:class:`src.proto2.registry.Registry` decides; this gives it the time, the disk
+and the links, and acts on what it says. Nothing here opens a link or a session:
+that is ``sealing.py`` and ``sessions.py``.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+
+from .. import alerts, faults
+from ..network_store import NetworkStore
+from ..node_id import NodeID
+from ..packet import Packet
+from ..proto2 import documents as docs
+from ..proto2.codes import network_mark
+from ..proto2.registry import (HAVE_ORDER, Alert, NotAllowed, Reason, Registry,
+                               may_adopt_first)
+from ..proto2.wire import Refused, key_hash
+from .codecs import _decode_chain, _encode_chain
+from .constants import (V2_GOV_INTERVAL, V2_GOV_VERIFY_PER_SECOND,
+                        V2_ORPHAN_SECONDS, _BROADCAST_ID)
+from .messages import GOV
+
+# Documents sent in answer to one HAVE. The one who lacks more asks again.
+_PUTS_PER_HAVE = 64
+_ASK_AGAIN = 3.0            # seconds after something new came, before a new HAVE
+_WAITING_MAX = 64           # networks met and not adopted; keys not recognised
+
+_ALERTS = {
+    Alert.AUTHORITY_CONFLICT: "the network's root key signed two different "
+                              "decisions under one number: a restored backup, or a theft",
+    Alert.BANS_FULL: "the list of banned machines is full",
+    Alert.LIFTS_FULL: "the list of lifted bans is full",
+    Alert.SECOND_SUBJECT: "two machines used the same invitation",
+}
+
+
+def _now() -> int:
+    return int(time.time())
+
+
+class NetworkMixin:
+    """The part of ``MeshNode`` that knows who is a member."""
+
+    def _init_network(self, path: str | None) -> None:
+        self._network_store = NetworkStore(path, self._identity) if path else None
+        parts = self._network_store.load() if self._network_store else {}
+        own = self._identity.dsa_public_key
+        try:
+            self._registry = (Registry.load(parts["registry"], own)
+                              if parts.get("registry") else Registry(own))
+        except Refused as exc:
+            self._network_store.set_aside(str(exc))
+            parts, self._registry = {}, Registry(own)
+        self._network_parts = parts     # read by the other mixins at their start
+        try:
+            notes = json.loads(parts.get("notes") or b"{}")
+        except ValueError:
+            notes = {}
+        self._network_notes: dict = notes if isinstance(notes, dict) else {}
+        self._network_dirty = False
+        # Networks an AUTHORITY of which reached us, and that nothing here chose.
+        self._network_offers: dict[bytes, docs.Authority] = {}
+        # Keys proved to us that no document vouches for: {KH: (address, at)}.
+        self._unrecognised: dict[bytes, tuple[str, int]] = {}
+        self._judged_bans: frozenset[bytes] = self._registry.banned_ids()
+        self._gov_next = 0.0
+
+    # -- on disk ------------------------------------------------------------
+
+    def _network_taken(self) -> dict[str, bytes]:
+        """Everything the network store saves, copied on the loop."""
+        self._network_dirty = False
+        return {"registry": self._registry.dump(),
+                "hosted": self._hosted.dump(), "issued": self._issued_dump(),
+                "known": b"".join(self._sessions2.known()),
+                "notes": json.dumps(self._network_notes).encode()}
+
+    def _write_network_now(self, taken: dict | None = None) -> None:
+        if self._network_store is None:
+            return
+        taken = self._network_taken() if taken is None else taken
+        with self._disk_lock:
+            try:
+                self._network_store.save(taken)
+            except Exception as exc:            # noqa: BLE001 — the disk refused
+                self._network_dirty = self._write_failed = True
+                faults.note("writing the network store", exc)
+
+    def _network_changed(self) -> None:
+        self._network_dirty = True
+        self._wake_state_writer()
+        self._note_change("network")
+
+    async def _keep_network(self) -> bool:
+        """On disk before a word of it leaves. False when the disk refused."""
+        await asyncio.to_thread(self._write_network_now, self._network_taken())
+        return not self._network_dirty
+
+    # -- v1, for as long as it is allowed (§9) ------------------------------
+
+    def _may_speak_v1(self, node_id: NodeID | None) -> bool:
+        """Whether v1 is still accepted, and with this node in particular."""
+        if not self._registry.legacy_allowed:
+            return False
+        return node_id is None or not (
+            node_id.raw in self._registry.committed_ids()
+            or node_id.raw in self._registry.banned_ids())
+
+    def _v1_roots(self) -> list[bytes]:
+        return [bytes.fromhex(root) for root in self._cert_store.roots()]
+
+    def _v1_chain_holds(self, chain_bytes: bytes, pub: bytes) -> bool:
+        """Kind 0: a v1 chain that is the bearer's own, to a root we trust, with
+        nobody banned in it. Never raises."""
+        try:
+            chain = _decode_chain(chain_bytes)
+        except Exception:                       # noqa: BLE001 — hostile bytes
+            return False
+        if self._cert_store.verify_chain_of(NodeID.from_public_key(pub), chain) is None:
+            return False
+        banned = self._registry.banned_ids()
+        if any(cert.subject_id.raw in banned for cert in chain):
+            return False
+        for cert in chain:
+            self._cert_add(cert)
+        return True
+
+    def _own_credential(self, *, v1: bool = False) -> bytes:
+        """What we show. ``v1``: to somebody whose network we do not know."""
+        found = None if v1 else self._registry.own_credential(_now())
+        if found is None:
+            chain = self._cert_store.get_chain_to_root(self._id) or []
+            found = docs.Credential(docs.LEGACY, chain=_encode_chain(chain))
+        return found.encode()
+
+    # -- judging ------------------------------------------------------------
+
+    def _judge(self, pub: bytes, credential: bytes):
+        """§4.3, with everything that follows from it but the links."""
+        verdict = self._registry.judge(
+            pub, credential, _now(), legacy=self._v1_chain_holds,
+            trusted_v1_roots=self._v1_roots())
+        for kind, raw in verdict.learned:
+            self._pass_on(kind, raw)
+        if verdict.adopted is not None:
+            self._pass_on(docs.AUTHORITY, verdict.adopted.raw)
+        if verdict.learned or verdict.adopted is not None:
+            self._network_changed()
+        self._raise_alerts(verdict.alerts)
+        if verdict.offered is not None:
+            self._consider_network(verdict.offered)
+        if verdict.changed:
+            self._judge_again_soon()
+        if verdict.reason is Reason.NOT_MEMBER and not verdict.ok:
+            self._note_unrecognised(key_hash(pub))
+        return verdict
+
+    def _raise_alerts(self, found) -> None:
+        for alert in found:
+            self.alert(f"network:{alert.value}", _ALERTS[alert],
+                       level=alerts.ERROR, source="network")
+
+    def _note_unrecognised(self, kh: bytes, address: str = "") -> None:
+        self._unrecognised.pop(kh, None)
+        while len(self._unrecognised) >= _WAITING_MAX:
+            del self._unrecognised[next(iter(self._unrecognised))]
+        self._unrecognised[kh] = (address, _now())
+
+    def _judge_again_soon(self) -> None:
+        """Every link and session, once, after what is being handled now."""
+        if self._judging_again:
+            return
+        self._judging_again = True
+        self._spawn_bounded(self._judge_again())
+
+    _judging_again = False
+
+    async def _judge_again(self) -> None:
+        self._judging_again = False
+        banned = self._registry.banned_ids()
+        for raw in banned - self._judged_bans:
+            self._enforce_ban(NodeID(raw))
+        self._judged_bans = banned
+        now = time.monotonic()
+        for peer in list(self._peers):
+            if peer.authenticated_id is None:
+                continue
+            if peer.sealed is None:
+                if not self._may_speak_v1(peer.authenticated_id):
+                    self._end_link(peer, "version 1 is no longer accepted with it")
+                continue
+            verdict = self._judge(peer.dsa_pub, peer.credential)
+            peer.judge_at = verdict.expires_at
+            if verdict.ok:
+                peer.orphan_until = None
+            elif verdict.orphan and (peer.orphan_until is None
+                                     or now < peer.orphan_until):
+                # Its new MEMBER may be on its way over this very link.
+                if peer.orphan_until is None:
+                    peer.orphan_until = now + V2_ORPHAN_SECONDS
+                    self._spawn_bounded(self._gov_have(peer))
+            else:
+                self._end_link(peer, f"no longer a member: {verdict.reason.value}")
+        self._judge_sessions_again()
+        self._note_change("nodes")
+
+    def _enforce_ban(self, subject: NodeID) -> None:
+        if subject == self._id:
+            self.alert("network:banned", "this machine was banned from the network",
+                       level=alerts.ERROR, source="network")
+            return
+        self._withdraw_hosted_by(subject)
+        held = self._cert_store.certs_for(subject)
+        if any(cert.issuer_id == self._id for cert in held):
+            self.console_revoke_member(subject.raw.hex())
+        self._enforce_revocation(subject)
+
+    # -- which network ------------------------------------------------------
+
+    def _consider_network(self, authority: docs.Authority) -> None:
+        """An AUTHORITY arrived and we have none: adopt it when only one answer
+        is possible, ask otherwise (§9.2)."""
+        if self._registry.authority is not None:
+            return
+        answer = may_adopt_first(authority, self._v1_roots(), self._id.raw)
+        if answer == "yes":
+            self._adopt_network(authority)
+        elif answer == "ask":
+            known = self._network_offers.get(authority.net)
+            if known is None or known.epoch < authority.epoch:
+                if known is None and len(self._network_offers) >= _WAITING_MAX:
+                    return
+                self._network_offers[authority.net] = authority
+            self.alert("network:choose", "more than one network could be this "
+                       "machine's: choose it on the Network page",
+                       level=alerts.WARN, source="network")
+            self._note_change("network")
+
+    def _adopt_network(self, authority: docs.Authority) -> None:
+        self._registry.adopt_first(authority)
+        self._network_offers.clear()
+        self.log("network adopted", source="network", topic="network",
+                 network=authority.network_name, mark=network_mark(authority.net))
+        self._network_changed()
+        self._pass_on(docs.AUTHORITY, authority.raw)
+        self._judge_again_soon()
+        for peer in self._sealed_peers():
+            self._spawn_bounded(self._gov_have(peer))
+
+    # -- GOV (§4.5) ---------------------------------------------------------
+
+    def _sealed_peers(self) -> list:
+        return [p for p in self._peers
+                if p.authenticated_id is not None and p.sealed is not None]
+
+    async def _send_gov(self, peer, message) -> None:
+        await peer.send(Packet.create(GOV, self._id.raw, _BROADCAST_ID,
+                                      message.encode(), ttl=1))
+
+    async def _gov_have(self, peer) -> None:
+        """Say what we hold; what we lack comes back. Never raises."""
+        kinds = HAVE_ORDER if self._registry.authority else (docs.AUTHORITY,)
+        try:
+            for kind in kinds:
+                await self._send_gov(peer, docs.Have(kind, self._registry.have(kind)))
+        except Exception:                       # noqa: BLE001 — the link went
+            pass
+
+    def _pass_on(self, kind: int, raw: bytes, exclude=None) -> None:
+        for peer in self._sealed_peers():
+            if peer is not exclude:
+                self._spawn_bounded(self._put(peer, kind, raw))
+
+    async def _put(self, peer, kind: int, raw: bytes) -> None:
+        try:
+            await self._send_gov(peer, docs.Put(kind, raw))
+        except Exception:                       # noqa: BLE001 — the link went
+            pass
+
+    async def _handle_gov(self, peer, packet: Packet) -> None:
+        if peer.sealed is None:
+            return
+        # Not awaited here: 64 documents are more than a slow link takes at once,
+        # and this is its receive loop.
+        answer = self._on_gov(peer.gov_budget, packet.payload, peer)
+        if answer:
+            self._spawn_bounded(self._send_all(peer, answer))
+
+    async def _send_all(self, peer, messages) -> None:
+        try:
+            for message in messages:
+                await self._send_gov(peer, message)
+        except Exception:                       # noqa: BLE001 — the link went
+            pass
+
+    def _on_gov(self, budget: list, payload: bytes, peer) -> list:
+        """One GOV message; what to answer. ``peer`` is None out of a session."""
+        try:
+            message = docs.parse_gov(payload)
+        except Refused:
+            if peer is not None:
+                self._charge_abuse(peer)
+            return []
+        if isinstance(message, docs.Have):
+            lacks = self._registry.missing_from(
+                message.kind, message.names, _now(),
+                key_hash(peer.dsa_pub) if peer is not None else None)
+            return [docs.Put(kind, raw) for kind, raw in lacks[:_PUTS_PER_HAVE]]
+        if not isinstance(message, docs.Put):
+            return []                           # RENEW: only inside a session
+        now = time.monotonic()
+        budget[0] = min(V2_GOV_VERIFY_PER_SECOND * 4.0,
+                        budget[0] + (now - budget[1]) * V2_GOV_VERIFY_PER_SECOND)
+        budget[1] = now
+        if budget[0] < 1:
+            self._ask_again(peer)               # it will be offered again
+            return []
+        done = self._registry.absorb(message.kind, message.document, _now())
+        budget[0] -= done.verified
+        self._raise_alerts(done.alerts)
+        if done.hostile and peer is not None:
+            self._charge_abuse(peer)
+        if done.offered is not None:
+            self._consider_network(done.offered)
+        if done.new:
+            self._network_changed()
+            self._pass_on(message.kind, message.document, exclude=peer)
+            self._ask_again(peer)
+        if done.changed or done.new and message.kind == docs.MEMBER:
+            self._judge_again_soon()
+        if message.kind == docs.ADMIT and not done.refused:
+            return self._admission_heard(message.document)
+        return []
+
+    def _ask_again(self, peer) -> None:
+        """Our whole list once more in a moment: an answer is cut at
+        ``_PUTS_PER_HAVE``, and what came over budget was dropped."""
+        if peer is None or peer.gov_asked_at is not None:
+            return
+        peer.gov_asked_at = time.monotonic() + _ASK_AGAIN
+        self._wake_sealing()
+
+    async def _gov_pass(self, now: float) -> None:
+        """Called about once a second by the sealing loop."""
+        everybody = now >= self._gov_next
+        if everybody:
+            self._gov_next = now + V2_GOV_INTERVAL
+        for peer in self._sealed_peers():
+            if everybody or (peer.gov_asked_at is not None
+                             and now >= peer.gov_asked_at):
+                peer.gov_asked_at = None
+                await self._gov_have(peer)
+        if everybody:
+            await self._ask_renewal()
+        wall = _now()
+        if any(p.judge_at is not None and wall >= p.judge_at
+               or p.orphan_until is not None and now >= p.orphan_until
+               for p in self._sealed_peers()):
+            self._judge_again_soon()
+
+    # -- what the operator decides ------------------------------------------
+
+    def network_status(self) -> dict:
+        """For the console and ``nmeshctl``. No secret in it."""
+        reg, now = self._registry, _now()
+        authority = reg.authority
+        offers = [{"net": net.hex(), "name": a.network_name,
+                   "mark": network_mark(net)}
+                  for net, a in self._network_offers.items()]
+        if authority is None:
+            return {"adopted": False, "offers": offers,
+                    "legacy": bool(self._other_v1_members()),
+                    "other_root": self._leading_v1_root(),
+                    "is_root": False, "may_invite": False}
+        own = reg.own
+        roles = {key_hash(pub): "inviter" for pub in reg.inviters()}
+        roles[authority.net] = "root"
+        members = []
+        for member in reg.members(now):
+            members.append(self._member_row(member.subject, roles.pop(
+                member.subject, "member"), member.expires_at))
+        for kh, role in roles.items():
+            members.append(self._member_row(kh, role, None))
+        credential = reg.own_credential(now)
+        return {
+            "adopted": True, "offers": offers, "net": authority.net.hex(),
+            "name": authority.network_name, "mark": network_mark(authority.net),
+            "epoch": authority.epoch, "legacy_allowed": authority.legacy_allowed,
+            "member_days": authority.member_days,
+            "is_root": own == authority.net, "may_invite": authority.in_office(own),
+            "banned": reg.is_banned(own),
+            "membership": credential.kind if credential else None,
+            "inviters": len(reg.inviters()),
+            "members": sorted(members, key=lambda row: row["node"]),
+            "bans": [self._member_row(kh, "banned", None) for kh in reg.banned()],
+            "committed": reg.is_committed(own),
+            "not_ready": sorted(kh.hex() for kh in reg.not_ready(now)),
+            "unrecognised": [{"key": kh.hex(), "address": address, "at": at}
+                             for kh, (address, at) in self._unrecognised.items()],
+        }
+
+    def _member_row(self, kh: bytes, role: str, expires_at: int | None) -> dict:
+        node = NodeID(kh[:20])
+        return {"key": kh.hex(), "node": node.raw.hex(), "role": role,
+                "name": self.pseudo_of(node), "expires_at": expires_at,
+                "committed": self._registry.is_committed(kh),
+                "self": node == self._id}
+
+    def _other_v1_members(self) -> dict[NodeID, bytes]:
+        """The nodes we know a v1 certificate of, and their keys, ourselves and
+        the revoked left out."""
+        found = {}
+        for node_id in self._cert_store.subjects():
+            if node_id != self._id and self._cert_store.get_chain_to_root(node_id):
+                found[node_id] = self._cert_store.certs_for(node_id)[0].subject_pub
+        return found
+
+    def _leading_v1_root(self) -> str | None:
+        """The root our own v1 chain leads to, when it is not ourselves."""
+        chain = self._cert_store.get_chain_to_root(self._id) or []
+        root = chain[-1].subject_id if chain else self._id
+        return None if root == self._id else root.raw.hex()
+
+    async def create_network(self, name: str, members=()) -> dict:
+        """Make this node the root of its network (§9.2). ``members`` are the
+        NodeIDs, in hex, the operator recognised among the v1 members.
+
+        A node that never had a neighbour starts a network with no v1 in it."""
+        other = self._leading_v1_root()
+        if other is not None:
+            raise NotAllowed(f"this machine belongs to the network of {other[:16]}: "
+                             "create it there")
+        if self._registry.authority is not None:
+            raise NotAllowed("this machine already belongs to a network")
+        known = self._other_v1_members()
+        wanted = {str(m).lower() for m in members}
+        if wanted - {n.raw.hex() for n in known}:
+            raise NotAllowed("one of these machines is not known here")
+        now = _now()
+        out = self._registry.sign_authority(
+            self._identity, now, network_name=name, legacy_allowed=bool(known))
+        for node_id, pub in known.items():
+            if node_id.raw.hex() in wanted:
+                out.insert(0, (docs.MEMBER, self._registry.sign_member(
+                    self._identity, key_hash(pub), now)))
+        return await self._publish(out)
+
+    async def _publish(self, signed) -> dict:
+        """Written first, then spread, then applied here."""
+        kept = await self._keep_network()
+        for kind, doc in signed:
+            self._pass_on(kind, doc.raw)
+        self._judge_again_soon()
+        self._note_change("network")
+        return {"ok": True, "on_disk": kept, "documents": len(signed)}
+
+    async def _latest_word(self) -> None:
+        """Before signing a number: what the others hold, or a restored backup
+        signs what everybody ignores (§4.2)."""
+        peers = self._sealed_peers()
+        for peer in peers:
+            await self._gov_have(peer)
+        if peers:
+            await asyncio.sleep(1.0)
+
+    def _key(self, text: str) -> bytes:
+        """A machine as the operator names it: its key's hash, or its NodeID when
+        we hold its key's hash from a document."""
+        try:
+            raw = bytes.fromhex(str(text))
+        except ValueError:
+            raise NotAllowed("not the identifier of a machine") from None
+        if len(raw) == 32:
+            return raw
+        if len(raw) == 20:
+            for kh in self._registry.known_keys():
+                if kh[:20] == raw:
+                    return kh
+            entry = self._routing.get(NodeID(raw))
+            if entry is not None and entry.dsa_pub:
+                return key_hash(entry.dsa_pub)
+        raise NotAllowed("this machine is not known here")
+
+    def _pub(self, text: str) -> bytes:
+        kh = self._key(text)
+        entry = self._routing.get(NodeID(kh[:20]))
+        if entry is not None and entry.dsa_pub and key_hash(entry.dsa_pub) == kh:
+            return entry.dsa_pub
+        for peer in self._peers:
+            if peer.dsa_pub and key_hash(peer.dsa_pub) == kh:
+                return peer.dsa_pub
+        raise NotAllowed("its public key is not known here: connect to it first")
+
+    async def ban_member(self, who: str, reason: int = 0, *, lift: bool = False) -> dict:
+        await self._latest_word()
+        kh, reg = self._key(who), self._registry
+        if lift and reg.own == reg.net:
+            signed = reg.sign_lift(self._identity, kh, _now())
+        else:
+            signed = [(docs.BAN, reg.sign_ban(self._identity, kh, _now(),
+                                              reason=reason, lift=lift))]
+        return await self._publish(signed)
+
+    async def accept_member(self, who: str) -> dict:
+        """Sign for a key by the operator's own decision: an unrecognised one, or
+        one whose inviter is gone."""
+        kh = self._key(who)
+        member = self._registry.sign_member(self._identity, kh, _now())
+        self._unrecognised.pop(kh, None)
+        return await self._publish([(docs.MEMBER, member)])
+
+    async def change_authority(self, *, designate=(), retire=(), remove=(), drop=(),
+                               keep=(), name: str | None = None,
+                               member_days: int | None = None,
+                               legacy_allowed: bool | None = None,
+                               given_up=()) -> dict:
+        """The root's next decision. ``keep`` names the members of a removed node
+        that the operator recognises: they are signed for before it falls."""
+        await self._latest_word()
+        reg, now, signed = self._registry, _now(), []
+        for who in keep:
+            signed.append((docs.MEMBER, reg.sign_member(
+                self._identity, self._key(who), now)))
+        signed += reg.sign_authority(
+            self._identity, now, network_name=name, member_days=member_days,
+            legacy_allowed=legacy_allowed, designate=[self._pub(w) for w in designate],
+            retire=[self._key(w) for w in retire], remove=[self._key(w) for w in remove],
+            drop=[self._key(w) for w in drop], given_up=[self._key(w) for w in given_up])
+        return await self._publish(signed)
+
+    def network_falls_with(self, who: str) -> dict:
+        members, bans = self._registry.falls_with(self._key(who), _now())
+        return {"members": [self._member_row(m.subject, "member", m.expires_at)
+                            for m in members],
+                "bans": [self._member_row(b.subject, "banned", None) for b in bans]}
+
+    async def commit_v2(self, on: bool = True) -> dict:
+        """§9.3: ask everybody to refuse v1 with this node, or take it back."""
+        await self._latest_word()
+        signed = self._registry.sign_commit(self._identity, _now(), on=on)
+        return await self._publish([(docs.COMMIT, signed)])
+
+    def forget_commit(self, who: str) -> None:
+        self._registry.forget_commit(self._key(who))
+        self._network_changed()
+
+    def adopt_network(self, net_hex: str) -> None:
+        """The operator's answer to "which network is mine"."""
+        authority = self._network_offers.get(bytes.fromhex(net_hex))
+        if authority is None:
+            raise NotAllowed("no such network was offered")
+        self._adopt_network(authority)
+
+    def forget_network(self) -> None:
+        """Leave: back to v1 while it lasts, or to no network at all."""
+        self._registry.forget_network()
+        self._forget_invitations()
+        self._network_changed()
+        self._judge_again_soon()

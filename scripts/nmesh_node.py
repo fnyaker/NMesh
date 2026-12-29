@@ -1074,6 +1074,8 @@ async def _run(args, settled, shutdown) -> None:
         identity_path=os.path.join(args.data, "node.key") if args.data else None,
         cert_store_path=os.path.join(args.data, "node.certs") if args.data else None,
         session_store_path=os.path.join(args.data, "node.sessions") if args.data else None,
+        # Who belongs to the network, and the invitations (protocol v2).
+        network_store_path=os.path.join(args.data, "node.network") if args.data else None,
         # The names this node has learned, so a restart does not blank every
         # label on every screen while gossip fills in again.
         pseudo_store_path=os.path.join(args.data, "node.names") if args.data else None,

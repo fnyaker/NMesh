@@ -28,7 +28,7 @@ import zlib
 from collections import OrderedDict, deque
 
 from .contract import BaseTransport, BaseServer, option
-from ..packet import Packet
+from ..packet import Packet, SealedFrame, read_frame
 
 _REC_MAGIC = b"NMSR"
 _REC = struct.Struct("!4sII")   # magic(4) | length(4) | crc32(4)
@@ -113,7 +113,7 @@ class SpoolTransport(BaseTransport):
         self._writing = asyncio.Lock()
         self._fd_lock = threading.Lock()    # the descriptor, across threads
         self._offset = 0
-        self._decoded: deque[Packet] = deque()
+        self._decoded: deque[Packet | SealedFrame] = deque()
         self._closed = False
 
     # -- role binding -----------------------------------------------------
@@ -159,16 +159,14 @@ class SpoolTransport(BaseTransport):
         if self._closed or self._out_path is None:
             raise ConnectionError("spool transport not connected")
         self._ensure_out()
-        payload = packet.pack()
-        if len(payload) > _MAX_REC:
-            raise ConnectionError("packet too large for spool record")
-        record = _REC.pack(_REC_MAGIC, len(payload),
-                           zlib.crc32(payload) & 0xFFFFFFFF) + payload
         # Off the loop thread. The medium is a removable device or a shared
         # directory by design, so a write and an fsync here can stall for
         # seconds — and every other task on the node stalls with them
         # (gotchas §2: slow I/O is bounded, off the loop, and not joined).
         async with self._writing:
+            payload = packet.pack()         # in its turn: it may be numbered
+            record = _REC.pack(_REC_MAGIC, len(payload),
+                               zlib.crc32(payload) & 0xFFFFFFFF) + payload
             await asyncio.to_thread(self._write_record, record)
 
     def _write_record(self, record: bytes) -> None:
@@ -202,7 +200,7 @@ class SpoolTransport(BaseTransport):
         except FileNotFoundError:
             return b""
 
-    async def receive(self) -> Packet:
+    async def receive(self) -> Packet | SealedFrame:
         while True:
             if self._decoded:
                 return self._decoded.popleft()
@@ -214,7 +212,7 @@ class SpoolTransport(BaseTransport):
                 self._offset += consumed
                 for raw in payloads:
                     try:
-                        self._decoded.append(Packet.unpack(raw))
+                        self._decoded.append(read_frame(raw))
                     except Exception:
                         pass  # medium noise — skip, keep the link alive
             if not self._decoded:

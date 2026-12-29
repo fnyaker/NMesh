@@ -42,7 +42,7 @@ from .contract import (BaseTransport, BaseServer, LinkBusy, ListenError,
 from .resolve import canonical, host_port, numeric, resolve, source_key
 from .. import faults
 from ..mesh.constants import UDP_OPENING_WAITS, UDP_REOPEN_FIRST, UDP_REOPEN_MAX
-from ..packet import HEADER_SIZE, Packet
+from ..packet import MAX_FRAME, Packet, SealedFrame, read_frame
 
 # ---------------------------------------------------------------------------
 # Frame format
@@ -56,7 +56,7 @@ from ..packet import HEADER_SIZE, Packet
 #   payload_len(2)— length of payload (0 for keepalive/ACK-only)
 #   payload(N)    — Packet.pack() bytes, a segment of them, or empty
 #
-# Total header: 15 bytes. Max payload: 65535 (but Packet limits to 60000).
+# Total header: 15 bytes. Max payload: 65535 (but MAX_FRAME is less).
 # ---------------------------------------------------------------------------
 
 _FRAME = struct.Struct("!IIIBH")
@@ -782,7 +782,7 @@ class _ReliableLink:
         FLAG_MORE ends it. A packet growing past what one can be is dropped
         whole, up to its last segment, and the frames after it are unaffected."""
         if self._partial_spoilt or (
-                self._partial_bytes + len(payload) > HEADER_SIZE + _MAX_PAYLOAD):
+                self._partial_bytes + len(payload) > MAX_FRAME):
             self._partial_spoilt = more
             self._partial.clear()
             self._partial_bytes = 0
@@ -918,7 +918,7 @@ class UDPTransport(BaseTransport):
         # takes from the front, and bounded in bytes because nothing couples
         # arrival to consumption: a sender faster than _Peer._loop — or a
         # transport whose consumer never started — grew this without limit.
-        self._decoded: deque[Packet] = deque()
+        self._decoded: deque[Packet | SealedFrame] = deque()
         self._decoded_bytes: int = 0
         # Set when a packet lands, cleared when the queue empties. receive()
         # waits on it instead of polling: the poll cost 10 ms of latency per
@@ -1158,7 +1158,7 @@ class UDPTransport(BaseTransport):
             delivered = self._link.process_incoming(seq, flags, payload)
             for raw in delivered:
                 try:
-                    packet = Packet.unpack(raw)
+                    packet = read_frame(raw)
                 except Exception:
                     # A delivered payload that is not a packet is a fault, not
                     # noise: a real peer's frames decode. Counting it is what
@@ -1334,12 +1334,12 @@ class UDPTransport(BaseTransport):
                 self._release()
                 break
 
-    async def receive(self) -> Packet:
+    async def receive(self) -> Packet | SealedFrame:
         """Block until a packet is received and return it."""
         while True:
             if self._decoded:
                 packet = self._decoded.popleft()
-                self._decoded_bytes -= HEADER_SIZE + len(packet.payload)
+                self._decoded_bytes -= packet.wire_len
                 if not self._decoded:
                     self._arrived.clear()
                 return packet

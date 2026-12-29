@@ -30,9 +30,6 @@ def _is_ip_address(s: str) -> bool:
     return False
 
 
-_ACK_ACCEPTED = 0x00
-_ACK_REJECTED = 0x01
-
 # HANDSHAKE: kem_len(H) | dsa_len(H) | chain_bytes_len(H)
 _HS_HEADER   = struct.Struct('!HHH')
 # HANDSHAKE_ACK: ct_len(H) | dsa_len(H) | chain_bytes_len(H) | issued_cert_len(H)
@@ -58,22 +55,6 @@ _CERT_HINT_MAX   = 32   # fingerprints a FIND_NODE may carry
 _HINTS_OK        = b"\x01"
 _HINT_PEERS_MAX  = 256  # nodes we remember as understanding fingerprints
 _ENTRY_CHAIN_MAX = 6    # certs in one entry's chain — longer is nonsense
-# Chain compaction. A `CERT_RENEW` whose payload starts with this carries a whole
-# chain to its root, asking the root to sign the member directly so the chain
-# stops growing one certificate per generation of invitations (`lineage.py`,
-# `Docs/Architecture/scale.md`). The magic tells it apart from a renewal, whose
-# payload is one certificate starting with a 20-byte subject id.
-_COMPACT_MAGIC    = b"NMC1"
-# Bytes of a compaction request, before any parse: a chain of `_ENTRY_CHAIN_MAX`
-# post-quantum certificates is ~44 kB.
-_COMPACT_MAX      = 58_000
-# How long after asking an answer is taken, how soon a member whose chain is
-# still long asks again, and the longest it waits once a whole round of
-# ancestors stayed silent — a root that is gone must not be asked every quarter
-# of an hour by every member for ever.
-_COMPACT_ANSWER    = 600.0
-_COMPACT_RETRY     = 900.0
-_COMPACT_RETRY_MAX = 86400.0
 _ENTRY_COUNT_MAX = 20   # Kademlia k; the receiver would drop a longer answer
 # Certificate renewal. A membership certificate lasts a year
 # (`CryptoIdentity.issue_cert`) and nothing renewed it: at T+365 days a node went
@@ -114,7 +95,7 @@ _PUNCH_ACK_MAGIC = b"NPAK"
 # multi-hop across any transport toward its dst — so the DHT, the pseudo
 # directory and Kademlia discovery all work when the target is only reachable
 # through relays (A→…→X), not just a direct peer.
-_DIRECT_TYPES    = {PING, PONG, OBSERVED_ADDR, PUNCH_REQUEST, PUNCH_RELAY,
+_DIRECT_TYPES    = {GOV, PING, PONG, OBSERVED_ADDR, PUNCH_REQUEST, PUNCH_RELAY,
                     REACH_PROBE, REACH_PROBE_ACK, CATALOG_ANNOUNCE,
                     RELEASE_ANNOUNCE, PSEUDO_ANNOUNCE, PKG_ANNOUNCE,
                     CERT_REVOKE, ABUSE_REPORT,
@@ -284,7 +265,6 @@ _ROUTABLE_TYPES  = {DATA, E2E_HANDSHAKE, E2E_HANDSHAKE_ACK, ECHO_REQUEST, ECHO_R
                     CERT_RENEW, CERT_RENEWED}
 _DHT_K              = 6      # replication: store/fetch across this many closest nodes
 _DHT_QUERY_TIMEOUT  = 5.0
-_POST_AUTH_TYPES = _DIRECT_TYPES | _ROUTABLE_TYPES
 _BROADCAST_ID    = b"\xff" * 20
 _MSG_DEDUP_MAX         = 10_000
 _MAX_PEERS             = 128    # open links, not distinct nodes: a node may hold several
@@ -863,37 +843,14 @@ _PUNCH_DGRAM_TOTAL        = 512
 
 # Invite blocks (base64 join bundles: advertised URIs + invite code)
 _JOIN_BLOCK_MAX_LEN  = 8192   # base64 length cap before decode
-_JOIN_BLOCK_MAX_URIS = 16     # candidate addresses tried per block
-_JOIN_TRY_TIMEOUT    = 6.0    # per-URI connect + session wait
 
-# Relayed invitation (INVITE_SEEK): a joiner routes a signed seek toward the
-# inviter through the mesh. Everything here is bounded and rate-limited — a
-# pre-auth packet crossing the mesh is a sensitive surface.
-_SEEK_TAG          = b"NMESH-INVITE-SEEK-v1"  # domain separation for the token
-_SEEK_MAX_PAYLOAD  = 8192      # cert + token, bounded before any parse
-_SEEK_MAX_FUTURE   = 3600.0    # exp accepted at most this far ahead (replay window)
-# How wrong two honest clocks may be about each other. A relay adds it to what
-# it accepts; an inviter also keeps this far inside `_SEEK_MAX_FUTURE`, because
-# a relay from before this refuses a second past it and says nothing.
-_SEEK_CLOCK_SKEW   = 300.0
-_SEEK_TTL          = 16        # max hops a seek travels
-# …and what an *unauthenticated* link's seek is worth. One packet handed to the
-# edge of the mesh was carried by up to _SEEK_TTL authenticated links, by
-# somebody who had not joined it; a joiner needs enough hops to find an inviter,
-# not the diameter of the network.
-_SEEK_TTL_PREAUTH  = 6
 # Neighbours one seek is handed to at each hop. One was greedy XOR, which fails
 # precisely when that neighbour has no path — and a seek has no reply, no retry
 # and no second attempt. Two, because a node forwards a given seek at most once
 # (node-wide dedup), so this is a factor on the packets a join costs and never
 # an exponent.
-_SEEK_FANOUT       = 2
 _RDV_MAX           = 512       # bounded reverse-path (rendezvous) table
-_RDV_TTL           = 120.0     # rendezvous entry lifetime, seconds
-_SEEK_RATE_MAX     = 20        # max seeks accepted per ingress link per window
 _SEEK_RATE_WINDOW  = 10.0      # rate-limit window, seconds
-_MAX_PENDING_SEEKS = 128       # bounded record of seeks addressed to us
-_CARRY_RATE_MAX    = 256       # max relay-carry packets per ingress link per window
 # AutoNAT: confirm reachability by having a peer dial us back at the address it
 # observed us come from (never an arbitrary address → no amplification).
 _REACH_DIAL_TIMEOUT   = 3.0    # per dial-back attempt
@@ -913,36 +870,13 @@ _REACH_PENDING_MAX    = 64
 # reach a node with no address of its own from a string short enough to put in a
 # QR code — the heavy part (an ML-DSA key and a signature, five kilobytes) stays
 # with the relay, and the ticket carries an identity and a seed.
-_SHORT_SEEK_LEN    = 40        # exp(8) | h_code(32) — nothing else fits in it
-_OFFER_MAX         = 256       # rendezvous offers one node holds for others
-_OFFER_PER_ISSUER  = 16        # …of which one inviter may hold this many
-_OFFER_RATE_MAX    = 8         # offers one peer may leave us per window
-_OFFER_ANSWER_LEN  = 33        # status(1) | h_code(32) — a relay's answer to one
-_OFFER_ANSWER_WAIT = 2.0       # seconds an inviter waits for that answer
-_SHORT_SEEK_GAP    = 2.0       # seconds between two forwards of one rendezvous
-_RELAY_INVITE_TTL  = 300       # relay-invite block lifetime, seconds (== code TTL)
 _RELAY_BLOCK_MAX_LEN = 32768   # v3 block cap (carries an ML-DSA key + signature)
-_RELAY_JOIN_TIMEOUT = 12.0     # per-relay attempt: seek + tunnelled handshake
-_RELAY_TRIES       = 3         # relays a ticket's rendezvous is offered to
-_MAX_RELAY_PEERS   = 64        # bounded virtual (relayed) peer table
-# A virtual link to a joiner that has not authenticated by then is dropped. Well
-# past `_RELAY_JOIN_TIMEOUT`, after which the joiner itself has given up.
-_RELAY_INVITE_DEADLINE = 30.0
 # How long a join from a ticket is waited for before the caller is told it is
 # still running. Under the 15 s a control operation may take from a distance.
 _JOIN_ANSWER_WITHIN = 12.0
 
 # Invitation codes (`invite.py`). Every limit is on whoever is presenting them.
 _INVITE_MAX_TTL    = 3 * 3600  # a provisioned machine installs before it joins
-_INVITE_CODES_MAX  = 256       # codes live at once
-_INVITE_HOLD_GRACE = 300.0     # seconds a reserved code outlives its window
-_INVITE_LINK_FAILURES   = 3    # wrong answers before one link is ignored…
-_INVITE_SOURCE_FAILURES = 10   # …and before one address (or one relay) is
-_INVITE_SOURCE_WINDOW   = 60.0 # seconds, from the first of them
-_INVITE_SOURCES_MAX     = 1024 # sources tracked
-_INVITE_SLOW_AFTER = 64        # wrong answers in a window, all sources together…
-_INVITE_SLOW_DELAY = 0.5       # …past which each answer waits this long
-_RELAY_QUEUE_MAX   = 32        # packets a relayed tunnel may hold undelivered
 
 # Hole punching
 _PUNCH_PROBE_COUNT     = 5     # probes sent in rapid succession
@@ -988,23 +922,12 @@ UDP_REOPEN_MAX   = 30.0
 # everybody else.
 VEIL_SILENT_MAX            = 128
 VEIL_SILENT_PER_SOURCE_MAX = 16
-# Manual (out-of-band) hole punching: open a NAT mapping toward a peer whose
-# public UDP endpoint an operator supplies by hand — no relay needed.
-_HOLE_OPEN_MAGIC    = b"NHOL"  # ignored by the receiver; only opens our mapping
-_HOLE_OPEN_INTERVAL = 2.0      # cadence for keeping a hole fresh (< NAT timeout)
-_HOLE_OPEN_DEFAULT  = 30.0     # default sustain for a bare manual open
 # The two-step connect exchange has a human copy-paste round-trip between the
 # accept and the complete, so the host must hold its hole open long enough to
 # span it — kept under the 5-min invite-code TTL.
-_CONN_HOLE_SUSTAIN  = 180.0
-_MANUAL_HOLE_MAX    = 32       # bounded table of manual-punch targets
 _UPGRADE_COOLDOWN      = 60.0  # min seconds between direct-link attempts per target
 _UPGRADE_MAX_TRACKED   = 256   # bounded per-target cooldown table
 _UPGRADE_LINK_SOFT     = 24    # links past which a lookup no longer buys a direct one
-
-# Two-step connect exchange blocks
-_CONN_BLOCK_VERSION = 2
-
 
 __all__ = [
     "_ADDRESSES_HEARD_RESERVE",
@@ -1019,9 +942,7 @@ __all__ = [
     "_ACCUSE_MIN_GAP",
     "_ACCUSE_SEEN_MAX",
     "_ACCUSE_TRACKED",
-    "_ACK_ACCEPTED",
     "_ACK_HEADER",
-    "_ACK_REJECTED",
     "_ADDR_GOSSIP_INTERVAL",
     "_ADDR_LEN",
     "_ADDR_STEER_COOLDOWN",
@@ -1040,7 +961,6 @@ __all__ = [
     "_BALANCE_DEFAULT",
     "_BEHAVIOUR_NOTICES",
     "_BROADCAST_ID",
-    "_CARRY_RATE_MAX",
     "_CATALOG_RATE_MAX",
     "_CATALOG_RATE_WINDOW",
     "_CERT_ARRIVALS_MAX",
@@ -1055,8 +975,6 @@ __all__ = [
     "_CERT_RENEW_TRACKED",
     "_CERT_RENEW_WINDOW",
     "_CONFIGURED_ADDRS_MAX",
-    "_CONN_BLOCK_VERSION",
-    "_CONN_HOLE_SUSTAIN",
     "_DEAD_LINK_PROBES",
     "_DEAD_LINK_SILENCE",
     "_DESCRIPTOR_HOLDERS_ASKED",
@@ -1080,11 +998,6 @@ __all__ = [
     "_E2E_REKEY_MAX",
     "_E2E_REKEY_TTL",
     "_E2E_RETRY_INTERVAL",
-    "_COMPACT_ANSWER",
-    "_COMPACT_MAGIC",
-    "_COMPACT_MAX",
-    "_COMPACT_RETRY",
-    "_COMPACT_RETRY_MAX",
     "_ENTRY_CHAIN_MAX",
     "_ENTRY_COUNT_MAX",
     "_ENTRY_HEADER",
@@ -1101,23 +1014,10 @@ __all__ = [
     "_HEX_RELEASE",
     "_HINTS_OK",
     "_HINT_PEERS_MAX",
-    "_HOLE_OPEN_DEFAULT",
-    "_HOLE_OPEN_INTERVAL",
-    "_HOLE_OPEN_MAGIC",
     "_HS_HEADER",
-    "_INVITE_CODES_MAX",
-    "_INVITE_HOLD_GRACE",
-    "_INVITE_LINK_FAILURES",
     "_INVITE_MAX_TTL",
-    "_INVITE_SLOW_AFTER",
-    "_INVITE_SLOW_DELAY",
-    "_INVITE_SOURCES_MAX",
-    "_INVITE_SOURCE_FAILURES",
-    "_INVITE_SOURCE_WINDOW",
     "_JOIN_ANSWER_WITHIN",
     "_JOIN_BLOCK_MAX_LEN",
-    "_JOIN_BLOCK_MAX_URIS",
-    "_JOIN_TRY_TIMEOUT",
     "_KAD_LOOKUP_MAX_ROUNDS",
     "_KAD_LOOKUP_TIMEOUT",
     "_KA_GRACE",
@@ -1145,7 +1045,6 @@ __all__ = [
     "_LOSS_PENALTY_EXP",
     "_LOSS_RESCUE_PROBES",
     "_LOSS_RESCUE_SHARE",
-    "_MANUAL_HOLE_MAX",
     "_MAX_DATA_QUEUE",
     "_MAX_DEFERRED_ROUTES",
     "_MAX_DETACHED",
@@ -1156,9 +1055,7 @@ __all__ = [
     "_MAX_MALFORMED",
     "_MAX_PEERS",
     "_MAX_PENDING_PER_TARGET",
-    "_MAX_PENDING_SEEKS",
     "_MAX_PENDING_TARGETS",
-    "_MAX_RELAY_PEERS",
     "_MAX_UNAUTH_PEERS",
     "_MAX_UNAUTH_PER_SOURCE",
     "_E2E_RATE_WINDOW",
@@ -1189,9 +1086,6 @@ __all__ = [
     "_LINK_IDLE_SECONDS",
     "_OWN_ADDR_NEWS_GAP",
     "_OWN_ADDR_TTL",
-    "_OFFER_ANSWER_LEN",
-    "_OFFER_ANSWER_WAIT",
-    "_OFFER_PER_ISSUER",
     "_PEER_WANTS_TTL",
     "_IDLE_CLOSED_MAX",
     "_PROOFS_MAX",
@@ -1201,15 +1095,12 @@ __all__ = [
     "_FINGER_LINKS",
     "_FINGER_DIALS",
     "_NEIGHBOR_WATCH_TRACKED",
-    "_OFFER_MAX",
-    "_OFFER_RATE_MAX",
     "_ON_DEMAND_TIMEOUT",
     "_OWN_TREE_TIMEOUT",
     "_PATH_FLOOR",
     "_PATH_IDLE_MAX",
     "_PATH_PROBES_PER_PASS",
     "_PATH_PROBE_INTERVAL",
-    "_RELAY_INVITE_DEADLINE",
     "_ROUTE_HOLD_DEFAULT",
     "_ROUTE_HOLD_MAX",
     "_ROUTE_LEADS_TRACKED",
@@ -1225,7 +1116,6 @@ __all__ = [
     "_PKG_SYNC_MAX",
     "_POOL_COUNT",
     "_POOL_INDEX",
-    "_POST_AUTH_TYPES",
     "_PRIORITY_SPAN",
     "_PSEUDO_RATE_MAX",
     "_PSEUDO_RATE_WINDOW",
@@ -1256,7 +1146,6 @@ __all__ = [
     "_QUERY_RATE_MAX",
     "_QUERY_RATE_WINDOW",
     "_RDV_MAX",
-    "_RDV_TTL",
     "_REACH_DIALS_MAX",
     "_REACH_DIAL_PACKETS",
     "_REACH_DIAL_TIMEOUT",
@@ -1273,10 +1162,6 @@ __all__ = [
     "_RECOVERY_TIMEOUT",
     "_REFUSALS_KEPT",
     "_RELAY_BLOCK_MAX_LEN",
-    "_RELAY_INVITE_TTL",
-    "_RELAY_JOIN_TIMEOUT",
-    "_RELAY_QUEUE_MAX",
-    "_RELAY_TRIES",
     "_RELEASE_ASK_MAX",
     "_RELEASE_FIRST_TICK",
     "_RELEASE_NEVER_TICK",
@@ -1312,18 +1197,8 @@ __all__ = [
     "_ROUTE_HINT_MAX",
     "_ROUTE_HINT_TTL",
     "_ROUTE_SEND_FANOUT",
-    "_SEEK_CLOCK_SKEW",
-    "_SEEK_FANOUT",
-    "_SEEK_MAX_FUTURE",
-    "_SEEK_MAX_PAYLOAD",
-    "_SEEK_RATE_MAX",
     "_SEEK_RATE_WINDOW",
     "_SEEK_RESOLVE_MAX",
-    "_SEEK_TAG",
-    "_SEEK_TTL",
-    "_SEEK_TTL_PREAUTH",
-    "_SHORT_SEEK_GAP",
-    "_SHORT_SEEK_LEN",
     "_SLEEP_ENDS_LINKS",
     "_SLOW_HANDLER",
     "_MUTED_READ_PAUSE",

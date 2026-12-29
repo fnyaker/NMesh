@@ -3,8 +3,7 @@ A link to one peer, and the pieces that describe one.
 
 ``_Peer`` is a *link*, not a node — a node may hold several at once,
 which is why every counter it keeps is named for the link. Beside it:
-``RelayedTransport``, the core's own transport (a link that is another
-node carrying frames), and ``_PunchState``, one hole-punch in flight.
+``_PunchState``, one hole-punch in flight.
 """
 
 import asyncio
@@ -18,8 +17,10 @@ from ..crypto import SessionKey
 from ..metrics import Counters, LinkQuality
 from .constants import *  # noqa: F401,F403
 from ..node_id import NodeID
-from .messages import RELAY_CARRY
-from ..packet import MSG_ID_BLAKE2B, MSG_ID_SHA256, Packet
+from ..packet import (MSG_ID_BLAKE2B, MSG_ID_SHA256, Packet, SEALED_OVERHEAD,
+                      SealedFrame)
+from ..proto2.sealed import LinkBroken, SealedLink
+from ..proto2.wire import Refused
 from ..transport import BaseTransport
 
 
@@ -43,6 +44,23 @@ def _describe_end(exc: BaseException) -> str:
     return f"{type(exc).__name__}: {text}" if text else type(exc).__name__
 
 
+class _Sealing:
+    """A packet on its way out of a sealed link. The medium asks for its bytes
+    when they are about to go, and that is when it gets its number."""
+
+    __slots__ = ("_link", "_packet")
+
+    def __init__(self, link: SealedLink, packet: Packet) -> None:
+        self._link, self._packet = link, packet
+
+    @property
+    def wire_len(self) -> int:
+        return self._packet.wire_len + SEALED_OVERHEAD
+
+    def pack(self) -> bytes:
+        return self._link.seal(self._packet.pack(), time.monotonic())
+
+
 class _Peer:
 
     def __init__(self, transport: BaseTransport, is_client_side: bool = False) -> None:
@@ -51,8 +69,6 @@ class _Peer:
         # ``L17/udp``. Fixed at birth — a label that changed would be two links.
         self.serial: int = next(_LINK_SERIAL)
         scheme = getattr(type(transport), "SCHEME", None)
-        if isinstance(transport, RelayedTransport):
-            scheme = "relay"
         self.label: str = f"L{self.serial}/{scheme or 'link'}"
         # Why the receive loop stopped, in words: the medium's own account
         # where it gives one (`medium.end_reason`), the exception otherwise.
@@ -78,9 +94,31 @@ class _Peer:
         # What the traffic this link carries asks of it, as last told to the
         # medium (`MeshNode._apply_traffic_profiles`).
         self.traffic_profile: frozenset = frozenset()
-        self.session: SessionKey | None = None
+        # Not None once the link is authenticated: v1's key, which encrypts
+        # nothing, or the sealed link itself.
+        self.session: SessionKey | SealedLink | None = None
+        # -- protocol v2 (`sealing.py`) --
+        # Whether a missing or altered frame can only be an attack here.
+        self.ordered: bool = getattr(transport, "ORDERED", False) is True
+        self.sealed: SealedLink | None = None       # every packet goes through it
+        self.opening: SealedLink | None = None      # client: waiting for WELCOME
+        self.exchange = None                        # sealing.LinkExchange
+        self.invitation = None                      # what a joiner presents here
+        # What it showed to be let in, judged again when something changes, the
+        # date at which it runs out, and until when a repair is waited for.
+        self.credential: bytes = b""
+        self.judge_at: int | None = None
+        self.orphan_until: float | None = None
+        # Signature checks this peer may still cost, and since when; the time of
+        # the next question to it about members and bans.
+        self.gov_budget: list = [128.0, time.monotonic()]
+        self.gov_asked_at: float | None = None
+        # Why the exchange on this link failed, for whoever dialled it.
+        self.refusal: str = ""
+        self.refusal_code: int | None = None
+        self.refusal_proved: bool = False
+        self.proof = None           # a witness's question: who answers here?
         self.pending_kem_secret: bytes | None = None
-        self.join_code: str | None = None
         self.pending_challenge: bytes | None = None
         self.received_challenge: bytes | None = None
         self.authenticated_id: NodeID | None = None
@@ -100,29 +138,7 @@ class _Peer:
         # nothing has authenticated yet — so it names the dial outcome for an
         # operator and never strikes an address off. See `_handle_challenge`.
         self.claimed_self: bool = False
-        self.invite_accepted: bool = False
-        # The code that was proved on this link, from the proof until the far
-        # end has shown it received its certificate. Set beside
-        # `invite_accepted`, and what the reservation is made on.
-        self.invite_code: str | None = None
-        self.invite_sent: bool = False
-        # Our code came back rejected. Read only by the join that presented it,
-        # to tell an operator the one thing that goes wrong most: a code is used
-        # once and expires. The far end chose to send that byte, so keeping it
-        # discloses nothing new — throwing it away only cost the person holding
-        # a dead ticket any way of finding out.
-        self.invite_refused: bool = False
-        self.invite_refusal: str = ""     # …and why, when it said
-        # We presented an invitation code on THIS link and it was accepted.
-        # Only then may the answer's issued certificate make its self-signed
-        # root a root of ours: the alternative — believing whoever we happen to
-        # have dialled — is a trust anchor anybody we contact can plant. See
-        # `_handle_handshake_ack`, and Docs/Architecture/security.md.
-        self.joined_by_invite: bool = False
         self.is_client_side: bool = is_client_side
-        # A link used only to relay for others (SEEK / RELAY_CARRY) — we do not
-        # try to authenticate to it, so its unsolicited CHALLENGE is ignored.
-        self.relay_only: bool = False
         # Last time a conversation (E2E handshake, data) crossed this link, in
         # either direction or on its way through. Keepalives and lookups do not
         # count: a link carrying only those is held for nothing.
@@ -165,8 +181,6 @@ class _Peer:
         # them. Incremented once per lookup round, never per packet.
         self.answers_judged: int = 0
         self.answers_disjoint: int = 0
-        self._invite_failures: int = 0
-        self._invite_lockout_ts: float = 0.0
         # Handshakes this link has been allowed to make us verify. A joiner
         # legitimately needs more than one (the invite exchange re-drives it,
         # and a lost packet is retried), but not without end: the work is a
@@ -300,7 +314,30 @@ class _Peer:
                         return
                     await asyncio.sleep(_MUTED_READ_PAUSE)
                 continue
-            nbytes = _HEADER_BYTES + len(packet.payload)
+            nbytes = packet.wire_len
+            link = self.sealed or self.opening
+            if link is not None or type(packet) is SealedFrame:
+                # Nothing counts as a sign of life until it has verified, and
+                # what does not verify is charged to nobody: on a datagram
+                # medium anybody can send it.
+                if link is None:
+                    continue
+                data = packet.data if type(packet) is SealedFrame else b"\x01" * 26
+                try:
+                    data = link.open(data, time.monotonic())
+                except LinkBroken as exc:
+                    self.end_reason = f"cut: {exc} (sealed link)"
+                    return
+                except Refused:
+                    continue
+                try:
+                    packet = Packet.unpack(data)
+                except Exception:
+                    self._charge_identity()
+                    if self.note_abuse() and not self._muted_instead():
+                        self.end_reason = "cut: too many frames that would not decode"
+                        return
+                    continue
             self.counters.on_in(nbytes)
             if self.total is not None:
                 self.total.on_in(nbytes)
@@ -390,8 +427,9 @@ class _Peer:
 
     async def send(self, packet: Packet) -> None:
         packet = packet.for_link(self.msg_id_algorithm())
-        await self.transport.send(packet)
-        nbytes = _HEADER_BYTES + len(packet.payload)
+        carried = packet if self.sealed is None else _Sealing(self.sealed, packet)
+        await self.transport.send(carried)
+        nbytes = carried.wire_len
         self.counters.on_out(nbytes)
         if self.total is not None:
             self.total.on_out(nbytes)
@@ -418,78 +456,6 @@ class _Peer:
 
 
 # ---------------------------------------------------------------------------
-# Relayed transport — a virtual link tunnelled through a relay
-# ---------------------------------------------------------------------------
-
-class RelayedTransport(BaseTransport):
-    """A BaseTransport that carries mesh packets to a *remote* node through a
-    *relay* link, by wrapping each outgoing packet in a RELAY_CARRY and letting
-    the relay route it. Incoming packets are fed by the node when a RELAY_CARRY
-    addressed to us and originating from ``remote`` is unwrapped.
-
-    This lets the entire existing invite/handshake run, unchanged, between two
-    nodes that share no direct link — the relay only sees signed ciphertext."""
-
-    def __init__(self, node: 'MeshNode', remote: NodeID, via: '_Peer') -> None:
-        super().__init__()
-        self._node = node
-        self._remote = remote
-        self._via = via
-        # Bounded: `feed` is reached from `_handle_relay_carry`, which runs
-        # *before* the authentication gates, so an unauthenticated peer that
-        # knows the seeker's id can push into this. A relayed handshake is a
-        # handful of packets; anything past that is not a handshake.
-        self._queue: asyncio.Queue = asyncio.Queue(_RELAY_QUEUE_MAX)
-        self._closed = False
-
-    async def connect(self, address: str) -> None:  # never dialled directly
-        ...
-
-    async def listen(self, address: str) -> None:
-        ...
-
-    async def send(self, packet: Packet) -> None:
-        if self._closed:
-            raise ConnectionError("relayed transport closed")
-        carrier = Packet.create(RELAY_CARRY, self._node.id.raw,
-                                self._remote.raw, packet.pack(), ttl=_SEEK_TTL)
-        await self._via.send(carrier)
-
-    @property
-    def via(self) -> '_Peer':
-        """The link that carries this one."""
-        return self._via
-
-    def feed(self, inner: Packet) -> None:
-        if self._closed:
-            return
-        try:
-            self._queue.put_nowait(inner)
-        except asyncio.QueueFull:
-            pass       # the tunnel is not a buffer — drop, the join retries
-
-    async def receive(self) -> Packet:
-        while True:
-            if self._closed:
-                raise ConnectionError("relayed transport closed")
-            # asyncio.timeout, not wait_for: on a path that must stay
-            # cancellable, wait_for can swallow the outer cancellation when the
-            # inner get completes in the same loop step, and the receive task
-            # then never dies (gotchas.md §3b).
-            try:
-                async with asyncio.timeout(1.0):
-                    return await self._queue.get()
-            except asyncio.TimeoutError:
-                continue
-
-    def remote_ip(self) -> str | None:
-        return None
-
-    async def close(self) -> None:
-        self._closed = True
-
-
-# ---------------------------------------------------------------------------
 # Hole-punching state
 # ---------------------------------------------------------------------------
 
@@ -511,7 +477,6 @@ class _PunchState:
 
 
 __all__ = [
-    "RelayedTransport",
     "_Peer",
     "_PunchState",
 ]

@@ -218,6 +218,19 @@ class Registry:
         held = self._commits.get(kh)
         return held is not None and held.on and kh not in self._forgotten
 
+    def committed_ids(self) -> frozenset[bytes]:
+        """The NodeIDs v1 is refused with."""
+        return frozenset(kh[:ID_LEN] for kh in self._commits if self.is_committed(kh))
+
+    def banned(self) -> list[bytes]:
+        return sorted(self._banned)
+
+    def known_keys(self) -> set[bytes]:
+        """Every key a document here speaks of."""
+        return {*self._issuers(), *self._banned, *self._commits,
+                *(subject for subject, _issuer in self._members),
+                *(subject for _invite, subject in self._admits)}
+
     def forget_commit(self, kh: bytes) -> None:
         """``link forget-v2``: until its next v2 exchange or a higher ``seq``."""
         if kh in self._commits:
@@ -816,10 +829,11 @@ class Registry:
         was_open = held is None or held.legacy_allowed
         if legacy_allowed is None:
             legacy_allowed = was_open
-        if was_open and not legacy_allowed:
+        # A network that never had a v1 node starts closed.
+        if held is not None and was_open and not legacy_allowed:
             if not any(d.status == ACTIVE for d in listed.values()):
                 raise NotAllowed("two nodes able to invite are required")
-            if held is None or self.not_ready(now) - set(given_up):
+            if self.not_ready(now) - set(given_up):
                 raise NotAllowed("some nodes are not ready for the closing")
         authority = self._make(
             Authority, identity, root_pub=identity.dsa_public_key,

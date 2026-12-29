@@ -215,6 +215,11 @@ class SessionTable:
     def peers(self) -> list[bytes]:
         return list(self._sessions)
 
+    def key_of(self, peer_id: bytes) -> bytes | None:
+        """The public key proved by whoever holds a session under this id."""
+        mine = self._sessions.get(peer_id)
+        return mine[-1].who.pub if mine else None
+
     def connecting(self, peer_id: bytes) -> bool:
         return peer_id in self._dials
 

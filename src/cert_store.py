@@ -323,6 +323,10 @@ class CertStore:
         # own is the one the root issued: its subject heads the line.
         return chain[-2].subject_id.raw if len(chain) >= 2 else node_id.raw
 
+    def subjects(self) -> list[NodeID]:
+        """The nodes a certificate here names, ourselves included."""
+        return [NodeID(raw) for raw in self._certs]
+
     def certs_for(self, node_id: NodeID) -> list[Certificate]:
         """Every certificate held for one subject, expired ones included. A
         copy: the caller must not be able to edit the store by iterating it."""

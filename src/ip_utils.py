@@ -668,3 +668,20 @@ def ip_reachability(scheme: str, uri: str, local_ips: list[str],
         else:
             add(ip, "lan", anchor)
     return out
+
+
+def source_key(remote_ip: str | None) -> bytes | None:
+    """What attempts from one address are counted against.
+
+    An IPv6 /64 is one source: it is what a single customer is handed, and
+    counting single addresses would give each of them 2^64 fresh budgets."""
+    try:
+        address = ipaddress.ip_address(str(remote_ip).split("%", 1)[0])
+    except ValueError:
+        return None
+    if address.version == 6:
+        mapped = address.ipv4_mapped
+        if mapped is None:
+            return b"net6:" + address.packed[:8]
+        address = mapped
+    return b"ip:" + address.packed

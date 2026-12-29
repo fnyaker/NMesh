@@ -2,15 +2,11 @@
 The wire: encode and decode every payload the core understands.
 
 Handshake, certificate chain, addresses, FOUND_NODE entries, ping
-trailers, E2E handshakes, punch signalling, invitation seeks and the
-connect blocks. Every decoder here is a parsing surface reachable
+trailers, E2E handshakes and punch signalling. Every decoder here is a parsing surface reachable
 from the network, so each one bounds what it will read before it
 reads it — this is the module `tests/test_fuzz.py` exists for.
 """
 
-import base64
-import hashlib
-import json
 import struct
 import time
 
@@ -18,46 +14,9 @@ from ..cert import Certificate, FINGERPRINT_LEN
 from ..ip_utils import split_host_port
 from .constants import *  # noqa: F401,F403
 from ..node_id import NodeID
-from .messages import INVITE_SEEK
-from ..packet import Packet
 from ..routing import NodeEntry
 from ..uri import _validate_uri, _MAX_URI_LEN, _MAX_ADDRESSES
 
-
-def _encode_conn_block(kind: str, **fields) -> str:
-    """base64(JSON) block for the two-step connect exchange."""
-    payload = {"v": _CONN_BLOCK_VERSION, "kind": kind, **fields}
-    return base64.b64encode(
-        json.dumps(payload, separators=(",", ":")).encode("utf-8")
-    ).decode("ascii")
-
-
-def _decode_conn_block(block: str, expect_kind: str) -> dict:
-    """Decode + validate a connect block (hostile input). Raises ValueError."""
-    if not isinstance(block, str) or not (0 < len(block) <= _JOIN_BLOCK_MAX_LEN):
-        raise ValueError("invalid block")
-    try:
-        data = json.loads(base64.b64decode("".join(block.split()), validate=True))
-    except Exception:
-        raise ValueError("invalid or corrupt block") from None
-    if not isinstance(data, dict) or data.get("v") != _CONN_BLOCK_VERSION:
-        raise ValueError("unsupported block version")
-    if data.get("kind") != expect_kind:
-        what = {"req": "a connection request", "inv": "an invite"}.get(expect_kind, expect_kind)
-        raise ValueError(f"that block is not {what} block")
-    return data
-
-
-# ---------------------------------------------------------------------------
-# INVITE_SEEK codec (relayed invitation)
-# ---------------------------------------------------------------------------
-#
-# Payload: exp(uint64) | h_code(32) | pub_len(H) | inviter_pub | token_len(H) | token
-# Routing uses the packet header: src_id = seeker (B), dst_id = inviter (A). We
-# carry the inviter's raw ML-DSA public key (not a full cert — leaner): any node
-# checks NodeID(inviter_pub) == dst_id and that the token is the inviter's
-# signature over TAG||h_code||exp. So a seek is verifiably authorised by the key
-# whose hash is the inviter id — no shared secret, no impersonation.
 
 def _uri_preference(uri: str) -> int:
     """Connect-order key: 0 = global IPv6 (no NAT, prefer), 1 = anything else.
@@ -80,58 +39,6 @@ def _uri_preference(uri: str) -> int:
 def _order_by_preference(uris: list[str]) -> list[str]:
     """Stable sort putting global-IPv6 endpoints first."""
     return sorted(uris, key=_uri_preference)
-
-
-def _h_code(code: str) -> bytes:
-    """Recogniser tag for an invite code (only the inviter resolves it)."""
-    return hashlib.sha256(code.encode("utf-8")).digest()
-
-
-def _seek_signed_blob(h_code: bytes, exp: int) -> bytes:
-    return _SEEK_TAG + h_code + struct.pack("!Q", exp)
-
-
-def _encode_seek(exp: int, h_code: bytes, inviter_pub: bytes, token: bytes) -> bytes:
-    return (struct.pack("!Q", exp) + h_code
-            + struct.pack("!H", len(inviter_pub)) + inviter_pub
-            + struct.pack("!H", len(token)) + token)
-
-
-def _decode_seek(payload: bytes):
-    """Parse an INVITE_SEEK payload (hostile input). Returns
-    (exp, h_code, inviter_pub, token) or None. Fully bounds-checked."""
-    if not (40 < len(payload) <= _SEEK_MAX_PAYLOAD):
-        return None
-    try:
-        off = 0
-        exp = struct.unpack_from("!Q", payload, off)[0]; off += 8
-        h_code = payload[off:off + 32]; off += 32
-        if len(h_code) != 32:
-            return None
-        plen = struct.unpack_from("!H", payload, off)[0]; off += 2
-        inviter_pub = payload[off:off + plen]; off += plen
-        if len(inviter_pub) != plen or plen == 0:
-            return None
-        tlen = struct.unpack_from("!H", payload, off)[0]; off += 2
-        token = payload[off:off + tlen]; off += tlen
-        if len(token) != tlen or tlen == 0:
-            return None
-    except struct.error:
-        return None
-    return exp, h_code, inviter_pub, token
-
-
-def _make_invite_seek(inviter_identity, seeker_id, code: str, exp: int,
-                      ttl: int = _SEEK_TTL) -> 'Packet':
-    """Build a signed INVITE_SEEK from the inviter's own identity (used by the
-    inviter's block generator and by tests). Routed toward the inviter id."""
-    pub = inviter_identity.dsa_public_key
-    inviter_id = NodeID.from_public_key(pub)
-    h = _h_code(code)
-    token = inviter_identity.sign(_seek_signed_blob(h, exp))
-    payload = _encode_seek(exp, h, pub, token)
-    return Packet.create(INVITE_SEEK, seeker_id.raw, inviter_id.raw,
-                         payload, ttl=ttl)
 
 
 # ---------------------------------------------------------------------------
@@ -698,7 +605,6 @@ __all__ = [
     "_decode_addresses_at",
     "_decode_cert_hints",
     "_decode_chain",
-    "_decode_conn_block",
     "_decode_e2e_handshake",
     "_decode_e2e_handshake_ack",
     "_decode_entries",
@@ -707,11 +613,9 @@ __all__ = [
     "_decode_ping_tail",
     "_decode_punch_relay",
     "_decode_punch_request",
-    "_decode_seek",
     "_encode_addresses",
     "_encode_cert_hints",
     "_encode_chain",
-    "_encode_conn_block",
     "_encode_e2e_handshake",
     "_encode_e2e_handshake_ack",
     "_encode_entries",
@@ -720,16 +624,12 @@ __all__ = [
     "_encode_ping_tail",
     "_encode_punch_relay",
     "_encode_punch_request",
-    "_encode_seek",
-    "_h_code",
-    "_make_invite_seek",
     "_order_by_preference",
     "_parse_punch_ack",
     "_parse_punch_frame",
     "_parse_punch_probe",
     "_punch_minutes",
     "_punch_signed_blob",
-    "_seek_signed_blob",
     "_split_e2e",
     "_split_handshake",
     "_uri_preference",

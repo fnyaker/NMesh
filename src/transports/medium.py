@@ -36,7 +36,7 @@ from __future__ import annotations
 import math
 
 from .. import faults
-from ..packet import Packet
+from ..packet import Packet, SealedFrame
 
 # What a medium may say about one link. An address is an address; anything
 # longer is a payload wearing one's name.
@@ -171,7 +171,7 @@ def end_reason(transport) -> str:
 
 
 def received(raw):
-    """What ``receive()`` handed back, if it is a packet at all.
+    """What ``receive()`` handed back, if it is a packet or a sealed frame at all.
 
     The receive loop counts its length, traces it and hands it to a handler.
     All three assume a :class:`~src.packet.Packet`, and the one place that
@@ -180,4 +180,4 @@ def received(raw):
     guard and left an unretrieved task behind it. ``None`` here is the same
     answer as a frame that would not decode, which the loop already knows how
     to charge to the peer."""
-    return raw if isinstance(raw, Packet) else None
+    return raw if isinstance(raw, (Packet, SealedFrame)) else None

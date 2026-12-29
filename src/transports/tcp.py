@@ -3,7 +3,7 @@ import struct
 from .contract import (BaseTransport, BaseServer, LinkBusy, ListenError,
                        listen_error, option)
 from .resolve import REUSE_ADDRESS, host_port, literal, resolve
-from ..packet import Packet
+from ..packet import Packet, SealedFrame, read_frame
 from ..ip_utils import wait_closed_bounded
 
 _FRAME = struct.Struct('!H')
@@ -89,6 +89,7 @@ async def _open_server(accept, address: str) -> asyncio.Server:
 class TCPTransport(BaseTransport):
 
     SCHEME = "tcp"
+    ORDERED = True
 
     # Everything here is read where it is used, so a change applies to the next
     # dial or the next read — no restart, no reconnection.
@@ -243,7 +244,6 @@ class TCPTransport(BaseTransport):
             raise ConnectionError("not connected")
         if writer.transport.is_closing():
             raise ConnectionError(self._end_reason or "the tcp link is closed")
-        data = packet.pack()
         # Room first, then the write — and room is waited for with a bound. In
         # that order a refused packet is one that never touched the stream, so
         # a frame can never be half-written by a cancellation or a timeout, and
@@ -257,6 +257,9 @@ class TCPTransport(BaseTransport):
             except TimeoutError:
                 self._note_busy(writer)
                 raise LinkBusy("tcp send buffer full") from None
+        # Packed only now, with nothing awaited before the write: on a sealed link
+        # this is where the frame gets its number, and a stream has no gaps.
+        data = packet.pack()
         # writelines, not `prefix + data`: the concatenation copied the whole
         # payload — up to 60 kB — once more per packet, for the sake of a
         # two-byte length. The asyncio transport gathers these without an
@@ -288,7 +291,7 @@ class TCPTransport(BaseTransport):
     def end_reason(self) -> str:
         return self._end_reason
 
-    async def receive(self) -> Packet:
+    async def receive(self) -> Packet | SealedFrame:
         if self._reader is None:
             raise ConnectionError("not connected")
         # asyncio.timeout (not wait_for): wait_for can *lose* an outer
@@ -315,7 +318,7 @@ class TCPTransport(BaseTransport):
                 f"connection error: {type(exc).__name__}"
                 + (f" ({exc.strerror})" if getattr(exc, "strerror", None) else ""))
             raise
-        return Packet.unpack(data)
+        return read_frame(data)
 
     def idle_timeout(self) -> float | None:
         """A TCP read with nothing on it for this long raises, and the link is
