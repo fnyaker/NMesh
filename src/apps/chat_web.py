@@ -22,7 +22,7 @@ from . import contacts_link
 from .chat import (
     TextMessage, FileReceived, FileFailed, FileNotReceived, GroupMessage,
     Receipt, Typing, Edited, Deleted, Reaction,
-    _DELIVERED, _MAX_FILE, _MAX_RECEIPT_IDS, _READ, new_mid,
+    _DELIVERED, _MAX_FILE, _MAX_RECEIPT_IDS, _MAX_TEXT, _READ, new_mid,
 )
 
 _CALL_TIMEOUT = 10.0
@@ -607,6 +607,9 @@ class ChatBridge:
         return [NodeID(bytes.fromhex(conv))]
 
     def send_text(self, peer_hex: str | None, text: str, reply: str | None = None) -> None:
+        if len(text.encode("utf-8", "surrogatepass")) > _MAX_TEXT:
+            # It would travel cut short, and be shown whole here.
+            raise ValueError("message too long")
         conv = ("g:" + peer_hex[2:]) if (peer_hex or "").startswith("g:") else \
                (peer_hex or (self._peer.raw.hex() if self._peer else ""))
         reply_b = bytes.fromhex(reply) if reply else None
@@ -709,7 +712,8 @@ class ChatBridge:
                 if rec.get("status") not in ("sent", "failed"):
                     return False
                 again = dict(rec)
-            elif rec.get("kind") != "text" or not text:
+            elif (rec.get("kind") != "text" or not text
+                  or len(text.encode("utf-8", "surrogatepass")) > _MAX_TEXT):
                 return False
             else:
                 again = None

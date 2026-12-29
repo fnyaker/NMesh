@@ -132,6 +132,15 @@ class TestTheProofAnInvitationCarries:
                                       nonce if tail == "copied" else tail))
         assert _held(app, gid)[0] == "real"
 
+    @pytest.mark.parametrize("gid", [GID, group_id_for(OWNER, b"n" * 16)])
+    async def test_a_nonce_that_proves_nothing_changes_nothing(self, gid):
+        """Against a group nobody proved, which is every group of an old node."""
+        app = _app()
+        app._dispatch(OWNER, _invite(gid, "real", [OWNER, ME, MEMBER]))
+        for nonce in (b"n" * 16, bytes(16), os.urandom(16)):
+            app._dispatch(MEMBER, _invite(gid, "taken", [MEMBER, ME], nonce))
+        assert _held(app, gid)[0] == "real"
+
     async def test_what_create_group_sends_proves_it(self):
         founder = ChatApp(StubClient(), node_id=OWNER)
         gid = await founder.create_group("team", [ME, MEMBER, ME])
