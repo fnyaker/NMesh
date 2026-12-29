@@ -287,7 +287,7 @@ class TestUploads:
     def test_a_replaced_file_does_not_keep_setuid(self, tmp_path):
         tool = tmp_path / "tool"
         tool.write_bytes(b"old")
-        os.chmod(tool, 0o4755)
+        os.chmod(tool, 0o4700)
         upload = ff.Upload(str(tmp_path), "tool", overwrite=True)
         upload.write(0, b"new")
         upload.finish()
