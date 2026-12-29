@@ -806,7 +806,8 @@ class TestConfigurationFile:
 
         monkeypatch.setattr(module, "_apply", meanwhile)
         module.op_save({"pseudo": "Ada",
-                        "console_port": config.defaults()["console_port"]})
+                        "console_port": config.defaults()["console_port"]},
+                       "local")
         values, _problems = config.load(str(path))
         assert values["pseudo"] == "Ada" and values["console_port"] == 9200
         assert "from_the_future = 12" in path.read_text()

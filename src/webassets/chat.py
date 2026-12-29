@@ -446,10 +446,11 @@ CHAT_PAGE_CSS = """
 .ch-file{display:flex;align-items:center;gap:var(--s-2);padding:var(--s-2);
   border-radius:var(--r-md);background:var(--surface-2);color:inherit;
   text-decoration:none;min-width:0}
-.ch-file:hover{text-decoration:none;background:var(--surface-3)}
+a.ch-file:hover{text-decoration:none;background:var(--surface-3)}
 .ch-file .fi{flex:none;display:flex;color:var(--text-muted);font-size:20px}
 .ch-file .fm{display:flex;flex-direction:column;min-width:0}
 .ch-file .fn{font-weight:600;font-size:var(--fs-sm);overflow-wrap:break-word}
+.ch-failed{color:var(--danger);font-size:var(--fs-xs);margin-top:4px}
 
 .ch-reacts{display:flex;flex-wrap:wrap;gap:4px;margin-top:4px}
 .ch-react{padding:1px 7px;border-radius:var(--r-full);background:var(--surface-2);
@@ -680,6 +681,14 @@ async function poll(){
   ST.contacts_access = j.contacts_access || "unavailable";
   UNREAD = j.unread || {}; TYPING = j.typing || {};
   let touched = false;
+  // Conversations deleted since the last read, here or in another tab. What was
+  // read just before the deletion goes too; what was written after it stays.
+  for(const conv in (j.dropped || {})){
+    const held = MSGS[conv]; if(!held) continue;
+    for(const id in held) if((held[id].seq || 0) <= j.dropped[conv]) delete held[id];
+    if(!Object.keys(held).length) delete MSGS[conv];
+    if(conv === sel) touched = true;
+  }
   for(const m of (j.messages || [])){
     (MSGS[m.conv] = MSGS[m.conv] || {})[m.id] = m;
     if(m.conv === sel) touched = true;
@@ -813,9 +822,22 @@ function sameDay(a, b){
   return new Date(a * 1000).toDateString() === new Date(b * 1000).toDateString();
 }
 function tickHTML(status){
+  if(status === "sending") return "<span>" + esc(t("chat.file.sending")) + "</span>";
+  if(status === "failed") return "";      // said in words, under the file
   if(status === "read") return '<span class="tick">' + icon("checkTwice", "read") + "</span>";
   if(status === "delivered") return "<span>" + icon("checkTwice", "delivered") + "</span>";
   return "<span>" + icon("check", "sent") + "</span>";
+}
+// Why a file is not there: ours that never left or never arrived, or one that
+// somebody was sending and that stopped on the way.
+function failureHTML(m){
+  if(!m.failed || m.deleted) return "";
+  let why = "";
+  if(m.failed === "stalled") why = t("chat.file.failed_stalled");
+  else if(m.failed === "busy") why = t("chat.file.failed_busy");
+  else if(m.failed === "damaged") why = t("chat.file.failed_damaged");
+  const what = m.failed === "unsent" ? t("chat.file.not_sent") : t("chat.file.not_received");
+  return '<div class="ch-failed">' + esc(what + (why ? " " + why : "")) + "</div>";
 }
 function atBottom(log){ return log.scrollHeight - log.scrollTop - log.clientHeight < 60; }
 function toBottom(log, smooth){
@@ -899,14 +921,19 @@ function paintMsg(el, m, prev){
   }else if(m.kind === "voice"){
     html += voiceHTML(m);
   }else if(m.kind === "file"){
-    html += '<a class="ch-file" ' +
-      MEDIA.attr("/api/chat/file?mid=" + encodeURIComponent(m.mid), "href") +
-      ' download="' + esc(m.name || "file") + '"><span class="fi">' + icon("file") + "</span>" +
+    // Nothing to download from a file that never arrived.
+    const here = m.available !== false;
+    html += (here ? '<a class="ch-file" ' +
+        MEDIA.attr("/api/chat/file?mid=" + encodeURIComponent(m.mid), "href") +
+        ' download="' + esc(m.name || "file") + '">' : '<div class="ch-file">') +
+      '<span class="fi">' + icon("file") + "</span>" +
       '<span class="fm"><span class="fn">' + esc(m.name || "file") + "</span>" +
-      '<span class="muted tiny">' + esc(fmtBytes(m.size)) + "</span></span></a>";
+      '<span class="muted tiny">' + esc(fmtBytes(m.size)) + "</span></span>" +
+      (here ? "</a>" : "</div>");
   }else{
     html += '<div class="ch-txt">' + linkify(m.text) + "</div>";
   }
+  html += failureHTML(m);
   html += '<div class="ch-meta">' +
     (m.edited && !m.deleted ? '<span class="edited">' + esc(t("chat.edited")) + "</span>" : "") +
     esc(clock(m.t)) + (mine && !m.deleted ? tickHTML(m.status) : "") + "</div>";
@@ -1526,10 +1553,17 @@ function bind(){
       confirmLabel:t(group ? "chat.leave.confirm" : "common.remove"), danger:true});
     if(!agreed) return;
     const gone = sel;
-    await api(group ? "/api/chat/group" : "/api/chat/contact", "POST",
-      group ? {op:"remove", id:gone.slice(2)} : {op:"remove", id:gone}).catch(() => {});
-    delete MSGS[gone];
-    closeConv();
+    let done = false;
+    try{
+      // "*" is every message of the conversation: the messages, not the person.
+      const response = group
+        ? await api("/api/chat/group", "POST", {op:"remove", id:gone.slice(2)})
+        : await api("/api/chat/delete", "POST", {conv:gone, mid:"*"});
+      done = response.ok;
+    }catch(_){}
+    if(!done){ toast(t("chat.err.drop"), "danger"); poll(); return; }
+    delete MSGS[gone]; delete UNREAD[gone]; OPENED.delete(gone);
+    if(sel === gone) closeConv();
     toast(t(group ? "chat.group.left" : "chat.drop.done"));
     poll();
   });
@@ -1687,17 +1721,11 @@ async function enter(token){
 $("login-form").addEventListener("submit", async (e) => {
   e.preventDefault(); setMessage("err", "");
   await withBusy(e.submitter || $("login-form").querySelector("button"), async () => {
-    try{
-      const res = await fetch("/api/login", {method:"POST",
-        headers:{"Content-Type":"application/json"},
-        body:JSON.stringify({password:$("password").value})});
-      if(!res.ok){
-        const body = await res.json().catch(() => ({}));
-        setMessage("err", body.error || t("login.failed"), true); return;
-      }
-      $("password").value = "";
-      await enter((await res.json()).token);
-    }catch(_){ setMessage("err", t("login.unreachable"), true); }
+    const {token, error} = await signIn($("password").value);
+    if(!token){ setMessage("err", error, true); return; }
+    $("password").value = "";
+    try{ await enter(token); }
+    catch(_){ setMessage("err", t("login.unreachable"), true); }
   });
 });
 bind();

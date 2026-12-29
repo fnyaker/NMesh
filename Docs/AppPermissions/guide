@@ -111,8 +111,8 @@ An app says what it wants, and why. At install time from its package — a
 ## Who an app is: its own token
 
 A grant is held by an **app id**, so it is only as good as the proof that the
-client asking *is* that app. The connector's shared token cannot be that proof —
-every local process that ever held it could claim any id. So each app has **its
+client asking *is* that app. The connector's shared token cannot be that proof:
+it only says "a local process". So each app has **its
 own token**, derived from a secret the node keeps (`<data>/connector.secret`, mode
 0600, never sent anywhere):
 
@@ -123,12 +123,19 @@ token_for(app_id) = "app-" ‖ base64url(HMAC-SHA256(secret, "nmesh-app-token\0"
 | A client authenticated with… | is answered… |
 |---|---|
 | the app's own token | everything that app was granted |
-| the shared token | the normal set and **nothing above it**, whatever was granted to the id it claims |
+| the shared token, or a launched program's | the normal set and nothing above it, under an id that is nobody's |
+| the same, under an id that is somebody's | nothing: the connection is refused |
+
+An id is somebody's once it is a built-in's, an installed package's, was ever used
+with its own token, or was granted something above normal
+([`../DataConnector/guide`](../DataConnector/guide#two-tokens-a-local-process-and-this-app)).
+So **granting an app something above normal means giving it its own token**: a
+client still attached with the shared one is disconnected at its next frame.
 
 The built-in apps connect with their own tokens. An app outside the node gets its
 token from the Apps page — *Permissions → Connector token*, on this machine only
 (`apps.token` never travels) — or is launched with it
-([`../ProcessLauncher/guide`](../ProcessLauncher/guide)). The secret is kept, so a
+([`../DataConnector/guide`](../DataConnector/guide#launching-a-child-app)). The secret is kept, so a
 container given its token once keeps working across restarts.
 
 ## What each frame needs
@@ -291,7 +298,8 @@ restart a service was not handed that.
 ## Storage
 
 `<data>/app_perms.json`, mode 0600, written atomically: per app id, the manifest and
-the grants a person made. Bounded (`MAX_APPS` = 64; the app with no grant seen
+the grants a person made; beside them, `own`, the ids that ever connected with
+their own token (at most `MAX_PROVED`, the oldest first out). Bounded (`MAX_APPS` = 64; the app with no grant seen
 longest ago goes first, a built-in never). Read defensively: a corrupt file, a grant
 that is not the literal `true`, an id that is not 16 lowercase hex characters, a
 permission that does not exist — each is nothing granted, never a crash. The two

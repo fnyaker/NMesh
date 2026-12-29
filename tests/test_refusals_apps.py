@@ -228,12 +228,8 @@ class TestApprovingFromTheConsole:
     async def test_what_is_ticked_is_what_is_granted(self):
         assert await self._approve(["status"]) == ["status"]
 
-    @pytest.mark.xfail(strict=True, reason="T10: nothing ticked reaches the app "
-                       "as nothing said, and everything asked for is granted")
     async def test_nothing_ticked_grants_nothing(self):
         assert await self._approve([]) is None
 
-    @pytest.mark.xfail(strict=True, reason="T10: a list with no known right in it "
-                       "is emptied by the bridge, and everything is granted")
     async def test_a_right_that_does_not_exist_grants_nothing(self):
         assert await self._approve(["no-such-right"]) is None

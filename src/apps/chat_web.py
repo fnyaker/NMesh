@@ -30,9 +30,9 @@ from ..http_headers import SECURITY_HEADERS
 from ..node_id import NodeID
 from . import contacts_link
 from .chat import (
-    TextMessage, FileReceived, GroupMessage,
+    TextMessage, FileReceived, FileFailed, FileNotReceived, GroupMessage,
     Receipt, Typing, Edited, Deleted, Reaction,
-    MSG_ID_LEN, _DELIVERED, _READ,
+    _DELIVERED, _MAX_FILE, _READ, new_mid,
 )
 
 _MAX_BODY = 64 * 1024
@@ -65,6 +65,15 @@ _FILES_BYTES = 96 * 1024 * 1024   # total bytes of cached file blobs
 # whose message never comes is a message that was never sent to us.
 _ORPHANS_MAX = 128
 _ORPHAN_TTL = 60.0
+# Files handed over and not finished yet. Each holds its bytes until it is.
+_SENDING_MAX = 16
+FAILED_UNSENT = "unsent"          # it never left: this node could not send it
+# What a deletion names when it means every message of the conversation. No
+# message id is spelled like this, so naming no message can never mean all.
+ALL_MESSAGES = "*"
+# Conversations deleted lately, so a page that read a message just before the
+# deletion drops it instead of showing it until it is reloaded.
+_DROPPED_MAX = 64
 _IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp")
 
 
@@ -149,6 +158,8 @@ class ChatBridge:
         self._typing: dict[str, tuple] = {}      # conv -> (sender_hex, expiry)
         # mid -> (parked_at, [operations]). See `_ORPHANS_MAX`.
         self._orphans: "OrderedDict[str, tuple]" = OrderedDict()
+        self._sending: set = set()               # futures of files on their way
+        self._dropped: "OrderedDict[str, int]" = OrderedDict()  # conv -> version
         self._msg_id = 0                          # stable per-message local id
         self._version = 0                         # change counter (drives polling)
         self._lock = threading.Lock()
@@ -162,6 +173,8 @@ class ChatBridge:
 
     def stop(self) -> None:
         self._chat.remove_listener(self._on_event)
+        for sending in list(self._sending):
+            sending.cancel()
 
     @property
     def me(self) -> str | None:
@@ -184,6 +197,10 @@ class ChatBridge:
                     and isinstance(m.get("conv"), str)
                     and isinstance(m.get("src"), str)):
                 self._messages.append(m)
+                if m.get("status") == "sending":
+                    # The node stopped under it, and nothing resumes a file.
+                    m["status"] = "failed"
+                    m["failed"] = FAILED_UNSENT
                 if m.get("mid"):
                     self._by_mid[m["mid"]] = m
         if isinstance(doc.get("unread"), dict):
@@ -315,6 +332,15 @@ class ChatBridge:
             self._cache_file(ev.mid.hex(), ev.name, ev.data)
             self._add(conv, ev.src.raw.hex(), self._file_rec(ev.mid, ev.name, len(ev.data), ev.reply_to))
             self._auto_deliver(ev.src, ev.mid, ev.group_id)
+        elif isinstance(ev, FileFailed):
+            if ev.outgoing:
+                self._apply_file_failed(ev.src.raw.hex(), ev.mid.hex(), ev.reason)
+            else:
+                rec = self._file_rec(ev.mid, ev.name, ev.size, ev.reply_to)
+                # Nothing to preview or to play: whatever it was, it is not here.
+                rec.update(kind="file", available=False, failed=ev.reason)
+                rec.pop("duration_ms", None)
+                self._add(ev.src.raw.hex(), ev.src.raw.hex(), rec)
         elif isinstance(ev, Edited):
             self._apply_edit(ev.src.raw.hex(), ev.mid.hex(), ev.text)
         elif isinstance(ev, Deleted):
@@ -420,6 +446,23 @@ class ChatBridge:
         self._touch(rec)
         self._persist_locked()
 
+    def _apply_file_failed(self, src_hex: str, mid_hex: str, reason: str) -> None:
+        """The other end says a file of ours was lost (caller holds the lock).
+
+        Only somebody it was sent to may say so, and never over a receipt: in a
+        group, one member losing it does not undo another having it."""
+        rec = self._by_mid.get(mid_hex)
+        if rec is None or rec["src"] != "me" or "size" not in rec:
+            return
+        if rec.get("status") not in ("sending", "sent"):
+            return
+        if all(n.raw.hex() != src_hex for n in self._targets(rec["conv"])):
+            return
+        rec["status"] = "failed"
+        rec["failed"] = reason
+        self._touch(rec)
+        self._persist_locked()
+
     def _apply_receipt(self, kind: int, mids: list) -> None:
         rank = {"sent": 0, "delivered": 1, "read": 2}
         new = "read" if kind == _READ else "delivered"
@@ -429,6 +472,7 @@ class ChatBridge:
             if rec is not None and rec["src"] == "me":
                 if rank.get(rec.get("status", "sent"), 0) < rank[new]:
                     rec["status"] = new
+                    rec.pop("failed", None)
                     self._touch(rec)
                     changed = True
         if changed:
@@ -487,23 +531,59 @@ class ChatBridge:
 
     def send_file(self, peer_hex: str | None, name: str, data: bytes,
                   reply: str | None = None) -> None:
-        conv = ("g:" + peer_hex[2:]) if (peer_hex or "").startswith("g:") else None
+        """Take a file to send. It is in the conversation at once, as
+        ``sending``, and its record says how it ended: a large file outlasts
+        any request a page could sensibly wait on."""
         reply_b = bytes.fromhex(reply) if reply else None
-        if conv is not None:
-            gid = bytes.fromhex(conv[2:])
-            mid = None
-            for t in self._targets(conv):
-                mid = self._run(self._chat.send_file(t, name, data, reply_to=reply_b))
-            mid = mid or b"\x00" * MSG_ID_LEN
+        if len(data) > _MAX_FILE:
+            raise ValueError("file too large")
+        if (peer_hex or "").startswith("g:"):
+            conv = peer_hex
         else:
-            peer = self._resolve_peer(peer_hex)
-            conv = peer.raw.hex()
-            mid = self._run(self._chat.send_file(peer, name, data, reply_to=reply_b))
+            conv = self._resolve_peer(peer_hex).raw.hex()
+        targets = self._targets(conv)
+        if self._loop is None:
+            raise RuntimeError("bridge not started")
+        mid = new_mid()
         with self._lock:
+            if len(self._sending) >= _SENDING_MAX:
+                raise RuntimeError("too many files are being sent")
             self._cache_file(mid.hex(), name, data)
             rec = self._file_rec(mid, name, len(data), reply_b)
-            rec["status"] = "sent"
+            rec["status"] = "sending"
             self._add(conv, "me", rec)
+            sending = asyncio.run_coroutine_threadsafe(
+                self._deliver_file(targets, mid, name, data, reply_b), self._loop)
+            self._sending.add(sending)
+        sending.add_done_callback(self._sending.discard)
+
+    async def _deliver_file(self, targets: list, mid: bytes, name: str,
+                            data: bytes, reply: bytes | None) -> None:
+        """Send one file to everybody it is for, and write down how it went."""
+        reason, taken = None, 0
+        for target in targets:
+            try:
+                await self._chat.send_file(target, name, data, reply_to=reply, mid=mid)
+                taken += 1
+            except FileNotReceived as exc:
+                reason = exc.reason
+            except Exception:
+                reason = FAILED_UNSENT
+        with self._lock:
+            rec = self._by_mid.get(mid.hex())
+            if rec is None:
+                return              # the conversation was deleted meanwhile
+            if rec.get("status") == "failed" and taken:
+                return              # said by the peer itself, and still true
+            if rec.get("status") not in ("sending", "failed"):
+                return              # a receipt got here first: it arrived
+            if taken or reason is None:
+                rec["status"] = "sent"
+            else:
+                rec["status"] = "failed"
+                rec["failed"] = reason
+            self._touch(rec)
+            self._persist_locked()
 
     def edit_message(self, conv: str, mid: str, text: str) -> bool:
         with self._lock:
@@ -523,7 +603,55 @@ class ChatBridge:
                 self._persist_locked()
         return True
 
+    def delete_conversation(self, conv: str) -> bool:
+        """Forget every message of one conversation, on this node only.
+
+        The person stays in the contacts and may write again. ``False`` when the
+        deletion could not be stored — and then nothing is dropped from the
+        screen either, or it would be back after a restart with nobody told."""
+        if not isinstance(conv, str) or not conv:
+            return False
+        with self._lock:
+            before = (self._messages, dict(self._by_mid), dict(self._unread))
+            gone = [m for m in self._messages if m.get("conv") == conv]
+            self._messages = [m for m in self._messages if m.get("conv") != conv]
+            for m in gone:
+                self._by_mid.pop(m.get("mid"), None)
+            self._unread.pop(conv, None)
+            self._persist_locked()
+            if not self._stored_without(conv):
+                self._messages, self._by_mid, self._unread = before
+                return False
+            for m in gone:
+                blob = self._files.pop(m.get("mid"), None)
+                if blob is not None:
+                    self._files_bytes -= len(blob[1])
+            self._typing.pop(conv, None)
+            self._version += 1
+            self._dropped[conv] = self._version
+            self._dropped.move_to_end(conv)
+            while len(self._dropped) > _DROPPED_MAX:
+                self._dropped.popitem(last=False)
+        return True
+
+    def _stored_without(self, conv: str) -> bool:
+        """Whether what is on disk no longer holds ``conv`` (lock held).
+
+        Read back rather than assumed: persisting is best effort everywhere
+        else, and "it is deleted" is the one claim that must not be."""
+        if self._store is None:
+            return True
+        try:
+            blob = self._store.get(_MESSAGES_KEY)
+            doc = json.loads(blob.decode("utf-8")) if blob else {}
+            return (conv not in doc.get("unread", {})
+                    and all(m.get("conv") != conv for m in doc.get("messages", [])))
+        except Exception:
+            return False
+
     def delete_message(self, conv: str, mid: str) -> bool:
+        if mid == ALL_MESSAGES:
+            return self.delete_conversation(conv)
         with self._lock:
             rec = self._by_mid.get(mid)
             if rec is None or rec["src"] != "me":
@@ -655,7 +783,16 @@ class ChatBridge:
         return bool(removed)
 
     def remove_group(self, gid_hex: str) -> bool:
-        return self._chat.state.remove_group(gid_hex)
+        """Leave a group, and take what was said in it off this node."""
+        if not isinstance(gid_hex, str) or not gid_hex:
+            return False
+        known = self._chat.state.remove_group(gid_hex)
+        conv = "g:" + gid_hex
+        with self._lock:
+            held = conv in self._unread or any(
+                m.get("conv") == conv for m in self._messages)
+        # A conversation can outlive its group: deleting that is not a refusal.
+        return self.delete_conversation(conv) if held else known
 
     def create_group(self, name: str, member_hexes: list) -> str:
         members = [NodeID(bytes.fromhex(h)) for h in member_hexes]
@@ -758,6 +895,7 @@ class ChatBridge:
             return console_feed.build(sections, have=have, proto=proto, extra={
                 "version": self._version,
                 "messages": msgs,
+                "dropped": {c: v for c, v in self._dropped.items() if v > since},
             })
 
 

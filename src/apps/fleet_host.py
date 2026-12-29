@@ -451,8 +451,10 @@ def _uptime_seconds() -> float | None:
         pass
     try:                                    # BSD / macOS
         import subprocess
+        # Here, not above: `scripts/nmesh_sudoers.py` loads this file alone.
+        from ..process_launcher import inherited_env
         out = subprocess.run(["sysctl", "-n", "kern.boottime"], capture_output=True,
-                             text=True, timeout=2).stdout
+                             text=True, timeout=2, env=inherited_env()).stdout
         marker = out.split("sec = ")[1].split(",")[0]
         return max(0.0, time.time() - float(marker))
     except Exception:

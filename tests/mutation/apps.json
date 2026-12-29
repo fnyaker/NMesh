@@ -23,7 +23,7 @@
     "id": "fleet-approval-narrows",
     "what": "An approval ignores the list of ticked rights and grants everything asked for.",
     "file": "src/apps/fleet.py",
-    "old": "granted = [c for c in clean_caps(caps) if c in asked] if caps else asked",
+    "old": "granted = asked if chosen is None else [c for c in chosen if c in asked]",
     "new": "granted = asked",
     "tests": [
       "tests/test_refusals_apps.py::TestApprovingFromTheConsole::test_what_is_ticked_is_what_is_granted"
@@ -229,6 +229,86 @@
     "new": "        if principal is None:\n            return None\n        self._pending.pop(nonce_b, None)",
     "tests": [
       "tests/test_app_auth.py::TestMutualLogin::test_third_party_cannot_finish_a_login"
+    ]
+  },
+  {
+    "id": "B1-nothing-ticked",
+    "what": "An approval with nothing ticked is read as \"as asked\" and grants everything.",
+    "file": "src/apps/fleet.py",
+    "old": "chosen = None if caps is None else exact_caps(caps)\n        if caps is not None and not chosen:",
+    "new": "chosen = exact_caps(caps) if caps else None\n        if caps and not chosen:",
+    "tests": [
+      "tests/test_refusals_apps.py::TestApprovingFromTheConsole::test_nothing_ticked_grants_nothing"
+    ]
+  },
+  {
+    "id": "TF3-provision-nothing",
+    "what": "A machine installed with no right ticked grants everything.",
+    "file": "src/apps/fleet.py",
+    "old": "    if caps is None:\n        return list(PROVISION_CAPS)",
+    "new": "    if not caps:\n        return list(PROVISION_CAPS)",
+    "tests": [
+      "tests/test_fleet.py::TestWhatAnInstalledMachineGrants"
+    ]
+  },
+  {
+    "id": "TB1-log-follow",
+    "what": "A revoked operator keeps receiving the log it was following.",
+    "file": "src/apps/fleet.py",
+    "old": "if entry[\"until\"] <= now or not self.state.allows(node_hex, \"logs\"):",
+    "new": "if entry[\"until\"] <= now:",
+    "tests": [
+      "tests/test_fleet_logs.py::TestTheRightEndsTheFollow"
+    ]
+  },
+  {
+    "id": "S11-shared-token",
+    "what": "The shared token opens any app's section, built-in ones included.",
+    "file": "src/data_connector.py",
+    "old": "if not own and self._needs_own_token(app_id, connecting=True):",
+    "new": "if False:",
+    "tests": [
+      "tests/test_connector_identity.py"
+    ]
+  },
+  {
+    "id": "S11-lapsed-claim",
+    "what": "A client on a section that became somebody's keeps it.",
+    "file": "src/data_connector.py",
+    "old": "return (app_id is not None and writer not in self._identified\n",
+    "new": "return (False and app_id is not None and writer not in self._identified\n",
+    "tests": [
+      "tests/test_connector_identity.py"
+    ]
+  },
+  {
+    "id": "E7-late-answer",
+    "what": "A late answer is given to the next question.",
+    "file": "src/data_connector.py",
+    "old": "        await self._answer_to(self._fence, timeout)\n",
+    "new": "",
+    "tests": [
+      "tests/test_connector_order.py"
+    ]
+  },
+  {
+    "id": "S69-child-env",
+    "what": "A launched program inherits the console password.",
+    "file": "src/process_launcher.py",
+    "old": "if not name.upper().startswith(_OWN_PREFIX) or name in _INHERITED",
+    "new": "if True",
+    "tests": [
+      "tests/test_child_environment.py"
+    ]
+  },
+  {
+    "id": "TC2-alert-quota",
+    "what": "An app floods the node's own alerts off the board.",
+    "file": "src/alerts.py",
+    "old": "rows = [entry for entry in rows if entry[\"source\"] == source]",
+    "new": "rows = list(rows)",
+    "tests": [
+      "tests/test_alerts.py::TestAnAppFillsOnlyItsOwnPlaces"
     ]
   }
 ]

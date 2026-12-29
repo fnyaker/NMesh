@@ -9,18 +9,23 @@ import asyncio
 import http.client
 import json
 import os
+import shutil
+import subprocess
 
 import pytest
 
-from src.apps.chat import (ChatApp, Deleted, Edited, Reaction,
-                           TextMessage)
-from src.apps.chat_web import ChatWebServer
+from src.apps.chat import (ChatApp, Deleted, Edited, FileFailed, FileNotReceived,
+                           FileReceived, Reaction, Receipt, TextMessage,
+                           _DELIVERED)
+from src.apps.chat_web import ChatBridge, ChatWebServer
 from src.node_id import NodeID
 from src.version import __version__
 
 TOKEN = "chat-token-xyz"
 PEER = NodeID(os.urandom(20))
 SRC = NodeID(os.urandom(20))
+DST = NodeID(os.urandom(20))
+DST_HEX = DST.raw.hex()
 
 
 class StubClient:
@@ -350,3 +355,189 @@ class TestVoiceMessages:
         assert huge["kind"] == "file" and "duration_ms" not in huge
         picture = bridge._file_rec(b"\x01" * 8, "voice-4200.png", 100, None)
         assert picture["kind"] == "image"
+
+
+class TestHowAFileEnded:
+    """The record of a file says what became of it, on both sides."""
+
+    async def _bridge(self):
+        app = ChatApp(StubClient())
+        bridge = ChatBridge(app)
+        bridge.start(asyncio.get_running_loop())
+        return app, bridge
+
+    async def _sent(self, bridge):
+        while bridge._sending:
+            await asyncio.sleep(0.001)
+        return bridge.snapshot(0)["messages"][0]
+
+    async def test_a_file_that_stopped_arriving_is_shown_as_such(self):
+        _, bridge = await self._bridge()
+        bridge._on_event(FileFailed(SRC, b"\x01" * 16, "stalled", "holiday.png", 9000))
+        (rec,) = bridge.snapshot(0)["messages"]
+        assert rec["conv"] == rec["src"] == SRC.raw.hex()
+        assert rec["failed"] == "stalled" and rec["available"] is False
+        assert rec["kind"] == "file" and rec["name"] == "holiday.png"
+        assert bridge.snapshot(0)["unread"] == {SRC.raw.hex(): 1}
+
+    async def test_a_page_is_answered_before_a_long_file_is_through(self):
+        app, bridge = await self._bridge()
+        go = asyncio.Event()
+
+        async def slow(*_a, **_k):
+            await go.wait()
+        app.send_file = slow
+        await asyncio.to_thread(bridge.send_file, DST_HEX, "big.bin", b"x")
+        assert bridge.snapshot(0)["messages"][0]["status"] == "sending"
+        go.set()
+        assert (await self._sent(bridge))["status"] == "sent"
+
+    async def test_a_refusal_from_the_peer_is_not_called_sent(self):
+        app, bridge = await self._bridge()
+
+        async def refused(*_a, **_k):
+            raise FileNotReceived("busy")
+        app.send_file = refused
+        bridge.send_file(DST_HEX, "f.bin", b"x")
+        rec = await self._sent(bridge)
+        assert rec["status"] == "failed" and rec["failed"] == "busy"
+
+    async def test_a_send_that_breaks_is_not_called_sent(self):
+        app, bridge = await self._bridge()
+
+        async def broken(*_a, **_k):
+            raise ConnectionError("gone")
+        app.send_file = broken
+        bridge.send_file(DST_HEX, "f.bin", b"x")
+        rec = await self._sent(bridge)
+        assert rec["status"] == "failed" and rec["failed"] == "unsent"
+
+    async def test_a_late_notice_corrects_the_record_and_moves_it(self):
+        app, bridge = await self._bridge()
+        bridge.send_file(DST_HEX, "f.bin", b"x")
+        rec = dict(await self._sent(bridge))
+        assert rec["status"] == "sent"
+        mid = bytes.fromhex(rec["mid"])
+        assert app._client.sent[0][1][1:17] == mid       # the id that travelled
+        app._emit(FileFailed(SRC, mid, "stalled", outgoing=True))
+        assert bridge.snapshot(0)["messages"][0]["status"] == "sent"  # not theirs to say
+        app._emit(FileFailed(DST, mid, "stalled", outgoing=True))
+        (now,) = bridge.snapshot(rec["seq"])["messages"]
+        assert now["status"] == "failed" and now["failed"] == "stalled"
+
+    async def test_a_receipt_outranks_a_notice(self):
+        app, bridge = await self._bridge()
+        bridge.send_file(DST_HEX, "f.bin", b"x")
+        mid = bytes.fromhex((await self._sent(bridge))["mid"])
+        app._emit(Receipt(DST, _DELIVERED, None, [mid]))
+        app._emit(FileFailed(DST, mid, "stalled", outgoing=True))
+        assert bridge.snapshot(0)["messages"][0]["status"] == "delivered"
+
+    async def test_a_notice_cannot_touch_a_text(self):
+        app, bridge = await self._bridge()
+        await asyncio.to_thread(bridge.send_text, DST_HEX, "hello")
+        mid = bytes.fromhex(bridge.snapshot(0)["messages"][0]["mid"])
+        app._emit(FileFailed(DST, mid, "stalled", outgoing=True))
+        assert bridge.snapshot(0)["messages"][0]["status"] == "sent"
+
+    async def test_files_on_their_way_are_bounded(self):
+        from src.apps import chat_web
+        app, bridge = await self._bridge()
+
+        async def never(*_a, **_k):
+            await asyncio.Event().wait()
+        app.send_file = never
+        for _ in range(chat_web._SENDING_MAX):
+            bridge.send_file(DST_HEX, "f.bin", b"x")
+        with pytest.raises(RuntimeError):
+            bridge.send_file(DST_HEX, "f.bin", b"x")
+        assert len(bridge.snapshot(0)["messages"]) == chat_web._SENDING_MAX
+        bridge.stop()
+        for _ in range(100):
+            await asyncio.sleep(0.001)
+        assert not bridge._sending
+
+
+class TestDeletingAConversation:
+    """"The conversation disappears from this node. Your contacts are not
+    touched." The button did the reverse of both sentences."""
+
+    def _bridge(self):
+        app = ChatApp(StubClient())
+        app.state.add_contact(SRC.raw.hex())
+        bridge = ChatBridge(app)
+        for text in ("one", "two"):
+            bridge._on_event(TextMessage(SRC, text, os.urandom(16)))
+        bridge._on_event(FileReceived(SRC, "a.bin", b"12345", os.urandom(16)))
+        bridge._on_event(TextMessage(PEER, "somebody else", os.urandom(16)))
+        return app, bridge
+
+    async def test_the_messages_go_and_the_contact_stays(self):
+        app, bridge = self._bridge()
+        assert bridge.delete_message(SRC.raw.hex(), "*") is True
+        got = bridge.snapshot(0)
+        assert [m["text"] for m in got["messages"]] == ["somebody else"]
+        assert got["unread"] == {PEER.raw.hex(): 1}
+        assert SRC.raw.hex() in app.state.contacts
+        assert bridge._files == {} and bridge._files_bytes == 0
+        assert app._client.sent == []            # nothing is asked of the peer
+
+    async def test_a_page_that_read_just_before_is_told_to_drop_them(self):
+        _, bridge = self._bridge()
+        before = bridge.snapshot(0)["version"]
+        bridge.delete_message(SRC.raw.hex(), "*")
+        bridge._on_event(TextMessage(SRC, "writing again", os.urandom(16)))
+        got = bridge.snapshot(before)
+        assert set(got["dropped"]) == {SRC.raw.hex()}
+        (again,) = got["messages"]
+        assert again["seq"] > got["dropped"][SRC.raw.hex()] > before
+        assert bridge.snapshot(got["version"])["dropped"] == {}
+
+    async def test_naming_no_message_is_not_naming_them_all(self):
+        _, bridge = self._bridge()
+        for nothing in ("", None):
+            assert not bridge.delete_message(SRC.raw.hex(), nothing)
+        for nowhere in ("", None):
+            assert not bridge.delete_message(nowhere, "*")
+        assert len(bridge.snapshot(0)["messages"]) == 4
+
+    async def test_leaving_a_group_takes_its_messages_too(self):
+        from src.apps.chat import GroupMessage
+        app, bridge = self._bridge()
+        gid = os.urandom(16)
+        app.state.add_group(gid.hex(), "team", [SRC.raw.hex()])
+        bridge._on_event(GroupMessage(gid, SRC, "in the group", os.urandom(16)))
+        assert bridge.remove_group(gid.hex()) is True
+        got = bridge.snapshot(0)
+        assert "in the group" not in [m.get("text") for m in got["messages"]]
+        assert "g:" + gid.hex() not in got["unread"] and got["groups"] == []
+        assert bridge.remove_group(gid.hex()) is False       # there is none now
+
+    def test_the_page_deletes_the_conversation_and_not_the_contact(self):
+        from src import webassets
+        handler = webassets.CHAT_JS.split('$("del-conv").addEventListener')[1].split("\n  });")[0]
+        assert '"/api/chat/contact"' not in handler
+        assert 'api("/api/chat/delete", "POST", {conv:gone, mid:"*"})' in handler
+        # A refusal is said, and nothing on screen pretends otherwise.
+        refused = handler.index("if(!done)")
+        assert "done = response.ok" in handler[:refused]
+        assert 't("chat.err.drop")' in handler
+        assert refused < handler.index("delete MSGS[gone]") < handler.index("chat.drop.done")
+
+    @pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
+    def test_the_page_says_why_a_file_is_not_there(self):
+        """Run the page's own function: the reason the node gives, in words."""
+        from src import webassets
+        body = webassets.CHAT_JS.split("function failureHTML(m){")[1].split("\n}")[0]
+        script = ("const t = (k) => k, esc = (s) => s;\nfunction failureHTML(m){" + body
+                  + "\n}\nconsole.log(JSON.stringify(["
+                  "{}, {failed:'stalled', deleted:true}, {failed:'stalled'}, {failed:'busy'},"
+                  "{failed:'damaged'}, {failed:'unsent'}, {failed:'new'}].map(failureHTML)))")
+        out = json.loads(subprocess.run(["node", "-e", script], capture_output=True,
+                                        text=True, timeout=30, check=True).stdout)
+        said = [html.replace('<div class="ch-failed">', "").replace("</div>", "")
+                for html in out]
+        lost = "chat.file.not_received"
+        assert said == ["", "", lost + " chat.file.failed_stalled",
+                        lost + " chat.file.failed_busy", lost + " chat.file.failed_damaged",
+                        "chat.file.not_sent", lost]

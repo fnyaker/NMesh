@@ -239,5 +239,75 @@
     "tests": [
       "tests/test_webassets.py::test_the_shared_runtime_repaints_and_mounts_once"
     ]
+  },
+  {
+    "id": "S18-foreign-page",
+    "what": "A page from another origin posts with the operator's cookie.",
+    "file": "src/webconsole.py",
+    "old": "return site.strip().lower() != \"same-origin\"",
+    "new": "return False",
+    "tests": [
+      "tests/test_console_origin.py"
+    ]
+  },
+  {
+    "id": "S18-origin-host",
+    "what": "Without Sec-Fetch-Site, the origin is not compared with the host.",
+    "file": "src/webconsole.py",
+    "old": "return not any(\n                _same_origin(",
+    "new": "return False and not any(\n                _same_origin(",
+    "tests": [
+      "tests/test_console_origin.py"
+    ]
+  },
+  {
+    "id": "S17-one-address",
+    "what": "A wrong password from anywhere makes the owner wait.",
+    "file": "src/console_throttle.py",
+    "old": "return key + (\"/replayed\" if replayed else \"\")",
+    "new": "return \"everybody\"",
+    "tests": [
+      "tests/test_console_throttle.py"
+    ]
+  },
+  {
+    "id": "S17-no-wait",
+    "what": "Wrong passwords never make an address wait.",
+    "file": "src/console_throttle.py",
+    "old": "if over >= 0:",
+    "new": "if False:",
+    "tests": [
+      "tests/test_console_throttle.py"
+    ]
+  },
+  {
+    "id": "S12-settings",
+    "what": "`manage` alone writes the settings that need `govern`.",
+    "file": "src/control/modules/settings.py",
+    "old": "if name in MANAGED:",
+    "new": "if True:",
+    "tests": [
+      "tests/test_settings_rights.py"
+    ]
+  },
+  {
+    "id": "S12-old-routes",
+    "what": "`manage` alone reaches the older routes that need `govern`.",
+    "file": "src/webconsole.py",
+    "old": "if path in _GOVERN_ROUTES and not control.reaches(",
+    "new": "if False and not control.reaches(",
+    "tests": [
+      "tests/test_console_origin.py"
+    ]
+  },
+  {
+    "id": "S10-separator",
+    "what": "A value holding a line separator is written to the configuration.",
+    "file": "src/config.py",
+    "old": "    if _CONTROL_RE.search(text):",
+    "new": "    if False:",
+    "tests": [
+      "tests/test_settings_rights.py"
+    ]
   }
 ]

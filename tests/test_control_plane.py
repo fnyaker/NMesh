@@ -1558,7 +1558,11 @@ class TestTrustAndNetwork:
         plane = control.build(control.Context(node=self._Node()))
         remote = {module["module"]: {row["name"] for row in module["operations"]}
                   for module in plane.catalogue(Origin.REMOTE)}
-        assert remote["trust"] == {"add", "untrust", "revoke", "forgive",
+        govern = {module["module"]: {row["name"] for row in module["operations"]}
+                  for module in plane.catalogue(Origin.GOVERN)}
+        # What it trusts is a second grant, not part of driving it.
+        assert "trust" not in remote
+        assert govern["trust"] == {"add", "untrust", "revoke", "forgive",
                                    "accept_change", "witness"}
         assert "punch_open" in remote["network"] and "mlo" in remote["network"]
         assert "restart" in remote["node"]

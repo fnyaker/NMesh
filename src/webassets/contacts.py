@@ -761,17 +761,11 @@ async function enter(token){
 $("login-form").addEventListener("submit", async (e) => {
   e.preventDefault(); setMessage("err", "");
   await withBusy(e.submitter || $("login-form").querySelector("button"), async () => {
-    try{
-      const res = await fetch("/api/login", {method:"POST",
-        headers:{"Content-Type":"application/json"},
-        body:JSON.stringify({password:$("password").value})});
-      if(!res.ok){
-        const body = await res.json().catch(() => ({}));
-        setMessage("err", body.error || t("login.failed"), true); return;
-      }
-      $("password").value = "";
-      await enter((await res.json()).token);
-    }catch(_){ setMessage("err", t("login.unreachable"), true); }
+    const {token, error} = await signIn($("password").value);
+    if(!token){ setMessage("err", error, true); return; }
+    $("password").value = "";
+    try{ await enter(token); }
+    catch(_){ setMessage("err", t("login.unreachable"), true); }
   });
 });
 bind();

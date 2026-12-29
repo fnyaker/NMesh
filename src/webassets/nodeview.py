@@ -1189,7 +1189,7 @@ const NODEVIEW = {
             '</code></div>' +
             (result.ticket ? '<div class="copyable"><code class="mono">' +
               esc(result.ticket) + "</code></div>" : "") +
-            (result.qr_svg ? '<div class="qr-holder">' + result.qr_svg + "</div>" : ""),
+            qrHTML(result.qr_svg),
         });
       }catch(error){ this.say(element, String(error.message || error), true); }
     });
@@ -1421,16 +1421,10 @@ async function boot(){
 
   $("login-form").addEventListener("submit", async (event) => {
     event.preventDefault();
-    try{
-      const {ok, data} = await apiJson("/api/login", "POST",
-                                       {password:$("password").value});
-      if(!ok || !data.token){
-        setMessage("login-error", data.error || "Wrong password", true);
-        return;
-      }
-      SESSION.set(data.token);
-      enter();
-    }catch(_){ setMessage("login-error", t("console.console_is_not_reachable"), true); }
+    const {token, error} = await signIn($("password").value);
+    if(!token){ setMessage("login-error", error, true); return; }
+    SESSION.set(token);
+    enter();
   });
 
   // Ask before drawing. A stored token can be stale, and a console reached

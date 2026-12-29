@@ -209,6 +209,20 @@ def _connector_secret(data_dir) -> bytes | None:
     return secret
 
 
+def _connector_token_note(connector, data_dir, *, terminal: bool) -> str:
+    """How the operator gets the connector's shared token.
+
+    A file only this user reads, never this banner: off a terminal the banner
+    is a service log, kept for as long as the log is and read by whoever may
+    read it."""
+    path = connector.write_token(data_dir)
+    if path:
+        return f"shared token in {path}"
+    if terminal:
+        return f"token={connector.token}"
+    return "shared token not shown: start the node with --data to read it from a file"
+
+
 def _release_publishers(node) -> list:
     """Whose signed releases this node accepts, plus this node itself.
 
@@ -941,6 +955,12 @@ async def main() -> None:
                     help="UDP listen port for hole punching (default 9001)")
     ap.add_argument("--no-udp", action="store_true", default=None,
                     help="disable the UDP listener (punching stays controllable from the console)")
+    ap.add_argument("--no-listen", action="store_true", default=None,
+                    help="do not open the TCP address --listen names")
+    ap.add_argument("--also-listen", default=None, metavar="URIS",
+                    help="more addresses to listen on, separated by spaces")
+    ap.add_argument("--no-punch", action="store_true", default=None,
+                    help="never open a path through a NAT by hole punching")
     ap.add_argument("--stun", action="store_true", default=None,
                     help="use STUN to discover public UDP address (fallback)")
     ap.add_argument("--punch-keepalive", action="store_true", default=None,
@@ -1091,7 +1111,7 @@ async def _run(args, settled, shutdown) -> None:
         except config.ConfigError as exc:
             config_problems.append(f"public_address — {exc} — ignored")
     listen_addr = args.listen.removeprefix("tcp://")
-    listen_uris = [f"tcp://{listen_addr}"]
+    listen_uris = [] if args.no_listen else [f"tcp://{listen_addr}"]
     if args.spool:
         listen_uris.append(f"spool://{args.spool}")
     if args.veil:
@@ -1099,17 +1119,23 @@ async def _run(args, settled, shutdown) -> None:
             listen_uris.append(f"veil://{args.veil.removeprefix('veil://')}")
         else:
             print("  Veil          : not listening — set veil.key (12 characters or more) in the config file")
+    listen_uris += [uri for uri in str(args.also_listen or "").split()
+                    if uri not in listen_uris]
     shutdown.node = node
     if not args.stun:
         _forbid_stun(node)
+    if args.no_punch:
+        node.console_set_punch_enabled(False)
     await node.start(listen_uris)
     # What it could not listen on, it keeps the reason of and tries again.
     # Discover public IP before printing so advertised URIs include it
     pub_ip = await node.discover_public_ip()
     if args.udp is not None and not args.no_udp:
         await _start_udp(node, args.udp)
-        if args.punch_keepalive:
-            node.console_set_punch_keepalive(True)
+    # Outside the test above: with UDP off it is kept, and holds from the moment
+    # somebody starts the listener.
+    if args.punch_keepalive:
+        node.console_set_punch_keepalive(True)
     if args.transport_balance is not None:
         try:
             node.set_transport_balance(args.transport_balance)
@@ -1268,7 +1294,8 @@ async def _run(args, settled, shutdown) -> None:
     if console is not None:
         _print_console(args, console, host)
     if connector is not None:
-        print(f"  Data connector: 127.0.0.1:{connector.port}   token={connector.token}")
+        print(f"  Data connector: 127.0.0.1:{connector.port}   "
+              f"{_connector_token_note(connector, args.data, terminal=sys.stdout.isatty())}")
     if launcher is not None and launcher.processes:
         print(f"  Launched apps : {', '.join(p.name for p in launcher.processes)}")
     if console is not None and console.bound and _reach(console.host):

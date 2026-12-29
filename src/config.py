@@ -45,6 +45,10 @@ _SCHEME_KEY = re.compile(r"\A[a-z0-9_]{1,32}\Z")
 _ADDR_RE = re.compile(r"\A[A-Za-z0-9._:\[\]-]{1,255}:\d{1,5}\Z")
 _LAUNCH_EXAMPLE = "# launch = /path/to/app --flag"
 _UNSET_RE = re.compile(r"\A# ([a-z0-9_]{1,64}) =\Z")
+# Everything a value may not contain: the control characters, and the two
+# Unicode separators. `str.splitlines` breaks a line on eight of them and an
+# editor on others, so what one reader calls a value another calls two settings.
+_CONTROL_RE = re.compile("[\x00-\x1f\x7f-\x9f\u2028\u2029]")
 _BRANCH_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._/-]{0,99}\Z")
 
 
@@ -135,7 +139,11 @@ def _as_listen(raw: str) -> str:
 
 
 def _as_veil_listen(raw: str) -> str:
+    """Empty is "not listening on veil", which is the default — so a form that
+    sends back what it was shown is not refused."""
     value = raw.strip()
+    if not value:
+        return None
     if value.startswith("veil://"):
         value = value[len("veil://"):]
     return _as_listen(value)
@@ -196,6 +204,17 @@ def _as_public_address(raw: str) -> str:
     if len(out) > MAX_PUBLIC_ADDRESSES:
         raise ConfigError(f"at most {MAX_PUBLIC_ADDRESSES} addresses")
     return ", ".join(out)
+
+
+def _as_uris(raw: str) -> str:
+    """Addresses, separated by spaces. Whether each one can be listened on is
+    the transport's to say, when it is asked to."""
+    uris = raw.split()
+    if len(uris) > MAX_LIST:
+        raise ConfigError(f"at most {MAX_LIST} addresses")
+    if any("://" not in uri for uri in uris):
+        raise ConfigError("expected addresses like tcp://host:port")
+    return " ".join(dict.fromkeys(uris))
 
 
 def _as_host(raw: str) -> str:
@@ -390,6 +409,11 @@ SETTINGS = {
                         "host:port, several separated by commas. A port is the "
                         "one the outside sees for TCP; without one, each "
                         "listener keeps its own"),
+    "no_listen":       (_as_bool, False, True,
+                        "Do not open the TCP address above"),
+    "also_listen":     (_as_uris, "", True,
+                        "More addresses to listen on, as URIs separated by "
+                        "spaces (tcp://host:port)"),
     "udp":             (_as_port, 9001, True,
                         "UDP port used for NAT hole punching"),
     "no_udp":          (_as_bool, False, True,
@@ -399,6 +423,8 @@ SETTINGS = {
     # and making it visible beats a file that quietly disagrees with reality.
     "stun":            (_as_bool, True, True,
                         "Discover the public UDP address through STUN"),
+    "no_punch":        (_as_bool, False, True,
+                        "Never open a path through a NAT by hole punching"),
     "punch_keepalive": (_as_bool, False, True,
                         "Keep the NAT mapping open so the node stays reachable"),
     "lan_discovery":   (_as_bool, False, True,
@@ -575,7 +601,7 @@ SETTINGS = {
 # appliers live with the node they act on (`control/modules/settings.py`), and
 # `tests/test_config_live.py` holds the two lists in step.
 LIVE = frozenset({
-    "punch_keepalive", "lan_discovery", "transport_balance", "dynamic_address",
+    "no_punch", "punch_keepalive", "lan_discovery", "transport_balance", "dynamic_address",
     "mlo_always", "mlo_skew_ms", "mlo_drop_percent", "route_hold_minutes",
     "leaf_size", "finger_links", "link_idle_minutes",
     "keepalive_fast_min_ms", "keepalive_fast_max_ms",
@@ -614,7 +640,9 @@ def parse(text: str) -> tuple[dict, list]:
     problems: list = []
     if len(text) > MAX_BYTES:
         return {}, [f"configuration file larger than {MAX_BYTES} bytes — ignored"]
-    for number, line in enumerate(text.splitlines(), start=1):
+    # On "\n" alone (and "\r\n", whose "\r" the strip below takes): the other
+    # characters `splitlines` breaks on are how a value became a second setting.
+    for number, line in enumerate(text.removesuffix("\n").split("\n"), start=1):
         if number > MAX_LINES:
             problems.append(f"more than {MAX_LINES} lines — the rest is ignored")
             break
@@ -627,6 +655,10 @@ def parse(text: str) -> tuple[dict, list]:
         key, _, raw = stripped.partition("=")
         key = key.strip().lower().replace("-", "_")
         raw = raw.strip()
+        if _CONTROL_RE.search(raw):
+            problems.append(f"line {number}: {key[:40]} — control characters "
+                            "in the value, ignored")
+            continue
         if len(raw) > MAX_VALUE:
             problems.append(f"line {number}: value too long — ignored")
             continue
@@ -680,7 +712,9 @@ def parse(text: str) -> tuple[dict, list]:
 def load(path: str) -> tuple[dict, list]:
     """Read the file at ``path``. A missing file is not a problem."""
     try:
-        with open(path, "r", encoding="utf-8", errors="replace") as handle:
+        # newline="": a lone "\r" must reach `parse` as itself, not as a break.
+        with open(path, "r", encoding="utf-8", errors="replace",
+                  newline="") as handle:
             text = handle.read(MAX_BYTES + 1)
     except FileNotFoundError:
         return {}, []
@@ -714,6 +748,15 @@ _HEADER = """\
 """
 
 
+def _one_line(name: str, value) -> str:
+    """The last door before the file, for the values no `validate` has seen (a
+    transport's own fields, a caller writing a setting directly)."""
+    text = str(value)
+    if _CONTROL_RE.search(text):
+        raise ConfigError(f"{name}: a value cannot carry control characters")
+    return text
+
+
 def render(values: dict) -> str:
     """The file as it should be written: every setting, with its explanation.
 
@@ -729,14 +772,14 @@ def render(values: dict) -> str:
             if not entries:
                 out.append(_LAUNCH_EXAMPLE)
             for entry in entries[:MAX_LIST]:
-                out.append(f"launch = {entry}")
+                out.append(f"launch = {_one_line(name, entry)}")
             continue
         if value is None:
             out.append(f"# {name} =")
         elif isinstance(value, bool):
             out.append(f"{name} = {'true' if value else 'false'}")
         else:
-            out.append(f"{name} = {value}")
+            out.append(f"{name} = {_one_line(name, value)}")
     transports = values.get("transports") or {}
     if transports:
         out.append("\n# Transport settings. Each medium declares its own; the "
@@ -744,7 +787,8 @@ def render(values: dict) -> str:
         for scheme in sorted(transports):
             fields = transports[scheme] or {}
             for name in sorted(fields):
-                out.append(f"{scheme}.{name} = {fields[name]}")
+                out.append(f"{scheme}.{name} = "
+                           + _one_line(f"{scheme}.{name}", fields[name]))
     return "\n".join(out) + "\n"
 
 
@@ -831,10 +875,7 @@ def _line(name: str, value) -> str:
         return f"# {name} ="
     if isinstance(value, bool):
         value = "true" if value else "false"
-    text = f"{name} = {value}"
-    if len(text.splitlines()) != 1:
-        raise OSError(errno.EINVAL, f"{name}: a value cannot span two lines")
-    return text
+    return f"{name} = {_one_line(name, value)}"
 
 
 def _spelled(line: str) -> str:
@@ -951,16 +992,18 @@ def validate(name: str, raw):
         raw = str(raw)
     if len(raw) > MAX_VALUE:
         raise ConfigError("value too long")
-    if "\n" in raw or "\r" in raw:
-        # The file is one `name = value` per line (`render`), so a newline in a
-        # value does not make a longer value — it makes a **second setting**,
+    if _CONTROL_RE.search(raw):
+        # The file is one `name = value` per line (`render`), so a line break in
+        # a value does not make a longer value — it makes a **second setting**,
         # and `load` will read it. That is how a value for `spool`, which is
         # editable here, wrote a `launch` line, which deliberately is not:
         # "turning an authenticated web form into a way to choose what the node
         # executes is a bigger step than editing settings". Refused here, at the
         # one door every edit passes through, rather than in the parsers that
-        # happen to strip their ends.
-        raise ConfigError("a value cannot span two lines")
+        # happen to strip their ends — and every control character with it,
+        # because Unicode has more line breaks than "\n" and "\r".
+        raise ConfigError("a value cannot span two lines or carry control "
+                          "characters")
     return parser(raw)
 
 

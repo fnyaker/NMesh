@@ -14,6 +14,7 @@ import ipaddress
 import socket
 import threading
 
+from .process_launcher import inherited_env
 from .uri import _validate_uri
 
 _WILDCARD = {"0.0.0.0", "::", ""}
@@ -425,7 +426,7 @@ def _networks_from_command() -> list[dict]:
                         (["ifconfig", "-a"], _parse_ifconfig)):
         try:
             result = subprocess.run(argv, capture_output=True, text=True,
-                                    timeout=5)
+                                    timeout=5, env=inherited_env())
         except (OSError, subprocess.SubprocessError):
             continue
         if result.returncode == 0 and result.stdout:

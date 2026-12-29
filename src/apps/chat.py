@@ -23,6 +23,7 @@ import hashlib
 import secrets
 import struct
 import time
+from collections import deque
 from dataclasses import dataclass, field
 
 from ..accusation import KIND_FLOOD as ABUSE_FLOOD
@@ -42,6 +43,9 @@ _TYPING = 0x0B         # typing / stopped-typing indicator
 _EDIT = 0x0C           # replace the text of one of my earlier messages
 _DELETE = 0x0D         # delete one of my earlier messages
 _REACTION = 0x0E       # set/clear my emoji reaction on a message
+# "That file of yours will not arrive." A node that does not know the type drops
+# it like any other unknown one, and is then where it always was: not told.
+_FILE_FAILED = 0x0F
 
 MSG_ID_LEN = 16
 GROUP_ID_LEN = 16
@@ -77,6 +81,8 @@ _LIMITS = {
     "file offers":  Limit(8, 10.0, weight=2),
     "group invitations": Limit(10, 10.0, weight=3),
     "profile updates":   Limit(5, 10.0, weight=3),
+    # One per transfer of ours, so far above what a correct peer has to say.
+    "file reports": Limit(32, 10.0),
 }
 
 # Which allowance each message type draws on.
@@ -93,6 +99,7 @@ _KINDS = {
     _EDIT: "edits",
     _DELETE: "deletions",
     _REACTION: "reactions",
+    _FILE_FAILED: "file reports",
 }
 
 # FILE_OFFER body: msg_id(16) | reply_to(16) | transfer_id(4) | total_chunks(4)
@@ -118,6 +125,22 @@ _MAX_TRANSFERS = 64
 # (sender, transfer id) and the id is the sender's to choose, so without this a
 # single peer fills every slot and nobody else can send a file.
 _MAX_TRANSFERS_PER_PEER = 8
+# How long an inbound transfer may go without taking a chunk before it is over.
+# Only a chunk that was *accepted* counts, and each index is accepted once, so
+# this also bounds the life of a transfer somebody drips to hold its slot.
+_TRANSFER_IDLE = 120.0
+_TRANSFER_SWEEP = 10.0      # seconds between two looks for idle transfers
+# What inbound transfers may take, in bytes. One peer is held to what it
+# *declared*, before anything is buffered: over-declaring costs only itself.
+# Everybody together is held to what is really in memory, because a budget
+# spent by declarations is one two peers could exhaust without sending a byte.
+_MAX_INBOUND_PER_PEER = _MAX_FILE
+_MAX_INBOUND = 2 * _MAX_FILE
+# What we send, held under the "file chunks" allowance every version of the
+# receiver enforces (2000 in a 10 s window). Fewer chunks over a longer window:
+# the margin is what the network may bunch together on the way.
+_PACE_CHUNKS = 1600
+_PACE_PERIOD = 12.0
 _MAX_NAME = 512
 
 _MAX_BIO_BYTES = 1024
@@ -128,6 +151,13 @@ _MAX_GROUP_MEMBERS = 256
 _MAX_TEXT = 16_000
 _MAX_EMOJI_BYTES = 64
 _MAX_RECEIPT_IDS = 256
+
+# Why a file did not arrive (the byte in FILE_FAILED).
+FAILED_STALLED = "stalled"      # chunks stopped coming before the end
+FAILED_BUSY = "busy"            # the receiver had no room for it
+FAILED_DAMAGED = "damaged"      # it all arrived and the digest did not match
+_FAIL_CODES = {FAILED_STALLED: 1, FAILED_BUSY: 2, FAILED_DAMAGED: 3}
+_FAIL_REASONS = {code: reason for reason, code in _FAIL_CODES.items()}
 
 _DELIVERED = 1
 _READ = 2
@@ -155,6 +185,27 @@ class FileReceived:
     mid: bytes = b""
     reply_to: bytes | None = None
     group_id: bytes | None = None
+
+
+@dataclass
+class FileFailed:
+    """A file that will not arrive: one somebody was sending us, or — with
+    ``outgoing`` — one of ours, by the word of the peer it was meant for."""
+    src: NodeID                # the other end, whichever way the file went
+    mid: bytes
+    reason: str                # FAILED_STALLED, FAILED_BUSY or FAILED_DAMAGED
+    name: str = ""             # empty when outgoing: the sender knows its file
+    size: int = 0
+    reply_to: bytes | None = None
+    outgoing: bool = False
+
+
+class FileNotReceived(Exception):
+    """The peer said, while we were still sending, that the file is lost."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(f"the file was not received ({reason})")
+        self.reason = reason
 
 
 @dataclass
@@ -235,7 +286,7 @@ class _Transfer:
     whole thing is in memory, which is too late to be a bound at all."""
 
     __slots__ = ("name", "size", "digest", "total", "chunks", "mid",
-                 "reply_to", "held")
+                 "reply_to", "held", "touched")
 
     def __init__(self, name: str, size: int, digest: bytes, total: int,
                  mid: bytes, reply_to: bytes | None) -> None:
@@ -247,6 +298,7 @@ class _Transfer:
         self.reply_to = reply_to
         self.chunks: dict[int, bytes] = {}
         self.held = 0
+        self.touched = time.monotonic()
 
     def accept(self, index: int, data: bytes) -> bool:
         """Take one chunk. False when it does not belong to this transfer —
@@ -258,6 +310,7 @@ class _Transfer:
             return False
         self.chunks[index] = data
         self.held += len(data)
+        self.touched = time.monotonic()
         return True
 
     def complete(self) -> bool:
@@ -265,6 +318,31 @@ class _Transfer:
 
     def assemble(self) -> bytes:
         return b"".join(self.chunks[i] for i in range(self.total))
+
+
+class _Lane:
+    """One recipient's outgoing files: one at a time, at a rate it will take."""
+
+    __slots__ = ("lock", "sent")
+
+    def __init__(self) -> None:
+        self.lock = asyncio.Lock()
+        self.sent: deque = deque()      # when each recent chunk left
+
+    def idle(self, now: float) -> bool:
+        return (not self.lock.locked()
+                and (not self.sent or now - self.sent[-1] >= _PACE_PERIOD))
+
+    async def turn(self) -> None:
+        """Wait until one more chunk fits in the window, and claim it."""
+        while True:
+            now = time.monotonic()
+            while self.sent and now - self.sent[0] >= _PACE_PERIOD:
+                self.sent.popleft()
+            if len(self.sent) < _PACE_CHUNKS:
+                self.sent.append(now)
+                return
+            await asyncio.sleep(_PACE_PERIOD - (now - self.sent[0]))
 
 
 def _gid_or_none(raw: bytes) -> bytes | None:
@@ -289,7 +367,11 @@ class ChatApp:
         self._listeners: list = []
         self._transfers: dict[tuple[bytes, int], _Transfer] = {}
         self._next_tid = 1
+        self._lanes: dict[bytes, _Lane] = {}
+        # Files being sent right now -> why the peer said it lost it, if it did.
+        self._outgoing: dict[tuple[bytes, bytes], str | None] = {}
         self._task: asyncio.Task | None = None
+        self._sweep_task: asyncio.Task | None = None
         self._names_task: asyncio.Task | None = None
         self._jobs: set = set()
         # Chat is the most exposed app on the node: any authenticated member can
@@ -326,9 +408,10 @@ class ChatApp:
     async def start(self) -> None:
         self._task = asyncio.create_task(self._loop())
         self._names_task = asyncio.create_task(self._names_loop())
+        self._sweep_task = asyncio.create_task(self._sweep_loop())
 
     async def stop(self) -> None:
-        for attr in ("_task", "_names_task"):
+        for attr in ("_task", "_names_task", "_sweep_task"):
             task = getattr(self, attr, None)
             if task is None:
                 continue
@@ -376,30 +459,58 @@ class ChatApp:
         return mid
 
     async def send_file(self, target: NodeID, name: str, data: bytes, *,
-                        reply_to: bytes | None = None) -> bytes:
+                        reply_to: bytes | None = None,
+                        mid: bytes | None = None) -> bytes:
+        """Send one file, chunk by chunk, no faster than a receiver accepts.
+
+        Files to the same peer go one after the other, so several large ones
+        together stay under the allowance one alone does. Raises
+        :class:`FileNotReceived` as soon as the peer says it is not taking it.
+        Returning means every chunk was handed to the node; the peer having the
+        file is what its delivered receipt says."""
         if len(data) > _MAX_FILE:
             raise ValueError("file too large")
-        mid = new_mid()
-        tid = self._next_tid
-        self._next_tid += 1
+        mid = mid or new_mid()
         name_b = name.encode("utf-8")[:_MAX_NAME]
         pieces = [data[i:i + FILE_CHUNK_SIZE] for i in range(0, len(data), FILE_CHUNK_SIZE)]
         digest = hashlib.sha256(data).digest()
-        offer = (bytes([_FILE_OFFER]) + mid + (reply_to or _ZERO_GID)
-                 + _OFFER.pack(tid, len(pieces), len(data), digest, len(name_b))
-                 + name_b)
-        await self._client.send(target, offer)
-        bulk = len(pieces) > 1
-        try:
-            for i, piece in enumerate(pieces):
-                if bulk and i % _PROFILE_RENEW_CHUNKS == 0:
-                    await self.declare_traffic(target, "bulk")
-                await self._client.send(
-                    target, bytes([_FILE_CHUNK]) + _CHUNK.pack(tid, i) + piece)
-        finally:
-            if bulk:
-                await self.declare_traffic(target, None)
+        lane = self._lane(target)
+        key = (target.raw, mid)
+        async with lane.lock:
+            tid = self._next_tid
+            self._next_tid += 1
+            offer = (bytes([_FILE_OFFER]) + mid + (reply_to or _ZERO_GID)
+                     + _OFFER.pack(tid, len(pieces), len(data), digest, len(name_b))
+                     + name_b)
+            bulk = len(pieces) > 1
+            self._outgoing[key] = None
+            try:
+                await self._client.send(target, offer)
+                for i, piece in enumerate(pieces):
+                    await lane.turn()
+                    self._check_outgoing(key)
+                    if bulk and i % _PROFILE_RENEW_CHUNKS == 0:
+                        await self.declare_traffic(target, "bulk")
+                    await self._client.send(
+                        target, bytes([_FILE_CHUNK]) + _CHUNK.pack(tid, i) + piece)
+                self._check_outgoing(key)
+            finally:
+                self._outgoing.pop(key, None)
+                if bulk:
+                    await self.declare_traffic(target, None)
         return mid
+
+    def _lane(self, target: NodeID) -> _Lane:
+        now = time.monotonic()
+        for raw in [raw for raw, lane in self._lanes.items()
+                    if raw != target.raw and lane.idle(now)]:
+            del self._lanes[raw]
+        return self._lanes.setdefault(target.raw, _Lane())
+
+    def _check_outgoing(self, key: tuple[bytes, bytes]) -> None:
+        reason = self._outgoing.get(key)
+        if reason is not None:
+            raise FileNotReceived(reason)
 
     async def declare_traffic(self, target: NodeID, profile: str | None,
                               ttl: float = 60.0) -> bool:
@@ -652,28 +763,101 @@ class ChatApp:
         # bound below never binds, because there is nothing to compare against.
         if total != -(-size // FILE_CHUNK_SIZE):
             return
-        if len(self._transfers) >= _MAX_TRANSFERS:
+        key = (src.raw, tid)
+        held = self._transfers.get(key)
+        if held is not None:
+            if held.mid == mid:
+                return          # the same offer twice must not lose its chunks
+            # A sender that restarted counts its transfers from the start again.
+            self._fail(key, FAILED_STALLED)
+        self._sweep_transfers()
+        offered = _Transfer(name, size, digest, total, mid, reply)
+        mine = [t for k, t in self._transfers.items() if k[0] == src.raw]
+        if (len(self._transfers) >= _MAX_TRANSFERS
+                or len(mine) >= _MAX_TRANSFERS_PER_PEER
+                or sum(t.size for t in mine) + size > _MAX_INBOUND_PER_PEER):
+            self._report_lost([(src, offered, FAILED_BUSY)])
             return
-        mine = sum(1 for key in self._transfers if key[0] == src.raw)
-        if mine >= _MAX_TRANSFERS_PER_PEER:
-            return
-        self._transfers[(src.raw, tid)] = _Transfer(name, size, digest, total, mid, reply)
+        self._transfers[key] = offered
 
     def _on_chunk(self, src: NodeID, body: bytes) -> None:
         if len(body) < _CHUNK.size:
             return
         tid, index = _CHUNK.unpack_from(body, 0)
         data = body[_CHUNK.size:]
-        t = self._transfers.get((src.raw, tid))
+        key = (src.raw, tid)
+        t = self._transfers.get(key)
         if t is None:
             return
         if not t.accept(index, data):
             return
-        if t.complete():
-            self._transfers.pop((src.raw, tid), None)
+        if not t.complete():
+            self._shed(key)
+        else:
+            self._transfers.pop(key, None)
             assembled = t.assemble()
             if len(assembled) == t.size and hashlib.sha256(assembled).digest() == t.digest:
                 self._emit(FileReceived(src, t.name, assembled, t.mid, t.reply_to))
+            else:
+                self._report_lost([(src, t, FAILED_DAMAGED)])
+
+    def _shed(self, grown: tuple[bytes, int]) -> None:
+        """Bring what inbound transfers hold back under the budget.
+
+        The peer holding the most gives way, not whoever arrived last: refusing
+        the newcomer would let two peers that filled the budget first, and feed
+        it a chunk now and then, keep everybody else's files out for ever."""
+        while sum(t.held for t in self._transfers.values()) > _MAX_INBOUND:
+            by_peer: dict[bytes, int] = {}
+            for (raw, _tid), t in self._transfers.items():
+                by_peer[raw] = by_peer.get(raw, 0) + t.held
+            heaviest = max(by_peer, key=lambda raw: (by_peer[raw], raw == grown[0]))
+            self._fail(max((k for k in self._transfers if k[0] == heaviest),
+                           key=lambda k: self._transfers[k].held), FAILED_BUSY)
+
+    def _sweep_transfers(self, now: float | None = None) -> None:
+        """Give back the slots and the memory of transfers that stopped."""
+        now = time.monotonic() if now is None else now
+        lost = []
+        for key in [k for k, t in self._transfers.items()
+                    if now - t.touched >= _TRANSFER_IDLE]:
+            lost.append((NodeID(key[0]), self._transfers.pop(key), FAILED_STALLED))
+        self._report_lost(lost)
+
+    async def _sweep_loop(self) -> None:
+        while True:
+            await asyncio.sleep(_TRANSFER_SWEEP)
+            self._sweep_transfers()
+
+    def _fail(self, key: tuple[bytes, int], reason: str) -> None:
+        self._report_lost([(NodeID(key[0]), self._transfers.pop(key), reason)])
+
+    def _report_lost(self, lost: list) -> None:
+        """Say that files will not arrive, on this side and on the sender's."""
+        if not lost:
+            return
+        for src, t, reason in lost:
+            self._emit(FileFailed(src, t.mid, reason, t.name, t.size, t.reply_to))
+        # One job for all of them: a sweep may end more than may run at once.
+        self._spawn(self._tell_lost([
+            (src, bytes([_FILE_FAILED, _FAIL_CODES[reason]]) + t.mid)
+            for src, t, reason in lost]))
+
+    async def _tell_lost(self, notices: list) -> None:
+        for target, payload in notices:
+            await self._safe_send(target, payload)
+
+    def _on_file_failed(self, src: NodeID, body: bytes) -> None:
+        if len(body) != 1 + MSG_ID_LEN:
+            return
+        reason = _FAIL_REASONS.get(body[0])
+        if reason is None:
+            return
+        mid = body[1:]
+        # Keyed by who we are sending to: nobody else can stop that transfer.
+        if (src.raw, mid) in self._outgoing:
+            self._outgoing[(src.raw, mid)] = reason
+        self._emit(FileFailed(src, mid, reason, outgoing=True))
 
     def _on_frame(self, src: NodeID, body: bytes) -> None:
         if len(body) < _FRAME.size:
@@ -791,4 +975,5 @@ _HANDLERS = {
     _EDIT: ChatApp._on_edit,
     _DELETE: ChatApp._on_delete,
     _REACTION: ChatApp._on_reaction,
+    _FILE_FAILED: ChatApp._on_file_failed,
 }

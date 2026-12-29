@@ -22,7 +22,8 @@ import zlib
 from src import (accusation, app_auth, app_package, app_perms, console_feed,
                  core_release, features, invite, join_ticket, key_share, lan_discovery,
                  own_addresses, pkg_dir, pseudo_dir, revocation, stop_relay, stun)
-from src.apps import call, fleet_provision
+from src.apps import (call, chat, fleet, fleet_host, fleet_provision,
+                      fleet_report)
 from src.cert import Certificate
 from src.control import frame
 from src.crypto import CryptoIdentity
@@ -277,6 +278,32 @@ def _preauth_seeds():
     return [build]
 
 
+def _fleet_report(data: bytes):
+    """What a managed node says about itself, read as each thing it can be. What
+    comes out goes into a page's JSON, so it has to be JSON a browser reads."""
+    document = fleet._load_json(data)
+    if document is None:
+        return
+    kept = [fleet_report.clean_status(document.get("status")),
+            fleet_report.clean_scan_hosts(document.get("hosts")),
+            fleet_report.clean_networks(document.get("networks"))]
+    kept += [fleet_report.clean_docker(op, document) for op in fleet._DOCKER_OPS]
+    json.dumps(kept, allow_nan=False)
+
+
+def _fleet_report_seeds():
+    return [lambda: json.dumps({"status": fleet_host.collect_status()}).encode(),
+            lambda: json.dumps({
+                "hosts": [{"ip": "192.0.2.5", "port": 22, "banner": "SSH-2.0",
+                           "keys": [{"type": "ed25519", "line": "x", "fingerprint": "y"}]}],
+                "networks": [{"cidr": "192.0.2.0/24", "scan": "192.0.2.0/24", "hosts": 254}],
+                "items": [{"name": "bridge", "attached": 2, "tags": ["a:1"], "size": 1.5,
+                           "services": [{"service": "web"}], "ports": ["80/tcp"]}],
+                "info": {"engine": True, "containers": {"ab": "current"},
+                         "portainer": {"server": {"id": "x"}},
+                         "steps": [{"service": "web", "result": "updated"}]}}).encode()]
+
+
 def _app_perms(data: bytes):
     try:
         document = json.loads(data)
@@ -310,6 +337,40 @@ def _lan_seeds():
 
 def _call_seeds():
     return [lambda: call.encode_header(call.AudioFormat(48000, 1, 2), 960)]
+
+
+class _NoClient:
+    """A chat app's connector that goes nowhere."""
+
+    async def send(self, _target, _payload):
+        pass
+
+
+def _chat_message(data: bytes):
+    """One payload from a peer, whatever its type, on an app that already has a
+    transfer open — with the chunk and the notice that would end it."""
+    app = chat.ChatApp(_NoClient())
+    for payload in (_chat_seeds()[0](), data):
+        app._dispatch(NodeID(b"\x01" * 20), payload)
+    app._sweep_transfers(float("inf"))
+    assert not app._transfers
+
+
+def _chat_seeds():
+    mid = b"m" * chat.MSG_ID_LEN
+    scope = b"\x00" * chat.GROUP_ID_LEN
+    name = b"photo.png"
+    return [
+        lambda: (bytes([chat._FILE_OFFER]) + mid + scope
+                 + chat._OFFER.pack(1, 1, 4, b"\x00" * 32, len(name)) + name),
+        lambda: bytes([chat._FILE_CHUNK]) + chat._CHUNK.pack(1, 0) + b"data",
+        lambda: bytes([chat._FILE_FAILED, 1]) + mid,
+        lambda: bytes([chat._TEXT]) + mid + scope + b"hello",
+        lambda: bytes([chat._RECEIPT, 1]) + scope + struct.pack("!H", 1) + mid,
+        lambda: bytes([chat._PROFILE]) + struct.pack("!H", 3) + b"bio" + b"avatar",
+        lambda: (bytes([chat._GROUP_INVITE]) + mid + struct.pack("!H", 4) + b"team"
+                 + struct.pack("!H", 1) + b"\x02" * 20),
+    ]
 
 
 def _have_seeds():
@@ -394,12 +455,15 @@ TARGETS = [
     Target("control_frame", _frame_decode, (), _seeds(_frame_seeds)),
     Target("join_ticket", _ticket_decode, (join_ticket.TicketError,), _seeds(_ticket_seeds)),
     Target("preauth", _preauth, (), _seeds(_preauth_seeds)),
+    Target("fleet_report", _fleet_report, (), _seeds(_fleet_report_seeds),
+           max_len=8192),
     Target("app_permissions", _app_perms, (app_perms.ManifestError,),
            _seeds(_permission_seeds)),
     Target("reach_answer", own_addresses.decode_reach_answer, (), _seeds(_reach_seeds)),
     Target("stun", _stun_parse, (), _seeds(_stun_seeds)),
     Target("lan_answer", lan_discovery._decode_answer, (), _seeds(_lan_seeds)),
     Target("call_header", call.decode_header, (), _seeds(_call_seeds)),
+    Target("chat_message", _chat_message, (), _seeds(_chat_seeds)),
     Target("console_have", _console_have, (), _seeds(_have_seeds)),
 ]
 

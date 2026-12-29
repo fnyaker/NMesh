@@ -1392,6 +1392,45 @@ async function apiJson(path, method, body, options){
   return {ok: response.ok, status: response.status, data};
 }
 
+// ---- signing in ------------------------------------------------------------
+// What a refused sign-in is told. 429 is this console making the caller wait:
+// `retry_after` says for how long, in seconds, and a console from before it was
+// told (0.4.123 and older) only says that it is.
+function loginRefusal(status, data){
+  // Not a refusal: the console is checking as many passwords as it will at once.
+  if(status === 503 && data && data.error === "busy") return t("login.busy");
+  if(status !== 429) return (data && data.error) || t("login.failed");
+  const wait = Math.ceil(Number(data && data.retry_after));
+  if(!(wait > 0 && Number.isFinite(wait))) return t("login.locked");
+  // Rounded up, both ways: a wait announced short is one more refusal.
+  return wait <= 60 ? t("login.locked_seconds", {count: wait})
+                    : t("login.locked_minutes", {count: Math.ceil(wait / 60)});
+}
+// One attempt: the token, or the sentence that says why not. Not through
+// `api()`, which reads any 401 as a session that ended — and there is none yet,
+// so a wrong password came out as "Console is not reachable".
+async function signIn(password){
+  let response;
+  try{
+    response = await fetch("/api/login", {method:"POST",
+      headers:{"Content-Type":"application/json"},
+      body: JSON.stringify({password})});
+  }catch(_){ return {token:"", error:t("login.unreachable")}; }
+  const data = await response.json().catch(() => ({})) || {};
+  return response.ok && data.token
+    ? {token:data.token, error:""}
+    : {token:"", error:loginRefusal(response.status, data)};
+}
+
+// The one drawing a page is handed ready-made — by another node's console when
+// the page follows one. Squares are all a QR is, so a picture made of anything
+// else is not drawn; the code above it still works.
+const QR_SVG = new RegExp('^<svg(?: (?:xmlns|width|height|viewBox|shape-rendering|role|aria-label)' +
+  '="[^"<>&]*")*>(?:<rect(?: (?:x|y|width|height|fill)="[#0-9a-fA-F.]*")*/>)*</svg>$');
+function qrHTML(svg){
+  return typeof svg === "string" && QR_SVG.test(svg) ? '<div class="qr-holder">' + svg + "</div>" : "";
+}
+
 // ---- media from the node being driven ---------------------------------------
 // An <img src> or a download link cannot carry a header, so on its own it
 // always asks the console serving the page — the wrong machine whenever a page
@@ -1841,8 +1880,10 @@ const EXPERT = {
 
 // ---- routing ---------------------------------------------------------------
 // The address bar is the state: a section (and its sub-section) can be linked,
-// bookmarked, and reached with Back. Panels are `data-panel`, sub-panels are
-// `data-sub` inside them.
+// bookmarked, and reached with Back. Panels are `<section class="panel"
+// data-panel>`, sub-panels are `data-sub` inside them. The screens are asked for
+// as screens, never by the attribute alone: a widget inside one that wore the
+// same attribute was taken for a screen of its own, and stood in for it.
 const ROUTER = {
   section: "", sub: "", onChange: () => {},
   parse(){
@@ -1858,7 +1899,7 @@ const ROUTER = {
   },
   apply(){
     const wanted = this.parse();
-    const panels = $$("[data-panel]");
+    const panels = $$("section.panel[data-panel]");
     if(!panels.length) return;
     let section = wanted.section;
     if(!panels.some((panel) => panel.dataset.panel === section))

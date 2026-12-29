@@ -367,8 +367,8 @@ class TestTheLedgerSurvivesItsSize:
         for turn in range(50):
             state.record_status(A, {"uptime": turn})
         assert writes == ["fleet-status"]
-        assert state.managed_one(A)["status"] == {"uptime": 49}
-        assert FleetState(store).managed_one(A)["status"] == {"uptime": 0}
+        assert state.managed_one(A)["status"]["uptime"] == 49
+        assert FleetState(store).managed_one(A)["status"]["uptime"] == 0
 
     def test_a_full_ledger_refuses_and_every_accepted_node_survives(self, drawer):
         """The drawer's own ceiling, met for real."""

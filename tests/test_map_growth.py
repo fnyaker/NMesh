@@ -26,6 +26,7 @@ from src import webassets
 from src.apps import fleet, fleet_links
 from src.apps.fleet import LinksReceived
 from tests.test_fleet import Peer, deliver, enrol, settle
+from tests.test_fleet_logs import LOSSES
 
 JS = webassets.APP_JS
 
@@ -475,6 +476,56 @@ async def _bridge():
     bridge = FleetBridge(app)
     bridge.start(asyncio.get_running_loop())
     return node, app, bridge
+
+
+class TestTheRightEndsTheFollow:
+    @pytest.mark.parametrize("lose", LOSSES)
+    async def test_nothing_is_pushed_once_the_right_is_gone(
+            self, operator, agent, monkeypatch, lose):
+        monkeypatch.setattr(fleet, "LINKS_TICK", 0.01)
+        await enrol(operator, agent, caps=["status", "links"])
+        source = _source(agent)
+        source.links = [_link("cd" * 20)]
+        await operator.app.follow_links(agent.id, True)
+        await deliver(operator, agent)
+        assert agent.app._link_followers
+        await lose(operator, agent, "links")
+        assert agent.app._link_followers == {}
+        agent.take_sent()
+        source.links = [_link("ef" * 20)]
+        await asyncio.sleep(0.05)
+        assert fleet.LINKS_REPLY not in [p[0] for _t, p in agent.take_sent()]
+
+    @pytest.mark.parametrize("op", ["push", "get", "follow"])
+    async def test_a_right_lost_while_the_links_were_read_sends_none(
+            self, operator, agent, monkeypatch, op):
+        monkeypatch.setattr(fleet, "LINKS_TICK", 0.01)
+        await enrol(operator, agent, caps=["status", "links"])
+        source = _source(agent)
+        source.links = [_link("cd" * 20)]
+        original = agent.client.links
+
+        async def slowly():
+            answer = await original()
+            agent.app.state.set_operator_caps(operator.id.raw.hex(), ["status"])
+            return answer
+
+        if op == "push":
+            await operator.app.follow_links(agent.id, True)
+            await deliver(operator, agent)
+            agent.take_sent()
+            source.links = [_link("ef" * 20)]
+            agent.client.links = slowly
+        else:
+            agent.client.links = slowly
+            if op == "get":
+                await operator.app.request_links(agent.id)
+            else:
+                await operator.app.follow_links(agent.id, True)
+            await deliver(operator, agent)
+        await asyncio.sleep(0.05)
+        assert fleet.LINKS_REPLY not in [p[0] for _t, p in agent.take_sent()]
+        assert agent.app._link_followers == {}
 
 
 class TestItIsReallyLive:

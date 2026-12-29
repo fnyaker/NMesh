@@ -3,7 +3,8 @@ An app's side of the log: say things, and — only if granted — read them.
 
 The two halves are deliberately unequal, and these tests are that inequality
 written down. Writing a line costs nothing to give away, because the *node*
-stamps the source: an app can only ever be quoted as itself. Reading is this
+stamps the source with the id the client was let in as, and the id of an app
+that has its own token is opened by that token alone. Reading is this
 node's whole diary — every other app's lines and the core's — which is a
 different question, closed until an operator opens it in the Apps page.
 
@@ -32,6 +33,7 @@ from tests.conftest import make_node
 
 TOKEN = "logs-token"
 OTHER = builtin_id("chat")
+APP = bytes.fromhex("a1b2c3d4e5f60718")
 
 
 async def _make(*, grant=True):
@@ -43,8 +45,8 @@ async def _make(*, grant=True):
     return node, conn
 
 
-async def _client(conn, app_id=GENERIC_APP_ID):
-    client = ConnectorClient(conn._host, conn.port, TOKEN, app_id)
+async def _client(conn, app_id=GENERIC_APP_ID, token=TOKEN):
+    client = ConnectorClient(conn._host, conn.port, token, app_id)
     await client.connect()
     return client
 
@@ -76,15 +78,22 @@ class TestAnAppSpeaksOnlyAsItself:
             await node.stop()
 
     async def test_two_apps_cannot_be_confused_with_each_other(self):
+        """Not by what each says it is: by the token each holds. A client may
+        declare any id, so two of them declaring different ones proved nothing."""
         node, conn = await _make()
-        one, two = await _client(conn), await _client(conn, OTHER)
+        one = await _client(conn, APP, conn.token_for(APP))
+        two = await _client(conn, OTHER, conn.token_for(OTHER))
         try:
+            for token in (conn.token_for(APP), TOKEN):
+                with pytest.raises(ConnectionError):
+                    await _client(conn, OTHER, token)
             await one.log("from one")
             await two.log("from two")
             assert await _until(lambda: node.logs.status()["records"] == 2)
             by_source = {line["source"]: line["message"]
                          for line in node.logs.query()["lines"]}
             assert len(by_source) == 2
+            assert by_source[f"app:{APP.hex()[:16]}"] == "from one"
             assert by_source[f"app:{OTHER.hex()[:16]}"] == "from two"
         finally:
             await one.close()

@@ -46,6 +46,8 @@ area, keep the fix — and if you add one, document it here.
 - [Two signers, and the record signed by the wrong one](#two-signers-and-the-record-signed-by-the-wrong-one)
 - [A bounded bucket that evicts the record instead of the pointer](#a-bounded-bucket-that-evicts-the-record-instead-of-the-pointer)
 - [A round trip with no timeout is a lock held for ever](#a-round-trip-with-no-timeout-is-a-lock-held-for-ever)
+- [A lockout everybody shares is a switch anybody can press](#a-lockout-everybody-shares-is-a-switch-anybody-can-press)
+- [A browser's idea of "the same site" has no port in it](#a-browsers-idea-of-the-same-site-has-no-port-in-it)
 - [A value with a newline in it is not one value](#a-value-with-a-newline-in-it-is-not-one-value)
 - [Waiting on the loop you are running on](#waiting-on-the-loop-you-are-running-on)
 - [Two layers with different opinions about "too much"](#two-layers-with-different-opinions-about-too-much)
@@ -915,6 +917,31 @@ as a search that found nothing.
 > answer that was about to arrive, and the work carries on with nobody waiting
 > for it.
 
+## A lockout everybody shares is a switch anybody can press
+
+Five wrong passwords locked the console for a minute — for everyone, the person
+with the right one included. So the protection was the attack: any machine that
+could reach the port kept the owner out of their own node for as long as it kept
+typing. And "too many attempts" was also the answer when four checks merely
+happened to be running.
+
+> **A counter that refuses is kept per whoever is refused.** What is shared may
+> make a stranger's next try dearer; it may never refuse somebody who has done
+> nothing. And "you are locked out" and "we are busy" are two answers.
+
+`src/console_throttle.py`, `tests/test_console_throttle.py`.
+
+## A browser's idea of "the same site" has no port in it
+
+Cookies are kept per host, and `SameSite` compares sites; neither looks at the
+port. So two consoles on one address, `:8787` and `:8788`, overwrote each other's
+cookie — signing in to one signed the other out — and a page served by *anything*
+on that host could post to a signed-in console with its cookie attached.
+
+> **`SameSite=Strict` is not an origin check.** The cookie carries the node's own
+> name (`webconsole._cookie_name`), and a request that changes something on the
+> strength of a cookie says where it came from (`_foreign_page`).
+
 ## A value with a newline in it is not one value
 
 `nmesh.conf` is written one `name = value` per line, and read back the same
@@ -934,6 +961,15 @@ null byte, `render` writes what it is given, `load` parses what it finds.
 > (`config.validate`), not in the parsers that happen to trim theirs — and the
 > field that declared it refuses one too (`control.params`, the `document`
 > kind), because a check in one layer is a check somebody can route around.
+
+It came back through the same door, because "newline" was checked and
+`str.splitlines` was reading: it also breaks on `\v`, `\f`, `\x1c`–`\x1e`,
+`\x85`, U+2028 and U+2029, and Python's text mode turns a lone `\r` into `\n`
+before anybody looks. Every control character is refused now, `render` refuses
+what no `validate` has seen, and the reader splits on `\n` alone.
+
+> **The writer's idea of a record and the reader's must be the same function**,
+> not two lists of characters that agreed the day they were written.
 
 The same trap with a different terminator is a header (`_safe_filename` was
 written for it), a log line, or a CSV cell. The question to ask of any value
@@ -2322,6 +2358,17 @@ heterogeneous blocks, ask the block, not the snapshot.**
 - **Replayed history must not be answered.** Re-attaching replays the recent
   output into a fresh screen, questions included; answering them types the
   answers into whatever runs *now*. The replay is written with `term.quiet`.
+- **A held read outlives the session that asked.** The read is parked while the
+  shell is quiet, so closing one shell and opening another left the first read in
+  flight: its answer gave the new session the old one's `sid` and drew one
+  machine's output under another's name, and the "already reading" flag kept the
+  new session from reading at all until then. Keys queued behind a slow `POST`
+  followed the same way, to the other machine. Every session now has a turn, and
+  everything asynchronous compares its own before it touches the screen. **A flag
+  that says "busy" without saying for whom has this bug.**
+- **A dialog that closes gives back the focus without a caret.** Chromium
+  refocuses the terminal's field, fires `keydown` in it, and delivers no `input`:
+  every key pressed, none typed. The caret is set on `focus`.
 - **A click is not an empty selection.** A press and release on one spot kept
   `{from, to}` equal and non-null, and the cursor is hidden while a selection
   exists — so focusing the pane with a click hid the cursor for good.
@@ -2345,9 +2392,18 @@ heterogeneous blocks, ask the block, not the snapshot.**
   request ceiling (70 kB) while a control reply may be 512 kB; the first large
   `node.state` would have ended the connection as a protocol violation. A client
   reads with `_MAX_REPLY_FRAME`; the node still reads requests with the smaller one.
+- **A reply matched by order is matched to whoever asks next.** A client that
+  timed out on one question left its answer in flight, and the next question of
+  that kind was handed it; every one after was one behind. The client now lets a
+  `WHOAMI` go past before it asks again (`ConnectorClient._catch_up`). Cancelling
+  a question is giving up on it too — `wait_for` around a client call is enough.
 - **The shared token is not an identity.** Grants keyed by an app id the client
   merely *declared* were grants to anyone holding the shared token. Only an app's
-  own token (`token_for`) is answered anything above the normal set.
+  own token (`token_for`) is answered anything above the normal set. The normal
+  set was not harmless either: it is the drawer, the messages and the signature of
+  whichever id was claimed, chat's included. A known app's id now takes its own
+  token, and a test in which two clients merely *declare* different ids proves
+  nothing about impersonation.
 
 ## A package seen on a node's page that could not be fetched
 
@@ -2826,6 +2882,21 @@ the list looked right wherever anybody looked. Bounded lists now go through
 turn. → When a list is cut, check what the cut keeps, not only what the full
 list holds.
 
+## A slot whose release depends on the other side finishing
+
+Chat freed an inbound file's slot when its last chunk arrived, and nowhere else.
+A sender that lost its link eight times left eight slots taken until the node
+restarted, and every later file from it — five bytes included — was dropped with
+neither side told. Its neighbour: the receiver counts 2000 chunks per ten
+seconds and the sender did not know, so a 100 MB file on a fast link lost the
+chunks past the count and never completed.
+
+> **Whatever a peer can open has to end without it:** a deadline that only
+> *progress* moves (not any packet, or repeating one holds it for free), a byte
+> budget, and a word to both ends. And a limit the receiver enforces is one the
+> sender has to pace itself under. Chat's answer is in
+> [`Docs/Apps/chat`](../Apps/chat), *A file that does not arrive*.
+
 ## Integration tests that shared a port
 
 Two integration failures read as load for months and were not: `test_fleet` and
@@ -3028,6 +3099,22 @@ something else from outside.
   other and answered yes, so the node was never enrolled. The sweep now removes
   them all first and judges afterwards. The same shape is why the other two
   call sites pass `exclude=peer`.
+
+## Fleet: a bounded task table is not a queue
+
+- **A reply that shares its slots with the work is the reply that goes.** Every
+  frame fleet sent was a task among sixty-four and `_spawn` closed the
+  sixty-fifth in silence: a talkative update on a slow link lost its own result
+  and showed "in progress" for ever. What is owed to a peer waits in an ordered
+  queue of its own (`fleet_outbox`), and the bound sits where the work *begins*.
+- **Count after the refusal, and release from outside.** Slots were counted
+  before the spawn that dropped the work, and given back in a `finally` inside
+  it: a coroutine closed or cancelled before its first line never runs one.
+  After eight, a node answered "too many file operations" until it restarted.
+  The release is a done callback of the task (`_spawn(…, release)`).
+- **`if caps` is not `if caps is not None`.** An empty rights list was read as
+  "no choice made" and granted everything asked for — `full` when installing a
+  machine. The test helper made the same conversion, so no test could say it.
 
 ## Docker: who owns a stack, and what an update must keep
 

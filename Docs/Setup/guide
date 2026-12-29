@@ -308,7 +308,8 @@ expose cannot be invented from the browser. Most settings apply to the running
 node as soon as they are saved (`config.LIVE`: addressing, multi-link and
 keepalive bounds, the update sweep, the name, abuse gossip…); the ones read only
 at startup — listeners, ports, the console, the apps — wait for a restart, and
-the page lists them apart. A changed console address or UDP port is **tried
+the page lists them apart. A value carrying a control character or any kind of
+line break is refused, on the way in and in a file edited by hand. A changed console address or UDP port is **tried
 before it is saved**, and refused with the reason when this machine cannot open
 it (a port this very node holds is no obstacle). Above the form, a ten-step *Energy and performance*
 bar sets the live ones a battery cares about in one move.
@@ -317,6 +318,22 @@ bar sets the live ones a battery cares about in one move.
 directions: what is chosen afterwards on the Apps page is kept across restarts
 until the setting moves again. `stun = false` means no packet to a STUN server
 at all, the keepalive of a punched mapping (`punch_keepalive`) included.
+
+**Network → Reachability** writes the same file: hole punching (`no_punch`), the
+NAT keepalive, LAN discovery, UDP (`udp`, `no_udp`), and the addresses listened
+on. The first TCP address is `listen`; removing it sets `no_listen` rather than
+losing it. Every other address goes in `also_listen`, URIs separated by spaces:
+
+```
+no_listen = false
+also_listen = tcp://0.0.0.0:9100 veil://0.0.0.0:9443
+```
+
+One that cannot be opened at startup is reported and tried again, like the rest
+(below). Each of those
+operations answers `persisted`, and a `note` when it is false: a node without a
+file, a file that cannot be written, or an address that came from the command
+line and will be back with it.
 
 #### What does not stop the node
 
@@ -329,7 +346,7 @@ trying (after 5 s, then twice as long each time, at most every 5 minutes):
 | `console_host`/`console_port` cannot be opened | the console answers at the address that last held, else on `127.0.0.1` at the same port, else on `127.0.0.1` at any port — never at an address reaching further than the one configured. It moves to the configured one when that opens, sessions kept |
 | `console.cred` is damaged | the console is **locked**: no password is accepted and the file is left as it is. Reset it (below) and restart |
 | the console's TLS pair is damaged | it is set aside (`*.damaged-…`) and a new one is made; the fingerprint changes |
-| `udp`, `listen`, `veil` or `spool` cannot be opened | the node runs on the others |
+| `udp`, `listen`, `also_listen`, `veil` or `spool` cannot be opened | the node runs on the others |
 | `connector_port` is taken | the built-in apps use another port until the next start |
 | a `launch` command cannot be started | the others are |
 

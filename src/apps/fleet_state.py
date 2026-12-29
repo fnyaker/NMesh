@@ -44,6 +44,7 @@ import threading
 import time
 
 from . import fleet_logs
+from .fleet_report import clean_status
 
 _log = logging.getLogger(__name__)
 
@@ -180,7 +181,23 @@ def clean_caps(caps) -> list[str]:
     understand must never sit in the ledger looking like a grant."""
     if not isinstance(caps, (list, tuple, set)):
         return []
-    return [cap for cap in CAPABILITIES if cap in set(caps)]
+    named = {cap for cap in caps if isinstance(cap, str)}
+    return [cap for cap in CAPABILITIES if cap in named]
+
+
+def exact_caps(caps) -> list[str] | None:
+    """A capability list somebody *decided* on, or ``None`` when it is not one.
+
+    :func:`clean_caps` drops what it does not know, which is right for a list
+    that is only read. A list that is about to become a grant is different: a
+    typo dropped in silence grants something else than what was ticked, so one
+    unknown name refuses the whole list. An empty list comes back empty — it is
+    a real answer ("nothing"), and never means "no answer"."""
+    if not isinstance(caps, (list, tuple, set)):
+        return None
+    if any(not isinstance(cap, str) or cap not in CAPABILITIES for cap in caps):
+        return None
+    return clean_caps(caps)
 
 
 def clean_group(name) -> str:
@@ -344,6 +361,9 @@ class FleetState:
                 self._managed[node].update(
                     {key: entry[key] for key in ("status", "last_seen")
                      if key in entry})
+        for entry in self._managed.values():
+            # What an earlier version saved is what that machine sent, as sent.
+            entry["status"] = clean_status(entry.get("status"))
         self._expire_pending()
         for key in (_STATE_KEY, _LEFT_OUT_KEY):
             try:
@@ -839,7 +859,7 @@ class FleetState:
             entry = self._managed.get(node_hex)
             if entry is None:
                 return
-            entry["status"] = status
+            entry["status"] = clean_status(status)
             entry["last_seen"] = time.time()
             self._version += 1
             self._save_status()

@@ -22,6 +22,9 @@ may still be an adversary.
 - **93 — medium — A liboqs built before the lock, or left in a cache, is reused unproven** — open
 - **115 — medium — liboqs 0.16.0 carries two advisories, in code a node never calls** — fixed for new builds; open for libraries already built
 - **116 — low — The container runs as root** — open
+- **143 — high — No abuse report made by an app through the connector ever reaches the node** — open
+- **144 — medium — Fleet takes update output and installation progress from a node other than the one asked** — open
+- **145 — low — A chat receipt is believed whoever sent it** — open
 - **160 — high — An end-to-end answer can be replayed as a link handshake answer** — open
 - **161 — high — An invitation can be relayed by a machine in the middle** — open
 - **162 — medium — A far end that vanishes is noticed after about 80 seconds** — open
@@ -32,8 +35,7 @@ may still be an adversary.
 - **167 — low — A shared-directory peer known before the update is not dialled again** — open
 - **P20 — 128 MiB of DHT and 16 MiB of session store are large defaults** — partly fixed
 
-17 of 160 findings are open or partly open. Numbers 122 to 149 belong
-to work landing beside this one.
+20 of 176 findings are open or partly open.
 
 ## Open findings in full
 
@@ -430,6 +432,37 @@ updates. Trivy's rule DS-0002 is set aside in `.trivyignore` until it does.
 
 ---
 
+## 143 — high — No abuse report made by an app through the connector ever reaches the node
+
+`AppGuard._report` hands `ConnectorClient.report_abuse` a `NodeID`, and the
+client calls `bytes()` on it, which raises `TypeError` in a background task. So
+"every app judges, the node decides" has never worked for an app attached
+through the connector: the node hears nothing.
+
+Reproduce: two loopback nodes with chat on, send a 120 MB file from a 0.4.123
+sender; the receiver's allowance overflows, the traceback appears and the node
+records no report.
+
+Left open on purpose. The conversion is one line, but it switches on a sanction
+that has never run, against honest peers of 0.4.123 and before whose large files
+still overflow that allowance. It is to be decided with the rework of the
+sanctions, not slipped into a repair release.
+
+## 144 — medium — Fleet takes update output and installation progress from a node other than the one asked
+
+`FleetApp._on_update_output` and `_on_provision_progress` match the request id
+and not the sender. A managed node that learned another's request id could write
+into that output, or plant a provisioning record. Read in the code, not
+reproduced; the id is random and travels end-to-end encrypted.
+
+## 145 — low — A chat receipt is believed whoever sent it
+
+`ChatBridge._apply_receipt` looks the message up by id and does not compare the
+sender with the conversation. Whoever knows a message id can mark it delivered
+or read. Read in the code, not reproduced.
+
+---
+
 ## 160 — high — An end-to-end answer can be replayed as a link handshake answer
 
 > **Status — open.**
@@ -592,10 +625,14 @@ nobody knew was load-bearing.
 - **`config.py`.** Bounded in bytes, lines, value length and list length, with
   per-setting coercion and no way for a value to become a path outside what the
   setting means.
-- **The console's session handling.** `HttpOnly` + `SameSite=Strict` + `Secure`
-  removes the CSRF surface; tokens are 32 random bytes with a sliding idle TTL
-  under a lock; a password change revokes every other session but keeps the
-  caller's.
+- **The console's session handling.** Tokens are 32 random bytes with a sliding
+  idle TTL under a lock; a password change revokes every other session but keeps
+  the caller's. The cookie is `HttpOnly`, `SameSite=Strict`, named after the
+  node, and `Secure` with a `__Host-` name under TLS. `SameSite` alone did
+  **not** remove the CSRF surface, since it ignores the port (141): a `POST`
+  carried by the cookie, and the login, must now come from the console's own
+  origin. DNS rebinding is not blocked by a host list; a rebound page holds no
+  cookie and can only guess the password, throttled per address.
 - **HTML escaping in the pages.** `esc()` is a correct escaper and is applied
   consistently — `linkify` escapes *before* linkifying, and the URL pattern
   cannot re-introduce a raw delimiter. The one gap is **35**.
@@ -767,6 +804,22 @@ Open. None of them costs a node its identity or its membership.
 | 119 | low | The Docker and Logs panels did not load when opened | fixed |
 | 120 | low | A Portainer token could be configured over plain HTTP to any host, and compose was assumed from a `docker` binary | fixed |
 | 121 | high | Descriptors were given back late, and swallowed failures were written without limit | fixed |
+| 130 | high | An approval, or an installation, with no right ticked granted every right | fixed |
+| 131 | high | The connector's shared token opened any app's section, and was printed at every start | fixed (an id nobody has claimed is still open to it, by design) |
+| 132 | high | After a timeout, an app was given each answer to the previous question | fixed (in the client: an app carrying an old copy keeps it) |
+| 133 | high | `manage` alone could change what `govern` protects: publishing, quorum, console exposure | fixed |
+| 134 | high | A line separator inside a configuration value became a second setting, `launch` included | fixed |
+| 135 | high | A managed node could put markup in the Fleet page, or blank it with a malformed status | fixed |
+| 136 | high | Interrupted file transfers never ended, and eight of them blocked every later file of that person | fixed |
+| 137 | high | An app could flood the node's own alerts off the board | fixed |
+| 138 | high | Fleet dropped answers past 64 jobs, and its counters never came back | fixed |
+| 139 | medium | A revoked operator kept receiving the log and the links it followed | fixed |
+| 140 | medium | Five wrong passwords from anywhere locked the owner out | fixed (per address; behind a proxy that hides its clients they share one) |
+| 141 | medium | The console accepted a cookie-borne `POST` from another service on the same host | fixed |
+| 142 | medium | `NMESH_CONSOLE_PASSWORD` was inherited by every program the node started | fixed, except the update preflight in `updater.py` |
+| 143 | high | No abuse report made by an app through the connector ever reaches the node | open |
+| 144 | medium | Fleet takes update output and installation progress from a node other than the one asked | open |
+| 145 | low | A chat receipt is believed whoever sent it | open |
 | 150 | critical | A chain was accepted from anybody who had seen it, on all four handshakes | fixed: `verify_chain_of` (`tests/test_refusals_handshake.py`) |
 | 151 | critical | A host could plant another network's root in the node it invited | fixed: `_chain_holds` (`tests/test_refusals_handshake.py`) |
 | 152 | high | Any member could cut any node off with a revocation of its own | fixed: `reaches` / `known` (`tests/test_node_breaches.py`) |
@@ -777,7 +830,6 @@ Open. None of them costs a node its identity or its membership.
 | 157 | high | A membership was lost by stopping the node within two seconds of joining | fixed: `_keep_membership` (`tests/test_membership_on_disk.py`, and the lab) |
 | 158 | medium | liboqs-python pads short inputs, so two different ciphertexts could be one | fixed: exact lengths in `crypto.py` |
 | 159 | low | A shared-directory link could close its file under a write in progress | fixed: `_close_out` |
-| 168 | medium | A write the disk refused, or a table that changed under it, was taken for done | fixed: said, and tried again after a minute (`tests/test_membership_on_disk.py`) |
 | 160 | high | An end-to-end answer can be replayed as a link handshake answer | open |
 | 161 | high | An invitation can be relayed by a machine in the middle | open |
 | 162 | medium | A far end that vanishes is noticed after about 80 seconds | open |
@@ -786,6 +838,7 @@ Open. None of them costs a node its identity or its membership.
 | 165 | low | Reading the networks through `ip` or `ifconfig` blocks the loop | open |
 | 166 | low | A manual connect block does not list the public UDP address STUN found | open |
 | 167 | low | A shared-directory peer known before the update is not dialled again | open |
+| 168 | medium | A write the disk refused, or a table that changed under it, was taken for done | fixed: said, and tried again after a minute (`tests/test_membership_on_disk.py`) |
 | P1 | perf | The packet dispatch table is rebuilt for every packet | fixed |
 | P2 | perf | `NodeID.distance` is a Python loop over 20 bytes | fixed |
 | P3 | perf | `get_closest` materialises and sorts the whole routing table | fixed |

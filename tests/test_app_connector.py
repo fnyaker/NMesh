@@ -87,24 +87,35 @@ class TestWhoAnAppIs:
                 await _client(conn, APP, token="nope")
             clients.append(await _client(conn, APP))
             assert (await clients[0].permissions())["identified"] is True
-            clients.append(await _client(conn, APP, token=TOKEN))
+            # …and once an app has its own token, the shared one is not it.
+            with pytest.raises(ConnectionError):
+                await _client(conn, APP, token=TOKEN)
+            clients.append(await _client(conn, OTHER, token=TOKEN))
             assert (await clients[1].permissions())["identified"] is False
         finally:
             await _close(node, conn, *clients)
 
     async def test_the_shared_token_is_never_answered_a_grant(self):
+        """What it asked for and does not hold is refused; the moment a person
+        grants it, the id takes the app's own token and nothing else."""
         node, conn, book, _plane = await _setup()
-        own = await _client(conn, APP)
-        await own.declare({"name": "demo", "permissions": ["readstate"]})
-        await _grant(book, APP, "readstate")
         shared = await _client(conn, APP, token=TOKEN)
+        clients = [shared]
         try:
-            assert (await own.control("node.state"))["ok"] is True
+            await shared.declare({"name": "demo", "permissions": ["readstate"]})
             refused = await shared.control("node.state")
             assert refused["ok"] is False and refused["code"] == "unauthorized"
             assert (await shared.links())["refused"] is True
+            await _grant(book, APP, "readstate")
+            assert not book.allows(APP.hex(), "readstate", identified=False)
+            with pytest.raises((ConnectionError, OSError, EOFError)):
+                await shared.links()
+            with pytest.raises(ConnectionError):
+                await _client(conn, APP, token=TOKEN)
+            clients.append(await _client(conn, APP))
+            assert (await clients[1].control("node.state"))["ok"] is True
         finally:
-            await _close(node, conn, own, shared)
+            await _close(node, conn, *clients)
 
 
 class TestWhatAnAppMayDo:

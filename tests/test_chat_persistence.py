@@ -241,3 +241,44 @@ class TestAStrangerCannotEraseAConversation:
         bridge = _bridge(store)
         _incoming(bridge, FRIEND, "\ud83d")
         assert _kept(_bridge(store), FRIEND) == ["\ud83d"]
+
+
+class TestDeletingAConversationForGood:
+    def test_it_does_not_come_back_after_a_restart(self):
+        with tempfile.TemporaryDirectory() as d:
+            ident = CryptoIdentity()
+            other = NodeID(os.urandom(20)).raw.hex()
+            b1 = ChatBridge(ChatApp(StubClient()), store=_store(d, ident))
+            _incoming(b1, ID_A, "gone")
+            _incoming(b1, other, "kept")
+            assert b1.delete_message(ID_A, "*") is True
+            got = ChatBridge(ChatApp(StubClient()), store=_store(d, ident)).snapshot(0)
+            assert [m["text"] for m in got["messages"]] == ["kept"]
+            assert got["unread"] == {other: 1}
+
+    def test_a_deletion_that_was_not_stored_is_not_claimed(self):
+        """The drawer refuses the write: the messages would be back after a
+        restart, so they stay on screen and the caller hears no."""
+        with tempfile.TemporaryDirectory() as d:
+            store = _store(d, CryptoIdentity())
+            bridge = ChatBridge(ChatApp(StubClient()), store=store)
+            _incoming(bridge, ID_A, "still here")
+            mid = bridge.snapshot(0)["messages"][0]["mid"]
+            store.put = lambda *_a: False
+            assert bridge.delete_message(ID_A, "*") is False
+            got = bridge.snapshot(0)
+            assert [m["text"] for m in got["messages"]] == ["still here"]
+            assert got["unread"] == {ID_A: 1} and got["dropped"] == {}
+            assert mid in bridge._by_mid
+
+    def test_a_file_the_node_stopped_under_is_not_left_sending(self):
+        with tempfile.TemporaryDirectory() as d:
+            ident = CryptoIdentity()
+            b1 = ChatBridge(ChatApp(StubClient()), store=_store(d, ident))
+            rec = b1._file_rec(new_mid(), "big.bin", 10, None)
+            rec["status"] = "sending"
+            with b1._lock:
+                b1._add(ID_A, "me", rec)
+            (got,) = ChatBridge(ChatApp(StubClient()),
+                                store=_store(d, ident)).snapshot(0)["messages"]
+            assert got["status"] == "failed" and got["failed"] == "unsent"
