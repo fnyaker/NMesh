@@ -240,9 +240,10 @@ Whatever the credential, a bearer under an active ban is not a member.
 days is refused. From half its life the member asks any inviting node for a new
 one (`RENEW`, §4.5); it is given if the present one is still valid and the subject
 is not banned. An expired membership is not renewed: the way back is an
-invitation. Issue dates in the future are not refused, because a machine with a
-late clock must still connect. The price: the 400 days, and the 30 of a `GRANT`, are
-measured between two dates the issuer chose, so a bad issuer can post-date them.
+invitation. An issue date up to 400 days ahead of the judge's clock is accepted,
+because a machine with a late clock must still connect; one further ahead makes the
+document void there, and the refusal is not remembered. The price: a bad issuer can
+post-date by that much the 400 days, and the 30 of a `GRANT`.
 
 ### 4.4 Bans
 
@@ -651,7 +652,8 @@ authorised, the receiver is in it, for a short code the receiver is the root or 
 active designated node (it could otherwise search the 50 bits for `K_admit`), its
 lifetime is within §8.1's limit for the form, and the host's clock is within 10
 minutes of `issued_at` (status 1 otherwise, shown to the operator).
-`WITHDRAW` only from the issuer. A host keeps at most 64 invitations. The inviting node
+`WITHDRAW` only from the issuer. A host keeps at most 64 invitations, 48 of them and 6
+short codes for any one issuer but itself. The inviting node
 keeps 1024 of its own, 30 days past their end. One it withdrew never gets a `MEMBER`,
 even when an `ADMIT` for it is valid (a host that was off may still have let somebody
 in): that machine stays provisional and ends with it.
@@ -897,9 +899,6 @@ the flag again: that is the way back.
   withdrawn, nobody waits for the peers to confirm. The documents leave in the right
   order and that is all; the machines not reached are not named.
 - §8.6: `REFUSE` 7 is defined and shown, and never sent.
-- §9.4: the list a closing is checked against leaves out the machines known by a v1
-  certificate alone. The console shows them apart; the command line does not
-  (`BUGSVULNS.MD`, 172).
 - §9.2: a v1 revocation received later does not raise an offer to ban.
 - §10: the console does not show the epoch, nor when an inviting node last confirmed it,
   and does not compare this machine's clock with its peers'.

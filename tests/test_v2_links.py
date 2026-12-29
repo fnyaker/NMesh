@@ -429,7 +429,7 @@ class TestBesideVersion1:
         await new.change_authority(designate=[helper._registry.own.hex()])
         assert linked(new, old)
         missing = [kh for kh in new.network_status()["not_ready"]]
-        await new.change_authority(legacy_allowed=False, given_up=missing)
+        await new.change_authority(legacy_allowed=False, cut_off=True, given_up=missing)
         await until(lambda: not linked(new, old), what="the v1 link ending")
 
     async def test_an_attacker_who_hides_the_marker_gets_no_v1(self, air):

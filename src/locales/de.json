@@ -1341,6 +1341,7 @@
   "net.why.alone": "Erlauben Sie zuerst einem zweiten Gerät das Einladen, auf der Seite Mitglieder. Sonst könnte das Netzwerk ohne dieses nicht weiterlaufen.",
   "net.why.banned": "Dieses Gerät ist gesperrt. Heben Sie zuerst die Sperre auf der Seite Mitglieder auf.",
   "net.why.changed": "Die Rechte dieses Geräts haben sich inzwischen geändert. Laden Sie die Seite neu und sehen Sie noch einmal nach.",
+  "net.why.cuts_off": "Geräte, die noch Version 1 verwenden, würden abgeschnitten und bräuchten eine neue Einladung. Sehen Sie sich die Liste auf der Seite „Netzwerk“ an, oder schließen Sie trotzdem mit --cut_off true.",
   "net.why.elsewhere": "Dieses Gerät ist im Netzwerk der Version 1 eines anderen Geräts. Erstellen Sie das Netzwerk dort: Dieses folgt von selbst.",
   "net.why.failed": "Das hat nicht geklappt. Vielleicht hat sich seit dem Öffnen dieser Seite etwas geändert: Laden Sie sie neu und versuchen Sie es erneut.",
   "net.why.full": "Diese Liste ist voll. Nehmen Sie ein Gerät herunter, das nicht mehr darauf stehen muss, und versuchen Sie es erneut.",

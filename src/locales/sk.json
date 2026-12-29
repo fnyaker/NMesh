@@ -1399,6 +1399,7 @@
   "net.why.alone": "Najprv povoľte pozývanie druhému zariadeniu na stránke Členovia. Inak by sieť bez tohto nemohla pokračovať.",
   "net.why.banned": "Toto zariadenie je zablokované. Najprv zrušte blokovanie na stránke Členovia.",
   "net.why.changed": "Práva tohto zariadenia sa medzitým zmenili. Načítajte stránku znova a pozrite sa ešte raz.",
+  "net.why.cuts_off": "Zariadenia, ktoré sú ešte vo verzii 1, by sa odpojili a potrebovali by novú pozvánku. Pozrite si zoznam na stránke Sieť alebo aj tak zatvorte pomocou --cut_off true.",
   "net.why.elsewhere": "Toto zariadenie je v sieti vo verzii 1 iného zariadenia. Vytvorte sieť na tom zariadení: toto sa pridá samo.",
   "net.why.failed": "Nepodarilo sa to. Od otvorenia tejto stránky sa mohlo niečo zmeniť: načítajte ju znova a skúste to ešte raz.",
   "net.why.full": "Tento zoznam je plný. Odoberte z neho zariadenie, ktoré tam už nemusí byť, a skúste to znova.",

@@ -864,7 +864,8 @@ class InvitesMixin:
                           going.who.pub, verified=True)
         for point in given.entry_points:
             if point.node_id not in (host.raw, self._id.raw):
-                self._routing.add(NodeID(point.node_id), list(point.addresses))
+                self._routing.add(NodeID(point.node_id), list(point.addresses),
+                                  source=host.raw)
         await self._keep_membership()
         self.log("this machine joined a network", source="network", topic="network",
                  network=clean_name(authority.network_name),
@@ -1067,6 +1068,12 @@ class InvitesMixin:
                 return
             if await self._open_dial(None, "", uri, 10.0, False) is not None:
                 return
+
+    def _invites_busy(self) -> bool:
+        """What :meth:`_invites_pass` does with no link at all: messages to
+        send, and the way back in for a node that is alone."""
+        return bool(self._mail) or bool(self._entry_uris) and not any(
+            p.authenticated_id is not None for p in self._peers)
 
     async def _invites_pass(self, now: float) -> None:
         """About once a second, from the sealing loop."""

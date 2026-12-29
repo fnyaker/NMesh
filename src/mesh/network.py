@@ -412,10 +412,7 @@ class NetworkMixin:
                             for kh in reg.banned()), key=self._reading_order),
             "committed": reg.is_committed(own),
             # Machines only a version-1 certificate speaks for: still to be let in.
-            "known": self._named(
-                node for node, pub in self._other_v1_members().items()
-                if key_hash(pub) not in reg.known_keys()
-            ) if authority.legacy_allowed else [],
+            "known": self._named(self._only_in_v1()) if authority.legacy_allowed else [],
             "not_ready": sorted(kh.hex() for kh in reg.not_ready(now)),
             "unrecognised": [{"key": kh.hex(), "address": address, "at": at}
                              for kh, (address, at) in self._unrecognised.items()],
@@ -451,6 +448,12 @@ class NetworkMixin:
             if node_id != self._id and self._cert_store.get_chain_to_root(node_id):
                 found[node_id] = self._cert_store.certs_for(node_id)[0].subject_pub
         return found
+
+    def _only_in_v1(self) -> list[NodeID]:
+        """The machines only a version-1 certificate speaks for."""
+        moved = self._registry.known_keys()
+        return [node for node, pub in self._other_v1_members().items()
+                if key_hash(pub) not in moved]
 
     def _leading_v1_root(self) -> str | None:
         """The root our own v1 chain leads to, when it is not ourselves."""
@@ -560,11 +563,20 @@ class NetworkMixin:
                                keep=(), name: str | None = None,
                                member_days: int | None = None,
                                legacy_allowed: bool | None = None,
-                               given_up=()) -> dict:
+                               given_up=(), cut_off: bool = False) -> dict:
         """The root's next decision. ``keep`` names the members of a removed node
-        that the operator recognises: they are signed for before it falls."""
+        that the operator recognises: they are signed for before it falls.
+
+        Closing version 1 cuts off whoever has not moved: those holding a
+        document of the network are given up one by one, and ``cut_off`` says
+        that those we know by a version-1 certificate alone are too."""
         await self._latest_word()
         reg, now, signed = self._registry, _now(), []
+        if legacy_allowed is False and reg.legacy_allowed and not cut_off:
+            left = self._only_in_v1()
+            if left:
+                raise NotAllowed(f"{len(left)} known by a version 1 certificate "
+                                 "alone would be cut off", why="cuts_off")
         for who in keep:
             signed.append((docs.MEMBER, reg.sign_member(
                 self._identity, self._key(who), now)))

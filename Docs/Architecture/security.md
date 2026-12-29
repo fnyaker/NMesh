@@ -239,7 +239,7 @@ subject, as of this moment."** Domain `nmesh-revocation-v1`.
   epidemic dies out and a stranger's never starts. A record that does not verify is
   charged to the peer that sent it (an honest relay verifies before re-sending);
   one we already knew costs it nothing, because that is the ordinary end of an
-  epidemic. `_schedule_revocation_sync` catches a freshly authenticated peer up,
+  epidemic. `_catch_up` (`mesh/catchup.py`) tells a new neighbour the ones it lacks,
   so a node that was offline for the compromise learns of it on reconnecting
   rather than from the next handshake it wrongly accepts.
 - **Enforced, not merely recorded.** `_enforce_revocation` drops the E2E

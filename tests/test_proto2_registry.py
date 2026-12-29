@@ -4,6 +4,7 @@ import pathlib
 
 import pytest
 
+from src.mesh.constants import V2_AHEAD_MAX
 from src.crypto import CryptoIdentity
 from src.proto2 import documents as docs
 from src.proto2 import registry as reg
@@ -989,3 +990,16 @@ def test_a_name_that_hides_something_is_not_signed(name):
     with pytest.raises(NotAllowed):
         r.sign_authority(ROOT.id, T0, network_name=name or "\x00")
     assert r.authority.network_name == "Chez Éloïse 家"
+
+
+def test_a_date_ahead_is_taken_as_far_as_a_clock_may_be_late():
+    late = T0 - V2_AHEAD_MAX
+    good, far = member(ANN), member(ANN, at=T0 + 1, days=1)
+    assert put(node(), good, late).new
+    assert put(node(), far, late).refused == "dated too far ahead"
+    fine, out = (admission(ANN, at=T0 + n, start=T0 + n) for n in (0, 1))
+    assert put(node(), fine, late).new
+    assert put(node(), out, late).refused == "dated too far ahead"
+    # Nothing is remembered of it: with the clock put right it is taken.
+    r = node()
+    assert not put(r, far, late).new and put(r, far, T0).new

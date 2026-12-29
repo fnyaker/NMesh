@@ -240,6 +240,7 @@ class LinksMixin:
         # A bundle naming a link that has gone would keep handing it packets
         # until the next sweep. The sweep rebuilds it from what is left.
         self._forget_bundle(peer)
+        self._wake_sealing()            # the entry points, if it was the last
         self._look_at_media_again()     # the addresses behind it can come due
         node_id = peer.authenticated_id
         if node_id is None or peer.session is None or not self._running:

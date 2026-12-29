@@ -742,7 +742,8 @@ $("net-close").addEventListener("click", async (event) => {
   const lost = [...GIVEN_UP.values(), ...old, ...(more > 0 ? [plural(more, "machine")] : [])];
   if(await ask("net.close_do", lost.length ? t("net.close_ask_lost", {list: lost.join(", ")})
                : t("net.close_ask"), "net.close_do", true))
-    await netDo("members.authority", {legacy_allowed:false, given_up:[...GIVEN_UP.keys()]},
+    await netDo("members.authority", {legacy_allowed:false, given_up:[...GIVEN_UP.keys()],
+                                   cut_off:true},
                 button, "net-msg");
 });
 

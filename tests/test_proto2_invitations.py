@@ -6,7 +6,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from src.mesh.constants import V2_HOSTED_INVITES, V2_PROVISIONAL_SECONDS
+from src.mesh.constants import (V2_HOSTED_INVITES, V2_HOSTED_PER_ISSUER,
+                                V2_PROVISIONAL_SECONDS, V2_SHORT_PER_ISSUER)
 from src.proto2 import codes, wire
 from src.proto2 import invitations as inv
 from src.proto2.codes import Host
@@ -39,6 +40,10 @@ def a_place(n=1, form=Form.SHORT, sig=b"s"):
 def put(book, n=1, form=Form.SHORT, *, now=NOW, peer=ISSUER, office=True, **grant):
     return book.place(a_place(n, form), a_grant(n, **grant), peer=peer, own=OWN,
                       office=office, now=now)
+
+
+def by(who):
+    return {"peer": who, "issuer": who}
 
 
 # -- messages ----------------------------------------------------------------
@@ -191,10 +196,12 @@ def test_when_a_placement_is_honoured(form, change, status):
 
 def test_seven_short_codes_and_sixty_four_invitations():
     book = HostBook()
-    assert [put(book, n).slot for n in range(7)] == list(range(7))
+    assert [put(book, n, **by((ISSUER, OTHER)[n > 5])).slot
+            for n in range(7)] == list(range(7))
     assert put(book, 7) == inv.Placed(an_id(7), PlaceStatus.FULL)
     for n in range(8, V2_HOSTED_INVITES + 1):
-        assert put(book, n, Form.LONG).status == PlaceStatus.OK
+        assert put(book, n, Form.LONG, **by((ISSUER, OTHER)[n % 2])
+                   ).status == PlaceStatus.OK
     assert len(book.entries(NOW)) == V2_HOSTED_INVITES
     assert put(book, 99, Form.LONG).status == PlaceStatus.FULL
     # A slot given back is the one given out, and what expired makes room.
@@ -415,3 +422,16 @@ def test_no_key_shows_in_a_repr():
     put(book)
     assert repr(b"\x01" * 32) not in repr(book.entries(NOW)) + repr(a_place())
     assert repr(K_ADMIT) not in repr(issued.entries(NOW))
+
+
+@pytest.mark.parametrize("form, most", [(Form.SHORT, V2_SHORT_PER_ISSUER),
+                                        (Form.LONG, V2_HOSTED_PER_ISSUER)])
+def test_one_that_invites_cannot_take_every_place(form, most):
+    book = HostBook()
+    for n in range(most):
+        assert put(book, n, form).status == PlaceStatus.OK
+    assert put(book, 98, form).status == PlaceStatus.FULL
+    assert put(book, 0, form).status == PlaceStatus.OK      # the same one again
+    assert put(book, 99, form, **by(OTHER)).status == PlaceStatus.OK
+    assert put(book, 97, form, **by(OWN)).status == (
+        PlaceStatus.FULL if form == Form.SHORT else PlaceStatus.OK)

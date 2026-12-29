@@ -759,5 +759,185 @@
     "tests": [
       "tests/test_crypto.py::TestExactLengths::test_a_short_ciphertext_opens_nothing"
     ]
+  },
+  {
+    "id": "box-unbounded",
+    "what": "What is left on a full link piles up without end.",
+    "file": "src/mesh/sending.py",
+    "old": "or sum(map(len, self._box)) >= _OUTBOX_PACKETS)",
+    "new": "or False)",
+    "tests": [
+      "tests/test_sending.py::test_the_box_is_bounded_in_packets_and_in_bytes"
+    ]
+  },
+  {
+    "id": "box-overtakes",
+    "what": "A packet left on a link goes ahead of those already waiting.",
+    "file": "src/mesh/sending.py",
+    "old": "if not self._busy and not any(self._box) and self._offer(packet)",
+    "new": "if self._offer(packet)",
+    "tests": [
+      "tests/test_sending.py::test_what_was_left_first_goes_first"
+    ]
+  },
+  {
+    "id": "no-urgent-turn",
+    "what": "A probe waits behind all the traffic of the link.",
+    "file": "src/mesh/sending.py",
+    "old": "self._turns[0 if urgent else 1]",
+    "new": "self._turns[1]",
+    "tests": [
+      "tests/test_sending.py::test_the_urgent_go_first_whoever_waits"
+    ]
+  },
+  {
+    "id": "stuck-each-time",
+    "what": "A stuck link holds its neighbours a second for each packet.",
+    "file": "src/mesh/sending.py",
+    "old": "            self._stuck = True\n",
+    "new": "            pass\n",
+    "tests": [
+      "tests/test_sending.py::test_a_stuck_link_is_waited_for_once_and_a_slow_one_each_time"
+    ]
+  },
+  {
+    "id": "turn-lost",
+    "what": "A sender cancelled as its turn comes keeps the link taken for ever.",
+    "file": "src/mesh/sending.py",
+    "old": "            if turn.done() and not turn.cancelled():\n                self._pass_turn()",
+    "new": "            if turn.done() and not turn.cancelled():\n                pass",
+    "tests": [
+      "tests/test_sending.py::test_cancelled_as_its_turn_comes_the_turn_goes_on"
+    ]
+  },
+  {
+    "id": "forward-waits",
+    "what": "A forward waits for the full link, and its own link reads nothing.",
+    "file": "src/node.py",
+    "old": "            packet, self._route_candidates(target, exclude=from_peer),\n            decrement=True, wait=False)",
+    "new": "            packet, self._route_candidates(target, exclude=from_peer),\n            decrement=True)",
+    "tests": [
+      "tests/test_sending.py::test_a_full_link_does_not_stop_the_reading_of_another"
+    ]
+  },
+  {
+    "id": "flap-free",
+    "what": "A node that shakes hands and hangs up is dialled again at once, for ever.",
+    "file": "src/mesh/links.py",
+    "old": "if now - held.up_at < _LINK_LASTED else 0)",
+    "new": "if False else 0)",
+    "tests": [
+      "tests/test_links.py::TestTheBook::test_a_node_that_answers_and_hangs_up_costs_more_each_time"
+    ]
+  },
+  {
+    "id": "near-hurries-lost",
+    "what": "Neighbour maintenance dials a node ahead of its back-off.",
+    "file": "src/mesh/links.py",
+    "old": "if reason is NEAR else None",
+    "new": "if False else None",
+    "tests": [
+      "tests/test_links.py::TestTheBook::test_a_node_that_answers_and_hangs_up_costs_more_each_time"
+    ]
+  },
+  {
+    "id": "gossip-anywhere",
+    "what": "A peer makes this node connect inside its own network.",
+    "file": "src/node.py",
+    "old": "                and gossip_address_ok(uri, homes)):",
+    "new": "                and True):",
+    "tests": [
+      "tests/test_gossiped_addresses.py::test_an_address_of_another_network_is_not_dialled"
+    ]
+  },
+  {
+    "id": "name-not-pinned",
+    "what": "The owner of a name moves it into our network after it was judged.",
+    "file": "src/node.py",
+    "old": "        return await resolve.pinned(uri, self._home_networks())",
+    "new": "        return uri",
+    "tests": [
+      "tests/test_gossiped_addresses.py::test_a_name_is_judged_each_time_even_one_we_reached"
+    ]
+  },
+  {
+    "id": "have-ignored",
+    "what": "A new link is sent again all that it said it had.",
+    "file": "src/mesh/catchup.py",
+    "old": "                if name_of(record) in known:\n",
+    "new": "                if False:\n",
+    "tests": [
+      "tests/test_catchup.py::test_only_what_it_lacks_is_sent_and_once"
+    ]
+  },
+  {
+    "id": "have-again",
+    "what": "A peer asks for the whole catalogue as often as it likes.",
+    "file": "src/mesh/catchup.py",
+    "old": "        if peer.caught_up:\n",
+    "new": "        if False:\n",
+    "tests": [
+      "tests/test_catchup.py::test_only_what_it_lacks_is_sent_and_once"
+    ]
+  },
+  {
+    "id": "have-unbounded",
+    "what": "A list of names without a limit is taken in.",
+    "file": "src/mesh/catchup.py",
+    "old": "if count > _HAVE_NAMES or end",
+    "new": "if end",
+    "tests": [
+      "tests/test_catchup.py::test_a_list_is_cut_and_a_longer_one_refused"
+    ]
+  },
+  {
+    "id": "young-ghost",
+    "what": "A laptop that moved is refused for as long as its dead link looks young.",
+    "file": "src/node.py",
+    "old": "newest.connected_at - keep.connected_at > _CROSSED_DIALS",
+    "new": "newest.connected_at - keep.connected_at > _HANDSHAKE_DEADLINE",
+    "tests": [
+      "tests/test_duplicate_links.py::TestWhichLinkSurvives::test_a_machine_that_moved_a_moment_after_it_linked"
+    ]
+  },
+  {
+    "id": "alone-asleep",
+    "what": "A node with no neighbour never tries the way back it was given.",
+    "file": "src/mesh/sealing.py",
+    "old": "                or self._invites_busy()\n",
+    "new": "",
+    "tests": [
+      "tests/test_v2_network.py::TestTheWayBackIn::test_and_one_that_never_had_a_link_does_too"
+    ]
+  },
+  {
+    "id": "dated-ahead",
+    "what": "A membership dated in twenty years is good.",
+    "file": "src/proto2/registry.py",
+    "old": "    if member.issued_at - now > V2_AHEAD_MAX:",
+    "new": "    if False:",
+    "tests": [
+      "tests/test_proto2_registry.py::test_a_date_ahead_is_taken_as_far_as_a_clock_may_be_late"
+    ]
+  },
+  {
+    "id": "host-share",
+    "what": "One inviter takes every place of a host.",
+    "file": "src/proto2/invitations.py",
+    "old": "                or peer != own and (        # nobody else takes every place",
+    "new": "                or False and (",
+    "tests": [
+      "tests/test_proto2_invitations.py::test_one_that_invites_cannot_take_every_place"
+    ]
+  },
+  {
+    "id": "closing-in-silence",
+    "what": "Closing version 1 cuts off machines nobody named.",
+    "file": "src/mesh/network.py",
+    "old": "            if left:\n                raise NotAllowed(f\"{len(left)} known",
+    "new": "            if False:\n                raise NotAllowed(f\"{len(left)} known",
+    "tests": [
+      "tests/test_v2_network.py::TestClosingVersion1::test_everybody_refuses_v1_once_it_is_said"
+    ]
   }
 ]

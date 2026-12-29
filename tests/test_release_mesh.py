@@ -751,7 +751,7 @@ class TestGossip:
             blob, _ = await self._release_from(publisher, tmp_path)
             node._releases.offer(blob, node._identity.verify)
             peer = _FakePeer()
-            await node._sync_releases_to(peer)
+            await node._send_missing(peer, {})
             assert any(p.type == RELEASE_ANNOUNCE for p in peer.sent)
         finally:
             await publisher.stop(); await node.stop()

@@ -124,6 +124,7 @@ from .mesh import messages as _messages
 from .mesh import peers as _peers
 from .mesh import traffic as _traffic
 from .mesh.invites import InvitesMixin
+from .mesh.catchup import CatchUpMixin
 from .mesh.keeping import LinksMixin
 from .mesh.links import LOST, NEAR, RESCUE, SECOND
 from .mesh.traversal import TraversalMixin
@@ -184,7 +185,7 @@ def _newest_release_first(left: dict, right: dict) -> int:
 # ---------------------------------------------------------------------------
 
 class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
-               TraversalMixin, LinksMixin):
+               TraversalMixin, LinksMixin, CatchUpMixin):
 
     def __init__(self,
                  transport_manager: TransportManager,
@@ -439,6 +440,7 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
                                f"back on {_running_version()}")
         self._release_wake = asyncio.Event()
         self._directory_wake = asyncio.Event()
+        self._directory_filed_with = 0      # links there were the last time
         self._restart_hook = None
         self._pending_echo: OrderedDict[bytes, tuple[NodeID, asyncio.Future]] = OrderedDict()
         # Echoes we have answered, per identity, per window. The speedtest is
@@ -534,6 +536,7 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
         self._init_invites()
         self._init_traversal()
         self._init_links()
+        self._init_catch_up()
         # Names, kept apart from the session blob (see PseudoStore). Restored
         # before anything can rename this node, so `set_pseudo` below sees the
         # timestamp of the claim we published last time and moves past it.
@@ -2914,10 +2917,9 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
     # tcp links to one node is the accident.
     #
     # The rule holds only while both ends see the same two links, and that is
-    # what a simultaneous dial is. It is bounded in time: the two dials cross
-    # within one open-and-authenticate, which this node already bounds at
-    # `_HANDSHAKE_DEADLINE`. A link much older than that when a new one
-    # authenticates is not the other half of anything — it is a link the far
+    # what a simultaneous dial is, and nobody dials a node it has a link to: two
+    # that cross begin within one open-and-authenticate (`_CROSSED_DIALS`). A
+    # link older than that when a new one authenticates is not the other half of anything — it is a link the far
     # end no longer has (it restarted, its address moved, its TCP went
     # half-open) and is telling us so by dialling us again. Applying the
     # canonical rule there answered a live link by closing it, and left the
@@ -2967,7 +2969,7 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
             # orders them the same way, so the older one is the agreed survivor.
             keep = min(same, key=lambda p: p.connected_at)
         newest = max(same, key=lambda p: p.connected_at)
-        if newest.connected_at - keep.connected_at > _HANDSHAKE_DEADLINE:
+        if newest.connected_at - keep.connected_at > _CROSSED_DIALS:
             keep = newest      # the keeper is a ghost; the newest one is proven
         return [p for p in same if p is not keep]
 
@@ -6326,10 +6328,6 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
         if handler:
             await handler(self, peer, packet)
 
-    # -----------------------------------------------------------------------
-    # Relayed invitation (INVITE_SEEK)
-    # -----------------------------------------------------------------------
-
     @staticmethod
     def _rate_key(peer: '_Peer') -> bytes:
         """What a rate-limit table counts against.
@@ -7268,28 +7266,6 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
         self._fan_out(pkt, self._gossip_targets(
             exclude, _GOSSIP_FANOUT, features.CATALOG))
 
-    async def _sync_catalog_to(self, peer: '_Peer') -> None:
-        """Push our whole catalog view to a freshly authenticated peer so a
-        joining node catches up on apps published before it arrived."""
-        for release_bytes in self._catalog.releases():
-            if peer.authenticated_id is None or peer.session is None:
-                return
-            try:
-                await peer.send(Packet.create(CATALOG_ANNOUNCE, self._id.raw,
-                                              _BROADCAST_ID, release_bytes))
-            except Exception:
-                return
-
-    def _schedule_catalog_sync(self, peer: '_Peer') -> None:
-        if not self._catalog.releases():
-            return
-        if not self.peer_speaks(peer, features.CATALOG):
-            return      # it does not run the app store — this is noise to it
-        try:
-            self._spawn_bounded(self._sync_catalog_to(peer))
-        except RuntimeError:
-            pass  # no running loop (e.g. teardown) — nothing to sync
-
     async def publish_store_app(self, name: str, version: str,
                                 files: dict[str, bytes],
                                 ts: int | None = None,
@@ -7499,28 +7475,6 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
                             flag + release_bytes)
         self._fan_out(pkt, self._gossip_targets(
             exclude, _GOSSIP_FANOUT, features.RELEASE))
-
-    async def _sync_releases_to(self, peer: '_Peer') -> None:
-        """Catch a freshly authenticated peer up on the releases we know."""
-        for release_bytes in self._releases.releases():
-            if peer.authenticated_id is None or peer.session is None:
-                return
-            try:
-                await peer.send(Packet.create(
-                    RELEASE_ANNOUNCE, self._id.raw, _BROADCAST_ID,
-                    self._release_have_byte(release_bytes) + release_bytes))
-            except Exception:
-                return
-
-    def _schedule_release_sync(self, peer: '_Peer') -> None:
-        if not self._releases.releases():
-            return
-        if not self.peer_speaks(peer, features.RELEASE):
-            return
-        try:
-            self._spawn_bounded(self._sync_releases_to(peer))
-        except RuntimeError:
-            pass  # no running loop (e.g. teardown) — nothing to sync
 
     def _release_signer(self, key_path: str | None, passphrase: str | None):
         """The identity that will sign a release: ours, or an unlocked
@@ -8966,38 +8920,6 @@ Hints come first (the ``have`` byte on an announce, from an
         self._fan_out(pkt, self._gossip_targets(
             exclude, _GOSSIP_FANOUT, features.PSEUDO))
 
-    async def _sync_pseudos_to(self, peer: '_Peer') -> None:
-        """Catch a freshly authenticated peer up on the names we know.
-
-        Ours first — it is the one thing this peer certainly wants — then the
-        most recently learned, bounded: the book holds far more than belongs in
-        a burst at connection time, and the rest arrives by gossip anyway."""
-        claims = self._pseudo_book.recent(_PSEUDO_SYNC_MAX)
-        if self._pseudo_claim is not None:
-            claims = [self._pseudo_claim] + [c for c in claims
-                                             if c != self._pseudo_claim]
-        for raw in claims:
-            if peer.authenticated_id is None or peer.session is None:
-                return
-            try:
-                await peer.send(Packet.create(PSEUDO_ANNOUNCE, self._id.raw,
-                                              _BROADCAST_ID, raw))
-            except Exception:
-                return
-
-    def _schedule_pseudo_sync(self, peer: '_Peer') -> None:
-        # A link is what a directory publish needs, so a peer coming up is the
-        # moment to file — a node that started alone had nobody to file with.
-        self._wake_directory_publish()
-        if not len(self._pseudo_book):
-            return
-        if not self.peer_speaks(peer, features.PSEUDO):
-            return
-        try:
-            self._spawn_bounded(self._sync_pseudos_to(peer))
-        except RuntimeError:
-            pass  # no running loop (e.g. teardown) — nothing to sync
-
     def _dir_allowed(self, peer: '_Peer') -> bool:
         now = time.monotonic()
         for k in [k for k, (_, ws) in self._dir_rate.items()
@@ -9192,7 +9114,9 @@ Hints come first (the ``have`` byte on an announce, from an
                 # to the slow one: a node that started before its first link
                 # would otherwise be unfindable for the whole sweep.
                 delay = _DIR_FIRST_PUBLISH
+                self._directory_filed_with = 0
                 continue
+            self._directory_filed_with = len(self._authenticated_peers())
             delay = _DIR_REPUBLISH
             try:
                 await self.publish_pseudo()
@@ -9654,33 +9578,6 @@ Hints come first (the ``have`` byte on an announce, from an
         pkt = Packet.create(PKG_ANNOUNCE, self._id.raw, _BROADCAST_ID, raw)
         self._fan_out(pkt, self._gossip_targets(
             exclude, _GOSSIP_FANOUT, features.PACKAGES))
-
-    async def _sync_packages_to(self, peer: '_Peer') -> None:
-        """Catch a freshly authenticated peer up on the packages we know.
-
-        Ours first — the one thing this peer certainly cannot have heard from
-        anybody else — then the most recently learned, bounded."""
-        records = self._package_book.recent(_PKG_SYNC_MAX)
-        mine = list(self._package_records.values())
-        records = mine + [raw for raw in records if raw not in mine]
-        for raw in records[:_PKG_SYNC_MAX]:
-            if peer.authenticated_id is None or peer.session is None:
-                return
-            try:
-                await peer.send(Packet.create(PKG_ANNOUNCE, self._id.raw,
-                                              _BROADCAST_ID, raw))
-            except Exception:
-                return
-
-    def _schedule_package_sync(self, peer: '_Peer') -> None:
-        if not len(self._package_book):
-            return
-        if not self.peer_announces(peer, features.PACKAGES):
-            return
-        try:
-            self._spawn_bounded(self._sync_packages_to(peer))
-        except RuntimeError:
-            pass  # no running loop (e.g. teardown) — nothing to sync
 
     async def _pkg_store_at(self, node_id: NodeID, raw: bytes) -> None:
         try:
@@ -11073,11 +10970,7 @@ Hints come first (the ``have`` byte on an announce, from an
             # it (`set_keepalive_bounds`), and that re-proposal leaves before
             # anything probes at the new rate.
             self._spawn_bounded(self._announce_keepalive(peer))
-            self._schedule_catalog_sync(peer)  # catch this peer up on known apps
-            self._schedule_release_sync(peer)  # …and on known releases
-            self._schedule_pseudo_sync(peer)   # …and on who is called what
-            self._schedule_package_sync(peer)  # …and on who publishes what
-            self._schedule_revocation_sync(peer)  # …and on who is no longer vouched for
+            self._catch_up(peer)
         # This peer connected to us (server side) and authenticated → positive,
         # zero-cost evidence that we are reachable on this transport. Never let
         # this observability bookkeeping break the handshake (zero crash).
@@ -11509,7 +11402,7 @@ Hints come first (the ``have`` byte on an announce, from an
         targets = self._gossip_targets(exclude, _GOSSIP_FANOUT, features.REVOKE)
         if not targets:
             return          # nobody to tell yet; the next peer to authenticate
-                            # gets it from `_schedule_revocation_sync`
+                            # gets it from `_catch_up`
         self._spawn_bounded(self._gossip_revocation(raw, targets))
 
     async def _gossip_revocation(self, raw: bytes, targets) -> None:
@@ -11562,28 +11455,6 @@ Hints come first (the ``have`` byte on an announce, from an
                 peer, "its membership was revoked"))
         self._note_change("links")
         self._note_change("nodes")
-
-    def _schedule_revocation_sync(self, peer: '_Peer') -> None:
-        """Catch a freshly authenticated peer up on what we know is revoked.
-
-        A node that was offline for the compromise learns of it from whoever it
-        reconnects to, rather than from the next handshake it wrongly accepts."""
-        if not self._cert_store.revocations():
-            return
-        if not self.peer_speaks(peer, features.REVOKE):
-            return
-        try:
-            self._spawn_bounded(self._sync_revocations_to(peer))
-        except RuntimeError:
-            pass          # no running loop (teardown) — nothing to sync
-
-    async def _sync_revocations_to(self, peer: '_Peer') -> None:
-        for raw in self._cert_store.revocations_to_share(_REVOKE_SYNC_MAX):
-            try:
-                await peer.send(Packet.create(CERT_REVOKE, self._id.raw,
-                                              _BROADCAST_ID, raw))
-            except Exception:
-                return          # link gone — the next one to authenticate gets it
 
     def console_revoke_member(self, node_hex: str,
                               reason: int = revocation.REASON_UNSPECIFIED) -> bool:
@@ -12160,6 +12031,7 @@ _HANDLERS = {
     SPEED_ECHO:        MeshNode._handle_speed_echo,
     STOP_RELAY:        MeshNode._handle_stop_relay,
     LINK_RELEASE:      MeshNode._handle_link_release,
+    HAVE:              MeshNode._handle_have,
     ECHO_REPLY:        MeshNode._handle_echo_reply,
     CERT_RENEW:        MeshNode._handle_cert_renew,
     CERT_RENEWED:      MeshNode._handle_cert_renewed,
@@ -12197,4 +12069,5 @@ _MESSAGE_PLANE = {
     SPEED_PROBE: features.SPEEDTEST, SPEED_ECHO: features.SPEEDTEST,
     STOP_RELAY: features.STOP_RELAY,
     LINK_RELEASE: features.LINK_RELEASE,
+    HAVE: features.HAVE,
 }

@@ -74,6 +74,17 @@ async def test_the_urgent_go_first_whoever_waits():
     assert medium.sent[4:] == ["held", "NOW", "later"]
 
 
+async def test_what_was_left_first_goes_first():
+    medium = Medium()
+    medium.out.post("a", 1)
+    await _turns()
+    medium.out.post("b", 1)
+    medium.room.set()
+    medium.out.post("c", 1)             # there is room now, but not before b
+    await _turns()
+    assert medium.sent == ["a", "b", "c"]
+
+
 async def test_the_box_is_bounded_in_packets_and_in_bytes(monkeypatch):
     monkeypatch.setattr(sending, "_OUTBOX_PACKETS", 3)
     monkeypatch.setattr(sending, "_OUTBOX_BYTES", 100)

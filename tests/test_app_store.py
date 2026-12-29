@@ -289,7 +289,7 @@ class TestCatalogGossip:
             release_bytes, _ = await self._release_from(author)
             node._catalog.offer(release_bytes, node._identity.verify)
             peer = _FakePeer()
-            await node._sync_catalog_to(peer)
+            await node._send_missing(peer, {})
             assert any(p.type == CATALOG_ANNOUNCE for p in peer.sent)
         finally:
             await author.stop(); await node.stop()

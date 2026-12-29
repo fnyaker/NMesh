@@ -83,7 +83,7 @@ _E2E_HEADER  = struct.Struct('!32sHHH')
 # multi-hop across any transport toward its dst — so the DHT, the pseudo
 # directory and Kademlia discovery all work when the target is only reachable
 # through relays (A→…→X), not just a direct peer.
-_DIRECT_TYPES    = {GOV, PING, PONG, OBSERVED_ADDR, REACH_PROBE, REACH_PROBE_ACK, CATALOG_ANNOUNCE,
+_DIRECT_TYPES    = {GOV, HAVE, PING, PONG, OBSERVED_ADDR, REACH_PROBE, REACH_PROBE_ACK, CATALOG_ANNOUNCE,
                     RELEASE_ANNOUNCE, PSEUDO_ANNOUNCE, PKG_ANNOUNCE,
                     CERT_REVOKE, ABUSE_REPORT,
                     # The keepalive accord is about *this link* and nothing
@@ -184,6 +184,7 @@ _KEY_SHARE_MAX       = 8        # key-share messages one link may push per windo
 # Offers held at once, in each direction. Small: each is a decision waiting for
 # a human, and an outgoing one holds an unlocked secret until it is answered.
 _MAX_KEY_OFFERS      = 8
+_HAVE_NAMES          = 1024     # records of one kind named to a new neighbour
 _PSEUDO_SYNC_MAX     = 128      # claims pushed at a peer when it authenticates
 _REVOKE_RATE_WINDOW  = 10.0     # seconds
 _REVOKE_RATE_MAX     = 64       # revocations one link may gossip at us per window
@@ -265,6 +266,7 @@ _MAX_UNAUTH_PER_SOURCE = 16
 # How long a link has to finish its handshake before the sweep above cuts it.
 # Generous: a relayed join crosses the mesh, and a slow medium is the normal
 # case here, not the exception.
+_CROSSED_DIALS         = 10.0   # links to one node begun further apart: the older is dead
 _HANDSHAKE_DEADLINE    = 60.0
 # How long a link accepted from an address whose last link both ends accepted
 # is ended unanswered, and how many such addresses are held. Keyed on the full
@@ -968,6 +970,7 @@ __all__ = [
     "_GOSSIP_FANOUT",
     "_DOUBLE_ACCEPT_HOLD",
     "_DOUBLE_ACCEPT_TRACKED",
+    "_CROSSED_DIALS",
     "_HANDSHAKE_DEADLINE",
     "_HEADER_BYTES",
     "_HEX_PKG",
@@ -1083,6 +1086,7 @@ __all__ = [
     "_PSEUDO_RATE_MAX",
     "_PSEUDO_RATE_WINDOW",
     "_PSEUDO_SEARCH_MAX",
+    "_HAVE_NAMES",
     "_PSEUDO_SYNC_MAX",
     "_PUBLIC_IP_TIMEOUT",
     "_PUBLISH_CONCURRENCY",
@@ -1230,10 +1234,13 @@ V2_GOV_VERIFY_PER_SECOND = 32     # signature checks one peer may cost
 V2_GOV_INTERVAL = 600             # seconds between two HAVE
 V2_MEMBER_DAYS = 365
 V2_MEMBER_DAYS_MAX = 400
+V2_AHEAD_MAX = 400 * 86400        # how late a clock may be, and a date ahead of it
 V2_PROVISIONAL_SECONDS = 30 * 86400   # after the end of the grant
 V2_ORPHAN_SECONDS = 60            # a link whose issuer alone was removed
 
-V2_HOSTED_INVITES = 64            # invitations one host keeps
+V2_HOSTED_INVITES = 64            # invitations one host keeps…
+V2_HOSTED_PER_ISSUER = 48         # …for one that is not the host itself,
+V2_SHORT_PER_ISSUER = 6           # …short codes among them
 V2_SHORT_SLOTS = 7                # short codes live at once on one host
 V2_INVITE_HOSTS = 16
 V2_SHORT_SECONDS = 900

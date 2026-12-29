@@ -339,7 +339,7 @@ class TestNodeDirectory:
         peer.agreed = frozenset()
         try:
             node._directory_wake.clear()
-            node._schedule_pseudo_sync(peer)
+            node._links_grew()
             assert node._directory_wake.is_set()
         finally:
             await node.stop()

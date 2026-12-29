@@ -344,12 +344,13 @@ class SealingMixin:
 
     def _sealing_busy(self) -> bool:
         return (bool(self._sessions2.peers()) or bool(self._v2_asked)
+                or self._invites_busy()
                 or any(p.sealed is not None or p.exchange is not None
                        for p in self._peers))
 
     async def _sealing_loop(self) -> None:
         """New keys, exchanges that never finished, session echoes and the lists
-        of members: once a second while there is a sealed link or a session, and
+        of members: once a second while there is one to look after, and
         not at all otherwise."""
         job = self._activity.register(
             "sealing", "renews link and session keys, and compares the lists of "

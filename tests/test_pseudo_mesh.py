@@ -204,7 +204,7 @@ class TestGossip:
                 claim = _claim(CryptoIdentity(), "other")
                 node._pseudo_book.offer(parse_claim(claim, node._identity.verify), claim)
             peer = _FakePeer()
-            await node._sync_pseudos_to(peer)
+            await node._send_missing(peer, {})
             assert peer.sent[0].payload == node._pseudo_claim
             assert len(peer.sent) == 4
         finally:
@@ -217,7 +217,7 @@ class TestGossip:
                 claim = _claim(CryptoIdentity(), f"p{i}")
                 node._pseudo_book.offer(parse_claim(claim, node._identity.verify), claim)
             peer = _FakePeer()
-            await node._sync_pseudos_to(peer)
+            await node._send_missing(peer, {})
             assert len(peer.sent) == _PSEUDO_SYNC_MAX
         finally:
             await node.stop()

@@ -330,8 +330,7 @@ entry_points = tcp://203.0.113.10:9000 home.example.org:9000
 
 Up to 16, separated by spaces or commas; a bare `host:port` is TCP; applied without a
 restart (`--entry-points` on the command line). They are only places to look: whoever
-answers must prove it is a member. **Not working yet on a node with no neighbour at
-all** ([`BUGSVULNS.MD`](../../BUGSVULNS.MD), 171).
+answers must prove it is a member.
 
 `lan_discovery`, `dynamic_address` and `punch_keepalive` are gone. In an old file they are reported and
 dropped at the next change.
@@ -625,8 +624,8 @@ them in this order.
    you must go back to an older NMesh on it, undo this first (or
    `nmeshctl link forget-v2 NODE` on the machines that refuse it).
 5. On the main machine, **close version 1**. Machines still listed as *Machines of
-   version 1 not let in yet* would be cut off: accept them first. Do this one from the
-   page rather than from a terminal, which does not name them (`BUGSVULNS.MD`, 172).
+   version 1 not let in yet* would be cut off: accept them first. From a terminal the
+   closing is refused while there are any, unless you add `--cut_off true`.
 
 Until step 5 the network keeps the weaknesses of version 1, its unencrypted links
 between machines not updated included.

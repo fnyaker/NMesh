@@ -1278,6 +1278,11 @@ written:
 - the three gossip handlers fanned out with `await p.send(...)` over every peer,
   so one peer's full send buffer stalled the link the announce arrived on.
 
+The last case of it was the ordinary one: a forward, or a `PONG`, awaited the send on
+a full link for up to ten seconds while the link it came from read nothing.
+`_Peer.post` never waits and `_Peer.pass_on` waits a second at most, once per stuck
+link ([`transports.md`](transports.md#the-way-out-of-a-link-meshsendingpy)).
+
 **The rule generalises: a handler's job is to decide, not to wait.** Anything
 that dials, stops a link, writes to disk or talks to every peer goes through
 `_spawn_bounded` / `_track_route_task`.
@@ -2271,7 +2276,7 @@ A UDP queue that stayed full for `_SEND_WAIT` raised `ConnectionError("udp send
 queue full")` — the exception every caller reads as "the link died" — and
 `_send_to_candidates` tore the link down for it. Under load, which is precisely
 when a queue is full, a working link became a dropped link, a reconnect, a
-~400 kB catch-up of every announce the node holds (see `BUGSVULNS.MD`), and a
+~400 kB catch-up of every announce the node holds (`catchup.py` ended that one), and a
 congested link again. The medium now raises `LinkBusy` (not a
 `ConnectionError`), and routing tries the next candidate and keeps the link.
 
@@ -3000,7 +3005,8 @@ something else from outside.
 
 - **A loop that sleeps while nothing is open cannot be what opens the first thing.**
   `_sealing_loop` rests when there is no sealed link and no session. Whatever must run
-  on a node with nobody around it needs its own wake (`BUGSVULNS.MD` 171).
+  on a node with nobody around it has to count as work (`_invites_busy`): the
+  operator's `entry_points` were never dialled by the one node they are for.
 - **A newcomer's link is the only copy of its last word.** Dropping it as a duplicate
   before `JOINED` left the invitation open. The collapse waits for it.
 - **Take the counter when the medium takes the frame**, not when the packet is
@@ -3009,9 +3015,16 @@ something else from outside.
 - **Which session to send on is not decided by who dialled.** Two ends that dial at
   once agree by sending on the one last heard on, and only then.
 - **A limit measured between two dates of a document limits nothing if the first may
-  be in the future** (`BUGSVULNS.MD` 169).
+  be in the future**: `V2_AHEAD_MAX`.
 - **"No confirmation is missing" is a claim about a list.** Read what the list leaves
-  out before acting on it being empty (`BUGSVULNS.MD` 172).
+  out before acting on it being empty: closing version 1 cut off machines nobody had
+  named.
+- **A success that does not last is a failure.** A link that came up cleared the
+  back-off, so a peer that shook hands and hung up was dialled twice a second for
+  ever. What the chase cost is kept until the link has lasted `_LINK_LASTED`.
+- **A node does not dial one it has a link to**, so a second link from it means the
+  first is dead, however young: sixty seconds of benefit of the doubt kept a laptop
+  that had just changed network out for that minute.
 
 ## Neighbourhood maintenance
 

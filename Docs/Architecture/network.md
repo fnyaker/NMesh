@@ -78,8 +78,10 @@ sessions are closed.
 ### Dates
 
 Signatures are judged by this machine's clock. Ten minutes of difference are
-accepted. A document dated in the future is not refused: see
-[`BUGSVULNS.MD`](../../BUGSVULNS.MD), finding 169.
+accepted for an invitation. A document dated ahead of the clock is taken up to
+`V2_AHEAD_MAX` (400 days): a machine whose clock is late must still connect, and a
+limit on the length of a document limits nothing if its start is free. A refusal is
+not remembered, so a clock put right is enough.
 
 ## Inviting
 
@@ -114,8 +116,9 @@ Addresses nobody checked are named too, and the console says so.
 
 A machine that is named **reserves a place before the text exists**: PLACE, then
 PLACED with a status (0 kept, 1 clocks differ, 2 full, 3 refused). It writes the
-invitation to disk first. A host keeps 64 places in all, at most 7 of them for short codes; no
-share is kept per inviter (finding 170).
+invitation to disk first. A host keeps 64 places in all, at most 7 of them for short codes. An
+inviter other than the host itself gets 48 of the first and 6 of the second at most,
+so that none can take every place.
 The one who invites need not stay on: any host of the invitation lets the machine
 in by itself. An invitation can be withdrawn while it is unused; the hosts that are
 off learn it when they come back, from the inviter's queue of messages, which lives
@@ -151,10 +154,9 @@ and addresses it remembers, then the addresses of `entry_points` in its
 configuration (`_try_entry_points`, while no link is authenticated). These are only
 addresses: whoever answers must still prove it is a member.
 
-> **Open.** `_try_entry_points` runs in the once-a-second pass of `sealing.py`, and
-> that pass sleeps while there is no sealed link and no session. A node with no
-> neighbour at all therefore never dials its entry points:
-> [`BUGSVULNS.MD`](../../BUGSVULNS.MD), finding 171.
+They are tried from the once-a-second pass of `sealing.py`, which rests when there is
+nothing to look after: `_invites_busy` keeps it awake while entry points are set and
+no link is authenticated, or messages wait for an absent node.
 
 ## Version 1 and the move
 
@@ -172,8 +174,9 @@ their version-1 certificates; a network that starts empty starts closed.
   refused while a machine on the list `not_ready` has not confirmed, unless that
   machine is given up by name; and while nobody but the root may invite.
 - **`not_ready` lists the holders of version-2 documents only.** A machine known by
-  its version-1 certificate alone is in `known`, is cut off by the closing, and only
-  the console says so before (finding 172).
+  its version-1 certificate alone is in `known` and is cut off by the closing, so the
+  closing is refused (`cuts_off`) unless `cut_off` says it was understood. The
+  console says it after it named them.
 
 ## On disk
 

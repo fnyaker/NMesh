@@ -1399,6 +1399,7 @@
   "net.why.alone": "Najpierw pozwól zapraszać drugiemu urządzeniu, na stronie Członkowie. Inaczej sieć nie mogłaby działać bez tego.",
   "net.why.banned": "To urządzenie jest zablokowane. Najpierw zdejmij blokadę na stronie Członkowie.",
   "net.why.changed": "Prawa tego urządzenia w międzyczasie się zmieniły. Odśwież stronę i sprawdź ponownie.",
+  "net.why.cuts_off": "Urządzenia nadal w wersji 1 straciłyby połączenie i potrzebowałyby nowego zaproszenia. Sprawdź listę na stronie Sieć albo zamknij mimo to za pomocą --cut_off true.",
   "net.why.elsewhere": "To urządzenie jest w sieci w wersji 1 innego urządzenia. Utwórz sieć na tamtym: to przejdzie samo.",
   "net.why.failed": "Nie udało się. Od otwarcia tej strony coś mogło się zmienić: odśwież ją i spróbuj ponownie.",
   "net.why.full": "Ta lista jest pełna. Usuń z niej urządzenie, które nie musi już na niej być, i spróbuj ponownie.",

@@ -56,6 +56,9 @@ STOP_RELAY        = 0x33   # a destination's signed "stop relaying that node to 
 LINK_RELEASE      = 0x34   # "I am closing this link on purpose — do not chase me"
 LINK2             = 0x35   # one step of the v2 key exchange, or of new keys
 GOV               = 0x36   # who belongs to the network: signed documents (v2)
+HAVE              = 0x37   # which gossiped records we hold, on a new link
+# 0x38 to 0x3B are kept for the updates of version 3 (a release announced, asked
+# for and sent in slices): nothing else may take them.
 
 # Built from this module's own constants so a message type added above can never
 # be missing here — a trace showing "0x1e" for a type the code knows the name of
@@ -90,6 +93,7 @@ __all__ = [
     "GOV",
     "HANDSHAKE",
     "HANDSHAKE_ACK",
+    "HAVE",
     "KA_PROPOSE",
     "KA_REQUEST",
     "LINK2",

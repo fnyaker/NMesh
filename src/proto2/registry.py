@@ -17,7 +17,7 @@ from collections import Counter
 from dataclasses import dataclass
 
 from ..mesh.constants import (
-    V2_ADMITS, V2_ADMITS_PER_HOST, V2_ADMITS_PER_INVITE, V2_BANS,
+    V2_ADMITS, V2_ADMITS_PER_HOST, V2_ADMITS_PER_INVITE, V2_AHEAD_MAX, V2_BANS,
     V2_BANS_PER_DESIGNATED, V2_CLOCK_TOLERANCE, V2_COMMITS, V2_DESIGNATED,
     V2_LIFTS, V2_LONG_SECONDS_MAX, V2_MEMBER_DAYS, V2_MEMBER_DAYS_MAX, V2_MEMBERS,
     V2_MEMBERS_PER_DESIGNATED, V2_PROVISIONAL_SECONDS)
@@ -125,6 +125,9 @@ def may_adopt_first(authority: Authority, trusted_v1_roots, own_id: bytes) -> st
 
 _NO_ISSUER = "its issuer has no right to sign"
 _NO_ROOM = "no room"
+# A limit on the length of what is signed is one only if the start is bounded
+# too. Wide, because a machine whose clock is late must still get in to correct it.
+_AHEAD = "dated too far ahead"
 
 
 def _void_member(authority: Authority, member: Member, now: int) -> str | None:
@@ -134,6 +137,8 @@ def _void_member(authority: Authority, member: Member, now: int) -> str | None:
         return "another network"
     if member.expires_at - member.issued_at > V2_MEMBER_DAYS_MAX * DAY:
         return "a membership too long"
+    if member.issued_at - now > V2_AHEAD_MAX:
+        return _AHEAD
     if now >= member.expires_at:
         return "expired"
     if authority.issuer(member.issuer, member.issued_at) is None:
@@ -156,6 +161,8 @@ def _void_admission(authority: Authority, grant: Grant, admit: Admit,
         return "no invitation"
     if grant.expires_at - grant.issued_at > V2_LONG_SECONDS_MAX:
         return "an invitation too long"
+    if grant.issued_at - now > V2_AHEAD_MAX:
+        return _AHEAD
     if not (grant.issued_at - V2_CLOCK_TOLERANCE <= admit.admitted_at
             <= grant.expires_at + V2_CLOCK_TOLERANCE):
         return "admitted outside the dates of the invitation"
@@ -284,8 +291,8 @@ class Registry:
     def not_ready(self, now: int) -> set[bytes]:
         """The nodes that closing v1 would leave behind: no COMMIT held (§9.4).
 
-        A machine still in v1 with no MEMBER is not known here: the node adds
-        those it knows by their v1 certificate."""
+        A machine still in v1 with no MEMBER is not known here: the node asks
+        about those it knows by their v1 certificate (`change_authority`)."""
         everybody = {m.subject for m in self.members(now)}
         everybody |= {key_hash(pub) for pub in self.inviters()}
         return {kh for kh in everybody if not self.is_committed(kh)}

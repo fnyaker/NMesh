@@ -79,6 +79,36 @@ returns the address to dial, or `None`. Dial that, not the name: a second lookup
 may answer otherwise. Addresses from the configuration or an invitation go
 through neither.
 
+The node asks it in one place, `_where_to_dial`, **when it dials and not when it
+learns**: an address that is of no use here may be the one the next node needs, so it
+is kept and passed on. Three things pass besides: an address this node was already
+reached at, another port or medium of a private machine it was reached on, and one a
+person chose on the console (*try this address*). `our_networks` is
+`_home_networks`: the networks this machine stands on, and loopback for a node that
+listens on it. **A private network behind a router, on which no machine of ours
+stands, is not among them**: the two sides meet through a relay until one address is
+tried by hand, or was given by an invitation; it is remembered from then on.
+
+### The way out of a link (`mesh/sending.py`)
+
+`Outgoing` stands between a link and its medium, which takes one packet at a time.
+
+- `peer.send(packet)` waits: for a turn (`_TURN_WAIT`, then `LinkBusy`), then for the
+  medium. For whoever has nothing else to do meanwhile.
+- `peer.post(packet)` **never waits**: the packet goes now if there is room, or stays
+  in the link's box (`_OUTBOX_PACKETS`, `_OUTBOX_BYTES`), which one task empties.
+  False when the box is full. Every handler that answers uses it.
+- `peer.pass_on(packet)` is `post` with a wait of `_ROOM_WAIT` (1 s) for room, for
+  traffic carried for others: a sender is slowed to the pace of the link its packets
+  leave by. A link that takes nothing for a whole second is not waited for again until
+  something leaves it, so a stuck link costs its neighbours one second and not ten
+  per packet.
+- **What a link lives on goes first** (`peers._URGENT`): probes, handshakes, new keys,
+  membership. Routed types are not in it, or a stranger's would push ours back.
+
+A medium with room it can tell of answers `offer(packet)`; without it, a packet left
+on an idle link costs one task.
+
 ### Names and numbers (`transports/resolve.py`)
 
 - **A name is looked up off the loop, bounded** (`resolve`). `getaddrinfo`
@@ -611,9 +641,8 @@ the same pair in the same order.
 ### The rule only holds while both ends see both links
 
 The canonical rule settles a **simultaneous dial**, and that is bounded in time:
-two dials cross within one open-and-authenticate, which this node already
-bounds at `_HANDSHAKE_DEADLINE` (60 s). A link much older than that when a new
-one authenticates is not the other half of anything — it is a link the far end
+two dials that cross begin within `_CROSSED_DIALS` (10 s), since nobody dials a
+node it has a link to. A link older than that when a new one authenticates is not the other half of anything — it is a link the far end
 no longer has (it restarted, its address moved, its TCP went half-open), and it
 is dialling us again precisely because it has none.
 
@@ -623,10 +652,11 @@ and closed the link that had just proved itself. From the dialler, over two
 minutes: eleven `HANDSHAKE` out, eleven `CHALLENGE` in, **no `HANDSHAKE_ACK`
 at all**, for ever.
 
-So when the keeper the rule chooses is more than `_HANDSHAKE_DEADLINE` older
+So when the keeper the rule chooses is more than `_CROSSED_DIALS` older
 than the newest link, the newest one is kept instead: it is the one that has
 just been proved, and the other is the one nobody on the far side has. A pair
-that really did cross is seconds apart and is still settled by the two ids.
+that really did cross is still settled by the two ids. The bound was 60 s, which
+kept a laptop that changed network a moment after linking out for the minute.
 
 The `_reap_silent_links` sweep above is the other half of this: the ghost that
 made the rule misfire is exactly a link that stopped answering, and it now goes

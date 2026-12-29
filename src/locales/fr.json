@@ -1341,6 +1341,7 @@
   "net.why.alone": "Autorisez d'abord une deuxième machine à inviter, à la page Membres. Sinon, le réseau ne pourrait pas continuer sans celle-ci.",
   "net.why.banned": "Cette machine est bannie. Levez d'abord le bannissement, à la page Membres.",
   "net.why.changed": "Les droits de cette machine ont changé entre-temps. Rechargez la page et regardez de nouveau.",
+  "net.why.cuts_off": "Des machines encore en version 1 seraient coupées du réseau et auraient besoin d'une nouvelle invitation. Regardez la liste sur la page Réseau, ou fermez quand même avec --cut_off true.",
   "net.why.elsewhere": "Cette machine est dans le réseau de version 1 d'une autre. Créez le réseau sur cette autre machine : celle-ci suivra toute seule.",
   "net.why.failed": "Cela n'a pas marché. La situation a peut-être changé depuis l'ouverture de cette page : rechargez-la, puis réessayez.",
   "net.why.full": "Cette liste est pleine. Retirez-en une machine qui n'a plus à y être, puis réessayez.",

@@ -16,7 +16,7 @@ import time
 
 import pytest
 
-from src.node import MeshNode, _Peer, _HANDSHAKE_DEADLINE
+from src.node import MeshNode, _Peer, _CROSSED_DIALS
 from src.node_id import NodeID
 from tests.conftest import FakeTransport, make_manager
 
@@ -123,10 +123,22 @@ class TestWhichLinkSurvives:
         now = time.monotonic()
         target = _smaller_than(node)
         mine = _link(node, target, outbound=True, uri="fake://a:1",
-                     at=now - _HANDSHAKE_DEADLINE + 5.0)
+                     at=now - _CROSSED_DIALS + 1.0)
         theirs = _link(node, target, outbound=False, uri="fake://b:2", at=now)
         assert node._redundant_links(theirs) == [theirs]
         assert mine in node._peers
+
+    @pytest.mark.parametrize("outbound", [True, False])
+    def test_a_machine_that_moved_a_moment_after_it_linked(self, outbound):
+        """It dials again within the minute, having no link left: closing that
+        one kept it out for as long as the dead one looked young."""
+        node = _node()
+        now = time.monotonic()
+        dead = _link(node, _smaller_than(node), outbound=outbound,
+                     uri="fake://home:1", at=now - _CROSSED_DIALS - 1.0)
+        back = _link(node, _smaller_than(node), outbound=False,
+                     uri="fake://cafe:1", at=now)
+        assert node._redundant_links(back) == [dead]
 
     def test_a_second_medium_is_not_a_duplicate(self):
         """A node reached over two transports holds one link on each, and that

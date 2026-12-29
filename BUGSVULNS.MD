@@ -15,8 +15,6 @@ may still be an adversary.
 ## Open findings
 
 - **9 — high — `RELEASE_FETCH` blocks the receive loop and reflects 48 KB to an unverified id** — partly fixed
-- **52 — medium — Receive loops still await their sends (open)** — open
-- **53 — low — Every new link costs a ~360 kB catch-up burst each way (open)** — open
 - **93 — medium — A liboqs built before the lock, or left in a cache, is reused unproven** — open
 - **115 — medium — liboqs 0.16.0 carries four advisories, in code a node never calls** — fixed for new builds; open for libraries already built
 - **116 — low — The container runs as root** — open
@@ -28,10 +26,6 @@ may still be an adversary.
 - **163 — low — An expired member that has issued certificates reads as a root** — fixed in a version-2 network
 - **165 — low — Reading the networks through `ip` or `ifconfig` blocks the loop** — open
 - **167 — low — A shared-directory peer known before the update is not dialled again** — open
-- **169 — medium — A date in the future stretches a membership or an invitation** — open
-- **170 — low — One inviting node can take every place a host keeps for invitations** — open
-- **171 — high — A node with no neighbour never dials its `entry_points`** — open
-- **172 — medium — Closing version 1 from the command line does not say which machines it cuts off** — open
 - **173 — medium — A version-1 link does not encrypt its frames** — fixed between upgraded nodes; open on every version-1 link
 - **P20 — 128 MiB of DHT and 16 MiB of session store are large defaults** — partly fixed
 
@@ -90,72 +84,6 @@ than acquire a route for a stranger's slice.
 
 
 ---
-
-## 52 — medium — Receive loops still await their sends (open)
-
-> **Status — open.** Recorded, not fixed. The link is no longer dropped for it
-> (**50**), and a stall of a second or more is now written to the log
-> (`a handler held the receive loop`, `_SLOW_HANDLER`), so it can be seen.
-
-**Where** — `src/node.py`: `_handle_ping` (the `PONG`), `_forward_packet` →
-`_send_to_candidates`, `_handle_find_node`, `_handle_speed_probe`, and every
-handler that answers inline.
-
-**Reach** — a packet arriving on link A whose handling sends on link B, while B
-is full.
-
-**What happens** — the handler awaits the send, up to `_SEND_WAIT`, and link A's
-receive loop reads nothing meanwhile — its own probes go unanswered, so to A's
-far end this is loss.
-
-**Reproduce** — two links, B's medium blocking on `send`; inject on A a packet
-routed through B followed by a `PING`; the `PONG` leaves `_SEND_WAIT` later.
-
-**Fixing it without breaking something** — a forward could be spawned
-(`_spawn_bounded`) or sent with a short bound, but spawning loses the ordering a
-link gives its packets and a short bound drops traffic a slower path would have
-carried. A per-link outbound queue with its own task is the shape that keeps
-both, and it is a design change to every send path.
-
----
-
-
----
-
-## 53 — low — Every new link costs a ~360 kB catch-up burst each way (open)
-
-> **Status — open.** Recorded, not fixed.
-
-**Where** — `src/node.py`, what a link is owed when it authenticates (the
-capability record and the catch-up syncs: release, pseudo and package
-announces).
-
-**What happens** — the field trace shows each new link sending 26
-`RELEASE_ANNOUNCE` (~10.8 kB each), 8 `PSEUDO_ANNOUNCE` (~5.4 kB) and 5
-`PKG_ANNOUNCE` (5.4–10.7 kB) in the first 50 ms, both ways: roughly 360 kB per
-direction before the link has carried anything it was opened for.
-
-**Impact** — on a link that flaps, the reconnect cost dominates what the link
-carries, and the burst arrives exactly when the link is being judged: a fresh
-UDP link starts with a 64 kB window. Receivers rate-limit releases at 32 per
-10 s, so a node holding more than that drops the rest and the sender re-sends
-them next time.
-
-**Fixing it without breaking something** — announce a digest (ids and versions)
-and let the far end pull what it lacks, instead of pushing everything. That is a
-new message on a plane every build speaks, so it needs the capability
-negotiation (`features.py`); a node that has not announced it must keep getting
-the push.
-
-
-# Verified by running it
-
-Three of the findings were not only read but executed, on this tree, with a
-test-only stand-in for `liboqs` (the machine had no build of it). The stand-in
-replaces ML-DSA with deterministic HMACs whose verification is exact — a
-tampered signature or a wrong key fails — which is all the node's *logic*
-depends on. Nothing about the post-quantum primitives themselves is being
-claimed here; what is claimed is the control flow around them.
 
 ## Finding 1 — the victim adopts the attacker's root
 
@@ -459,81 +387,6 @@ a link comes back when the other end dials, or after one manual join.
 
 ---
 
-## 169 — medium — A date in the future stretches a membership or an invitation
-
-> **Status — open.** Run on 2026-12-29: a MEMBER dated twenty years ahead was
-> accepted, and valid in twenty years.
-
-**Where** — `src/proto2/registry.py`, `_void_member` and `_void_admission`.
-
-**What happens** — a MEMBER is limited to 400 days and a GRANT to 30, measured
-between its two dates. Nothing checks that the first date is not in the future. A
-designated node can sign documents that begin when it chooses, so the limit on
-their length limits nothing.
-The specification accepts future dates so that a machine with a late clock can connect
-(§4.3), which needs ten minutes, not years.
-
-**Limit** — it takes a node the root designated, and removing that node with
-`--remove` voids all of it.
-
-**Fixing it** — refuse `issued_at` more than `V2_CLOCK_TOLERANCE` ahead. Every node
-must refuse alike, and a node whose clock is late must ask again rather than
-remember a refusal.
-
----
-
-## 170 — low — One inviting node can take every place a host keeps for invitations
-
-> **Status — open.**
-
-**Where** — `src/proto2/invitations.py`, `HostBook.place`.
-
-**What happens** — a host keeps 64 invitations and 7 short codes, whoever placed
-them. One designated node that asks for 64 long invitations of 30 days leaves none
-to the others, who get `host_full`.
-
-**Fixing it** — a share per issuer, as `V2_ADMITS_PER_HOST` does for the ADMIT.
-
----
-
-## 171 — high — A node with no neighbour never dials its `entry_points`
-
-> **Status — open.** Run on 2026-12-29: a node alone with one entry point dialled
-> nothing in six seconds, and its pass had not run once.
-
-**Where** — `src/mesh/invites.py`, `_try_entry_points`, called only from
-`_invites_pass`, itself called only from `_sealing_pass`. `_sealing_loop`
-(`src/mesh/sealing.py`) sleeps while `_sealing_busy()` is false, which is when there
-is no sealed link, no session and no exchange: exactly the case the setting is for.
-
-**What happens** — a machine whose remembered addresses are all dead stays out of
-the network, though the operator gave it an address that works.
-
-**Until then** — there is no longer an operation to dial an address by hand: give the
-machine a long invitation of the same network, which carries addresses that work.
-
-**Fixing it** — count "entry points are set and no link is authenticated" as busy,
-or give them their own timer. The same pass sends the inviter's waiting messages.
-
----
-
-## 172 — medium — Closing version 1 from the command line does not say which machines it cuts off
-
-> **Status — open.**
-
-**Where** — `Registry.not_ready` and `NetworkMixin.change_authority`.
-
-**What happens** — the closing is refused while a machine has not confirmed version
-2, but only machines holding a version-2 document are counted. One known by its
-version-1 certificate alone (`known` in `members status`) is not. The docstring of
-`not_ready` says the node adds it; nothing does. The console page shows them and
-asks; `nmeshctl members authority --legacy_allowed false` closes without a word,
-and those machines are out until they get a new invitation.
-
-**Until then** — read `known` in `nmeshctl members status` first; it must be empty.
-
----
-
 ## 173 — medium — A version-1 link does not encrypt its frames
 
 > **Status — fixed between upgraded nodes, open on every version-1 link.**
@@ -545,27 +398,6 @@ Application data is encrypted end to end and stays unreadable. A version-2 link
 seals whole frames, header included (`src/proto2/sealed.py`).
 
 **Closing it** — upgrade both ends; close version 1 so that none can come back.
-
----
-
-## 174 — medium — A link under a minute old is kept against the one that replaces it
-
-> **Status — open.**
-
-**What happens** — a machine links to node A, then changes network within a minute.
-It dials A again and proves who it is; A still holds the first link, sees two of one
-medium, and closes the **new** one (`_all_but_the_agreed`: only a keeper older than
-`_HANDSHAKE_DEADLINE`, 60 s, counts as a ghost). The machine dials about twice a
-second for nothing until the minute is over: 54 s without a network, against 2 s once
-the link was older.
-
-**Reproducing it** — take the 61 s wait out of
-`test_a_laptop_that_changes_wifi_is_back_within_ten_seconds` (`tests/lab/test_moving.py`).
-It fails nearly always; a UDP link, which is another medium, now and then gets through.
-
-**Fixing it** — when both links were dialled by the same end, that end chose: it
-dialled again because the first is gone. Keep the newer, or probe the older one
-before closing the one that just proved itself.
 
 ---
 
@@ -755,8 +587,8 @@ Open. None of them costs a node its identity or its membership.
 | 49 | medium | A UDP FIN refreshed the link it closed | fixed |
 | 50 | medium | A full send queue was read as a dead link | fixed |
 | 51 | high | A peer that stops reading its TCP socket froze the keepalive loop | fixed |
-| 52 | medium | Receive loops still await their sends (open) | open |
-| 53 | low | Every new link costs a ~360 kB catch-up burst each way (open) | open |
+| 52 | medium | Receive loops still await their sends | fixed: `mesh/sending.py`, `_Peer.post` and `pass_on` (`tests/test_sending.py`) |
+| 53 | low | Every new link costs a ~360 kB catch-up burst each way | fixed between upgraded nodes: HAVE, `mesh/catchup.py` (`tests/test_catchup.py`) |
 | 54 | high | The UDP SACK was one bit off | fixed |
 | 55 | medium | A UDP link both ends accepted held a slot for ever | fixed |
 | 56 | low | Link-local addresses were advertised | fixed |
@@ -860,14 +692,16 @@ Open. None of them costs a node its identity or its membership.
 | 166 | low | A manual connect block does not list the public UDP address STUN found | gone: manual connect blocks were removed |
 | 167 | low | A shared-directory peer known before the update is not dialled again | open |
 | 168 | medium | A write the disk refused, or a table that changed under it, was taken for done | fixed: said, and tried again after a minute (`tests/test_membership_on_disk.py`) |
-| 169 | medium | A date in the future stretches a membership or an invitation | open |
-| 170 | low | One inviting node can take every place a host keeps for invitations | open |
-| 171 | high | A node with no neighbour never dials its `entry_points` | open |
-| 172 | medium | Closing version 1 from the command line does not say which machines it cuts off | open |
+| 169 | medium | A date in the future stretches a membership or an invitation | fixed: `V2_AHEAD_MAX`, 400 days, since a late clock must still connect |
+| 170 | low | One inviting node can take every place a host keeps for invitations | fixed: a share per inviter (`V2_HOSTED_PER_ISSUER`, `V2_SHORT_PER_ISSUER`) |
+| 171 | high | A node with no neighbour never dials its `entry_points` | fixed: `_invites_busy` keeps the pass awake (`tests/test_v2_network.py`) |
+| 172 | medium | Closing version 1 from the command line does not say which machines it cuts off | fixed: refused with `cuts_off` unless `cut_off` is given |
 | 173 | medium | A version-1 link does not encrypt its frames | fixed between upgraded nodes; open on every version-1 link |
-| 174 | medium | A link under a minute old is kept against the one that replaces it | open |
+| 174 | medium | A link under a minute old is kept against the one that replaces it | fixed: `_CROSSED_DIALS`, 10 s (`tests/test_duplicate_links.py`, `tests/lab/test_moving.py`) |
 | 175 | low | Two machines behind the hardest boxes stay relayed | open, by nature |
 | 176 | high | Hole punching never worked between two ordinary boxes: each end was told an address its relay saw on another connection | fixed: `mesh/traversal.py` (`tests/test_v2_traversal.py`, `tests/lab/test_boxes.py`) |
+| 177 | high | A peer that shook hands and hung up was dialled twice a second for ever | fixed: `_LINK_LASTED` (`tests/test_links.py`) |
+| 178 | medium | A peer could make this node connect to a machine of its own network, or to itself | fixed: `_where_to_dial` (`tests/test_gossiped_addresses.py`) |
 | P1 | perf | The packet dispatch table is rebuilt for every packet | fixed |
 | P2 | perf | `NodeID.distance` is a Python loop over 20 bytes | fixed |
 | P3 | perf | `get_closest` materialises and sorts the whole routing table | fixed |

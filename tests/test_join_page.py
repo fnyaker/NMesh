@@ -315,7 +315,7 @@ def test_version_1_is_not_closed_on_a_machine_nobody_gave_up():
     ready = _run(press, members__status=[_ok(**{**late, "not_ready": []})],
                  members__authority=[_ok()])
     assert dict(ready["calls"])["members.authority"] == {
-        "legacy_allowed": False, "given_up": []}
+        "legacy_allowed": False, "given_up": [], "cut_off": True}
 
 
 def test_the_steps_to_version_2_leave_with_version_1():

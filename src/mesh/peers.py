@@ -157,6 +157,8 @@ class _Peer:
         # The far end redialled a link we had closed for being idle: it wants
         # this one, so it is not ours to close again.
         self.peer_wants: bool = False
+        # It said what it holds, and was sent the rest (`catchup.py`).
+        self.caught_up: bool = False
         # The far end said it was closing this link on purpose: its ending is
         # not a loss to chase.
         self.released: bool = False

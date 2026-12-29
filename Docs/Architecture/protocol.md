@@ -139,7 +139,9 @@ and gone once they update.
 | LINK_RELEASE | 0x34 | **direct**, empty: "I am closing this link on purpose". The receiver only stops treating its end as a loss to chase (`peer.released`, read by `_note_node_lost`); a payload is charged as abuse and ignored. Sent by `_prune_idle_links` to a peer that announced `linkrelease`, never to one that did not |
 | LINK2 | 0x35 | **direct**, both ids zero: every step of the version-2 link exchange, replacement of keys, and `JOINED` ([`links-and-sessions.md`](links-and-sessions.md#the-link-exchange)) |
 | GOV | 0x36 | **direct**, sealed links only: the signed documents of the network, compared (HAVE) and handed over (PUT) ([`network.md`](network.md#how-they-spread)) |
+| HAVE | 0x37 | **direct**, once per link: `type(1) ‖ count(2) ‖ count × 8 bytes` per kind of gossiped record we hold; the receiver sends the others. Negotiated as `have` ([`routing.md`](routing.md#catching-a-new-neighbour-up-meshcatchuppy)) |
 
+0x38 to 0x3B are kept for the updates of version 3 and may carry nothing else.
 Numbers 0x0A, 0x0B, 0x14, 0x15 and 0x30 belonged to the invitations of version 1.
 They are never given to another message.
 

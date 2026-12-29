@@ -374,7 +374,12 @@ class TestClosingVersion1:
         with pytest.raises(NotAllowed):             # the old one is not ready
             await root.change_authority(legacy_allowed=False)
         ready = root.network_status()["not_ready"]
-        await root.change_authority(legacy_allowed=False, given_up=ready)
+        assert [row["node"] for row in root.network_status()["known"]] == [_hex(old)]
+        with pytest.raises(NotAllowed) as refusal:  # known by a certificate alone
+            await root.change_authority(legacy_allowed=False, given_up=ready)
+        assert refusal.value.why == "cuts_off"
+        await root.change_authority(legacy_allowed=False, given_up=ready,
+                                    cut_off=True)
         await until(lambda: not linked(deputy, old), what="the end of v1")
 
 
@@ -487,3 +492,27 @@ class TestWhatIsShown:
         await root.accept_member(row["node"])
         status = root.network_status()
         assert _hex(one) in {r["node"] for r in status["members"]} and not status["known"]
+
+
+class TestTheWayBackIn:
+    async def test_a_node_that_is_alone_dials_its_entry_points(self, air):
+        root, one = await _network(air, ONE)
+        await until(lambda: one._registry.own_credential(int(time.time())),
+                    what="the membership")
+        one.set_entry_points([root.air_uri])
+        one._never_dialled = root._never_dialled = lambda node_id: True
+        for peer in list(one._peers):
+            one._end_link(peer, "cut by the test")
+        await until(lambda: linked(one, root), what="the entry point")
+
+    async def test_and_one_that_never_had_a_link_does_too(self, air):
+        """The loop that does it slept until a link opened."""
+        dialled, node = [], air.node(ONE, listen=False)
+
+        async def dial(node_id, name, uri, *_):
+            dialled.append(uri)
+
+        node._open_dial = dial
+        await air.start()
+        node.set_entry_points(["tcp://93.184.216.9:443"])
+        await until(lambda: dialled, what="the dial")

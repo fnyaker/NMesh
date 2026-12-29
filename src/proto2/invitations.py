@@ -9,9 +9,9 @@ from dataclasses import dataclass, field, replace
 from enum import IntEnum
 
 from ..mesh.constants import (V2_CLOCK_TOLERANCE, V2_HOSTED_INVITES,
-                              V2_INVITE_HOSTS, V2_LONG_SECONDS_MAX,
-                              V2_PROVISIONAL_SECONDS, V2_SHORT_SECONDS_MAX,
-                              V2_SHORT_SLOTS)
+                              V2_HOSTED_PER_ISSUER, V2_INVITE_HOSTS, V2_LONG_SECONDS_MAX,
+                              V2_PROVISIONAL_SECONDS, V2_SHORT_PER_ISSUER,
+                              V2_SHORT_SECONDS_MAX, V2_SHORT_SLOTS)
 from . import wire
 from .codes import Host, check_uri, encode_hosts, joiner_mac, read_hosts
 from .documents import Admit, Grant
@@ -226,7 +226,11 @@ class HostBook:
         taken = {h.slot for h in self._held.values()}
         slot = next((s for s in range(V2_SHORT_SLOTS) if s not in taken),
                     None) if short else NO_SLOT
-        if slot is None or len(self._held) >= V2_HOSTED_INVITES:
+        theirs = [h.form for h in self._held.values() if h.issuer == peer]
+        if (slot is None or len(self._held) >= V2_HOSTED_INVITES
+                or peer != own and (        # nobody else takes every place
+                    len(theirs) >= V2_HOSTED_PER_ISSUER or short
+                    and theirs.count(Form.SHORT) >= V2_SHORT_PER_ISSUER)):
             return answer(PlaceStatus.FULL)
         self._held[grant.invite_id] = Hosted(
             message.grant, grant.invite_id, grant.issuer, grant.issued_at,

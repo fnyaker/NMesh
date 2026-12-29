@@ -117,16 +117,21 @@ STOP_RELAY = "stoprelay"
 # never announced it is simply closed on, as before.
 LINK_RELEASE = "linkrelease"
 
+# Saying, on a new link, which gossiped records we hold, so that the other end
+# sends the rest and not all of them (`mesh/catchup.py`).
+HAVE = "have"
+
 SPOKEN = frozenset({CORE, KADEMLIA, E2E, DIRECTORY, PSEUDO, CATALOG, RELEASE,
                     REACH, RENEW, REVOKE, ABUSE, KEEPALIVE, MLO, PACKAGES, HANDOVER, SPEEDTEST,
-                    BLAKE2B_IDS, STOP_RELAY, LINK_RELEASE})
+                    BLAKE2B_IDS, STOP_RELAY, LINK_RELEASE, HAVE})
 
 # Planes added *after* this negotiation existed. Silence about one of these is
 # not a node from before the name — it is a node that has never heard of it,
 # and sending it the new thing is exactly what rule 2 forbids. See
 # ``MeshNode.peer_announces``, which is the predicate these are asked through.
 SINCE_NEGOTIATION = frozenset({KEEPALIVE, MLO, PACKAGES, HANDOVER,
-                               SPEEDTEST, BLAKE2B_IDS, STOP_RELAY, LINK_RELEASE})
+                               SPEEDTEST, BLAKE2B_IDS, STOP_RELAY, LINK_RELEASE,
+                               HAVE})
 
 
 class FeatureError(Exception):

@@ -30,6 +30,7 @@ from src.cert import Certificate
 from src.control import frame
 from src.crypto import CryptoIdentity
 from src.ip_utils import gossip_address_ok
+from src.mesh import catchup
 from src.mesh import codecs
 from src.node_id import NodeID
 from src.packet import Packet, PacketError
@@ -525,6 +526,12 @@ def _address(data: bytes):
             assert not there.is_multicast and sockaddr[1] not in range(1, 80)
 
 
+def _catch_up_seeds() -> list[bytes]:
+    return [lambda: catchup.encode_have([(0x18, [b"a", b"b"]), (0x24, [])]),
+            lambda: catchup.encode_have([(n, [b"%d" % n]) for n in range(5)]),
+            bytes]
+
+
 TARGETS = [
     # The core: what any peer, authenticated or not, can put on a link.
     Target("packet", lambda d: Packet.unpack(d), (PacketError,), _seeds(_packet_seeds)),
@@ -540,6 +547,7 @@ TARGETS = [
     Target("entries", _decode_entries, (ValueError,), _seeds(_entries_seeds)),
     Target("cert_hints", _decode_hints, (), _seeds(_hints_seeds)),
     Target("ping_tail", _decode_ping_tail, (ValueError,), _seeds(_ping_tail_seeds)),
+    Target("catch_up", catchup.parse_have, (), _seeds(_catch_up_seeds)),
     Target("features", features.decode, (), _seeds(_features_seeds)),
     Target("bundle", _bundle_unpack, (bundle.BundleError,), _seeds(_bundle_seeds)),
     Target("spool", _spool_parse, (), _seeds(_spool_seeds), max_len=8192),

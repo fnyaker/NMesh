@@ -584,8 +584,11 @@ A node is wanted for any of five reasons, most urgent first:
 - **What was true when it was named is read again when it falls due**
   (`_no_longer_wanted`): the link recovered, a second one came by itself, nobody
   is using this node any more.
-- **What outlives the want.** A link that comes up clears `LOST`, `NEAR` and
-  `MEDIUM`. `RESCUE` and `SECOND` keep their back-off when they are dropped, or a
+- **What outlives the want.** A link that comes up clears `NEAR` and `MEDIUM`, and
+  ends the chase of `LOST` but keeps what it cost: lost again within `_LINK_LASTED`
+  (30 s), it counts as one more failure, or a peer that answers and hangs up would be
+  dialled twice a second for ever. While a node is chased, `NEAR` brings nothing
+  forward. `RESCUE` and `SECOND` keep their back-off when they are dropped, or a
   link flapping round the threshold would buy a dial each time it crosses it; only
   a dial that worked clears it.
 
@@ -946,6 +949,21 @@ it sends is genuinely new, and sending to every peer turned one accepted claim
 into (peers − 1) transmissions of ~5.3 kB. An epidemic still covers a connected
 mesh at this width; that is what an epidemic does.
 
-The fan-out also runs off the receive loop (`_spawn_bounded`): awaiting a send to
-every peer meant one peer with a full send buffer stalled the link the announce
-had arrived on.
+The fan-out (`_fan_out`) waits for no link: each copy is left on its way out, and one
+that has no room there is dropped and logged.
+
+## Catching a new neighbour up (`mesh/catchup.py`)
+
+Gossip reaches who is linked when it passes. A new link is told the rest: apps,
+releases, names, packages, revocations.
+
+- **Each end first says what it holds**: HAVE (0x37), for each kind of record the
+  first 8 bytes of the BLAKE2b of each, `_HAVE_NAMES` (1024) at most. The other sends
+  what is not named, in the order worth sending: ours first, then the newest. A link
+  that comes back costs a few hundred bytes; it used to cost some 360 kB each way.
+- **Once per link.** The answer is a burst, so a second HAVE is dropped. One that does
+  not parse is charged. The short names prove nothing and need not: records are
+  verified on arrival as ever, and one made to resemble another hides only itself.
+- **Negotiated** as `have`. A neighbour that did not announce it is sent everything.
+- **Filing in the directory again** (`_links_grew`) waits until there are twice as many
+  links as at the last filing. It used to run at each new link, and asks many nodes.

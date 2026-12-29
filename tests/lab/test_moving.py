@@ -46,7 +46,7 @@ def test_a_laptop_that_changes_wifi_is_back_within_ten_seconds(lab, away, absent
     if absent:
         nodes[2].stop()
     cafe = lab.box("cafe")
-    time.sleep(61)                  # a link younger than that: BUGSVULNS.MD, 174
+    time.sleep(11)                  # `_CROSSED_DIALS`: younger, it could be a double dial
     laptop.unplug()
     time.sleep(away)
     laptop.move(cafe)
