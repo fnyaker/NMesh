@@ -21,6 +21,9 @@ async function signIn(page, url){
   await page.click('#login-form button[type=submit]');
   await page.waitForSelector('#shell:not(.hidden)');
   await page.waitForFunction(() => !!STATE && !!NET);
+  // Another machine's letters are wider, and so are other languages' words.
+  await page.evaluate(() => document.querySelectorAll('.subnav button').forEach(
+    (el) => { el.style.letterSpacing = '.06em'; }));
 }
 // One step, at a desk and on a phone: nothing may stick out of either.
 async function look(page, name){

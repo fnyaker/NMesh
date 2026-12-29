@@ -410,7 +410,7 @@ details.card[open]>summary{border-bottom:1px solid var(--border)}
 .segmented button:hover{background:var(--surface-3);color:var(--text)}
 .segmented button[aria-selected="true"]{background:var(--surface);color:var(--text);
   box-shadow:var(--shadow-1)}
-.subnav{display:flex;gap:var(--s-1);border-bottom:1px solid var(--border);overflow-x:auto}
+.subnav{display:flex;flex-wrap:wrap;gap:0 var(--s-1);border-bottom:1px solid var(--border)}
 .subnav button{border:0;background:transparent;border-radius:0;color:var(--text-muted);
   min-height:38px;padding:0 var(--s-3);border-bottom:2px solid transparent;margin-bottom:-1px}
 .subnav button:hover{background:transparent;color:var(--text);border-color:var(--border-strong)}
