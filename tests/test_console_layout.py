@@ -124,9 +124,10 @@ class TestTheSpeedTestShowsWhatItMeasured:
         render = js.split("  render(view, extras, options){", 1)[1].split("\n  },\n", 1)[0]
         assert "this.speedHTML(view.id)" in render
         tiles = js.split("  speedHTML(id){", 1)[1].split("\n  },\n", 1)[0]
-        for label in ("Each way", "Latency at rest", "Latency under load", "Lost"):
-            assert f'"{label}"' in tiles
-        assert "only-expert" in tiles
+        for label in ("speed_each_way", "latency_at_rest", "latency_under_load", "lost"):
+            assert f't("node.{label}")' in tiles
+        # The whole block of numbers is expert mode's, this one included.
+        assert render.index("only-expert") < render.index("this.speedHTML")
 
     def test_a_context_switch_drops_the_last_measurement(self):
         js = webassets.nodeview.JS

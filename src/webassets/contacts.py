@@ -23,7 +23,7 @@ CONTACTS_HTML = """<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#f6f8fa" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#0a0e13" media="(prefers-color-scheme: dark)">
-<title>NMesh Contacts</title>
+<title data-i18n="contacts.page_title">NMesh Contacts</title>
 <script src="/theme.js"></script>
 <script src="/i18n.js"></script>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
@@ -201,6 +201,14 @@ CONTACTS_HTML = """<!doctype html>
   </div>
 </dialog>
 
+<dialog id="report" aria-labelledby="report-title">
+  <div class="sheet">
+    <header class="sheet-head"><h2 id="report-title"></h2></header>
+    <div class="sheet-body"><ul id="report-lines"></ul></div>
+    <footer class="sheet-foot"><button class="primary" data-shut="report" data-i18n="common.close"></button></footer>
+  </div>
+</dialog>
+
 <div id="toasts" class="toasts" role="status" aria-live="polite"></div>
 <script src="/contacts.js"></script>
 </body>
@@ -255,6 +263,10 @@ CONTACTS_PAGE_CSS = """
   background:var(--surface);display:flex;flex-direction:column;gap:var(--s-2)}
 .ct-offer .btn-row{display:flex;gap:var(--s-2)}
 
+.sheet-body>.search{flex:none;max-width:none}
+#report-lines{margin:0;padding-left:var(--s-4);display:grid;gap:var(--s-2);list-style:disc}
+.ct-like{display:block;color:var(--danger);font-size:var(--fs-xs);overflow-wrap:anywhere}
+
 .ct-search{padding:var(--s-3)}
 .ct-search .search{max-width:none;width:100%}
 .ct-detail{background:var(--canvas)}
@@ -307,7 +319,8 @@ CONTACTS_PAGE_JS = r"""
 
 const COLORS = ["blue","green","teal","amber","red","purple","pink","gray"];
 let ST = {me:"", books:[], offers:[], contacts:[], names:{}, book:""};
-let bookId = "", current = null, draft = null, dirty = false, timer = null, hits = [];
+let bookId = "", current = null, draft = null, dirty = false, timer = null;
+let hits = [], shareHits = [];     // what each of the two searches found last
 let formMode = "create";
 
 SESSION.onLost = () => {
@@ -326,6 +339,11 @@ const initials = (s) => { s = (s || "").trim(); return s ? s.slice(0, 2).toUpper
 const bookOf = (id) => ST.books.find((b) => b.id === id) || null;
 const isNode = (s) => /^[0-9a-f]{40}$/.test(s);
 const nodeName = (id) => ST.names[id] || "";
+// A name somebody gave themselves, the identifier in small under it, and a word
+// when it is a contact's name on a machine that is not that contact's.
+const idHTML = (id) => '<span class="ct-sub mono truncate">' + esc(shortId(id)) + "</span>";
+const likeHTML = (name) => name
+  ? '<span class="ct-like">' + esc(t("contacts.same_name_as", {name})) + "</span>" : "";
 
 // What a refusal is called is the page's word, never the node's: the node sends
 // a stable code (`why`) and each language says it in its own.
@@ -344,10 +362,11 @@ async function call(op, data){
 
 // ---- polling ---------------------------------------------------------------
 async function poll(){
+  const book = bookId;
   let j;
   try{ j = await FEED.read("/api/contacts/state", {book: bookId}); }
   catch(_){ j = null; }
-  if(!j) return;
+  if(!j || bookId !== book) return;          // another book was opened meanwhile
   ST = Object.assign(ST, j);
   if(!bookId || !bookOf(bookId)) bookId = j.book || "";
   renderBooks(); renderOffers(); renderBook(); renderRows();
@@ -356,7 +375,8 @@ async function poll(){
     if(found) fillEditor(found, true); else closeEditor();
   }
 }
-function pickBook(id){
+async function pickBook(id){
+  if(!(await mayLeave())) return;
   bookId = id; current = null; closeEditor(); view("list");
   $("search").value = "";
   poll();
@@ -380,8 +400,8 @@ function renderBooks(){
 function renderBook(){
   const b = bookOf(bookId);
   $("book-title").textContent = b ? b.name : "";
-  $("book-sub").textContent = b ? roleText(b) + (b.role !== "owner" && nodeName(b.owner)
-    ? " · " + nodeName(b.owner) : "") : "";
+  $("book-sub").textContent = b ? roleText(b) + (b.role !== "owner"
+    ? " · " + nodeLabel(b.owner, nodeName(b.owner)) : "") : "";
   $("add").disabled = !b || !b.writable;
   $("book-share").hidden = !b || b.role !== "owner";
   $("book-share").innerHTML = icon("share");
@@ -393,10 +413,13 @@ function renderOffers(){
   const host = $("offers");
   host.hidden = !ST.offers.length;
   setHTML(host, ST.offers.map((o) =>
-    '<div class="ct-offer"><div><b>' + esc(o.name) + '</b><div class="tiny muted">' +
-    esc(t("contacts.offer.from", {who: nodeName(o.from) || shortId(o.from)})) + " · " +
+    '<div class="ct-offer"><div><b>' + esc(o.name) + "</b>" +
+    '<div class="small">' + esc(o.saved || o.pseudo
+      ? t("contacts.offer.from", {who: o.saved || o.pseudo})
+      : t("contacts.offer.from_unknown")) + "</div>" + idHTML(o.from) + likeHTML(o.like) +
+    '<div class="tiny muted">' +
     esc(o.role === "write" ? t("contacts.role.write") : t("contacts.role.read")) + " · " +
-    esc(t("count.contact", {count: o.count})) + '</div></div>' +
+    esc(t("count.contact", {count: o.count})) + "</div></div>" +
     '<div class="btn-row"><button class="primary" data-a="yes" data-b="' + esc(o.book) +
     '" data-f="' + esc(o.from) + '">' + esc(t("contacts.offer.accept")) + '</button>' +
     '<button data-a="no" data-b="' + esc(o.book) + '" data-f="' + esc(o.from) + '">' +
@@ -420,8 +443,9 @@ function renderRows(){
       (c.id === current) + '"><span class="ct-av">' + esc(initials(rowName(c))) + '</span>' +
     '<span class="ct-body"><span class="ct-name truncate">' + esc(rowName(c)) + '</span>' +
     '<span class="ct-sub truncate">' + esc(c.nodes.length
-      ? (nodeName(c.nodes[0].id) || c.nodes[0].label || shortId(c.nodes[0].id))
+      ? [nodeName(c.nodes[0].id) || c.nodes[0].label, shortId(c.nodes[0].id)].filter(Boolean).join(" · ")
       : t("contacts.no_node")) + "</span></span>" +
+    ((ST.unsent || []).includes(c.id) ? '<span class="badge warn">' + esc(t("contacts.unsent")) + "</span>" : "") +
     (c.fav ? icon("star", "", "ct-fav") : "") + "</button>").join(""));
 }
 
@@ -466,7 +490,8 @@ function fillEditor(entry, quiet){
   $("chat-link").hidden = !first;
   if(first) $("chat-link").setAttribute("href", "/chat#c/" + first);
   fillMove();
-  setMessage("editor-msg", writable ? "" : t("contacts.err.read_only"));
+  setMessage("editor-msg", !writable ? t("contacts.err.read_only")
+    : (ST.unsent || []).includes(entry.id) ? t("contacts.unsent_hint") : "");
   dirty = false;
   if(!quiet) view("detail");
 }
@@ -481,7 +506,15 @@ function closeEditor(){
   if(view() === "detail") view("list");
   renderRows();
 }
-function openContact(id){
+// What was typed is not thrown away because something else was pressed.
+async function mayLeave(){
+  if(!dirty || !draft) return true;
+  return confirmAction({title: t("contacts.discard.title"),
+    body: "<p>" + esc(t("contacts.discard.body")) + "</p>",
+    confirmLabel: t("contacts.discard.confirm"), danger: true});
+}
+async function openContact(id){
+  if(!(await mayLeave())) return;
   const entry = ST.contacts.find((c) => c.id === id);
   if(!entry) return;
   current = id; fillEditor(entry); renderRows();
@@ -505,14 +538,18 @@ async function saveContact(event){
   await withBusy($("save"), async () => {
     const r = await call("save", payload);
     if(!r.ok){ setMessage("editor-msg", failure(r.body), true); return; }
-    const target = $("f-move").value;
-    if(target && r.body.contact)
-      await call("move", {book: bookId, to: target, id: r.body.contact.id});
-    toast(t("common.saved"));
-    dirty = false; current = r.body.contact ? r.body.contact.id : null;
-    if(target){ closeEditor(); }
+    const target = $("f-move").value, saved = r.body.contact;
+    const moved = target && saved
+      ? await call("move", {book: bookId, to: target, id: saved.id}) : null;
+    dirty = false; current = saved ? saved.id : null;
+    if(moved && moved.ok){
+      toast(t("contacts.move.done", {name: rowName(saved), book: (bookOf(target) || {}).name || ""}), "ok");
+      closeEditor();
+    }else if(!moved) toast(t("common.saved"));
     await poll();
-    if(current) openContact(current);
+    if(current) await openContact(current);
+    if(moved && !moved.ok)
+      setMessage("editor-msg", t("contacts.move.failed", {reason: failure(moved.body)}), true);
   });
 }
 async function deleteContact(){
@@ -571,8 +608,8 @@ function memberRows(b){
   const rows = Object.keys(b.members || {}).map((node) => {
     const m = b.members[node];
     return '<div class="ct-person"><span class="ct-body"><span class="ct-name truncate">' +
-      esc(nodeName(node) || shortId(node)) + '</span><span class="ct-sub">' +
-      esc(m.state === "offered" ? t("contacts.share.pending") : t("contacts.share.active")) + " · " +
+      esc(nodeName(node) || shortId(node)) + "</span>" + (nodeName(node) ? idHTML(node) : "") +
+      '<span class="ct-sub">' + esc(m.state === "offered" ? t("contacts.share.pending") : t("contacts.share.active")) + " · " +
       esc(m.role === "write" ? t("contacts.role.write") : t("contacts.role.read")) + "</span></span>" +
       '<span class="btn-row"><button data-a="role" data-n="' + esc(node) + '" data-r="' +
       (m.role === "write" ? "read" : "write") + '">' +
@@ -599,13 +636,23 @@ async function invite(node){
 }
 
 // ---- people: everyone on the network who answers to a name ------------------
+async function search(q){
+  try{
+    const r = await apiJson("/api/contacts/people?q=" + encodeURIComponent(q));
+    return r.ok ? (r.data.results || []) : null;
+  }catch(error){ if(isStale(error)) throw error; return null; }
+}
 async function findPeople(q){
   q = (q || "").trim();
   const host = $("people-rows");
   if(!q){ setHTML(host, ""); return; }
   setHTML(host, skeletonHTML(3));
-  const r = await apiJson("/api/contacts/people?q=" + encodeURIComponent(q));
-  hits = (r.data && r.data.results) || [];
+  const found = await search(q);
+  // A slow answer to an earlier word must not replace a later one: somebody
+  // would press Add on a row that is not the person it was a moment ago.
+  if($("people-q").value.trim() !== q || !$("people").open) return;
+  if(!found){ setHTML(host, errorHTML(t("common.failed"))); return; }
+  hits = found;
   if(!hits.length){ setHTML(host, emptyHTML(t("contacts.people.none"), t("contacts.people.none_hint"))); return; }
   setHTML(host, hits.map((h, i) => personRow(h, i)).join(""));
 }
@@ -615,8 +662,8 @@ function personRow(h, i){
       '<span class="ct-body"><span class="ct-name truncate">' + esc(h.name) + '</span><span class="ct-sub truncate">' +
       esc(h.book_name) + '</span></span><span class="badge">' + esc(t("contacts.people.saved")) + "</span></div>";
   return '<div class="ct-person"><span class="ct-av">' + esc(initials(h.pseudo)) + '</span>' +
-    '<span class="ct-body"><span class="ct-name truncate">' + esc(h.pseudo) + '</span><span class="ct-sub mono truncate">' +
-    esc(shortId(h.node)) + '</span></span>' +
+    '<span class="ct-body"><span class="ct-name truncate">' + esc(h.pseudo) + "</span>" +
+    idHTML(h.node) + likeHTML(h.like) + "</span>" +
     (h.saved ? '<span class="badge">' + esc(t("contacts.people.saved")) + "</span>"
              : '<button class="primary" data-a="pick" data-i="' + i + '">' + esc(t("common.add")) + "</button>") + "</div>";
 }
@@ -624,8 +671,9 @@ function openPeople(){
   $("people-q").value = ""; $("people-id").value = ""; setHTML("people-rows", "");
   $("people").showModal(); $("people-q").focus();
 }
-function addFromPeople(node, name){
+async function addFromPeople(node, name){
   $("people").close();
+  if(!(await mayLeave())) return;
   newContact({name: name || "", nodes: [{id: node, label: ""}]});
 }
 
@@ -644,8 +692,18 @@ async function importFile(file){
   const text = await file.text();
   const r = await call("import", {book: bookId, text});
   if(!r.ok){ toast(failure(r.body), "danger"); return; }
-  toast(t("contacts.import.done", {count: r.body.added}),
-        "", r.body.skipped ? t("contacts.import.skipped", {count: r.body.skipped}) : "");
+  const said = r.body;
+  const lines = [["same", "contacts.import.same"], ["differ", "contacts.import.differ"],
+                 ["full", "contacts.import.full"], ["details_dropped", "contacts.import.details"]]
+    .filter(([name]) => said[name]).map(([name, key]) => t(key, {count: said[name]}));
+  if(said.more) lines.push(t("contacts.import.more"));
+  const title = said.added ? t("contacts.import.done", {count: said.added}) : t("contacts.import.nothing");
+  // What was left out is something to read, not something that fades away.
+  if(lines.length){
+    $("report-title").textContent = title;
+    setHTML("report-lines", lines.map((line) => "<li>" + esc(line) + "</li>").join(""));
+    $("report").showModal();
+  }else toast(title, said.added ? "ok" : "");
   poll();
 }
 
@@ -655,11 +713,14 @@ function bind(){
   $("book-new").addEventListener("click", () => openBookForm("create"));
   $("to-books").innerHTML = icon("back"); $("to-list").innerHTML = icon("back");
   $("to-books").addEventListener("click", () => view("books"));
-  $("to-list").addEventListener("click", () => { closeEditor(); view("list"); });
+  $("to-list").addEventListener("click", async () => {
+    if(await mayLeave()){ closeEditor(); view("list"); }
+  });
   $("fav").innerHTML = icon("star");
   $("fav").addEventListener("click", () => { if(draft){ setFav(!draft.fav); dirty = true; } });
   $$("[data-close]").forEach((b) => { b.innerHTML = icon("close");
     b.addEventListener("click", () => $(b.dataset.close).close()); });
+  $$("[data-shut]").forEach((b) => b.addEventListener("click", () => $(b.dataset.shut).close()));
   $("book-list").addEventListener("click", (e) => {
     const b = e.target.closest(".ct-book"); if(b) pickBook(b.dataset.id);
   });
@@ -679,6 +740,7 @@ function bind(){
   $("del").addEventListener("click", deleteContact);
   $("node-add").addEventListener("click", () => {
     readNodes(); draft.nodes.push({id:"", label:""}); paintNodes();
+    dirty = true;               // or the next read paints the row away
     const last = $$(".ct-node input", $("f-nodes")); if(last.length) last[last.length - 2].focus();
   });
   $("f-nodes").addEventListener("click", (e) => {
@@ -704,22 +766,31 @@ function bind(){
   $("sh-node").addEventListener("input", debounce(async (e) => {
     const q = e.target.value.trim();
     if(q.length < 2 || isNode(q.toLowerCase())){ setHTML("sh-hits", ""); return; }
-    const r = await apiJson("/api/contacts/people?q=" + encodeURIComponent(q));
-    hits = ((r.data && r.data.results) || []).filter((h) => h.kind === "node");
-    setHTML("sh-hits", hits.map((h, i) => '<div class="ct-person"><span class="ct-body"><span class="ct-name truncate">' +
-      esc(h.pseudo) + '</span><span class="ct-sub mono truncate">' + esc(shortId(h.node)) + '</span></span>' +
+    const found = await search(q);
+    if($("sh-node").value.trim() !== q || !$("share").open) return;    // as above
+    if(!found){ setMessage("share-msg", t("common.failed"), true); return; }
+    // A saved person has a node too, and is who a book is shared with first.
+    shareHits = [];
+    for(const h of found)
+      if(h.kind === "node"){
+        if(!shareHits.some((s) => s.node === h.node)) shareHits.push(h);
+      }else for(const n of h.nodes || [])
+        if(isNode(n.id) && !shareHits.some((s) => s.node === n.id))
+          shareHits.push({node: n.id, pseudo: h.name, like: ""});
+    setHTML("sh-hits", shareHits.map((h, i) => '<div class="ct-person"><span class="ct-body"><span class="ct-name truncate">' +
+      esc(h.pseudo) + "</span>" + idHTML(h.node) + likeHTML(h.like) + "</span>" +
       '<button data-a="invite" data-i="' + i + '">' + esc(t("contacts.share.invite")) + "</button></div>").join(""));
   }, 300));
   $("sh-hits").addEventListener("click", (e) => {
     const b = e.target.closest('[data-a="invite"]'); if(!b) return;
-    const h = hits[Number(b.dataset.i)]; if(h) invite(h.node);
+    const h = shareHits[Number(b.dataset.i)]; if(h) invite(h.node);
   });
   $("share-members").addEventListener("click", async (e) => {
     const b = e.target.closest("button"); if(!b) return;
     const r = b.dataset.a === "revoke"
       ? await call("unshare", {book: bookId, node: b.dataset.n})
       : await call("share", {book: bookId, node: b.dataset.n, role: b.dataset.r});
-    if(!r.ok) setMessage("share-msg", failure(r.body), true);
+    setMessage("share-msg", r.ok ? "" : failure(r.body), !r.ok);
     await poll(); setHTML("share-members", memberRows(bookOf(bookId)));
   });
   $("book-menu").addEventListener("click", () => {
@@ -732,7 +803,10 @@ function bind(){
   });
   $("m-rename").addEventListener("click", () => { $("menu-dialog").close(); openBookForm("rename"); });
   $("m-default").addEventListener("click", async () => {
-    $("menu-dialog").close(); await call("book", {action:"default", book: bookId}); poll();
+    $("menu-dialog").close();
+    const r = await call("book", {action:"default", book: bookId});
+    if(!r.ok) toast(failure(r.body), "danger");
+    poll();
   });
   $("m-export").addEventListener("click", exportBook);
   $("m-import").addEventListener("change", (e) => { importFile(e.target.files[0]); e.target.value = ""; });

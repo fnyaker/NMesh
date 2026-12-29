@@ -411,7 +411,7 @@ class TestEveryKeyAPageAsksForIsDefined:
         # What a page builds from a code (`contacts.err.<why>`, `.color.<name>`)
         # is asked for by prefix; each code the node can send is listed here.
         for why in ("no_book", "read_only", "no_contact", "empty", "full", "bad_node",
-                    "not_owner", "self", "gone", "permission"):
+                    "not_owner", "self", "gone", "permission", "no_cards"):
             asked.add("contacts.err." + why)
         for color in ("blue", "green", "teal", "amber", "red", "purple", "pink", "gray"):
             asked.add("contacts.color." + color)
