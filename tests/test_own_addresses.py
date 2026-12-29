@@ -247,6 +247,22 @@ class TestAnAnswerToOurQuestion:
         await node._handle_reach_probe_ack(peer, packet)
         assert bool(node._inbound_schemes) is believed
 
+    @pytest.mark.parametrize("asker, may", [("93.184.216.44", True),
+                                            ("192.168.1.9", False)])
+    async def test_only_somebody_outside_may_say_we_are_unreachable(
+            self, asker, may):
+        node = _node()
+        peer, denied = _link(node, asker), []
+        node._own.deny = lambda *args, **kwargs: denied.append(args)
+        node._note_reach_probe(peer.authenticated_id, "tcp")
+        key = (peer.authenticated_id.raw, "tcp")
+        expiry, _port, at = node._reach_pending[key]
+        node._reach_pending[key] = (expiry, self.ASKED, at)
+        await node._handle_reach_probe_ack(peer, Packet.create(
+            REACH_PROBE_ACK, peer.authenticated_id.raw, node.id.raw,
+            struct.pack("!BB", 3, 0) + b"tcp"))
+        assert bool(denied) is may
+
     @pytest.mark.parametrize("named", [True, False])
     async def test_the_address_it_dialled_is_learnt_as_its_word(self, named):
         node = _node()

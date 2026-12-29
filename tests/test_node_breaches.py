@@ -634,3 +634,55 @@ async def test_only_what_a_link_answers_for_is_charged_to_it(world, ptype, charg
         ptype, world.relay.id.raw, node.id.raw, b"x"))
     assert bool(counted) is charged
     await node.stop()
+
+
+class TestAnAllowanceComesBack:
+    """A budget that never resets is a switch: spent once, shut for good."""
+
+    @staticmethod
+    def _clock(monkeypatch):
+        now = [5000.0]
+        monkeypatch.setattr(node_module.time, "monotonic", lambda: now[0])
+        return now
+
+    async def test_for_datagrams_from_anywhere(self, monkeypatch):
+        node, _fake = await make_node()
+        now = self._clock(monkeypatch)
+        spray = [(f"10.{n >> 8}.{n & 255}.1", 1)
+                 for n in range(_PUNCH_DGRAM_TOTAL + 1)]
+        assert [node._punch_datagram_allowed(a) for a in spray][-1] is False
+        now[0] += node_module._PUNCH_DGRAM_WINDOW + 1
+        assert node._punch_datagram_allowed(("203.0.113.9", 1))
+        await node.stop()
+
+    async def test_for_end_to_end_handshakes_in_a_table_that_stays_small(
+            self, monkeypatch):
+        node, _fake = await make_node()
+        now = self._clock(monkeypatch)
+        monkeypatch.setattr(node_module, "_MSG_DEDUP_MAX", 4)
+        peer, sender = node._peers[0], NodeID.generate()
+        for _ in range(_E2E_RATE_PER_SENDER):
+            assert node._e2e_handshake_allowed(peer, sender)
+        assert not node._e2e_handshake_allowed(peer, sender)
+        now[0] += node_module._E2E_RATE_WINDOW + 1
+        assert node._e2e_handshake_allowed(peer, sender)
+        for _ in range(9):
+            node._e2e_handshake_allowed(peer, NodeID.generate())
+        assert len(node._e2e_sender_rate) == 4
+        await node.stop()
+
+
+async def test_a_medium_without_addresses_has_only_the_common_ceiling():
+    node, _fake = await make_node()
+    node._peers.clear()
+    for _ in range(_MAX_UNAUTH_PER_SOURCE + 4):
+        await node._on_new_transport(FakeTransport())
+    assert len(node._peers) == _MAX_UNAUTH_PER_SOURCE + 4
+    await node.stop()
+
+
+def test_an_inviter_whose_membership_ran_out_is_not_joined(world, monkeypatch):
+    assert MeshNode._chain_holds(world.member_chain, world.member.id)
+    late = max(c.expires_at for c in world.member_chain) + 1
+    monkeypatch.setattr("src.cert.time.time", lambda: late)
+    assert not MeshNode._chain_holds(world.member_chain, world.member.id)
