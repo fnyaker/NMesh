@@ -43,8 +43,8 @@
     "id": "T15-issued-certificate",
     "what": "An invited node no longer keeps the certificate it was issued.",
     "file": "src/node.py",
-    "old": "            self._cert_add(issued_cert)\n        else:\n            if not server_chain:",
-    "new": "        else:\n            if not server_chain:",
+    "old": "            self._cert_add(issued_cert)\n            # On disk",
+    "new": "            # On disk",
     "tests": [
       "tests/test_cert.py::TestNodeHandshakeCertIntegration::test_handshake_with_invite_accepted_issues_cert"
     ]

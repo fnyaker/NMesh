@@ -16,6 +16,10 @@ KEM_ALG = "ML-KEM-768"
 DSA_ALG = "ML-DSA-65"
 _HKDF_INFO = b"nmesh-session-key"
 
+# Exact sizes, FIPS 203 and 204.
+_KEM_PUBLIC, _KEM_CIPHERTEXT = 1184, 1088
+_DSA_PUBLIC, _DSA_SIGNATURE = 1952, 3309
+
 
 class CryptoError(Exception):
     pass
@@ -41,6 +45,10 @@ _verifier_lock = threading.Lock()
 
 def verify_signature(message: bytes, signature: bytes, public_key: bytes) -> bool:
     """Verify an ML-DSA signature, borrowing a verifier from the pool."""
+    # The wrapper copies into fixed buffers and pads what is short, so without
+    # this two different inputs could be one to the library.
+    if len(public_key) != _DSA_PUBLIC or len(signature) != _DSA_SIGNATURE:
+        return False
     with _verifier_lock:
         verifier = _verifier_pool.pop() if _verifier_pool else None
     if verifier is None:
@@ -120,11 +128,15 @@ class CryptoIdentity:
             return public_key, kem.export_secret_key()
 
     def kem_encapsulate(self, their_public_key: bytes) -> tuple[bytes, bytes]:
+        if len(their_public_key) != _KEM_PUBLIC:
+            raise ValueError("not an ML-KEM-768 public key")
         with oqs.KeyEncapsulation(KEM_ALG) as kem:
             ciphertext, shared_secret = kem.encap_secret(their_public_key)
         return ciphertext, shared_secret
 
     def kem_decapsulate(self, ciphertext: bytes, secret_key: bytes) -> bytes:
+        if len(ciphertext) != _KEM_CIPHERTEXT:
+            raise ValueError("not an ML-KEM-768 ciphertext")
         with oqs.KeyEncapsulation(KEM_ALG, secret_key) as kem:
             return kem.decap_secret(ciphertext)
 

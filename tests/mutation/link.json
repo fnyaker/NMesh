@@ -606,5 +606,15 @@
     "tests": [
       "tests/test_membership_on_disk.py::test_a_write_that_failed_is_tried_again"
     ]
+  },
+  {
+    "id": "kem-exact-length",
+    "what": "A ciphertext of the wrong size is padded and opened.",
+    "file": "src/crypto.py",
+    "old": "        if len(ciphertext) != _KEM_CIPHERTEXT:\n",
+    "new": "        if False:\n",
+    "tests": [
+      "tests/test_crypto.py::TestExactLengths::test_a_short_ciphertext_opens_nothing"
+    ]
   }
 ]

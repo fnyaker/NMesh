@@ -79,7 +79,7 @@ intermittently, on `origin/main` too, on *different* tests each run.
   `free_port(n + 1)` when the test listens on `base + n`.
   `tests/test_integration_ports.py` refuses a shared `127.0.0.1:NNNN`.
 
-`test_spool_transport`'s one CI failure is still unexplained
+`test_spool_transport`'s CI failures have a likely cause and no proof of it
 ([`BUGSVULNS.MD`](BUGSVULNS.MD), finding 81).
 
 ## The network lab

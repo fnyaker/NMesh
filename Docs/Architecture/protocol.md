@@ -10,7 +10,7 @@ payload.
 
 | Field | Size | Notes |
 |---|---|---|
-| version | 1 | protocol (=1) |
+| version | 1 | protocol (=1). Any other value is refused at parsing (`Packet.unpack`) |
 | type | 1 | see the type table |
 | ttl | 1 | decremented at every hop; **excluded from the AAD and from `msg_id`** |
 | src_id | 20 | sender NodeID |
@@ -117,7 +117,7 @@ and gone once they update.
 | CHALLENGE | 0x0C | authentication challenge |
 | E2E_HANDSHAKE / _ACK | 0x0D / 0x0E | end-to-end session (re-keying with a live session: the candidate is probed by DATA, see `security.md`) |
 | OBSERVED_ADDR | 0x0F | "here is the IP I see you from" (public address discovery) |
-| PUNCH_REQUEST / _RELAY | 0x10 / 0x11 | coordinating a NAT hole punch through a relay |
+| PUNCH_REQUEST / _RELAY | 0x10 / 0x11 | coordinating a NAT hole punch through a relay. `PUNCH_RELAY` = `peer_id(20) ‖ len(2) ‖ peer_addr ‖ len(2) ‖ receiver_addr`: the other node's address, then **the receiver's own** as the relay sees it. Older relays put the other node's in both, so nothing is learnt from the last field. A port of 0 is refused |
 | PUNCH_PROBE / _ACK | 0x12 / 0x13 | **raw UDP datagrams** (not mesh Packets), ML-DSA signed |
 | INVITE_SEEK | 0x14 | relayed invitation, **routable BEFORE auth**, token-gated. A 40-byte payload is the *short* form — an expiry and a code hash, honoured only where the inviter left a rendezvous (`INVITE_OFFER`) for that code |
 | RELAY_CARRY | 0x15 | carries a handshake packet between two nodes through a relay |

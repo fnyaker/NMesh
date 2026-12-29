@@ -318,9 +318,8 @@ and the index of every finding, is [`BUGSVULNS.MD`](BUGSVULNS.MD); the full
 historical write-up is
 [`Docs/History/audit-execution-flow.md`](Docs/History/audit-execution-flow.md).
 
-141 findings were recorded (121 security, 20 performance). Most are closed with
-the test that holds them; nine are open or partly open, each with the reason and
-what it would take.
+Most of the findings recorded there are closed, with the test that holds them. The
+others are open or partly open, each with the reason and what it would take.
 
 ## Tests
 

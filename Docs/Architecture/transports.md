@@ -975,6 +975,12 @@ Whoever can write to that directory decides how many sessions appear, so
 remembered names, and a directory whose name is not exactly what `connect`
 writes (`sess-` + 16 hex characters, `_SESSION_RE`) is not a session at all.
 
+**Records keep the order they were sent in.** Each write and its `fsync` run in a
+thread, one at a time per link (`_writing`). Two at once could swap an end-to-end
+answer and the first message it unlocks, and a message no session can open is
+dropped. The descriptor is never closed under a write (`_close_out`): its number
+would go to the next file the process opens, with the rest of the record.
+
 ## NAT hole punching (in `node.py`)
 
 > This is the one place the core knows a concrete medium, and it is declared as
@@ -1059,7 +1065,11 @@ Raw punch datagrams are also metered per **source address**
 (`_punch_datagram_allowed`) before any verification — there is no peer and no
 identity to key on, and they are the only expensive thing reachable with no link
 at all. A spoofed source therefore spends only the budget of the address it
-forged.
+forged. The budget is per IP address (per /64 in IPv6), not per port, which a
+sender changes for nothing. Everybody together gets `_PUNCH_DGRAM_TOTAL` a
+window, since addresses can be forged too, and an address we are punching towards
+is let through past that one. `PUNCH_RELAY` is rate limited per link: each one
+makes this node send a burst to an address the relay chose.
 
 ## Address discovery & reachability
 

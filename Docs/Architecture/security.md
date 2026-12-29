@@ -73,7 +73,13 @@ propagates through certificate chains.
     could crowd out the live certificate for a subject an attacker picked.
   - `verify_chain(chain)`: continuous issuance links + a self-signed last cert +
     the last `subject_id ∈ roots` + nothing expired → returns the anchor,
-    otherwise None.
+    otherwise None. **It says the chain is good, not whose it is.** Chains are
+    public: everybody we ever authenticated to holds ours.
+  - `verify_chain_of(holder, chain)`: the same, and the first certificate is
+    `holder`'s. This is what admits somebody, on all four handshakes (link and
+    end to end, both directions). Without the first test, any key with somebody
+    else's chain beside it was a member. A certificate's subject id is the hash
+    of its subject key, checked at parsing, so comparing ids compares keys.
   - **Bounded** (`MAX_SUBJECTS`, `MAX_PER_SUBJECT`, LRU), with the roots and
     **every subject our own chain runs through** pinned (`_pinned`) — a bound
     that can leave us unable to authenticate is an outage, not a bound. Pinning
@@ -205,6 +211,17 @@ subject, as of this moment."** Domain `nmesh-revocation-v1`.
   revoke anybody else's members — which is exactly what stops this being a
   primitive for cutting nodes off the network. A revocation signed by a stranger
   names a pair we hold nothing for and voids nothing.
+- **A good signature is not a say.** Anybody can sign "I no longer vouch for X",
+  so `CertStore.revoke` answers two more things. `reaches`: the issuer had
+  vouched for this subject, by a certificate we hold or by a lineage. `known`:
+  the issuer is a member of our network. `_act_on_revocation` cuts the node off
+  only when the statement reaches something **and** leaves it no other chain to
+  a root. A member two issuers admitted loses one of them and stays. A link goes
+  if a certificate it was opened on (`peer.admitted_by`) is void, even when the
+  node itself stays: it can come back on the chain that still holds.
+- **Nor can a revoked issuer re-grant.** A renewal or a compaction is refused for
+  a member whose certificate was taken back, or it would be a way round the
+  revocation by whoever had not heard of it yet.
 - **It names a moment, not a certificate.** Everything that issuer signed for
   that subject at or before its timestamp is void. Naming one certificate would
   leave whichever copy the attacker kept quiet about, and a subject may hold
@@ -226,14 +243,18 @@ subject, as of this moment."** Domain `nmesh-revocation-v1`.
   certificate it voided next time somebody presents it — so `MAX_REVOCATIONS` is
   its own bound, and records signed by a **root we trust are pinned** against
   eviction: otherwise anyone able to mint revocations of their own members could
-  flush the table and bring a revoked node back. They are saved with the store
+  flush the table and bring a revoked node back. Issuers we cannot place share
+  `MAX_STRANGER_REVOCATIONS` slots of their own, and past the main bound it is
+  the member with the most records that loses its oldest, never simply the
+  oldest record. They are saved with the store
   and **re-verified at load**, before the certificates, so `add` refuses what the
   same file says is void. A revocation that only held while the process happened
   to be running would be undone by a restart — the one moment a compromised
   member most wants.
 - **Gossiped like a pseudo claim** (`CERT_REVOKE`, a direct type re-stamped at
   each hop, rate limited per link, bounded fan-out): passed on only when it told
-  us something new, so the epidemic dies out. A record that does not verify is
+  us something new, and only when its issuer is a member we can place, so the
+  epidemic dies out and a stranger's never starts. A record that does not verify is
   charged to the peer that sent it (an honest relay verifies before re-sending);
   one we already knew costs it nothing, because that is the ordinary end of an
   epidemic. `_schedule_revocation_sync` catches a freshly authenticated peer up,
@@ -431,6 +452,12 @@ tells the node through `_Peer.on_abuse`, hung there by `MeshNode._new_peer`, and
 `_charge_abuse` is expressed in terms of the same call rather than repeating it.
 A peer with no identity is still charged on the link alone, because there is
 nothing else to charge.
+
+**And only for what it answers for.** A record that does not verify is charged to
+the link it came down when it is of a direct type, which that peer re-sent in its
+own name after checking it (`_charge_author`). A routed packet is carried without
+being read, and its `src_id` is only a claim: nobody is charged for it. Nine bad
+records from a third party used to get an honest relay cut off.
 
 ## Refusing a node all the way back (`stop_relay.py`)
 
@@ -966,6 +993,13 @@ held a slot indefinitely. And a full `_peers` also stops `_dial_uri` dialling �
 so 128 idle sockets did not merely block new peers, they left the node unable to
 re-join the mesh they had pushed it out of.
 
+**A full waiting room makes room; it does not close.** Turning the newcomer away
+at the ceiling handed the door to the first sockets that said nothing.
+`_make_room_for_stranger` ends the oldest link, silent ones first, of the address
+that holds the most. One address (one IPv6 /64) holds at most
+`_MAX_UNAUTH_PER_SOURCE` (16). A medium without addresses has only the global
+ceiling. Links we dialled are never the ones that go.
+
 Relayed virtual peers are exempt from the sweep: a relayed invitation
 legitimately sits unauthenticated for the length of a join. That length is
 bounded on its own: the inviter's end is dropped `_RELAY_INVITE_DEADLINE` (30 s)
@@ -1009,7 +1043,8 @@ Flow (see `_on_new_transport`, `_handle_challenge`, `initiate_handshake`,
    `sign(challenge‖kem_pub‖dsa_pub)`. If the client was joining by invitation,
    the HMAC response to the challenge proves the code.
 3. The server (`_handle_handshake`) verifies `claimed_id`, verifies the
-   signature, verifies the chain (or issues a cert if `invite_accepted`),
+   signature, verifies that the chain is **the sender's own** and reaches a root
+   (`verify_chain_of`), or issues a cert if `invite_accepted`,
    encapsulates ML-KEM → `HANDSHAKE_ACK` = ML-KEM ciphertext + its DSA key + its
    chain + the issued cert + a signature. `peer.session =
    SessionKey(shared_secret)`.
@@ -1035,6 +1070,12 @@ Flow (see `_on_new_transport`, `_handle_challenge`, `initiate_handshake`,
    kept from it: identity (`expected_id`), signature, decapsulation, the issued
    certificate's validity and the inviter's chain (`_chain_holds`). A join that
    fails leaves no root and no certificate behind.
+   **A join that succeeds is on disk first.** The certificate, the root and the
+   address that let us in are written (`_keep_membership`, off the loop) before
+   the link counts as up and before anything is sent on it, because the inviter
+   spends the code at the first packet it receives. Waiting for the state
+   writer's debounce lost the membership of a machine switched off in those two
+   seconds, with a code that no longer worked.
 
 ### Refusing out loud
 
@@ -1101,6 +1142,17 @@ chain, but **routed** across the mesh (`_ROUTABLE_TYPES`) to the final
 destination. Result: `_e2e_sessions[peer]`. DATA is encrypted under that E2E
 session (`create_encrypted`): **relays never decrypt** — they see only the
 routing header.
+
+The chain must be the sender's own here too (`verify_chain_of`), on the request
+and on the answer. The checks run cheapest first: the fields are split without
+parsing the chain (`_split_e2e`), then the id against the key, then our own
+state, then an allowance (`_e2e_handshake_allowed`: `_E2E_RATE_MAX` a window per
+link, `_E2E_RATE_PER_SENDER` of them for one claimed sender), then one signature,
+and only then the chain, which costs a verification per certificate.
+
+> **Open (`BUGSVULNS.MD` 160).** The answer signs `nonce ‖ ciphertext ‖ key`, a
+> format it shares with `HANDSHAKE_ACK`, over a nonce the asker chose. It takes a
+> change of the wire format, so version 2 of the protocol closes it.
 
 ### Re-keying on the responder's side: a probed candidate, never a blind overwrite
 

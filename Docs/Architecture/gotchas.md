@@ -6,6 +6,7 @@ area, keep the fix — and if you add one, document it here.
 ## Start here
 
 - Nothing connects any more → [Handshakes that never complete ("nothing connects any more")](#handshakes-that-never-complete-nothing-connects-any-more)
+- A machine cannot join, or does not come back after changing network → [Joining and moving: what kept a laptop out](#joining-and-moving-what-kept-a-laptop-out)
 - A link keeps coming back or being rebuilt → [A link that keeps being rebuilt](#a-link-that-keeps-being-rebuilt)
 - A timer fires for nothing, or a loop spins → [Timers that exist to find nothing](#timers-that-exist-to-find-nothing), [A probe count is not a timeout](#a-probe-count-is-not-a-timeout)
 - Routing works at three nodes and not at six → [Routing: the "works at 3 nodes, not at 6" bugs](#routing-the-works-at-3-nodes-not-at-6-bugs)
@@ -90,6 +91,7 @@ area, keep the fix — and if you add one, document it here.
 - [Miscellaneous](#miscellaneous)
 - [Eight addresses, all TCP](#eight-addresses-all-tcp)
 - [Integration tests that shared a port](#integration-tests-that-shared-a-port)
+- [Joining and moving: what kept a laptop out](#joining-and-moving-what-kept-a-laptop-out)
 - [Neighbourhood maintenance](#neighbourhood-maintenance)
 - [Docker: who owns a stack, and what an update must keep](#docker-who-owns-a-stack-and-what-an-update-must-keep)
 
@@ -2762,6 +2764,65 @@ reserves the block a test actually uses. Two unit tests
 `random.randint(20000, 40000)`, inside the kernel's ephemeral range, and failed
 about one run in twelve with "connection refused"; they use `free_port()` now,
 and the same guard file refuses a random port pick anywhere under `tests/`.
+
+## Joining and moving: what kept a laptop out
+
+Found together while making joins and network changes work. Each one looked like
+something else from outside.
+
+**Identity and authority**
+
+- **A valid chain is not the presenter's chain.** Certificates are public. Verify
+  the chain, then that its first certificate names whoever is speaking
+  (`verify_chain_of`).
+- **A good signature is not a say.** Anybody can sign "I no longer vouch for X".
+  Ask what the signer had given before taking anything back (`reaches`).
+- **A node-wide refusal counter is a switch anybody can throw.** Count against
+  whoever presents, never against the node.
+- **Spend a single-use code when the join completes**, not when it is presented:
+  every broken link in between burnt an invitation. And write the membership
+  down before the other end can spend it.
+- **An old relay refuses in silence.** No answer means *unconfirmed*, neither yes
+  nor no; say so instead of choosing one.
+
+**Addresses**
+
+- **Somebody answered is not we answered.** A punch names the *other* node's
+  address; both ends used to keep it as their own.
+- **Global is not outside.** Every IPv6 address of a home network is global, and
+  a neighbour on the same prefix dialling one proves nothing about the internet.
+- **Noise is not a move.** A container bridge appearing, or STUN answering from
+  another port, must not drop what was proved. A **slow name server** must not
+  look like a network change either.
+- **Report a local change before probing.** The probes take seconds, on a network
+  that may not have a way out yet; links were left for dead meanwhile.
+
+**asyncio and sockets**
+
+- **Assign after success.** An attribute set before `start()` that raises leaves
+  a listener the node believes it has, and nothing retries.
+- **A task cancelled before its first step never runs its `finally`.** Undo
+  bookkeeping in `add_done_callback`.
+- **asyncio closes a datagram socket on an address it cannot encode**, for every
+  link sharing it. Check before `sendto`.
+- **A connected UDP socket refuses its own name**: resolve before `connect`, and
+  send with no address.
+- **A datagram transport closes one turn later**, and a closed one has not given
+  its port back. Wait a turn before binding again.
+- **Closing is not optional work.** A FIN dropped because a bounded pool was full
+  leaves the far end holding the link until its timeout.
+- **The first frame sets the cursor.** A receiver that assumes the sequence
+  starts at zero loses a link whose first datagram was lost.
+- **A relayed virtual link has no medium to time out.** It needs a deadline of
+  its own, or one failed join blocks the next.
+- **One thread per write is no order.** `asyncio.to_thread` twice is two writes
+  racing: hold a lock across the write, and never close a descriptor under one.
+
+**At the edges**
+
+- Control-plane `text` stops at 200 characters: a ticket or a block is a `blob`.
+- `Permissions-Policy: camera=()` turns the QR scanner off in silence.
+- liboqs-python pads short inputs with zeros: check exact lengths first.
 
 ## Neighbourhood maintenance
 
