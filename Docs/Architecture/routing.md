@@ -13,8 +13,26 @@ Kademlia with 160 buckets. `NodeEntry` = `node_id`, `addresses`, `dsa_pub`,
   candidate). A node that is `add`ed again moves to the end of the bucket (LRU →
   we keep the active ones).
 - `RoutingTable.add(id, addresses, dsa_pub)`: **merges** the addresses
-  (`dict.fromkeys(existing + new)`) and the DSA key; creates a fresh `NodeEntry`
-  → `last_seen` refreshed. Ignores adding ourselves.
+  and the DSA key; creates a fresh `NodeEntry` → `last_seen` refreshed. Ignores
+  adding ourselves.
+- **Eight addresses, given out by what each one rests on** (`verified=`,
+  `source=`). Freshest-first alone let one member name eight false addresses for
+  somebody else and push out every true one:
+  - `verified` — we dialled it and that very node proved itself there. First in
+    the list, at most `_ADDRESSES_VERIFIED_MAX = 4`, replaced only by newer proof.
+    A punched endpoint never counts: it is a mapping in a NAT;
+  - what the node says of itself (its own PING, its own entry in its own answer);
+  - `heard` — hearsay, filed under the **link** it arrived on, the one name
+    nobody can forge. It fills what is left; `_ADDRESSES_HEARD_RESERVE = 2` slots
+    are its own, because a node that moved is often heard of before it is met,
+    and sources take turns in it (`_fair_share`).
+
+  `export_entries` writes the marks as two extra keys, `verified` and `heard`,
+  naming addresses that are also in `addresses`: an older build reads the file as
+  it always did, and an older file restores with no mark.
+  `address_version` moves when what would be written changes, and is what
+  `_save_addresses_soon` goes by: an address learnt on a PING or a `FOUND_NODE`
+  is written at once, then at most once per `_ADDRESS_SAVE_INTERVAL = 10 s`.
 - `RoutingTable.drop_address(id, address)`: forgets **one** address, keeping the
   node. Edits the entry in place rather than re-adding it, precisely because
   `add` refreshes `last_seen`: re-adding would report a node we have just failed
@@ -33,6 +51,12 @@ Kademlia with 160 buckets. `NodeEntry` = `node_id`, `addresses`, `dsa_pub`,
   somebody, just not to the node it was filed under. Only ever called on
   something we established ourselves — our own address list, or an identity
   proved by a signature over our own challenge.
+  **An address that belongs to one network is suspended, not dropped**
+  (`ip_utils.is_network_bound`: a literal that is not globally routable). Two
+  homes use the same private range, so somebody else answering there says which
+  network *we* are on. It stays in the entry, `_known_addresses` leaves it out
+  while the record holds, and `forget_local_wrong` lifts those records when this
+  machine changes network. Global addresses and names keep theirs.
 - `RoutingTable.note_answered(id)` / `note_unanswered(id)`: whether an id
   answered a **lookup of ours**. Being mentioned by a peer is not an answer —
   that is what put it in the table. `is_silent(entry)` is true for an entry that
@@ -574,9 +598,13 @@ book (`_reconnect`) that is chased hard and briefly:
 - **Bounds.** This is a loop a peer disconnecting can start, so every part of
   it is capped: `_RECONNECT_NODES_TRACKED = 16` identities (LRU — a partition
   that costs every link must not cost memory too),
-  `_RECONNECT_MAX_IN_FLIGHT = 4` dials open at once, and a
-  `_RECONNECT_MIN_TICK = 0.25 s` floor on the wait between passes, because a
-  pass leaves whatever the in-flight cap did not reach still due. An identity
+  `_RECONNECT_MAX_IN_FLIGHT = 8` nodes dialled at once, and a
+  `_RECONNECT_MIN_TICK = 0.25 s` floor on the wait between passes. Each node has
+  **one task of its own** (`_reconnect_node`, held in `_reconnect_dials`) and
+  the loop waits for none of them: it used to wait for the whole batch, so one
+  node that was switched off kept every other waiting for up to 64 s. A dial
+  that ends wakes the loop, nodes with the fewest failures go first, and the
+  wait for a hole punch is capped at `_PUNCH_WAIT = 10 s`. An identity
   **already in the book keeps its schedule**: a fresh loss extends the window
   but never re-arms the backoff, or a peer that connects and drops would buy a
   dial per drop (gotchas §12 again — no loop driven by what a peer does may run
@@ -598,6 +626,36 @@ book (`_reconnect`) that is chased hard and briefly:
   chase now slows down instead of stopping — sixteen identities at one dial per
   five minutes is a cost that does not grow, and it is the whole price of being
   ready for a node that vanished for an afternoon.
+
+### This machine changed network (`_network_moved`)
+
+The ladder is for the far end's silence. When **we** are what moved it is the
+wrong clock: the entry may be five minutes from its next attempt, on addresses
+that would answer now. So a change on our own side — our interface addresses or
+their order (the default route's comes first), the public address in front of
+them, or a wake from a sleep long enough to end the links — does four things:
+
+1. **Ends the links that ran from an address we no longer hold**
+   (`ip_utils.link_stranded`), which would otherwise look alive for over a
+   minute. Each link records its address as it comes up (`_Peer.local_source`);
+   a socket bound to every address is judged on where its packets to that peer
+   leave from. The question is asked by *binding* to the address, and only a
+   plain "no such address" ends a link: one that may still work is left alone.
+2. **Lifts the suspension of private addresses** (`forget_local_wrong`).
+3. **Makes every entry of the book due now, at the bottom of the ladder**
+   (`_wake_reconnect`), cancels the dials that set out from the old network, and
+   clears maintenance's back-offs. Only a change on our side does this: a loss a
+   peer can cause still keeps its schedule.
+4. For `_NETWORK_SETTLE = 15 s`, dials **in the order that makes sense from
+   here**: a private address on no network of ours comes last, and no address
+   holds up the next for more than `_NETWORK_SETTLE_DIAL = 3 s`.
+
+Two changes the machine cannot see this way: moving between two networks that
+give it the same address and the same public address, and a restarted far end
+behind a link that still looks fine from here. Both wait for the probes.
+
+Locked down by `tests/test_network_move.py` and, with real sockets and another
+node switched off, `tests/integration/test_network_move.py`.
 
 ### Several nodes lost at once is evidence about *us*
 

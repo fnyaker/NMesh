@@ -8,7 +8,9 @@ cheaply on a short timer, and re-runs the expensive discoveries (public IP
 over HTTPS, STUN reflexive address) when a *trigger* suggests they may have
 changed:
 
-- the local IP set changed (interface up/down, new network),
+- the local IP set changed (interface up/down, new network) — the address the
+  default route leaves from is looked at every few seconds for this, and the
+  change is told before the network probes run,
 - a wall-clock jump versus the monotonic clock (suspend/resume),
 - an explicit poke from the node (peer connected/lost, a peer observed us at
   an unknown address, a listener was added) — and an **urgent** one, for the
@@ -25,10 +27,14 @@ us hammer STUN/HTTP services), and a failing probe never kills the loop.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import time
 from collections.abc import Awaitable, Callable
 
 _CHECK_INTERVAL = 15.0       # cheap local checks (no network traffic)
+# How often the address our packets leave from is looked at. Four system calls;
+# this is what decides how long a change of network goes unnoticed.
+_ROUTE_INTERVAL = 2.0
 _FULL_INTERVAL = 300.0       # unconditional full refresh fallback
 _MIN_FULL_GAP = 30.0         # rate limit between two full (network) checks
 # The same limit for a poke that carries evidence. Shorter, never absent: what
@@ -44,11 +50,13 @@ class NetMonitor:
     """Watches local/public addressing and re-verifies it on triggers."""
 
     def __init__(self,
-                 probe_local_ips: Callable[[], list[str]],
+                 probe_local_ips: Callable[[], list[str] | Awaitable[list[str]]],
                  probe_public_ip: Callable[[], Awaitable[str | None]],
                  probe_stun: Callable[[], Awaitable[tuple[str, int] | None]],
                  on_change: Callable[[dict, dict], None] | None = None,
                  *,
+                 probe_route: Callable[[], list[str]] | None = None,
+                 route_interval: float = _ROUTE_INTERVAL,
                  check_interval: float = _CHECK_INTERVAL,
                  full_interval: float = _FULL_INTERVAL,
                  min_full_gap: float = _MIN_FULL_GAP,
@@ -57,6 +65,9 @@ class NetMonitor:
         self._probe_public_ip = probe_public_ip
         self._probe_stun = probe_stun
         self._on_change = on_change
+        self._probe_route = probe_route
+        self._route_interval = route_interval
+        self._route: list[str] | None = None
         self._check_interval = check_interval
         self._full_interval = full_interval
         self._min_full_gap = min_full_gap
@@ -125,10 +136,28 @@ class NetMonitor:
                 await self._check()
             except Exception:
                 pass  # a broken probe must never kill the monitor
+            await self._wait()
+
+    async def _wait(self) -> None:
+        """Until a poke, the next check, or the route we leave by moving."""
+        due = time.monotonic() + self._check_interval
+        while (left := due - time.monotonic()) > 0:
+            step = left if self._probe_route is None \
+                else min(left, self._route_interval)
             try:
-                await asyncio.wait_for(self._poke.wait(), self._check_interval)
+                await asyncio.wait_for(self._poke.wait(), step)
+                return
             except asyncio.TimeoutError:
-                pass
+                if self._read_route() != self._route:
+                    return
+
+    def _read_route(self) -> list[str] | None:
+        if self._probe_route is None:
+            return None
+        try:
+            return list(self._probe_route())
+        except Exception:
+            return self._route
 
     async def _check(self) -> None:
         self._poke.clear()
@@ -154,8 +183,12 @@ class NetMonitor:
         self._last_wall = time.time()
 
         # Cheap local check — no packets on the wire.
+        self._route = self._read_route()
         try:
-            ips = list(self._probe_local_ips())
+            found = self._probe_local_ips()
+            if inspect.isawaitable(found):
+                found = await found
+            ips = list(found)
         except Exception:
             ips = self.local_ips
         changes: dict[str, tuple] = {}
@@ -164,6 +197,10 @@ class NetMonitor:
             self.local_ips = ips
             reasons.append("local-ips-changed")
             self._note_reason("local-ips-changed")
+            # Told now: the probes below take seconds, and longest on exactly
+            # the network that has just changed.
+            self._tell(changes)
+            changes = {}
 
         if self.reasons and self._poke_pending_since_full():
             reasons.append("poked")
@@ -177,6 +214,9 @@ class NetMonitor:
         if due or (reasons and allowed):
             await self._full_check(changes)
 
+        self._tell(changes)
+
+    def _tell(self, changes: dict) -> None:
         if changes and self._on_change is not None:
             try:
                 self._on_change(self.status(), changes)

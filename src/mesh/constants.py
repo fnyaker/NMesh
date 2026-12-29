@@ -242,6 +242,11 @@ _BEHAVIOUR_NOTICES   = 64       # findings held for the operator, never scored
 # pushing certificates at us must not be able to grow this one.
 _CERT_ARRIVALS_MAX   = 4096
 _MAX_DETACHED        = 64       # fire-and-forget tasks alive at once
+# Closing a link is not one of those: it is never refused, since a refused close
+# leaves a socket nobody owns and a far end that thinks it is linked. What
+# bounds it is that each close ends within this many seconds and that no new
+# link is accepted while `_MAX_PEERS` of them are pending.
+_LINK_CLOSE_TIMEOUT  = 10.0
 _MAX_EXTRA_ADDRS = 8
 _ROUTABLE_TYPES  = {DATA, E2E_HANDSHAKE, E2E_HANDSHAKE_ACK, ECHO_REQUEST, ECHO_REPLY,
                     FIND_NODE, FOUND_NODE, FIND_VALUE, FOUND_VALUE, STORE,
@@ -443,6 +448,9 @@ _E2E_RETRY_INTERVAL = 5.0
 # state dirty; one task writes. Anything shorter and a burst of handshakes is
 # back to one full serialise-and-fsync each.
 _STATE_WRITE_INTERVAL = 2.0
+# Addresses learnt in flight ask for a write at once, then at most this often:
+# they arrive on probes and on routing answers, so a peer sets their pace.
+_ADDRESS_SAVE_INTERVAL = 10.0
 # Responder-side E2E re-key candidates (see _handle_e2e_handshake): when a valid
 # handshake arrives for a peer we ALREADY have a session with, answering naively
 # would overwrite the live session while the initiator (which keeps no matching
@@ -523,7 +531,14 @@ _RECONNECT_FIRST_DELAY    = 0.5    # a socket still closing is not dialled
 _RECONNECT_BACKOFF_MAX    = 15.0
 _RECONNECT_WINDOW         = 120.0  # how long one identity is chased at this rate
 _RECONNECT_NODES_TRACKED  = 16
-_RECONNECT_MAX_IN_FLIGHT  = 4      # dials this loop may hold open at once
+_RECONNECT_MAX_IN_FLIGHT  = 8      # nodes this loop may be dialling at once
+# Right after this machine changed network, for this long: addresses are tried
+# in the order that makes sense from the new one, and none of them holds up the
+# next for more than the shorter time. The old network's private addresses
+# answer nothing here, and one full `_RETRY_DIAL_TIMEOUT` spent on each is what
+# a person waits for.
+_NETWORK_SETTLE           = 15.0
+_NETWORK_SETTLE_DIAL      = 3.0
 # A pass leaves whatever the in-flight cap did not reach still due, so the wait
 # it computes can be zero. The floor is what keeps that from spinning.
 _RECONNECT_MIN_TICK       = 0.25
@@ -603,6 +618,10 @@ _PATH_FLOOR               = 1.0    # shortest gap between two passes
 _PATH_IDLE_MAX            = 300.0  # ceiling on a wait nothing is expected to end
 _DIAL_LOG_NODES           = 128    # nodes whose address outcomes we remember
 _DIAL_LOG_ADDRESSES       = 8      # addresses remembered per node
+# Of a node's eight addresses: how many may be ones we proved ourselves, and how
+# many are kept for what others say of it (see `RoutingTable.add`).
+_ADDRESSES_VERIFIED_MAX   = 4
+_ADDRESSES_HEARD_RESERVE  = 2
 # Re-dialling addresses that went quiet. The *interval* is a per-transport
 # setting (`retry_interval`, 0 = off) — a medium that costs a coin cell per dial
 # and one that costs a TCP SYN have no business sharing a number. What is fixed
@@ -877,6 +896,9 @@ _PUNCH_TIMEOUT         = 10.0  # overall hole-punch attempt timeout
 _PUNCH_MAX_PENDING     = 16    # max concurrent hole-punch attempts
 _PUNCH_MAX_RETRIES     = 3     # max retries per target
 _PUNCH_MAX_RELAYS      = 3     # relays asked per punch attempt
+# How long a dial waits for a punched link. The probes are over long before; the
+# rest of a recovery budget spent waiting is a slot no other node can use.
+_PUNCH_WAIT            = 10.0
 # The initiator opens the punched link by sending a keepalive frame the
 # responder's accept path turns into a challenge. UDP can drop that datagram
 # (a loaded receiver's buffer overflows), and a single loss strands the whole
@@ -909,6 +931,13 @@ _CONN_BLOCK_VERSION = 2
 
 
 __all__ = [
+    "_ADDRESSES_HEARD_RESERVE",
+    "_ADDRESSES_VERIFIED_MAX",
+    "_ADDRESS_SAVE_INTERVAL",
+    "_LINK_CLOSE_TIMEOUT",
+    "_NETWORK_SETTLE",
+    "_NETWORK_SETTLE_DIAL",
+    "_PUNCH_WAIT",
     "_ABUSE_RATE_MAX",
     "_ABUSE_RATE_WINDOW",
     "_ACCUSE_MIN_GAP",

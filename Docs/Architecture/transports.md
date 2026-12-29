@@ -210,7 +210,8 @@ address never tried is `untried`, not broken. Bounded twice over: 128 nodes,
 the handshake and turns out to belong to somebody else — or to this node itself
 — failed in a way `no-answer` describes as its opposite. The reason names the
 identity actually reached, and the address is dropped from the entry **and
-remembered** (`note_wrong_address`), because that entry is wrong rather than
+remembered** (`note_wrong_address`; a private address is only suspended until
+this machine changes network, see `routing.md`), because that entry is wrong rather than
 slow and forgetting it only lasts until the next answer re-advertises it (see
 `gotchas.md` and `routing.md`).
 
@@ -323,7 +324,7 @@ watched it connect first go. The button looked cleverer than the node. It was
 only more patient.
 
 So a dial nobody is waiting on says so: `_RECOVERY_TIMEOUT`
-(`_RETRY_DIAL_TIMEOUT × _DIAL_LOG_ADDRESSES`) is what `_reconnect_pass` and
+(`_RETRY_DIAL_TIMEOUT × _DIAL_LOG_ADDRESSES`) is what `_reconnect_node` and
 `_maintain_neighbors` pass, so a whole walk can give every address what the
 button gives it. Nothing is blocked meanwhile — `_pending_connections` makes a
 concurrent on-demand caller wait on its *own* timeout, not on this one.
@@ -1080,6 +1081,17 @@ no longer have.
 - **AutoNAT**: `REACH_PROBE`/`REACH_PROBE_ACK` — asking a peer to call us back to
   **actively confirm** that we are reachable (before declaring ourselves a public
   relay).
+- **Our own addresses are read without holding the loop**
+  (`ip_utils.probe_local_ip_addresses`). Part of the list comes from resolving
+  our host name, which asks a DNS server on many machines; that runs in an
+  abandoned daemon thread with a two-second limit. When it does not answer, the
+  last answer stands, minus what this machine no longer holds: a slow resolver
+  must not read as a change of network.
+- **A change of route is noticed within `_ROUTE_INTERVAL = 2 s`**
+  (`route_addresses`: four system calls, no lookup, no packet), and
+  `on_change` is told **before** the network probes run, which are slowest on
+  the network that has just changed. What the node does with it is in
+  [`routing.md`](routing.md#this-machine-changed-network-_network_moved).
 - `NetMonitor` (`net_monitor.py`): re-checks local addressing on a short timer
   and re-runs the network probes (public IP over HTTP, STUN) on a *trigger* (a
   changed local IP, a clock jump = suspend/resume, a `poke` from the node, a
