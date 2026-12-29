@@ -1,5 +1,6 @@
 """
-Tests for the E2E encryption layer (E2E_HANDSHAKE / E2E_HANDSHAKE_ACK / DATA).
+Tests for the end-to-end layer of version 1 (E2E_HANDSHAKE / E2E_HANDSHAKE_ACK /
+DATA), kept while nodes that speak it remain. Version 2: test_v2_sessions.py.
 
 Topology used by most tests:
     A ──[t_ab]──> B ──[t_bc]──> C
@@ -16,6 +17,7 @@ from src.node_id import NodeID
 from src.packet import Packet
 from src.crypto import CryptoError, CryptoIdentity, SessionKey
 from tests.conftest import FakeTransport, make_node, make_manager
+from tests.network_kit import trust_v1
 
 
 # ---------------------------------------------------------------------------
@@ -46,9 +48,7 @@ async def _make_authed_pair(
     After this, node_a._peers[0].authenticated_id == node_b.id (and vice versa).
     """
     challenge = os.urandom(32)
-    node_b._peers[0].invite_accepted = True
     node_b._peers[0].pending_challenge = challenge
-    node_a._peers[0].joined_by_invite = True
     node_a._peers[0].received_challenge = challenge
     await node_a.initiate_handshake(node_a._peers[0])
     fake_b.inject(fake_a.sent[-1])
@@ -89,11 +89,11 @@ async def _make_chain() -> tuple[
     await node_b._inject_peer(t_bc)
     await node_c._inject_peer(t_cb)
 
+    trust_v1(node_a, node_b, node_c)
+
     # ── Authenticate A↔B ──────────────────────────────────────────────────
     challenge_ab = os.urandom(32)
-    node_b._peers[0].invite_accepted = True
     node_b._peers[0].pending_challenge = challenge_ab
-    node_a._peers[0].joined_by_invite = True
     node_a._peers[0].received_challenge = challenge_ab
     await node_a.initiate_handshake(node_a._peers[0])
     t_ba.inject(t_ab.sent[-1])       # HANDSHAKE: A→B
@@ -104,9 +104,7 @@ async def _make_chain() -> tuple[
 
     # ── Authenticate B↔C ──────────────────────────────────────────────────
     challenge_bc = os.urandom(32)
-    node_c._peers[0].invite_accepted = True
     node_c._peers[0].pending_challenge = challenge_bc
-    node_b._peers[1].joined_by_invite = True
     node_b._peers[1].received_challenge = challenge_bc
     await node_b.initiate_handshake(node_b._peers[1])
     t_cb.inject(t_bc.sent[-1])       # HANDSHAKE: B→C
@@ -115,22 +113,7 @@ async def _make_chain() -> tuple[
     t_bc.inject(ack_bc)              # HANDSHAKE_ACK: C→B
     await _until(lambda: node_b._peers[1].authenticated_id is not None)
 
-    # Make B's cert trusted by A and C (and vice-versa), so E2E chains verify.
-    _cross_trust(node_a, node_b)
-    _cross_trust(node_b, node_c)
-    _cross_trust(node_a, node_c)
-
     return node_a, t_ab, node_b, t_ba, t_bc, node_c, t_cb
-
-
-def _cross_trust(node_x: MeshNode, node_y: MeshNode) -> None:
-    """Make x and y mutually trust each other's self-signed cert as a root."""
-    cert_x = node_x._identity.self_signed_cert()
-    cert_y = node_y._identity.self_signed_cert()
-    node_y._cert_store.add(cert_x)
-    node_y._cert_store.add_root(node_x.id)
-    node_x._cert_store.add(cert_y)
-    node_x._cert_store.add_root(node_y.id)
 
 
 async def _relay_once(src: FakeTransport, dst: FakeTransport,
@@ -178,6 +161,14 @@ class TestE2EHandshake:
         await asyncio.sleep(0.1)
 
         assert node_c.id in node_a._e2e_sessions
+        # A hello can be a copy: C holds the session as a candidate until A has
+        # shown, by its first data, that it holds the key too.
+        assert node_a.id not in node_c._e2e_sessions
+        assert await node_a._send_application(node_c.id, b"first")
+        t_ba.inject(t_ab.sent[-1])
+        await asyncio.sleep(0.1)
+        t_cb.inject(t_bc.sent[-1])
+        assert (await asyncio.wait_for(node_c.receive_data(), 2)) == (node_a.id, b"first")
         assert node_a.id in node_c._e2e_sessions
 
         await node_a.stop()
@@ -235,7 +226,7 @@ class TestE2EHandshake:
         """ACK with a nonce that doesn't match any pending handshake → drop."""
         node_a, fake_a = await make_node()
         node_b, fake_b = await make_node()
-        _cross_trust(node_a, node_b)
+        trust_v1(node_a, node_b)
         await _make_authed_pair(node_a, fake_a, node_b, fake_b)
 
         # Inject a fake ACK with random nonce (not matching any pending)
@@ -266,7 +257,7 @@ class TestE2EData:
     async def test_send_data_buffers_until_handshake(self):
         node_a, fake_a = await make_node()
         node_b, fake_b = await make_node()
-        _cross_trust(node_a, node_b)
+        trust_v1(node_a, node_b)
         await _make_authed_pair(node_a, fake_a, node_b, fake_b)
 
         # No E2E session yet — send_data must buffer
@@ -280,7 +271,7 @@ class TestE2EData:
     async def test_send_data_uses_session_after_handshake(self):
         node_a, fake_a = await make_node()
         node_b, fake_b = await make_node()
-        _cross_trust(node_a, node_b)
+        trust_v1(node_a, node_b)
         await _make_authed_pair(node_a, fake_a, node_b, fake_b)
 
         # Trigger handshake
@@ -365,7 +356,7 @@ class TestE2EData:
     async def test_receive_data_returns_src_id(self):
         node_a, fake_a = await make_node()
         node_b, fake_b = await make_node()
-        _cross_trust(node_a, node_b)
+        trust_v1(node_a, node_b)
         await _make_authed_pair(node_a, fake_a, node_b, fake_b)
 
         shared = os.urandom(32)
@@ -472,7 +463,7 @@ class TestE2EGlare:
         directions — instead of racing to two mismatched sessions."""
         node_a, fake_a = await make_node()
         node_b, fake_b = await make_node()
-        _cross_trust(node_a, node_b)
+        trust_v1(node_a, node_b)
         await _make_authed_pair(node_a, fake_a, node_b, fake_b)
 
         # Glare: both sides kick off a handshake before either has replied.

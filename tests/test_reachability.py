@@ -118,7 +118,7 @@ class TestNodeReachability:
             await node.stop()
 
     async def test_what_leaves_for_the_lan_is_dialable_and_primary_first(self):
-        """A LAN ticket and a LAN beacon answer read these descriptors. They
+        """An invitation for the local network reads these addresses. They
         carried link-local addresses, and — kept to eight — the Docker bridges
         that sorted ahead of the real LAN address."""
         from src.transport_manager import TransportManager
@@ -132,12 +132,9 @@ class TestNodeReachability:
                                + [f"172.{n}.0.1" for n in range(17, 30)]
                                + ["fe80::1"])
             node._inbound_schemes.add("tcp")
-            endpoints = node.local_endpoints()
-            assert endpoints[0].startswith("tcp://192.168.1.20:")
-            assert not any("fe80" in e for e in endpoints)
-            relay = node._lan_relay_addrs()
-            assert relay[0].startswith("tcp://192.168.1.20:")
-            assert not any("fe80" in a for a in relay)
+            _host, found, _proved = node._local_host()
+            assert found[0].startswith("tcp://192.168.1.20:")
+            assert not any("fe80" in uri for uri in found)
         finally:
             await node.stop()
 

@@ -1,5 +1,8 @@
+import time
+
 import pytest
-from src.routing import KBucket, RoutingTable, NodeEntry
+from src.routing import (KBucket, NodeEntry, RoutingTable, SILENT_AFTER,
+                         SILENT_RETRY)
 from src.node_id import NodeID
 from src.crypto import CryptoIdentity
 
@@ -40,15 +43,6 @@ class TestKBucket:
         oldest = b.oldest
         candidate = b.add(NodeEntry(make_id(100), ["new"]))
         assert candidate == oldest
-
-    def test_evict_oldest(self):
-        b = KBucket()
-        for i in range(KBucket.K):
-            b.add(NodeEntry(make_id(i), [f"addr{i}"]))
-        new_entry = NodeEntry(make_id(200), ["new"])
-        b.evict_oldest(new_entry)
-        assert len(b) == KBucket.K
-        assert b.entries[-1] == new_entry
 
     def test_remove(self):
         b = KBucket()
@@ -119,14 +113,6 @@ class TestRoutingTable:
             self.rt.add(make_id(i), [f"addr{i}"])
         assert len(self.rt.get_closest(make_id(1), 3)) == 3
 
-    def test_evict_and_add(self):
-        for i in range(KBucket.K):
-            self.rt.add(NodeID(bytes([0x80 | i]) + b"\x00" * 19), [f"addr{i}"])
-        new_id = NodeID(bytes([0xff]) + b"\x00" * 19)
-        self.rt.evict_and_add(new_id, ["new_addr"])
-        closest = self.rt.get_closest(new_id)
-        assert any(e.node_id == new_id for e in closest)
-
     def test_last_seen_tracks_recency(self):
         # Entries carry a last_seen timestamp; sorting by it gives the most
         # recently added/refreshed nodes first (drives the console's list).
@@ -153,16 +139,34 @@ class TestExportImport:
         second_id = NodeID.from_public_key(second.dsa_public_key)
         rt.add(first_id, ["tcp://a:1"], first.dsa_public_key)
         rt.add(second_id, ["tcp://b:2", "spool:///x"], second.dsa_public_key)
-        rt.add(make_id(3), ["tcp://c:3"])  # no dsa_pub → not exportable
-
+        rt.add(make_id(3), [])          # neither a key nor an address
         exported = rt.export_entries()
-        assert len(exported) == 2  # entry 3 skipped (no key to re-auth with)
+        assert len(exported) == 2
 
         rt2 = RoutingTable(make_id(0))
         rt2.import_entries(exported)
         assert rt2.get(first_id).addresses == ["tcp://a:1"]
         assert rt2.get(second_id).dsa_pub == second.dsa_public_key
         assert rt2.get(make_id(3)) is None
+
+    def test_a_member_whose_key_we_do_not_hold_is_kept_as_hearsay(self):
+        """Entries of version-2 members come without one. They were all lost at
+        a restart; the link is what proves the node, so a rumour is enough."""
+        rt = RoutingTable(make_id(0))
+        rt.add(make_id(3), ["tcp://192.0.2.3:9000"], source=b"p" * 20)
+        rt2 = RoutingTable(make_id(0))
+        rows = rt.export_entries()
+        rows[0]["verified"] = list(rows[0]["addresses"])      # a file can say so
+        rt2.import_entries(rows)
+        entry = rt2.get(make_id(3))
+        assert entry.addresses == ["tcp://192.0.2.3:9000"] == list(entry.heard)
+        assert entry.verified == () and entry.dsa_pub == b"" and entry.met_at is None
+        # The key learnt later stays, whoever repeats the entry without it.
+        identity = CryptoIdentity()
+        node = NodeID.from_public_key(identity.dsa_public_key)
+        rt2.add(node, ["tcp://192.0.2.4:9000"], identity.dsa_public_key)
+        rt2.add(node, ["tcp://192.0.2.5:9000"], b"", source=b"p" * 20)
+        assert rt2.get(node).dsa_pub == identity.dsa_public_key
 
     def test_import_rejects_unbound_key_and_invalid_addresses(self):
         rt = RoutingTable(make_id(0))
@@ -283,3 +287,70 @@ class TestTouchingAnEntry:
         table.touch(target)
         entry = table.get(target)
         assert entry.unanswered == 1 and entry.answered_at is None
+
+
+class TestAFullBucket:
+    """Twenty entries, all in the far half. Newcomers are ids 21 and on."""
+
+    def _id(self, n):
+        return NodeID(bytes([0x80]) + bytes(18) + bytes([n]))
+
+    def _full(self, **how):
+        table = RoutingTable(NodeID(bytes(20)))
+        for n in range(KBucket.K):
+            table.add(self._id(n), [f"tcp://192.0.2.{n + 1}:9000"], **how)
+        return table
+
+    def _kill(self, table, n, silent_since=0.0):
+        """Left unanswered, and last heard of long ago if ever."""
+        entry = table.get(self._id(n))
+        for _ in range(SILENT_AFTER):
+            table.note_unanswered(self._id(n))
+        if entry.met_at is not None:
+            entry.met_at = time.monotonic() - SILENT_RETRY - 100 + silent_since
+
+    def _told(self, table, n):
+        table.add(self._id(n), ["tcp://198.51.100.1:9000"], source=b"p" * 20)
+        return table.contains(self._id(n))
+
+    def _met(self, table, n):
+        table.add(self._id(n), ["tcp://198.51.100.1:9000"])
+        return table.contains(self._id(n))
+
+    def test_of_dead_nodes_gives_the_place_of_the_longest_silent(self):
+        table = self._full()
+        for n in range(KBucket.K):
+            self._kill(table, n, silent_since=50.0 if n != 7 else 0.0)
+        assert self._met(table, 21) and not table.contains(self._id(7))
+        assert len(table.all_entries()) == KBucket.K
+
+    def test_of_live_ones_gives_none(self):
+        table = self._full()
+        assert not self._met(table, 21) and not self._told(table, 22)
+
+    def test_a_node_heard_from_lately_is_not_dead(self):
+        """It answers no lookup, and probes us all the same."""
+        table = self._full()
+        for n in range(KBucket.K):
+            self._kill(table, n)
+            table.touch(self._id(n))
+        assert not self._met(table, 21)
+
+    def test_hearsay_takes_nothing_from_a_node_we_met(self):
+        table = self._full()
+        for n in range(KBucket.K):
+            self._kill(table, n)
+        assert not self._told(table, 21)
+
+    def test_hearsay_replaces_hearsay_that_never_answered(self):
+        table = self._full(source=b"p" * 20)
+        assert not self._told(table, 21), "naming ids must not empty a bucket"
+        self._kill(table, 3)
+        assert self._told(table, 21) and not table.contains(self._id(3))
+
+    def test_a_node_we_meet_goes_before_one_we_were_told_of(self):
+        """Otherwise a member minting ids keeps every real node out."""
+        table = self._full(source=b"p" * 20)
+        table.note_answered(self._id(0))
+        assert self._met(table, 21)
+        assert table.contains(self._id(0)) and not table.contains(self._id(1))

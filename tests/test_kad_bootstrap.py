@@ -17,6 +17,7 @@ from tests.conftest import (
     FakeTransport, make_node, make_manager,
     ConnectableFakeTransportManager,
 )
+from tests.network_kit import enrol, join
 
 
 def _make_connectable_node() -> MeshNode:
@@ -26,10 +27,8 @@ def _make_connectable_node() -> MeshNode:
 async def _full_handshake(node_a: MeshNode, node_b: MeshNode,
                            addr: str = "fake://b") -> None:
     """Connect node_a to node_b via invite, wait for session on both sides."""
-    code = node_b.generate_invite()
     node_a._transport_manager.register_target(addr, node_b)
-    await node_a.join(addr, code)
-    await node_a.wait_for_session(timeout=5.0)
+    await join(node_a, node_b, addr)
     deadline = asyncio.get_event_loop().time() + 5.0
     while asyncio.get_event_loop().time() < deadline:
         if any(p.session is not None for p in node_b._peers):
@@ -120,9 +119,8 @@ async def test_kad_lookup_finds_node_via_bridge():
     # Full handshake A ↔ B so A trusts B's root
     await _full_handshake(node_a, node_b)
 
-    # Populate B's cert store and routing table with C
-    cert_c = node_b._identity.issue_cert(node_c.id, node_c._identity.dsa_public_key)
-    node_b._cert_store.add(cert_c)
+    # C is a member too, and only B knows where it is
+    enrol(node_b, node_a, node_c)
     node_b._routing.add(node_c.id, ["fake://c:9100"], node_c._identity.dsa_public_key)
 
     # A's lookup should query B → receive C in FOUND_NODE → add C to A's routing table

@@ -1,21 +1,13 @@
 """
-Handshakes that must not open a session, each wrong in exactly one way.
+Handshakes of version 1 that must not open a session, each wrong in exactly one way.
 
 Four messages authenticate a node: HANDSHAKE and its ACK for a link, and the
 same pair end to end. A FOUND_NODE introduces one. Every test here takes a
 message those handlers accept (the first test proves it) and spoils a single
 field, so the check that field belongs to is the only thing that can refuse it.
 """
-import os
-
 import pytest
 
-from src.invite import compute_response
-from src.node import (HANDSHAKE_ACK, INVITE, INVITE_ACK, _ACK_ACCEPTED,
-                      _ACK_REJECTED, _BROADCAST_ID, _encode_handshake_ack,
-                      _split_handshake)
-from src.packet import Packet
-from tests.conftest import FakeTransport, make_node
 from tests.refusal_kit import (BAD_CHAINS, CARRIERS, SIGNED_CARRIERS,
                                Handshake, HandshakeAck, World, spoil)
 
@@ -119,78 +111,3 @@ class TestTheChain:
         a chain it copied off the wire."""
         sent = await carrier().deliver(world, world.stranger, borrowed(world))
         assert sent.untouched
-
-
-class TestTheAnswerToAnInvitation:
-    """The one answer that may plant a trust anchor."""
-
-    async def _join(self, world, *, chain=None, issued=None):
-        node, fake = await make_node()
-        peer = node._peers[0]
-        peer.joined_by_invite = True
-        peer.received_challenge = os.urandom(32)
-        await node.initiate_handshake(peer)
-        kem_pub = _split_handshake(fake.sent[-1].payload)[0]
-        host = world.root
-        ciphertext, _shared = host.identity.kem_encapsulate(kem_pub)
-        ours = (node.id, node._identity.dsa_public_key)
-        cert = (host.identity.issue_cert(*ours) if issued is None
-                else issued(ours))
-        await node._handle_packet(peer, Packet.create(
-            HANDSHAKE_ACK, host.id.raw, node.id.raw, _encode_handshake_ack(
-                ciphertext, host.pub,
-                [world.root_cert] if chain is None else chain, cert,
-                host.identity.sign(peer.received_challenge + ciphertext
-                                   + host.pub))))
-        await node.stop()
-        return node, peer
-
-    async def test_a_genuine_one_brings_the_host_s_root(self, world):
-        node, peer = await self._join(world)
-        assert peer.authenticated_id == world.root.id
-        assert node._cert_store.is_root(world.root.id)
-
-    @pytest.mark.parametrize("issued, reason", [
-        (lambda w, ours: w.stranger.identity.issue_cert(*ours),
-         "the certificate we were issued names another issuer"),
-        (lambda w, ours: w.root.admits(w.third),
-         "the certificate we were issued names another subject"),
-    ], ids=["another issuer", "another subject"])
-    async def test_a_certificate_that_is_not_ours_from_it_is_refused(
-            self, world, issued, reason):
-        node, peer = await self._join(world,
-                                      issued=lambda ours: issued(world, ours))
-        assert peer.authenticated_id is None
-        assert not node._cert_store.is_root(world.root.id)
-        assert [r["reason"] for r in node.handshake_refusals()] == [reason]
-
-    async def test_it_cannot_plant_a_root_that_is_not_the_host_s(self, world):
-        node, _peer = await self._join(world, chain=[world.stranger.own_cert()])
-        assert not node._cert_store.is_root(world.stranger.id)
-
-
-class TestGuessingAnInvitation:
-    """What wrong codes cost, and whom: `test_invitation_limits.py` holds the
-    limits themselves. Here, that nobody pays for somebody else's guesses."""
-
-    @staticmethod
-    async def _present(node, code: str) -> bool:
-        """Present a code on a link of its own; was it accepted?"""
-        fake = FakeTransport()
-        peer = await node._inject_peer(fake)
-        peer.pending_challenge = os.urandom(32)
-        await node._handle_packet(peer, Packet.create(
-            INVITE, os.urandom(20), _BROADCAST_ID,
-            compute_response(code, peer.pending_challenge)))
-        answers = [p.payload[0] for p in fake.sent if p.type == INVITE_ACK]
-        assert answers == [_ACK_ACCEPTED if peer.invite_accepted
-                           else _ACK_REJECTED]
-        return peer.invite_accepted
-
-    async def test_wrong_codes_are_refused_and_lock_nobody_else(self):
-        node, _fake = await make_node()
-        code = node._invite.generate_code(ttl=3600)
-        for _ in range(12):
-            assert not await self._present(node, "not the code")
-        assert await self._present(node, code)
-        await node.stop()

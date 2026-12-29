@@ -154,8 +154,7 @@ def _fleet_factory(node, connector, data_dir, local_console=None):
         app = FleetApp(client, node.app_auth(FLEET_APP_ID),
                        state=FleetState(store=store), repo_root=ROOT,
                        state_dir=data_dir,
-                       mesh_invite=lambda ttl=None, ticket=False:
-                           _mesh_invitation(node, ttl, ticket),   # a coroutine
+                       mesh_invite=node.create_invitation,
                        release_publishers=lambda: _release_publishers(node),
                        local_console=local_console)
         return app, FleetBridge(app)
@@ -241,40 +240,6 @@ def _release_publishers(node) -> list:
                      for entry in overview["publishers"]]
 
 
-# A provisioned machine redeems its invitation only after installing its
-# dependencies, which on a small box can take far longer than the 5 minutes a
-# hand-typed code lives. This one is single-use, delivered over an authenticated
-# SSH channel to one machine, and deleted once used or expired — so a longer
-# window is the right trade, and it is bounded by `_INVITE_MAX_TTL`. It never
-# leaves with a relay, which would hold it for an hour at most.
-PROVISION_INVITE_TTL = 3 * 3600
-
-
-async def _mesh_invitation(node, ttl=None, ticket=False) -> dict:
-    """A fresh single-use invitation to this node's mesh, plus where to reach it.
-
-    Redeeming it runs the ordinary invite → handshake path, so the newcomer's
-    certificate is **issued and signed by this node** — the one that scanned and
-    installed it — and chains from there to the network's root.
-
-    ``ticket`` asks for the same invitation in the compact scannable form. That
-    one carries both routes in — an address of this node's own, and a relay to
-    reach it through — and a node with neither still returns the invitation,
-    with no ticket in it rather than nothing at all."""
-    window = PROVISION_INVITE_TTL if ttl is None else float(ttl)
-    if ticket:
-        try:
-            issued = await node.issue_join_ticket(window)
-            return {"uris": node.advertised_uris()[:8], "code": issued["code"],
-                    "ticket": issued["ticket"],
-                    "expires_at": issued["expires_at"], "ttl": issued["ttl"]}
-        except Exception:
-            pass          # no route in at all — fall through to the plain code
-    return {"uris": node.advertised_uris()[:8],
-            "code": node.generate_invite(window),
-            "ticket": "", "expires_at": time.time() + window, "ttl": window}
-
-
 # The first attempts come quickly — a cable, a router still starting — and then
 # one every quarter of an hour until the invitation runs out.
 ADOPT_RETRY_FIRST = 15.0
@@ -282,30 +247,22 @@ ADOPT_RETRY_MAX = 900.0
 
 
 async def _join_mesh(node, preauth) -> bool:
-    """Redeem the invitation left by the provisioner, and wait for the session.
+    """Use the invitation left by the provisioner, and wait for the outcome.
 
-    Opening the link is not proof of anything: the handshake that issues our
-    certificate completes afterwards, and `console_join` answers once it has. We
-    try each advertised address in turn — the provisioner may advertise several
-    and only the LAN one is reachable from here.
-
-    A machine that is already a member got its certificate on an earlier try, so
-    what it needs is a link and not the code, which that try used up."""
-    if node.trust_status()["standing"] == "member":
+    A machine that is in a network already got there on an earlier try — or by
+    the hand of whoever got tired of waiting — so what it needs is a link, and
+    not the invitation, which that try used up."""
+    if node.network_status()["adopted"]:
         try:
             await node.wait_for_session(timeout=30.0)
             return True
-        except Exception:
-            pass              # nobody it knows answers: try the invitation
-    for uri in preauth.get("join_uris") or []:
-        try:
-            outcome = await node.console_join(uri, preauth.get("join_code") or "",
-                                              timeout=30.0)
-            if outcome.get("ok"):
-                return True
-        except Exception:
-            continue          # an address this build cannot even dial
-    return False
+        except TimeoutError:
+            return False
+    outcome = await node.join_and_wait(preauth["invitation"])
+    if not outcome["ok"]:
+        print(f"  Fleet         : the invitation did not open the network "
+              f"({outcome['why'] or 'no answer yet'})")
+    return outcome["ok"]
 
 
 def _pin_publishers(node, preauth) -> int:
@@ -332,7 +289,7 @@ def _preauth_expired(preauth, path, started: float) -> bool:
 
     Two clocks, because a small box may have none that is right: how long this
     process has been trying, and how old the file says it is."""
-    if time.monotonic() - started > PROVISION_INVITE_TTL:
+    if time.monotonic() - started > fleet_provision.INVITE_SECONDS:
         return True
     issued = preauth.get("issued_at") or 0
     if not issued:
@@ -340,7 +297,7 @@ def _preauth_expired(preauth, path, started: float) -> bool:
             issued = os.path.getmtime(path)
         except OSError:
             return True       # no file left to keep
-    return time.time() - issued > PROVISION_INVITE_TTL
+    return time.time() - issued > fleet_provision.INVITE_SECONDS
 
 
 def _delete_preauth(path) -> None:
@@ -418,6 +375,16 @@ def _apply_transport_settings(manager, values: dict) -> list:
         for name, reason in result["rejected"].items():
             problems.append(f"config: {scheme}.{name} — {reason}")
     return problems
+
+
+def _without_removed(argv: list) -> tuple[list, list]:
+    """``(argv, notes)`` without the flags of settings that are gone.
+
+    A service file outlives the version it was written for: refused, a flag that
+    used to work would stop the node at its next update."""
+    gone = {"--" + name.replace("_", "-"): name for name in config.REMOVED}
+    return ([word for word in argv if word not in gone],
+            [config.no_longer_used(gone[word]) for word in argv if word in gone])
 
 
 def _settle(args) -> tuple:
@@ -593,11 +560,11 @@ def _apply_app_switches(registry, args, memory) -> None:
 
 def _forbid_stun(node) -> None:
     """`stun = false`: no packet to a STUN server, whoever asks — the network
-    monitor's probe and the keepalive of a punched mapping alike."""
+    monitor's probe and a meeting with a node behind a NAT alike."""
     async def nothing(*_args, **_kwargs):
         return None
     node.discover_public_udp_addr = nothing
-    node._send_nat_keepalive = nothing
+    node._stun_servers = ()
 
 
 # ---------------------------------------------------------------------------
@@ -813,25 +780,6 @@ async def _keep_trying(attempt) -> None:
         delay = min(delay * 2, RETRY_MAX)
 
 
-async def _open_or_retry(node, shutdown, key, what, opened) -> bool:
-    """Open one of the node's own listeners now, or keep trying behind it."""
-    try:
-        await opened()
-        return True
-    except Exception as exc:
-        _warn_operator(node, key, f"{what} could not be opened",
-                       f"{_why(exc)}; the node runs without it and keeps trying")
-
-    async def again() -> bool:
-        await opened()
-        node.alerts.drop(key)
-        print(f"  Opened        : {what}", flush=True)
-        return True
-
-    shutdown.background.add(asyncio.ensure_future(_keep_trying(again)))
-    return False
-
-
 _LOOPBACK = ("127.0.0.1", "localhost", "::1")
 _ANYWHERE = ("", "0.0.0.0", "::")
 
@@ -966,15 +914,9 @@ async def main() -> None:
                     help="never open a path through a NAT by hole punching")
     ap.add_argument("--stun", action="store_true", default=None,
                     help="use STUN to discover public UDP address (fallback)")
-    ap.add_argument("--punch-keepalive", action="store_true", default=None,
-                    help="keep the UDP NAT mapping open continuously (stay "
-                         "reachable / relay behind NAT)")
     ap.add_argument("--transport-balance", type=int, default=None,
                     help="how addresses are chosen: 0 weighs measured latency "
                          "alone, 100 the transport priority alone (default 50)")
-    ap.add_argument("--dynamic-address", action="store_true", default=None,
-                    help="move a live link onto a lower-latency address of the "
-                         "same node when one measures better")
     ap.add_argument("--mlo-always", action="store_true", default=None,
                     help="keep multi-link operation running even when nothing "
                          "is using this node (it otherwise wakes with the "
@@ -999,9 +941,10 @@ async def main() -> None:
     ap.add_argument("--keepalive-slow-max-ms", type=int, default=None,
                     help="slowest this node can be probed before it stops "
                          "believing the link")
-    ap.add_argument("--lan-discovery", action="store_true", default=None,
-                    help="answer LAN relay-discovery beacons (be findable as a "
-                         "relay by joiners on the same network)")
+    ap.add_argument("--entry-points", default=None, metavar="URIS",
+                    help="addresses where some member of the network can always "
+                         "be found, separated by spaces or commas; tried when no "
+                         "known node answers any more")
     ap.add_argument("--spool", default=None, help="also listen on a spool:// directory (store-and-forward)")
     ap.add_argument("--veil", default=None, metavar="HOST:PORT",
                     help="also listen as veil:// — TCP with nothing recognisable "
@@ -1033,8 +976,10 @@ async def main() -> None:
                          "$NMESH_CONSOLE_PASSWORD, else a strong one is "
                          "generated); once one is stored, only the console or "
                          "scripts/nmesh_password.py changes it")
-    args = ap.parse_args()
+    given, removed = _without_removed(sys.argv[1:])
+    args = ap.parse_args(given)
     settled = _settle(args)
+    settled[1].extend(removed)
 
     if args.data:
         os.makedirs(args.data, exist_ok=True)
@@ -1077,6 +1022,8 @@ async def _run(args, settled, shutdown) -> None:
         identity_path=os.path.join(args.data, "node.key") if args.data else None,
         cert_store_path=os.path.join(args.data, "node.certs") if args.data else None,
         session_store_path=os.path.join(args.data, "node.sessions") if args.data else None,
+        # Who belongs to the network, and the invitations (protocol v2).
+        network_store_path=os.path.join(args.data, "node.network") if args.data else None,
         # The names this node has learned, so a restart does not blank every
         # label on every screen while gossip fills in again.
         pseudo_store_path=os.path.join(args.data, "node.names") if args.data else None,
@@ -1135,17 +1082,11 @@ async def _run(args, settled, shutdown) -> None:
     pub_ip = await node.discover_public_ip()
     if args.udp is not None and not args.no_udp:
         await _start_udp(node, args.udp)
-    # Outside the test above: with UDP off it is kept, and holds from the moment
-    # somebody starts the listener.
-    if args.punch_keepalive:
-        node.console_set_punch_keepalive(True)
     if args.transport_balance is not None:
         try:
             node.set_transport_balance(args.transport_balance)
         except ValueError as exc:
             print(f"  transport-balance: {exc} — keeping the default")
-    if args.dynamic_address:
-        node.set_dynamic_address(True)
     if args.mlo_always:
         node.set_mlo_always(True)
     if args.mlo_skew_ms is not None or args.mlo_drop_percent is not None:
@@ -1160,9 +1101,13 @@ async def _run(args, settled, shutdown) -> None:
                               fast_max_ms=args.keepalive_fast_max_ms,
                               slow_min_ms=args.keepalive_slow_min_ms,
                               slow_max_ms=args.keepalive_slow_max_ms)
-    if args.lan_discovery:
-        await _open_or_retry(node, shutdown, "launcher.lan", "LAN discovery",
-                             node.start_lan_discovery)
+    if args.entry_points:
+        # A flag has not been through the file's parser.
+        try:
+            node.set_entry_points(config.validate(
+                "entry_points", args.entry_points).split())
+        except config.ConfigError as exc:
+            config_problems.append(f"entry_points — {exc} — ignored")
 
     # A data connector backs every built-in app and any --launch'd apps. When
     # only the built-ins need it, bind an ephemeral loopback port;
@@ -1177,7 +1122,13 @@ async def _run(args, settled, shutdown) -> None:
     preauth = None
     if args.data:
         preauth_path = os.path.join(args.data, fleet_provision.PREAUTH_FILENAME)
-        preauth = fleet_provision.read_preauth(preauth_path)
+        try:
+            preauth = fleet_provision.read_preauth(preauth_path)
+        except fleet_provision.OldPreauth as exc:
+            _delete_preauth(preauth_path)
+            _warn_operator(node, "launcher.preauth",
+                           "The pre-authorisation of this machine was refused",
+                           str(exc))
         if preauth is not None:
             registry.set_installed("fleet", True)
             registry.set_enabled("fleet", True)

@@ -4,6 +4,7 @@ another. It used to delete that invitation after its first attempt, whatever
 came of it: an unplugged cable left a machine that had to be installed again.
 """
 import asyncio
+import json
 import time
 
 import pytest
@@ -12,22 +13,26 @@ from scripts import nmesh_node
 from scripts.nmesh_node import _adopt_operator, _join_mesh, _preauth_expired
 from src.apps import fleet_provision
 from src.crypto import CryptoIdentity
+from src.node import MeshNode
 from src.node_id import NodeID
+from src.transports.manager import TransportManager
+from src.transports.registry import register_all
+from tests import network_kit
 
 
 class _Node:
     """Joins once ``works`` says so."""
 
-    def __init__(self, works=lambda: True, standing="none") -> None:
-        self.works, self.standing = works, standing
+    def __init__(self, works=lambda: True, adopted=False) -> None:
+        self.works, self.adopted = works, adopted
         self.asked = []
 
-    def trust_status(self):
-        return {"standing": self.standing}
+    def network_status(self):
+        return {"adopted": self.adopted}
 
-    async def console_join(self, uri, code, timeout=None):
-        self.asked.append((uri, code))
-        return {"ok": self.works()}
+    async def join_and_wait(self, text):
+        self.asked.append(text)
+        return {"ok": self.works(), "why": "unreachable"}
 
     async def wait_for_session(self, timeout):
         if not self.works():
@@ -47,8 +52,7 @@ class _Host:
 
 
 def _preauth(**over):
-    return {"join_uris": ["tcp://192.0.2.1:9000", "tcp://192.0.2.2:9000"],
-            "join_code": "c", "operator_id": b"\x01" * 20,
+    return {"invitation": "the invitation", "operator_id": b"\x01" * 20,
             "issued_at": int(time.time()), **over}
 
 
@@ -64,7 +68,7 @@ class TestTheInvitationOutlivesAFailedAttempt:
         node = _Node(works=lambda: False)
         assert not await _adopt_operator(node, _Host(), _preauth(), str(left))
         assert left.exists()
-        assert len(node.asked) == 2             # every address was tried
+        assert node.asked == ["the invitation"]
 
     async def test_a_claim_that_fails_keeps_it(self, left):
         class _Broken(_Host):
@@ -100,7 +104,7 @@ class TestTheInvitationOutlivesAFailedAttempt:
 
     async def test_an_invitation_that_ran_out_is_deleted(self, left):
         old = _preauth(issued_at=int(time.time())
-                       - nmesh_node.PROVISION_INVITE_TTL - 5)
+                       - fleet_provision.INVITE_SECONDS - 5)
         node = _Node(works=lambda: False)
         await nmesh_node._keep_adopting(node, _Host(), old, str(left), None,
                                         time.monotonic())
@@ -109,7 +113,7 @@ class TestTheInvitationOutlivesAFailedAttempt:
 
 class TestWhenItIsOver:
     def test_either_clock_ends_it(self, left):
-        ttl, now = nmesh_node.PROVISION_INVITE_TTL, time.monotonic()
+        ttl, now = fleet_provision.INVITE_SECONDS, time.monotonic()
         assert not _preauth_expired(_preauth(), str(left), now)
         assert _preauth_expired(_preauth(), str(left), now - ttl - 1)
         # A file from before the stamp was read is dated by the file itself.
@@ -121,8 +125,7 @@ class TestWhenItIsOver:
         operator = CryptoIdentity()
         document, _ = fleet_provision.make_preauth(
             NodeID.from_public_key(operator.dsa_public_key).raw,
-            operator.dsa_public_key, capabilities=["status"], join_uris=[],
-            join_code="c")
+            operator.dsa_public_key, capabilities=["status"])
         assert fleet_provision.parse_preauth(document)["issued_at"] > 0
         assert fleet_provision.parse_preauth(
             {**document, "issued_at": bad})["issued_at"] == 0
@@ -130,12 +133,30 @@ class TestWhenItIsOver:
 
 class TestASecondStart:
     async def test_a_member_waits_for_a_link_and_does_not_spend_the_code(self):
-        node = _Node(standing="member")
+        node = _Node(adopted=True)
         assert await _join_mesh(node, _preauth())
+        node.works = lambda: False
+        assert not await _join_mesh(node, _preauth())
         assert node.asked == []
 
-    async def test_and_falls_back_on_the_invitation(self):
-        node = _Node(standing="member")
-        node.works = lambda: bool(node.asked)
-        assert await _join_mesh(node, _preauth())
-        assert node.asked
+
+class TestTheWholeWay:
+    async def test_the_invitation_left_behind_makes_a_member(self):
+        """From the document the provisioner writes to a session, on two nodes."""
+        operator, there, here = (CryptoIdentity(), *(
+            MeshNode(register_all(TransportManager())) for _ in range(2)))
+        uri = "tcp://127.0.0.1:19487"
+        try:
+            await there.start([uri])
+            document, _token = fleet_provision.make_preauth(
+                NodeID.from_public_key(operator.dsa_public_key).raw,
+                operator.dsa_public_key, capabilities=["status"],
+                invitation=await network_kit.invitation(there, uri))
+            preauth = fleet_provision.parse_preauth(json.loads(json.dumps(document)))
+            assert await _join_mesh(here, preauth)
+            assert here.network_status()["name"] == "test network"
+            # The second start has nothing left to spend, and needs nothing.
+            assert await _join_mesh(here, preauth)
+        finally:
+            await here.stop()
+            await there.stop()

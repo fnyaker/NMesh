@@ -47,7 +47,7 @@ _LIVE = 15.0            # applying a whole form to the running node
 # tomorrow and not named here needs `govern` until somebody decides otherwise.
 MANAGED = frozenset({
     "listen", "no_listen", "also_listen", "udp", "no_udp", "stun", "no_punch",
-    "punch_keepalive", "lan_discovery", "transport_balance", "dynamic_address",
+    "entry_points", "transport_balance",
     "route_hold_minutes", "leaf_size", "finger_links", "link_idle_minutes",
     "mlo_always", "mlo_skew_ms", "mlo_drop_percent",
     "keepalive_fast_min_ms", "keepalive_fast_max_ms",
@@ -82,8 +82,8 @@ _UPDATES = {"update_check_minutes": "check_minutes",
 # writing the file is the whole of applying it.
 _FROM_FILE = ("update_branch", "language")
 LIVE_GROUPS = (_KEEPALIVE, _MLO, tuple(_UPDATES), _FROM_FILE,
-               ("no_punch",), ("punch_keepalive",), ("lan_discovery",),
-               ("transport_balance",), ("dynamic_address",),
+               ("no_punch",), ("entry_points",),
+               ("transport_balance",),
                ("mlo_always",), ("pseudo",), ("no_abuse_gossip",),
                ("route_hold_minutes",), ("leaf_size", "finger_links", "link_idle_minutes"))
 
@@ -137,22 +137,15 @@ async def apply_live(node, values: dict, changed) -> tuple[dict, list]:
         await attempt("link budget", lambda: node.set_link_budget(
             leaf_size=values["leaf_size"], finger_links=values["finger_links"],
             idle_minutes=values["link_idle_minutes"]))
-    if "dynamic_address" in changed:
-        await attempt("dynamic_address",
-                      lambda: node.set_dynamic_address(values["dynamic_address"]))
     if "transport_balance" in changed:
         await attempt("transport_balance",
                       lambda: node.set_transport_balance(values["transport_balance"]))
     if "no_punch" in changed:
         await attempt("no_punch",
                       lambda: node.console_set_punch_enabled(not values["no_punch"]))
-    if "punch_keepalive" in changed:
-        await attempt("punch_keepalive",
-                      lambda: node.console_set_punch_keepalive(values["punch_keepalive"]))
-    if "lan_discovery" in changed:
-        await attempt("lan_discovery", lambda: (
-            node.start_lan_discovery() if values["lan_discovery"]
-            else node.stop_lan_discovery()))
+    if "entry_points" in changed:
+        await attempt("entry_points", lambda: node.set_entry_points(
+            values["entry_points"].split()))
     if "no_abuse_gossip" in changed:
         await attempt("no_abuse_gossip",
                       lambda: node.set_abuse_gossip(not values["no_abuse_gossip"]))

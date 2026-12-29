@@ -12,6 +12,7 @@ import pytest
 from src import MeshNode
 from src.transport_manager import TransportManager
 from src.tcp_transport import TCPTransport, TCPServer
+from tests.network_kit import join
 
 
 def make_node() -> MeshNode:
@@ -23,11 +24,8 @@ def make_node() -> MeshNode:
 async def _pair(addr: str):
     host = make_node()
     guest = make_node()
-    code = host.generate_invite()
     await host.start([f"tcp://{addr}"])
-    await guest.join(f"tcp://{addr}", code)
-    await guest.wait_for_session(timeout=15.0)
-    await host.wait_for_session(timeout=15.0)
+    await join(guest, host, f"tcp://{addr}")
     # Advertise addresses so on-demand DHT links can be built either way.
     await guest.bootstrap()
     await host.bootstrap()
@@ -74,9 +72,7 @@ class TestDHTAppSharing:
             app_id = await guest.publish_app("x", "1", files)
 
             third = make_node()
-            code = host.generate_invite()
-            await third.join(f"tcp://{addr}", code)
-            await third.wait_for_session(timeout=15.0)
+            await join(third, host, f"tcp://{addr}")
             await third.bootstrap()
             assert app_id not in third._dht_store  # nothing cached yet
 

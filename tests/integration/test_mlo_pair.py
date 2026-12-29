@@ -21,9 +21,11 @@ import pytest
 
 from src import MeshNode
 from src import mlo
+from src.mesh.links import SECOND
 from src.transport_manager import TransportManager
 from src.tcp_transport import TCPTransport, TCPServer
 from src.udp_transport import UDPTransport, UDPServer
+from tests.network_kit import join
 
 
 def make_node() -> MeshNode:
@@ -51,11 +53,8 @@ async def _two_linked_nodes(tcp_addr: str, udp_addr: str):
     for transport in (TCPTransport, UDPTransport):
         transport.SETTINGS = dict(transport.SETTINGS, mlo=True)
     host, guest = make_node(), make_node()
-    code = host.generate_invite()
     await host.start([f"tcp://{tcp_addr}", f"udp://{udp_addr}"])
-    await guest.join(f"tcp://{tcp_addr}", code)
-    await guest.wait_for_session(timeout=20.0)
-    await host.wait_for_session(timeout=20.0)
+    await join(guest, host, f"tcp://{tcp_addr}")
     # A second link over the other medium, to the same identity.
     await guest._dial_uri(host.id, f"udp://{udp_addr}", 10.0)
     for node in (host, guest):
@@ -71,12 +70,9 @@ async def _one_linked_pair(tcp_addr: str, udp_addr: str):
     for transport in (TCPTransport, UDPTransport):
         transport.SETTINGS = dict(transport.SETTINGS, mlo=True)
     host, guest = make_node(), make_node()
-    code = host.generate_invite()
     await host.start([f"tcp://{tcp_addr}", f"udp://{udp_addr}"])
     await guest.start([])
-    await guest.join(f"tcp://{tcp_addr}", code)
-    await guest.wait_for_session(timeout=20.0)
-    await host.wait_for_session(timeout=20.0)
+    await join(guest, host, f"tcp://{tcp_addr}")
     for node in (host, guest):
         node.set_mlo_always(True)
     return host, guest
@@ -209,8 +205,8 @@ class TestTheSecondLinkOpensItself:
             # The keepalive sweep is what notices and it runs every twenty
             # seconds; everything after this line is the node's own doing.
             guest._update_bundles()
-            assert list(guest._mlo_short) == [host.id]
-            guest._mlo_dial_wakeup.set()
+            assert guest._link_book.wanted(SECOND) == [host.id]
+            guest._links_wakeup.set()
 
             # A sweep plus the first backoff: the first dial may be lost.
             assert await _wait(lambda: len(_links_to(guest, host.id)) >= 2,
@@ -218,7 +214,7 @@ class TestTheSecondLinkOpensItself:
                 "the node never opened the second link itself: "
                 f"dials {dict(guest._dial_log.get(host.id.hex(), {}))}, "
                 f"known {guest._known_addresses(host.id)}, "
-                f"short {list(guest._mlo_short)}, mlo {guest.mlo_status()}")
+                f"short {guest._link_book.wanted(SECOND)}, mlo {guest.mlo_status()}")
             assert {peer.remote_addr.split("://")[0]
                     for peer in _links_to(guest, host.id)} == {"tcp", "udp"}
 
@@ -251,7 +247,7 @@ class TestTheSecondLinkOpensItself:
                 uri.startswith("udp://")
                 for uri in guest._known_addresses(host.id)))
             guest._update_bundles()
-            guest._mlo_dial_wakeup.set()
+            guest._links_wakeup.set()
             assert await _wait(lambda: len(_links_to(guest, host.id)) >= 2,
                                timeout=45.0), dict(
                 guest._dial_log.get(host.id.hex(), {}))
@@ -269,8 +265,8 @@ class TestTheSecondLinkOpensItself:
             guest._awake_since.clear()
             guest._awake_holds.clear()
             guest._update_bundles()
-            assert not guest._mlo_short
-            assert await guest._mlo_second_link_pass() == 0
+            assert not guest._link_book.wanted(SECOND)
+            guest._links_wakeup.set()
             await asyncio.sleep(0.5)
             assert len(_links_to(guest, host.id)) == 1
         finally:

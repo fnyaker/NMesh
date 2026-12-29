@@ -22,6 +22,7 @@ import time
 import pytest
 
 from src import routed
+from src.mesh.links import SECOND
 from src.node import (MeshNode, NodeID, _Peer, _PATH_PROBE_INTERVAL,
                       _PATH_PROBES_PER_PASS, _PATH_PROBE_TIMEOUT)
 from tests.conftest import FakeTransport, make_manager
@@ -499,7 +500,7 @@ class TestHybridBundles:
         assert TARGET not in node._bundles
 
     def test_a_routed_only_identity_is_never_asked_for_a_second_link(self):
-        """`_want_second_link` dials an *address* of that identity, and an
+        """The second link of a bundle is dialled at an *address* of that identity, and an
         identity we only reach through the mesh has none worth dialling — that
         book is for a node we already hold a link to."""
         node = _node()
@@ -508,7 +509,7 @@ class TestHybridBundles:
         node._paths.note_interest(TARGET)
         _answer(node._paths.ensure(TARGET, VIA_A), 10)
         node._update_bundles()
-        assert TARGET not in node._mlo_short
+        assert not node._link_book.wants(TARGET, SECOND)
 
 
 class TestARoutedNodeKeepsItsRelay:

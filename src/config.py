@@ -37,12 +37,14 @@ MAX_BYTES = 64 * 1024
 MAX_LINES = 500
 MAX_VALUE = 1024
 MAX_LIST = 32
+MAX_ENTRY_POINTS = 16       # `V2_INVITE_HOSTS`; `tests/test_config.py` holds the two
 
 # `\Z`, not `$`: `$` also matches just before a trailing newline, which would
 # let a value carry one into the file and split into a second line on re-read.
 _HOST_RE = re.compile(r"\A[A-Za-z0-9._:\[\]-]{1,255}\Z")
 _SCHEME_KEY = re.compile(r"\A[a-z0-9_]{1,32}\Z")
 _ADDR_RE = re.compile(r"\A[A-Za-z0-9._:\[\]-]{1,255}:\d{1,5}\Z")
+_URI_RE = re.compile(r"\A[a-z][a-z0-9]{0,15}://[!-~]{1,240}\Z")
 _LAUNCH_EXAMPLE = "# launch = /path/to/app --flag"
 _UNSET_RE = re.compile(r"\A# ([a-z0-9_]{1,64}) =\Z")
 # Everything a value may not contain: the control characters, and the two
@@ -215,6 +217,20 @@ def _as_uris(raw: str) -> str:
     if any("://" not in uri for uri in uris):
         raise ConfigError("expected addresses like tcp://host:port")
     return " ".join(dict.fromkeys(uris))
+
+
+def _as_entry_points(raw: str) -> str:
+    """Addresses to dial, separated by spaces or commas. A bare host:port is a
+    TCP one, as everywhere an address is typed."""
+    uris = [entry if "://" in entry else "tcp://" + _as_listen(entry)
+            for entry in raw.replace(",", " ").split()]
+    if any(not _URI_RE.match(uri) for uri in uris):
+        raise ConfigError("expected addresses like tcp://host:port")
+    value = " ".join(dict.fromkeys(uris))
+    if value.count(" ") >= MAX_ENTRY_POINTS or len(value) > MAX_VALUE:
+        raise ConfigError(f"at most {MAX_ENTRY_POINTS} addresses and "
+                          f"{MAX_VALUE} characters")
+    return value
 
 
 def _as_host(raw: str) -> str:
@@ -425,16 +441,13 @@ SETTINGS = {
                         "Discover the public UDP address through STUN"),
     "no_punch":        (_as_bool, False, True,
                         "Never open a path through a NAT by hole punching"),
-    "punch_keepalive": (_as_bool, False, True,
-                        "Keep the NAT mapping open so the node stays reachable"),
-    "lan_discovery":   (_as_bool, False, True,
-                        "Answer LAN relay-discovery beacons"),
+    "entry_points":    (_as_entry_points, "", True,
+                        "Addresses where some member of the network can always "
+                        "be found (tcp://host:port), separated by spaces or "
+                        "commas; tried when no known node answers any more"),
     "transport_balance": (_as_balance, 50, True,
                         "How addresses are chosen: 0 weighs measured latency "
                         "alone, 100 the transport priority alone"),
-    "dynamic_address": (_as_bool, False, True,
-                        "Move a live link onto a lower-latency address of the "
-                        "same node when one measures better"),
     # Multi-link operation. Which *media* may be bundled is a per-transport
     # setting (`tcp.mlo`, `udp.mlo`) because only the operator knows whether a
     # probe ten times a second is cheap on that medium. What is decided here is
@@ -601,7 +614,7 @@ SETTINGS = {
 # appliers live with the node they act on (`control/modules/settings.py`), and
 # `tests/test_config_live.py` holds the two lists in step.
 LIVE = frozenset({
-    "no_punch", "punch_keepalive", "lan_discovery", "transport_balance", "dynamic_address",
+    "no_punch", "entry_points", "transport_balance",
     "mlo_always", "mlo_skew_ms", "mlo_drop_percent", "route_hold_minutes",
     "leaf_size", "finger_links", "link_idle_minutes",
     "keepalive_fast_min_ms", "keepalive_fast_max_ms",
@@ -611,8 +624,23 @@ LIVE = frozenset({
     "update_branch", "language",
 })
 
+# Settings of earlier versions, with the help :func:`render` wrote above them.
+# Every file those versions wrote names them, and a service may still pass their
+# flag: ignored and said, never a reason not to start, and gone from the file the
+# next time it is written.
+REMOVED = {
+    "lan_discovery": "Answer LAN relay-discovery beacons",
+    "dynamic_address": "Move a live link onto a lower-latency address of the "
+                       "same node when one measures better",
+    "punch_keepalive": "Keep the NAT mapping open so the node stays reachable",
+}
+
 # Keys the launcher takes on the command line, spelled as CLI flags.
 CLI_NAMES = {name: "--" + name.replace("_", "-") for name in SETTINGS}
+
+
+def no_longer_used(name: str) -> str:
+    return f"{name} is no longer used — ignored"
 
 
 def defaults() -> dict:
@@ -682,6 +710,9 @@ def parse(text: str) -> tuple[dict, list]:
                                 f"'{scheme}' — ignored")
                 continue
             fields[field] = raw
+            continue
+        if key in REMOVED:
+            problems.append(f"line {number}: {no_longer_used(key)}")
             continue
         if key not in SETTINGS:
             problems.append(f"line {number}: unknown setting '{key[:40]}' — ignored")
@@ -894,8 +925,9 @@ def _unset(line: str) -> str:
 
 
 def _patch(text: str, updates: dict) -> str:
-    """``text`` with only ``updates`` changed. Comments, settings this version
-    does not know and lines it cannot read stay exactly as they were typed."""
+    """``text`` with only ``updates`` changed, and what :data:`REMOVED` names
+    taken out. Comments, settings this version does not know and lines it cannot
+    read stay exactly as they were typed."""
     wanted: dict = {}                     # name -> the lines that now say it
     for name, value in updates.items():
         if name == "launch":
@@ -906,7 +938,9 @@ def _patch(text: str, updates: dict) -> str:
                     wanted[f"{scheme}.{field}"] = [_line(f"{scheme}.{field}", raw)]
         elif name in SETTINGS:
             wanted[name] = [_line(name, value)]
-    lines = text.splitlines()
+    gone = {f"# {help_text}" for help_text in REMOVED.values()}
+    lines = [line for line in text.splitlines()
+             if _spelled(line) not in REMOVED and line not in gone]
     spelled = [_spelled(line) for line in lines]
     if "transports" in updates:           # the whole table: the rest is gone
         for name in spelled:

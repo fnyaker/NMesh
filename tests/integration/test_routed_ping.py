@@ -14,6 +14,7 @@ import pytest
 from src import MeshNode
 from src.transport_manager import TransportManager
 from src.tcp_transport import TCPTransport, TCPServer
+from tests.network_kit import join
 
 
 def make_node() -> MeshNode:
@@ -28,10 +29,8 @@ class TestRoutedPing:
         a = make_node()
         c = make_node()
         await relay.start(["tcp://127.0.0.1:19272"])   # only the relay listens
-        await a.join("tcp://127.0.0.1:19272", relay.generate_invite())
-        await a.wait_for_session(timeout=15.0)
-        await c.join("tcp://127.0.0.1:19272", relay.generate_invite())
-        await c.wait_for_session(timeout=15.0)
+        await join(a, relay, "tcp://127.0.0.1:19272")
+        await join(c, relay, "tcp://127.0.0.1:19272")
         # No direct link and no hole punch: A and C only reach each other via R.
         a._punch_enabled = False
         c._punch_enabled = False

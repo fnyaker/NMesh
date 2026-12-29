@@ -50,7 +50,6 @@ class _FakePeer:
         self.authenticated_id = NodeID(os.urandom(20))
         self.session = object()
         self.sent = []
-        self.relay_only = False
         self.tarpit_until = 0.0    # served, like any peer nothing is held against
         # Never announced anything, which means "the classic set" — an old
         # peer must keep receiving exactly what it received before.
@@ -59,6 +58,13 @@ class _FakePeer:
 
     async def send(self, packet):
         self.sent.append(packet)
+
+    def post(self, packet):
+        self.sent.append(packet)
+        return True
+
+    async def pass_on(self, packet, came_by=None):
+        return self.post(packet)
 
     async def stop(self):
         pass
@@ -745,7 +751,7 @@ class TestGossip:
             blob, _ = await self._release_from(publisher, tmp_path)
             node._releases.offer(blob, node._identity.verify)
             peer = _FakePeer()
-            await node._sync_releases_to(peer)
+            await node._send_missing(peer, {})
             assert any(p.type == RELEASE_ANNOUNCE for p in peer.sent)
         finally:
             await publisher.stop(); await node.stop()

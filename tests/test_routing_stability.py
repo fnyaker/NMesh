@@ -23,6 +23,7 @@ import pytest
 from src.cert import Certificate
 from src.crypto import CryptoIdentity, SessionKey
 from src.cert import FINGERPRINT_LEN
+from src.mesh.links import NEAR
 from src.node import (
     MeshNode, DATA, ECHO_REPLY, ECHO_REQUEST, FIND_NODE, FOUND_NODE,
     _CERT_HINT_MAX, _CERT_LEN, _CERT_REF, _EntryPacker, _HINTS_OK,
@@ -35,7 +36,7 @@ from src.node_id import NodeID
 from src.packet import Packet
 from src import routing as routing_mod
 from src.routing import NodeEntry
-from tests.conftest import FakeTransport, make_manager
+from tests.conftest import FakeTransport, make_manager, owe
 
 
 # ---------------------------------------------------------------------------
@@ -1088,8 +1089,8 @@ class TestFingers:
         node, known = self._node_knowing({159: 3})
         refused = max(known[159], key=lambda i: node._routing.get(i).last_seen)
         assert node._finger_candidates() == [refused], "the most recently seen leads"
-        node._neighbor_retry[refused] = (1, time.monotonic() + 60)
+        owe(node, refused, NEAR, attempts=1, due_in=60, wanted=False)
         got = node._finger_candidates()
         assert len(got) == 1 and got[0] != refused, "the band is still filled, by another"
-        node._neighbor_retry[refused] = (1, time.monotonic() - 1)
+        owe(node, refused, NEAR, attempts=1, due_in=-1, wanted=False)
         assert node._finger_candidates() == [refused]

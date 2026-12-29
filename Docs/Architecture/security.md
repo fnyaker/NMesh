@@ -1,7 +1,14 @@
 # Identity, crypto & trust
 
-Source: `crypto.py`, `node_id.py`, `cert.py`, `cert_store.py`, `invite.py`, and
-the handshake handlers in `node.py`.
+Source: `crypto.py`, `node_id.py`, `cert.py`, `cert_store.py`, and the handshake
+handlers in `node.py`.
+
+> **Two versions live in the code.** Version 2 seals links and sessions, and signs
+> who belongs to a network: [`links-and-sessions.md`](links-and-sessions.md) and
+> [`network.md`](network.md). What this page says of certificate chains, their
+> renewal and revocation, and of the version-1 handshakes, holds with nodes that are
+> not upgraded, and only while the network still accepts version 1. The rest of the
+> page holds for both.
 
 ## Identity
 
@@ -35,10 +42,14 @@ the handshake handlers in `node.py`.
 - `derive_secret` (HKDF over the DSA key) produces at-rest subkeys under the
   same trust boundary as the identity (encrypting the session store).
 
-## Certificates & self-rooted P2P PKI
+## Certificates and chains (version 1)
 
-There is **no central authority**. Every node is its own self-signed root; trust
-propagates through certificate chains.
+Every node is its own self-signed root, and trust propagates through certificate
+chains: whoever holds a certificate could sign one for another. Version 2 replaced
+that by one root per network and a short list of nodes that may invite
+([`network.md`](network.md#one-root-some-designated-nodes-members)). While
+version 1 is accepted, a host still certifies the machine it lets in, under its own
+chain, so that nodes not upgraded recognise it.
 
 - `Certificate` (`cert.py`): `subject_id/pub`, `issuer_id/pub`, `issued_at`,
   `expires_at`, `signature`. `signed_body()` covers everything but the
@@ -46,9 +57,8 @@ propagates through certificate chains.
   (de)serialisation: `subject_id` derives from `subject_pub`, `issuer_id` from
   `issuer_pub`, and the issuer's signature is valid. → a malformed certificate
   raises before it ever reaches RAM.
-- `issue_cert`: at the end of a handshake accepted by invitation, the host
-  issues a certificate for the new node (attesting it as a member), included in
-  the `HANDSHAKE_ACK`, valid **one year**. `self_signed_cert`: the root, which
+- `issue_cert`: when a host lets a machine in while version 1 is accepted, it also
+  signs it a certificate, sent in the sealed `WELCOME`, valid **one year**. `self_signed_cert`: the root, which
   never expires (`expires_at == 0`).
 - `Certificate.is_expired(now)` is the **one** definition of expired in the
   tree: the chain walk, the pruning and `verify_chain` all ask it rather than
@@ -105,7 +115,7 @@ propagates through certificate chains.
     out without the root and the dirty flag was already cleared. The operator
     was told the certificate was trusted; the next start had never heard of it.
 
-## Renewal: a membership that runs out is an outage nobody sees coming
+## Renewal of a version-1 membership: one that runs out is an outage nobody sees coming
 
 A membership certificate lasts a year and **nothing renewed it**. On the day it
 expired the node went on presenting a chain every peer refuses: it dropped out
@@ -118,17 +128,16 @@ a neighbour a year on) close it:
 - `_cert_renewal_loop` sweeps every 6 h, first pass 30 s after start. It prunes
   what has expired and, when our own chain has less than `_CERT_RENEW_WINDOW`
   (30 days) left, sends the certificate back to its issuer.
-- **Every** membership is renewed, each by its own issuer: a member a root or an
-  ancestor signed directly also keeps the one its inviter signed alive, so
-  losing the root costs it the short chain, never the membership.
+- **Every** membership is renewed, each by its own issuer: a member that also holds
+  one a root signed directly (below) keeps both alive, so losing the root costs it
+  the short chain, never the membership.
 - The issuer (`_handle_cert_renew`) can only ever re-sign a binding **it already
   made**: the subject, its key and the issuer are all fixed by the certificate
   presented, and `Certificate.deserialize` refuses one whose ids do not derive
   from its keys or whose signature does not check — so `issuer_id == our id` is
   proof we signed it. `packet.src_id` must be the subject. It costs one ML-DSA
   signature, so it is rate limited **per subject** (`_CERT_RENEW_MIN_GAP`, 1 h),
-  never per link: reconnecting must not buy a fresh allowance, which is the hole
-  the invite limits had before they were counted per source.
+  never per link: reconnecting must not buy a fresh allowance.
 - The two windows differ on purpose. A node asks a month out; the issuer serves
   anything within `_CERT_RENEW_ACCEPT` (3 months), so clock skew, a slow relayed
   path and a few missed sweeps can never turn a request made in time into a
@@ -147,58 +156,28 @@ a neighbour a year on) close it:
   countdown, issuer, anchor, chain length. A deadline an operator can act on
   rather than a fault they diagnose afterwards.
 - **`standing` is one word for the whole answer**, computed there so nothing
-  downstream re-derives it: `member` (a chain to a root somebody else signed),
-  `root` (our own root, and we have vouched for others, so it *is* a root out
-  there), `expired` (our own root only, but we still trust an anchor we did not
-  sign — we were admitted once and are not any more), `none` (our own root only,
-  and we trust nobody else's: nothing on the network will authenticate us).
-  The last three all present a single self-signed certificate and are
-  indistinguishable in every other field, while one of them works everywhere and
-  two work nowhere. They are told apart by the anchors we trust and the
-  certificates we have issued — both persisted — never by the expired
-  certificate itself, which is kept only in case the clock was wrong.
-  A node whose standing is `expired` or `none` is refused in silence by every
-  peer, which from the inside looks exactly like a broken network, so the
-  console says it across the top of every page and not only on that card.
+  downstream re-derives it. With a network of version 2 it is read off the signed
+  documents: `root`, `member`, or `expired`. Without one it comes from the chain:
+  `member` (a chain to a root somebody else signed), `root` (our own root, and we
+  have vouched for others), `expired` (our own root only, but we trust an anchor we
+  did not sign), `none` (nothing on the network will authenticate us). A node whose
+  standing is `expired` or `none` is refused in silence by every version-1 peer,
+  which from the inside looks exactly like a broken network, so the console says it
+  across the top of every page.
 
-## Compaction: a chain that does not grow with the mesh (`lineage.py`)
+## Lineages recorded by earlier versions (`lineage.py`)
 
-A member's certificate is signed by whoever invited it, so the chain grows one
-~7 kB certificate per generation of invitations, and past a few no handshake or
-routing answer can carry it ([`scale.md`](scale.md#1-membership-chains)). A
-member whose chain is longer than two asks an ancestor to sign it directly: a
-`CERT_RENEW` whose payload is `_COMPACT_MAGIC` and the whole chain. **The root
-first, but nothing depends on it**: one that does not answer is followed by the
-next ancestor down, and after a whole round of silence the asking backs off to
-`_COMPACT_RETRY_MAX`.
-
-- An ancestor signs only a chain that `verify_chain` anchors on a root it
-  trusts, that runs through **itself** above the member's own inviter, whose
-  first certificate is the sender's own (`subject == src_id`), and that its own
-  chain makes shorter — through no revoked issuer, one signature per subject
-  per `_CERT_RENEW_MIN_GAP`, like a renewal. It hands out nothing the chain did not
-  prove, and the certificate binds the member's id to its own key, so one sent
-  under somebody else's id buys nobody anything.
-- The member takes the answer (`CERT_RENEWED`) only from the ancestor it asked
-  and within `_COMPACT_ANSWER` of asking; the shortest chain wins
-  `get_chain_to_root` from then on.
-- **The long chain stays alive.** `_renew_own_membership` renews every
-  membership the node holds, not only the one its shortest chain runs through,
-  so the certificate its inviter signed is renewed by the inviter. If the root
-  is gone, `get_chain_to_root` falls back to that chain on its own. Whoever
-  signed a compacted member keeps its lineage, so revocation does not depend on
-  the root either.
-- **Revocation still cascades.** The root records the issuers the chain ran
-  through (`CertStore.lineage`) before it signs; a full book refuses to sign
-  rather than forget anyone. When the root accepts a revocation it revokes its
-  own certificate for every member whose chain ran through the revoked one, and
-  for the revoked one too when the revocation came from one of the issuers its
-  chain ran through — an authority that issuer already held, since revoking its
-  own invitee took the whole branch out.
-- A relay too old to know of it carries it as the renewal it looks like; a root
-  too old reads a certificate that is not its own and drops it.
+Chains used to grow by one certificate per generation of invitations, and a root
+shortened them by signing members directly. That request is gone: in version 2 a
+membership is one document, whatever the network's history. What stays is the record
+of **who a shortened chain had run through**, read from `node.certs`: when a root
+accepts a revocation, `_cascade_revocation` still revokes its own certificates for
+the members below the revoked one. Nothing adds to this record any more.
 
 ## Revocation: taking a membership back (`revocation.py`)
+
+This is the version-1 way. In a version-2 network the root and the designated nodes
+**ban** ([`network.md`](network.md)), and a banned node is refused in version 1 too.
 
 Expiry is the slow way out of a network. It is far too slow for the case this
 exists for — a key that leaked this morning — and until it existed there was no
@@ -222,7 +201,7 @@ subject, as of this moment."** Domain `nmesh-revocation-v1`.
   a root. A member two issuers admitted loses one of them and stays. A link goes
   if a certificate it was opened on (`peer.admitted_by`) is void, even when the
   node itself stays: it can come back on the chain that still holds.
-- **Nor can a revoked issuer re-grant.** A renewal or a compaction is refused for
+- **Nor can a revoked issuer re-grant.** A renewal is refused for
   a member whose certificate was taken back, or it would be a way round the
   revocation by whoever had not heard of it yet.
 - **It names a moment, not a certificate.** Everything that issuer signed for
@@ -260,7 +239,7 @@ subject, as of this moment."** Domain `nmesh-revocation-v1`.
   epidemic dies out and a stranger's never starts. A record that does not verify is
   charged to the peer that sent it (an honest relay verifies before re-sending);
   one we already knew costs it nothing, because that is the ordinary end of an
-  epidemic. `_schedule_revocation_sync` catches a freshly authenticated peer up,
+  epidemic. `_catch_up` (`mesh/catchup.py`) tells a new neighbour the ones it lacks,
   so a node that was offline for the compromise learns of it on reconnecting
   rather than from the next handshake it wrongly accepts.
 - **Enforced, not merely recorded.** `_enforce_revocation` drops the E2E
@@ -367,7 +346,8 @@ Three rules, and they are load-bearing:
    That needs a frame injected into the link, by which point dropping the
    traffic was already on offer.
 
-Mechanics: the announcement rides the round trip that was happening anyway (the
+Mechanics: **on a version-2 link** the names travel inside the signed exchange, so
+nobody can strip or add one. **On a version-1 link** the announcement rides the round trip that was happening anyway (the
 server sends it with its `CHALLENGE`, the client answers it on receiving one), so
 it costs no extra exchange and no latency. It is reachable **pre-authentication**
 on purpose — the point is knowing what to send *during* a join — and carries no
@@ -836,152 +816,10 @@ release publisher — has its id *derived* from the key presented, so there is n
 id that can disagree with its key and nothing for a first-use table to catch.
 The check that matters is the derivation itself, and it is made at every gate.
 
-## Invitation (`invite.py`)
+## Invitations
 
-Joining = proving knowledge of a code **without sending it in the clear**.
-
-- `generate_code()`: a 10-character code, TTL 5 min, several codes may be live
-  at once (star networks).
-- Challenge/response: `response = HMAC-SHA256(code, challenge)`
-  (`compute_response`). `verify_response` compares in **constant time**
-  (`hmac.compare_digest`) and purges expired codes.
-- **Single use, and used means joined.** Three steps, on three proofs:
-  1. `INVITE`: the code is **matched** (`match`) and remembered on the link
-     (`peer.invite_code`). Nothing is consumed or reserved, because the sender
-     named in that packet has proved no key.
-  2. `HANDSHAKE`: once the DSA key is proved, the code is **reserved** for that
-     identity (`reserve`) and the certificate issued is kept beside it, so a
-     retry is answered with the same one.
-  3. The first packet on the established session shows that the certificate
-     arrived: the code is **spent**.
-
-  In between, the same identity may try again as often as its link breaks, and
-  no other identity gets in. A reservation is never handed on, even when it
-  looks abandoned: its holder may have a certificate already, and one code would
-  then admit two nodes. It ends with the code's window plus `_INVITE_HOLD_GRACE`
-  (300 s, for the holder alone), and revoking a member drops what it holds
-  (`forget_holder`). An identity held as hostile is refused before step 2, so it
-  burns nothing; the refusal book tells the operator, and the peer is told
-  nothing.
-- **Limits are on whoever is presenting**, never on the node
-  (`_handle_invite`):
-  - one link: `_INVITE_LINK_FAILURES` (3) refusals, then silence for a window;
-  - one source: `_INVITE_SOURCE_FAILURES` (10) wrong codes per
-    `_INVITE_SOURCE_WINDOW` (60 s, from the first one). A source is an IPv4
-    address, an IPv6 /64, or, for a relayed join, **the node that carries it**.
-    A medium with no addresses is counted per link;
-  - everybody together: past `_INVITE_SLOW_AFTER` (64) in a window, each answer
-    waits `_INVITE_SLOW_DELAY` in its own link's receive loop. A delay, never a
-    refusal.
-
-  A node-wide refusal used to stand here, and it was a switch: three wrong codes
-  a minute from anybody kept every invitation shut. It protected nothing the
-  size of the code does not. A typed code is 10 characters out of 62 (59.5 bits,
-  8.4e17) and a ticket's seed is 64 bits. Ten thousand addresses at full budget
-  for an hour make 6e6 guesses: about 1 chance in 10^11. With no limit at all, a
-  million guesses a second for three hours is 1e10: about 1 in 10^8.
-- **A refusal says which.** `INVITE_ACK` is `status(1)`, and on a refusal
-  `status(1) ‖ reason(1)`: unknown or expired code, too many wrong codes from
-  that address, code held by another machine, or the inviter's own membership
-  expired (`invite.REFUSALS`). An older node reads the first byte alone, and a
-  reason nobody defined reads as none given. Which code exists is not
-  disclosed: "held by another" is only ever said to somebody who proved it.
-- **An expired member invites nobody** (`_require_membership`). A certificate it
-  signed would chain to nothing the others accept: the join would succeed and
-  every other node would refuse the newcomer. Every way of minting refuses, and
-  so does presenting a code minted before the membership ran out. It is read
-  from `trust_status`; a node that never joined anything is founding a network
-  and is not concerned. Neither is an expired member that has issued
-  certificates itself: `trust_status` reports it as a root.
-- **Expiry is enforced wherever the pool is read**, not only in
-  `match`: `live_codes()` purges on the way past, so an expired code
-  cannot look recognised to `_recognize_seek` and start a relayed invite that
-  could never be redeemed. At most `_INVITE_CODES_MAX` are live; one more is
-  refused rather than evicting an invitation somebody is holding.
-- **TTL per code.** `generate_code(ttl)` widens the window of one specific code,
-  bounded by `_INVITE_MAX_TTL` (3 h). That much is for the one invitation nobody
-  types: the one left on a machine being provisioned, redeemed after its
-  dependencies are installed. It is direct only. Everything offered to a person
-  stops at an hour (`join_ticket.MAX_TTL`), which is what a relay accepts.
-
-## Join ticket (`join_ticket.py`)
-
-The same invitation, carried differently: a single short string carrying the
-code **and both ways of reaching the node that issued it** — its own address
-when it has one, and a relay to reach it through when it does not.
-
-**One artifact, so there is no second exchange.** An invitation used to be
-either a ticket (direct only, and useless if the inviter had no public address)
-or a block of base64 pasted between two consoles — and an operator had to work
-out which situation they were in before they could invite anybody. Carrying both
-routes removes the question: the joiner dials the inviter if it can, and
-otherwise reaches it through the relay named in the string, with the same
-single-use code either way.
-
-- `generate_seeded_code(ttl)` issues an ordinary code — single use, same
-  limits, never transmitted in the clear — but derived from 8 random bytes, so
-  a ticket can carry it in 8 bytes rather than in characters. Both sides derive
-  the string from the code the same way (`code_from_seed`).
-- **The ticket is the secret.** It is worth exactly the code inside it: whoever
-  reads it can join until it expires or is used once. 64 bits of entropy behind
-  a single-use code.
-- **The direct endpoint is a known address**, never one we were merely told
-  about: a `world` one somebody off our networks dialled back
-  (`public_endpoints`), or one the operator declared or an interface holds,
-  answered with `confirmed: false` because nobody has tried it; or failing those
-  a `lan` one, which is a different audience and is the whole of what a local
-  deployment has. What comes back says which, so a page can tell somebody "this
-  only works on your own network" rather than let them find out after sharing it.
-- **The relay in it is a public one** when any peer has one: every address of a
-  relay is looked at, those a link of ours was dialled on first, and a private
-  one is used only when no candidate has better.
-- **One forward per rendezvous per gap.** Forty bytes in becomes five kilobytes
-  out — the key and signature the offer holds — so without a gap somebody
-  holding a ticket could vary the expiry, mint a fresh `msg_id` past dedup, and
-  spend the inviter's link at the seek rate limit's full width. A joiner
-  retrying is well inside it.
-- **The relay half is a rendezvous, not a copy of the invitation.** A relayed
-  invitation needs the inviter's ML-DSA public key and a signature over the
-  code — five kilobytes, far past what any QR code carries. So the inviter
-  leaves that with the relay (`INVITE_OFFER`, over an authenticated link, and
-  only ever about itself), and the ticket carries the relay's address plus the
-  inviter's 20-byte node id. What the joiner then sends is 40 bytes: an expiry
-  and the code's hash. That short seek means nothing anywhere else — a node
-  holding no matching rendezvous drops it in silence, which is also what stops
-  it being a way to ask whether a code exists.
-- **The relay says whether it holds it.** A relay that speaks `rdvanswer`
-  answers an offer, and `leave_rendezvous` returns `held`, `unconfirmed` (no
-  answer, which is all an older relay can give) or nothing (not sent, or turned
-  down). A ticket names a relay that confirmed over one that said nothing, and
-  its `relay_confirmed` lets the page say so.
-- **The relay judges expiry on its own clock.** A relay takes an offer for at
-  most `_SEEK_MAX_FUTURE` (1 h) ahead, and one from before the answer refuses in
-  silence. So the figure sent is padded by `_SEEK_CLOCK_SKEW` (300 s) and kept
-  that far inside the hour, and a relay now accepts the same margin past it. The
-  relayed half of a full-hour ticket may therefore stop five minutes early. The
-  code's real life is decided by the inviter alone.
-- **One inviter cannot replace or crowd out another's.** Offers are filed under
-  (issuer, code hash), `_OFFER_PER_ISSUER` (16) each. A full table takes from
-  whoever holds most.
-- **The inviter named is the only one that may answer.** The joiner sets
-  `peer.expected_id` on both routes, and the handshake refuses any other
-  identity before a certificate or a root is adopted (see "Adopting a root").
-- **A join that outlasts its caller is `pending`, not failed.** Both routes can
-  take longer than a control operation may, so `console_use_ticket` answers
-  after `_JOIN_ANSWER_WITHIN` (12 s) and the join carries on. `join_status()`
-  has the outcome, and nothing says "joined" before a session exists.
-- A ticket that names neither route is refused at minting: an invitation nobody
-  can act on is worse than none, because it fails after it has been shared.
-- The expiry written into the ticket is a **hint** for the reader, never an
-  authority: only the issuing node decides whether the code still works.
-- The checksum (2 bytes) catches a typo before anything is dialled. It is **not**
-  integrity against an attacker — they would recompute it.
-- A ticket carries a **numeric address**, never a hostname: a name would need a
-  resolver on the scanner's side and could point somewhere else later.
-- Version 1 tickets (direct only) still decode. Refusing to read one would
-  strand invitations already in somebody's hands.
-- Decoding is treated as hostile input: bounded length, every field validated
-  before use, and nothing but a `TicketError` can come out.
+How a machine is let in, what the two forms of an invitation protect, and what a host
+checks: [`network.md`](network.md#inviting).
 
 ## Admission: a link that never proves itself does not keep its place
 
@@ -999,18 +837,11 @@ re-join the mesh they had pushed it out of.
 **A full waiting room makes room; it does not close.** Turning the newcomer away
 at the ceiling handed the door to the first sockets that said nothing.
 `_make_room_for_stranger` ends the oldest link, silent ones first, of the address
-that holds the most. One address (one IPv6 /64) holds at most
-`_MAX_UNAUTH_PER_SOURCE` (16). A medium without addresses has only the global
-ceiling. Links we dialled are never the ones that go.
-
-Relayed virtual peers are exempt from the sweep: a relayed invitation
-legitimately sits unauthenticated for the length of a join. That length is
-bounded on its own: the inviter's end is dropped `_RELAY_INVITE_DEADLINE` (30 s)
-after it was opened if no session came of it (`_expire_relay_invite`). Nothing
-else would, since a virtual link has no medium to time out, and one left behind
-answered every later seek from that joiner with silence. A joiner that seeks
-again replaces its unfinished attempt at once; a link that did authenticate, and
-was heard from since, is not taken down by a seek, which proves no identity.
+that holds the most. Of the 64 places, `_UNAUTH_FOR_MEMBERS` (16) are only for
+addresses known to be a member's, so a flood of strangers cannot keep a member out.
+One address (one IPv6 /64) holds at most `_MAX_UNAUTH_PER_SOURCE` (16). A medium
+without addresses has only the global ceiling. Links we dialled are never the ones
+that go.
 
 A link both ends accepted is ended without waiting for the sweep: a `CHALLENGE`
 arriving on a link this node accepted and challenged itself means neither end
@@ -1029,12 +860,11 @@ A link this node accepted that has delivered **not one packet** by
 (`_reap_mute_accepted`). Seen live: a UDP far end that never sent a challenge
 kept one up for 991 s on transport keepalives alone, out of reach of the guard
 above (which needs a challenge) and of the sweep (which needs the ceiling).
-The exemptions are the links unauthenticated by design, and each is outside
-the rule: a relay's joiner link talks from its first second, our own
-`relay_only` links are ones we dialled, and a relayed virtual peer is not a
-socket.
 
-## Per-hop handshake (establishing a session between two direct peers)
+## The version-1 handshake
+
+Between two direct neighbours, one of which is not upgraded. The version-2 exchange
+is in [`links-and-sessions.md`](links-and-sessions.md#the-link-exchange).
 
 Flow (see `_on_new_transport`, `_handle_challenge`, `initiate_handshake`,
 `_handle_handshake`, `_handle_handshake_ack`):
@@ -1043,13 +873,12 @@ Flow (see `_on_new_transport`, `_handle_challenge`, `initiate_handshake`,
    `pending_challenge`).
 2. The client answers through `initiate_handshake`: **HANDSHAKE** = ML-KEM
    public key + ML-DSA public key + certificate chain +
-   `sign(challenge‖kem_pub‖dsa_pub)`. If the client was joining by invitation,
-   the HMAC response to the challenge proves the code.
+   `sign(challenge‖kem_pub‖dsa_pub)`.
 3. The server (`_handle_handshake`) verifies `claimed_id`, verifies the
    signature, verifies that the chain is **the sender's own** and reaches a root
-   (`verify_chain_of`), or issues a cert if `invite_accepted`,
-   encapsulates ML-KEM → `HANDSHAKE_ACK` = ML-KEM ciphertext + its DSA key + its
-   chain + the issued cert + a signature. `peer.session =
+   (`verify_chain_of`), encapsulates ML-KEM → `HANDSHAKE_ACK` = ML-KEM ciphertext +
+   its DSA key + its chain + an empty field where a new certificate used to be + a
+   signature. `peer.session =
    SessionKey(shared_secret)`.
 
    **In that order, and it matters.** This handler is reachable on an
@@ -1070,15 +899,11 @@ Flow (see `_on_new_transport`, `_handle_challenge`, `initiate_handshake`,
    was about to go down — see `gotchas.md` and `transports.md`.
 4. The client (`_handle_handshake_ack`) verifies and decapsulates → the same
    `SessionKey`. Everything that can refuse the answer runs before anything is
-   kept from it: identity (`expected_id`), signature, decapsulation, the issued
-   certificate's validity and the inviter's chain (`_chain_holds`). A join that
-   fails leaves no root and no certificate behind.
-   **A join that succeeds is on disk first.** The certificate, the root and the
-   address that let us in are written (`_keep_membership`, off the loop) before
-   the link counts as up and before anything is sent on it, because the inviter
-   spends the code at the first packet it receives. Waiting for the state
-   writer's debounce lost the membership of a machine switched off in those two
-   seconds, with a code that no longer worked.
+   kept from it: identity (`expected_id`), signature, the chain, decapsulation.
+   **No answer can plant a root**: a chain has to reach one this node already trusts.
+   A new root is only ever taken from the invitation a person entered, once its host
+   has proved the invitation's secret (`InvitesMixin`, `src/mesh/invites.py`), or
+   pinned by the operator.
 
 ### Refusing out loud
 
@@ -1099,37 +924,10 @@ Telling an operator why *their own node* refused is not telling an attacker
 anything: the console is authenticated, and the refusing node sends nothing
 back.
 
-From then on `peer.authenticated_id` is set on both sides and all traffic on the
-link is AES-256-GCM encrypted. Trust is **mutual** (each side challenges the
-other).
-
-### Adopting a root: the joiner decides, not the answer
-
-Step 4 is where a node can gain a **new trust root** — the host's self-signed
-certificate, arriving at the end of a join. From then on every chain anchored
-there authenticates, so this is the single most consequential thing a handshake
-does, and it is the one branch that must never be chosen by the remote side.
-
-It is not. The branch is gated on `peer.joined_by_invite`, which only
-`_handle_invite_ack` sets, and only on an `_ACK_ACCEPTED` — that is, only when
-**we** presented a code on **this link** and it was accepted. The `issued_cert`
-field in the answer is not evidence of anything: the peer writes it, and it has
-our public key (we sent it in the HANDSHAKE one step earlier), so it can always
-mint a certificate naming us.
-
-Without that gate, every address we dial is a trust anchor waiting to be
-planted — and we dial addresses learned from gossip (`_maintain_neighbors`,
-`_address_retry_loop`, the console's manual retry, latency steering). A single
-peer answering an ordinary reconnect could have made itself a root and then
-minted memberships for identities it generated on the spot, which is the whole
-invitation gate removed. Locked down by
-`tests/test_invite_to_handshake.py::test_dialled_peer_cannot_plant_a_trust_root`,
-with its counterpart `test_joining_by_invite_still_adopts_the_host_root` so the
-bound cannot close the door it exists to open.
-
-A link that presents no code takes the other branch and is held to the ordinary
-rule: its chain must verify to a root we already hold, or the link does not
-authenticate at all.
+From then on `peer.authenticated_id` is set on both sides. Trust is **mutual** (each
+side challenges the other). **The frames of a version-1 link are not encrypted**: a
+key is agreed and seals nothing (`BUGSVULNS.MD`, finding 173). Application data is
+end-to-end encrypted all the same.
 
 > **Address invariant note**: the handshake does **not** yet carry the peer's
 > full set of announced addresses. After authentication we only know the address
@@ -1138,7 +936,10 @@ authenticate at all.
 > `advertised_uris`, FOUND_NODE). See `routing.md` §address propagation for the
 > intended invariant and its mechanism.
 
-## E2E session (end to end)
+## Version-1 sessions
+
+End-to-end sessions with nodes that are not upgraded. Those of version 2 are in
+[`links-and-sessions.md`](links-and-sessions.md#end-to-end-sessions).
 
 `_initiate_e2e_handshake` / `_handle_e2e_handshake(_ack)`: ML-KEM + signature +
 chain, but **routed** across the mesh (`_ROUTABLE_TYPES`) to the final
@@ -1155,11 +956,14 @@ and only then the chain, which costs a verification per certificate.
 
 > **Open (`BUGSVULNS.MD` 160).** The answer signs `nonce ‖ ciphertext ‖ key`, a
 > format it shares with `HANDSHAKE_ACK`, over a nonce the asker chose. It takes a
-> change of the wire format, so version 2 of the protocol closes it.
+> change of the wire format: version 2 has it, and this path stays open while the
+> network accepts version 1.
 
 ### Re-keying on the responder's side: a probed candidate, never a blind overwrite
 
-A valid handshake arriving while a session is **already live** may be a late
+A valid version-1 handshake is **always** taken as a candidate. Nothing in it says
+when it was made: with no session live, a recording would become one that nobody can
+read, and swallow what we send. One arriving while a session is live may also be a late
 duplicate (a retry every 5 s, a slow relayed path) or a genuine re-key (the peer
 lost its session). Overwriting the session blindly poisons the link in the
 duplicate case (the initiator ignores the ACK, keeps the old key → a permanent
@@ -1167,7 +971,8 @@ key disagreement → every DATA silently dropped at the GCM). The responder
 therefore derives a **candidate** session (`_e2e_rekey`, bounded by
 `_E2E_REKEY_MAX`, TTL `_E2E_REKEY_TTL`), ACKs normally, and **promotes** the
 candidate only when a DATA **decrypts** under it (`_handle_data`) — proof that
-the peer really holds the new key.
+the peer really holds the new key. What we had waiting for that peer leaves then, and
+not before.
 
 Why this is safe: planting a candidate requires the peer's ML-DSA identity (a
 fresh signature + an anchored chain, as for a normal establishment); promoting

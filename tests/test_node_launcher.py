@@ -20,6 +20,7 @@ import pytest
 
 from src import app_registry, console_auth, safe_file
 from src.alerts import AlertBook
+from src.apps import fleet_provision
 from src.node import MeshNode
 from src.webconsole import WebConsole
 from tests.conftest import make_manager
@@ -392,6 +393,32 @@ class TestAppSwitches:
         assert self.start(launcher, tmp_path).is_enabled("fleet")
 
 
+class TestWhatAnOlderInstallLeaves:
+    def test_a_flag_that_is_gone_is_said_and_the_node_starts(self, tmp_path):
+        """A service file outlives the version it was written for."""
+        with Running(tmp_path, "--dynamic-address", "--lan-discovery",
+                     "--entry-points", "192.0.2.1:9000 nonsense",
+                     conf="lan_discovery = true\n") as node:
+            node.up()
+            assert "dynamic_address is no longer used" in node.output
+            assert node.output.count("lan_discovery is no longer used") == 2
+            assert "entry_points — expected host:port — ignored" in node.output
+
+    def test_a_flag_nobody_ever_had_still_stops_it(self, launcher):
+        assert launcher._without_removed(["--fleet", "--lan-discoveries"]) == (
+            ["--fleet", "--lan-discoveries"], [])
+
+    def test_an_old_pre_authorisation_is_refused_out_loud(self, tmp_path):
+        data = tmp_path / "data"
+        data.mkdir()
+        left = data / fleet_provision.PREAUTH_FILENAME
+        left.write_text(json.dumps({"v": 1, "join_uris": [], "join_code": "c"}))
+        with Running(tmp_path) as node:
+            node.up()
+            assert "installed by an older version" in node.output
+            assert not left.exists()
+
+
 async def test_the_launch_password_leaves_the_environment(launcher, monkeypatch):
     """Read, then gone: whatever the node starts inherits what is left — a
     fleet shell as much as a launched program."""
@@ -413,22 +440,23 @@ class TestNoStun:
         node = MeshNode(transport_manager=make_manager())
 
         class Udp:
-            def send_raw(self, *_args):
-                asked.append("keepalive")
+            def send_raw(self, _data, place):
+                if place[0] == "192.0.2.1":
+                    asked.append("meeting")
                 return True
         node._udp_server = Udp()
 
         async def resolve(*_args, **_kwargs):
             return [(0, 0, 0, "", ("192.0.2.1", 3478))]
-        monkeypatch.setattr("src.ip_utils.bounded_getaddrinfo", resolve)
-        node._punch_enabled = True
+        monkeypatch.setattr("src.mesh.traversal.bounded_getaddrinfo", resolve)
+        monkeypatch.setattr("src.mesh.traversal._STUN_SECONDS", 0.05)
         await node.discover_public_udp_addr()
-        await node._send_nat_keepalive()
-        assert asked == ["probe", "keepalive"]        # what it does by default
+        await node._outside()
+        assert asked == ["probe", "meeting"]        # what it does by default
         del asked[:]
         launcher._forbid_stun(node)
         await node.discover_public_udp_addr()
-        await node._send_nat_keepalive()
+        await node._outside()
         assert asked == []
 
 

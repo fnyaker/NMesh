@@ -15,6 +15,7 @@ import pytest
 from src import MeshNode
 from src.transport_manager import TransportManager
 from src.spool_transport import SpoolTransport, SpoolServer
+from tests.network_kit import join
 
 
 def make_node() -> MeshNode:
@@ -29,12 +30,9 @@ class TestSpoolMesh:
             link = os.path.join(d, "link")
             host = make_node()
             guest = make_node()
-            code = host.generate_invite()
 
             await host.start([f"spool://{link}"])
-            await guest.join(f"spool://{link}", code)
-            await guest.wait_for_session(timeout=25.0)
-            await host.wait_for_session(timeout=25.0)
+            await join(guest, host, f"spool://{link}")
 
             await guest.send_data(host.id, b"hello via files")
             src, data = await asyncio.wait_for(host.receive_data(), timeout=25.0)
@@ -49,12 +47,9 @@ class TestSpoolMesh:
             link = os.path.join(d, "link")
             host = make_node()
             guest = make_node()
-            code = host.generate_invite()
 
             await host.start([f"spool://{link}"])
-            await guest.join(f"spool://{link}", code)
-            await guest.wait_for_session(timeout=25.0)
-            await host.wait_for_session(timeout=25.0)
+            await join(guest, host, f"spool://{link}")
 
             await guest.send_data(host.id, b"g2h")
             await host.send_data(guest.id, b"h2g")
@@ -75,14 +70,10 @@ class TestSpoolMesh:
             b = make_node()
             a = make_node()
             c = make_node()
-            code_a = b.generate_invite()
-            code_c = b.generate_invite()
 
             await b.start([f"spool://{link}"])
-            await a.join(f"spool://{link}", code_a)
-            await c.join(f"spool://{link}", code_c)
-            await a.wait_for_session(timeout=25.0)
-            await c.wait_for_session(timeout=25.0)
+            await join(a, b, f"spool://{link}")
+            await join(c, b, f"spool://{link}")
 
             await a.send_data(c.id, b"through B on disk")
             src, data = await asyncio.wait_for(c.receive_data(), timeout=30.0)
@@ -102,14 +93,10 @@ class TestSpoolMesh:
             b = make_node()
             a = make_node()
             c = make_node()
-            code_a = b.generate_invite()
-            code_c = b.generate_invite()
 
             await b.start([f"spool://{link_ab}", f"spool://{link_bc}"])
-            await a.join(f"spool://{link_ab}", code_a)
-            await c.join(f"spool://{link_bc}", code_c)
-            await a.wait_for_session(timeout=25.0)
-            await c.wait_for_session(timeout=25.0)
+            await join(a, b, f"spool://{link_ab}")
+            await join(c, b, f"spool://{link_bc}")
 
             await a.send_data(c.id, b"across two usb keys")
             src, data = await asyncio.wait_for(c.receive_data(), timeout=30.0)

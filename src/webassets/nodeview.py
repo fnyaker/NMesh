@@ -37,7 +37,7 @@ the three questions somebody actually opens it with.
 Actions follow the same rule, and the well-documented trap with it: an overflow
 menu hides what people then never find. So the one or two that matter stay
 visible as buttons — message them, open them in fleet, ping them — and the rest
-(copy the id, retry an address, mint an invitation, forget the node) live behind
+(copy the id, retry an address, ask for an invitation, forget the node) live behind
 the **⋯**, where secondary actions belong.
 
 It is **live** on both counts. A link that comes up is a change, so the card is
@@ -167,6 +167,27 @@ const LOSS_TROUBLE = 0.1;
 // Links drawn as wires. Past this the picture stops being a picture; the list
 // below it still carries every one of them.
 const MAX_WIRES = 6;
+
+// An invitation another machine made for us, on this page and on fleet's: which
+// kind to ask for, and what came back. Shown once: nothing here keeps it.
+const inviteForms = (id) =>
+  '<label class="field"><span data-i18n="fleet.which_invitation">Kind of invitation</span>' +
+  '<select id="' + id + '">' + ["short", "long"].map((form) => '<option value="' + form + '">' +
+    esc(t("invite." + form)) + "</option>").join("") + "</select></label>";
+function inviteHTML(invite){
+  const short = invite.form !== "long", text = String(invite.text || "");
+  return (short ? '<p class="invite-code mono">' + esc(text) + "</p>"
+    : '<textarea class="mono" rows="4" readonly aria-label="' + esc(t("invite.long")) + '">' +
+      esc(text) + "</textarea>") +
+    '<div class="btn-row"><button type="button" data-invite-copy="' + esc(text) +
+    '" data-i18n="common.copy">Copy</button></div><p class="muted small">' +
+    esc(t(short ? "fleet.code_shown_once" : "fleet.text_shown_once")) + "</p>" +
+    qrHTML(invite.qr_svg);
+}
+document.addEventListener("click", (event) => {
+  const button = event.target.closest("[data-invite-copy]");
+  if(button) copyText(button.dataset.inviteCopy);
+});
 
 const NODEVIEW = {
   // What the app API says is reachable right now, read once per mount.
@@ -602,7 +623,7 @@ const NODEVIEW = {
                  icon("person") + "Add to contacts</button>");
     if(fleet && fleet.managed && (fleet.allows || []).indexOf("invite") >= 0)
       items.push('<button class="item" data-nv-act="invite" data-menu-close>' +
-                 icon("send") + "Mint an invitation to its mesh</button>");
+                 icon("send") + '<span data-i18n="node.invite_title">Invite a machine to its network</span></button>');
     items.push('<div class="sep"></div>');
     if(view.addresses.length)
       items.push('<button class="item" data-nv-act="retry-all" data-menu-close>' +
@@ -1155,41 +1176,26 @@ const NODEVIEW = {
     });
   },
 
-  // Minting an invitation on somebody else's behalf is a right of its own
-  // (`invite`), separate from driving their console: the node that will honour
-  // the code is the node that makes it, and it decides how long it lives.
+  // A right of its own (`invite`), separate from driving their console: that
+  // node makes the invitation, hosts it, and vouches for whoever uses it.
   async invite(element, button, id){
+    const who = shortId(id);
     const agreed = await confirmAction({
-      title:"Mint an invitation to that node's mesh",
-      confirmLabel:"Create",
-      body:'<p class="muted small">That node makes it, not this one: whoever uses ' +
-        "it joins through that machine and has their certificate signed by it. " +
-        "Single use, and it stops working when the window closes.</p>" +
-        '<label class="field"><span data-i18n="fleet.stays_live_for">Stays live for</span><select id="nv-ttl">' +
-        '<option value="300" data-i18n="node.5_minutes">5 minutes</option>' +
-        '<option value="3600" data-i18n="node.1_hour">1 hour</option></select></label>' +
-        '<label class="check"><input id="nv-ticket" type="checkbox" checked>' +
-        "<span>Also make it scannable, if that node has a public address</span></label>",
+      title:t("node.invite_title"),
+      confirmLabel:t("fleet.create"),
+      body:'<p class="muted small">' + esc(t("fleet.invite_explained", {who})) + "</p>" +
+        inviteForms("nv-form"),
     });
     if(!agreed) return;
-    const ttl = parseInt(($("nv-ttl") || {}).value, 10) || 300;
-    const ticket = !!($("nv-ticket") || {}).checked;
+    const form = $("nv-form").value;
     await withBusy(button, async () => {
       try{
-        const result = await this.call("fleet", "invite", {node:id, ttl, ticket});
+        const result = await this.call("fleet", "invite", {node:id, form});
         if(result.error){ this.say(element, result.error, true); return; }
-        // Shown once, where it was asked for. A single-use secret does not
-        // belong in a list a page keeps.
         await confirmAction({
-          title:"Invitation to " + shortId(id),
-          confirmLabel:"Done",
-          body:'<p class="muted small">Shown once. The invitation itself stays ' +
-            "live until it is used or expires.</p>" +
-            '<div class="copyable"><code class="mono">' + esc(result.code) +
-            '</code></div>' +
-            (result.ticket ? '<div class="copyable"><code class="mono">' +
-              esc(result.ticket) + "</code></div>" : "") +
-            qrHTML(result.qr_svg),
+          title:t("node.invitation_from", {who}),
+          confirmLabel:t("common.close"),
+          body:inviteHTML(result),
         });
       }catch(error){ this.say(element, String(error.message || error), true); }
     });

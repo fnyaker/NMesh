@@ -102,6 +102,50 @@ answered by that node from its own ledger.
 `--then` reaches a node *that one* manages, through it. It needs that node's
 **`full`** grant — the one that makes it a jump host — and is refused otherwise.
 
+## The network: create, invite, join
+
+```bash
+nmeshctl network                             # which network, its mark, what this node may do
+nmeshctl network create Home                 # once, on the first machine
+nmeshctl network create Home --members a,b   # …of a version-1 network: the machines that are yours
+nmeshctl network rename "Our home"
+nmeshctl network adopt MARK                  # answer to "which network is mine"
+nmeshctl network leave
+
+nmeshctl invite                              # a short code: 15 minutes, one hour at most
+nmeshctl invite --long                       # a text to paste: 24 hours
+nmeshctl invite --file laptop.nmesh --hours 72   # the same in a file, 720 hours at most
+nmeshctl invite --lan                        # for a machine on the same local network
+nmeshctl invite --address 203.0.113.5:9000   # this very machine answers there; nobody checks it
+nmeshctl invite list                         # those made here
+nmeshctl invite withdraw --id ID
+
+nmeshctl join 'ABCD …'                       # the code, the text…
+nmeshctl join laptop.nmesh                   # …the file…
+nmeshctl join -                              # …or standard input, out of the shell's history
+
+nmeshctl members                             # who is in it, with which role, until when
+nmeshctl members designate NODE              # may invite and ban; `retire` ends it
+nmeshctl members ban NODE                    # `unban` lifts it
+nmeshctl members drop NODE                   # takes a retired inviter off the list
+nmeshctl members accept NODE                 # a machine that asks to come back
+nmeshctl members commit --on true            # this node: refuse version 1 with me
+nmeshctl members falls_with --node KEY       # what goes if that machine is removed
+nmeshctl members list NAME                   # the members matching a name, an id or its start
+nmeshctl members authority --remove KEY      # a stolen inviting machine
+nmeshctl link forget-v2 NODE                 # a machine that went back to an old version
+```
+
+A `NODE` is an id, its start, or a name; a `KEY` is the full key shown by
+`nmeshctl members --json`. Anything that puts somebody out asks for a yes, or takes
+`--yes`. `designate`, `retire`, `rename` and `authority` work on the main machine only.
+The text goes to standard output and the remarks to standard error, so
+`nmeshctl invite --long > file` keeps the invitation alone. An invitation lets anybody
+in who holds it: do not leave one in a log.
+
+The refusals are those of the console, explained in
+[`FAQ.md`](../../FAQ.md#i-cannot-get-a-machine-into-the-network).
+
 ## Rights: who may manage what
 
 The fleet app's ledger, from here. Run on the node that bears the consequence

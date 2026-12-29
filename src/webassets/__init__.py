@@ -19,6 +19,8 @@ Layout, and the rule that keeps it from drifting:
 * :mod:`.console`, :mod:`.chat`, :mod:`.contacts`, :mod:`.fleet` and :mod:`.nodeview` hold one
   page each: markup, the page's own JS, and only the CSS that genuinely belongs
   to that page.
+* :mod:`.network` is the part of the console page about the network itself: its
+  members, inviting, joining.
 * :mod:`.terminal` is the other shared piece: the emulator, the session driver
   and the styles a terminal needs, mounted by ``/fleet`` for its panel and by
   ``/term`` for the full-screen page it also carries. Two terminals would be two

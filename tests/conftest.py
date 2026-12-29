@@ -10,9 +10,16 @@ import time
 import pytest
 from src.transport import BaseTransport, BaseServer
 from src.transport_manager import TransportManager
-from src.packet import Packet
+from src.packet import Packet, read_frame
+from src.mesh import keeping, links
 from src.node import MeshNode
 from typing import TYPE_CHECKING
+
+
+def on_the_wire(packet):
+    """What the far end reads of something sent: a sealed link hands its medium
+    an object that becomes bytes, and gets its number, only as it leaves."""
+    return packet if isinstance(packet, Packet) else read_frame(packet.pack())
 
 
 class FakeTransport(BaseTransport):
@@ -30,7 +37,11 @@ class FakeTransport(BaseTransport):
     async def close(self) -> None: ...
 
     async def send(self, packet: Packet) -> None:
-        self.sent.append(packet)
+        self.sent.append(on_the_wire(packet))
+
+    def offer(self, packet: Packet) -> bool:
+        self.sent.append(on_the_wire(packet))
+        return True
 
     async def receive(self) -> Packet:
         return await self._queue.get()
@@ -125,6 +136,7 @@ class LinkedFakeTransport(BaseTransport):
     async def close(self) -> None: ...
 
     async def send(self, packet: Packet) -> None:
+        packet = on_the_wire(packet)
         self.sent.append(packet)
         if self.partner is not None:
             self.partner._recv_queue.put_nowait(packet)
@@ -176,6 +188,9 @@ class ConnectableFakeTransportManager:
 
     async def listen(self, uri: str) -> None: ...
     async def close_all(self) -> None: ...
+
+    def reachability(self, ctx) -> list:
+        return []
 
 
 # ---------------------------------------------------------------------------
@@ -451,9 +466,29 @@ def fresh_boot(request, monkeypatch):
 
     clock = _ShiftedClock(FRESH_BOOT_UPTIME)
     monkeypatch.setattr(node_module, "time", clock, raising=False)
+    monkeypatch.setattr(keeping, "time", clock)
     # The caller's module reads the same clock, or "100 s ago" lands in the
     # future. `module` is absent for some node types; that is fine.
     module = getattr(request.node, "module", None)
     if module is not None and hasattr(module, "time"):
         monkeypatch.setattr(module, "time", clock, raising=False)
     yield clock
+
+
+async def dial_due(node, *, rested: bool = False) -> int:
+    """One pass of the loop that dials: start what is due, wait for it to end.
+    Returns how many dials that was. ``rested``: long after the last one."""
+    if rested:
+        for ended in node._link_book._ended.values():
+            ended.clear()
+    dials = node._start_dials()
+    await asyncio.gather(*dials, return_exceptions=True)
+    return len(dials)
+
+
+def owe(node, node_id, reason, *, attempts: int = 0, due_in: float = 0.0,
+        urgent: bool = True, wanted: bool = True, failed: tuple = ()) -> None:
+    """Put one row in the book of wanted links as if it had lived through that."""
+    now = time.monotonic()
+    node._link_book._books[reason][node_id] = links.Want(
+        now + due_in, wanted, attempts, now + (60.0 if urgent else -1.0), failed)

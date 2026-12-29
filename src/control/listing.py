@@ -38,6 +38,15 @@ def matches(item: dict, query: str) -> bool:
     return False
 
 
+def machines(rows: list, query: str) -> list:
+    """The rows of machines ``query`` names: a part of the name, or the start of
+    an identifier. Not :func:`matches`, which would find an ``a`` in every one."""
+    query = query.strip().casefold()
+    return [row for row in rows if query in str(row.get("name") or "").casefold()
+            or str(row.get("key") or row.get("node") or "").startswith(query)
+            or str(row.get("node") or "").startswith(query)]
+
+
 def page_by_node(links: list, offset: int, limit: int) -> tuple:
     """One page of *nodes*, carrying every link each of them holds.
 

@@ -40,11 +40,10 @@ def _node() -> MeshNode:
     return node
 
 
-def _link(node: MeshNode, who: NodeID, *, relay: bool = False) -> _Peer:
+def _link(node: MeshNode, who: NodeID) -> _Peer:
     peer = _Peer(FakeTransport(), is_client_side=True)
     peer.authenticated_id = who
     peer.session = object()
-    peer.relay_only = relay
     node._peers.append(peer)
     return peer
 
@@ -70,12 +69,6 @@ class TestWhoIsCharged:
             await node._handle_release_data(relay, _slice())
         assert node._reputation.direct_standing(RELAY) == OK
         assert relay in node._peers
-
-    async def test_a_relay_only_link_is_never_charged(self):
-        node = _node()
-        peer = _link(node, SOURCE, relay=True)
-        await node._handle_release_data(peer, _slice())
-        assert peer._malformed == 0
 
     async def test_nor_is_the_source_itself(self):
         """It may well be answering a question. The sender of a RELEASE_FETCH is

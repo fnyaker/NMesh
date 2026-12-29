@@ -121,14 +121,6 @@ class TestWhatCountsAsProof:
         node = _node()
         assert node._off_our_networks(_link(node, None)) is False
 
-    def test_a_relayed_link_is_never_evidence_about_a_listener(self):
-        """Nothing was opened to us."""
-        from src.node import RelayedTransport
-        node = _node()
-        peer = _link(node, "93.184.216.33")
-        peer.transport = RelayedTransport.__new__(RelayedTransport)
-        assert node._off_our_networks(peer) is False
-
     def test_proving_it_announces_the_new_set(self):
         node = _node()
         node._addresses = ["tcp://0.0.0.0:9000"]

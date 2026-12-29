@@ -16,7 +16,7 @@ test for anything that grows.
 
 | # | Point | State |
 |---|---|---|
-| 1 | Membership chains and the routing answers that carry them | **fixed** (compaction, lookup end); smaller chains on the wire in progress |
+| 1 | Membership chains and the routing answers that carry them | **fixed** in version 2 (a membership is one document); lookup end fixed |
 | 2 | Links per node, and what probing them costs a relay | **fixed** (probe budget; links spread over distance and no link bought by a lookup, BUGSVULNS 108; every node linked to its nearest neighbours, BUGSVULNS 109) |
 | 3 | Gossip planes (addresses, revocations, abuse, releases) | open |
 | 4 | Distributed storage (DHT, names, package directory) | open |
@@ -28,55 +28,41 @@ test for anything that grows.
 
 ## 1. Membership chains
 
-A member's certificate is signed by whoever invited it (`_handle_handshake`,
-`issue_cert` on an accepted invitation), and that inviter's by whoever invited
-it: the chain to the root is `D + 1` certificates. One certificate is 7 275 bytes
-(ML-DSA-65: the subject's key, the issuer's key and a signature). Measured on
-real nodes inviting one another in a line:
+**Version 2: nothing grows.** A member shows an AUTHORITY and one MEMBER, or a GRANT
+and an ADMIT, whoever let it in and however old the network is
+([`network.md`](network.md)). A `FOUND_NODE` entry for a member needs no chain: the
+receiver keeps it when its own list says that id is a member
+(`_handle_found_node`), and the link proves the rest.
 
-| `D` | chain | bytes | what broke |
+**Version 1, while it is accepted.** A certificate is signed by whoever let the
+machine in, and that one's by whoever let it in: the chain to the root is `D + 1`
+certificates of 7 275 bytes (ML-DSA-65: two keys and a signature).
+
+| `D` | chain | bytes | what breaks |
 |---|---|---|---|
 | 1 | 2 | 14 550 | — |
 | 2 | 3 | 21 825 | one entry per `FOUND_NODE` |
 | 3 | 4 | 29 100 | one entry, at the edge of `_FOUND_NODE_MAX_BYTES` (32 000) |
-| 4 | 5 | 36 375 | **no longer fits a routing answer**: undiscoverable to anybody who does not already hold the certificates |
-| 6 | 7 | 50 925 | **refused by every handshake** (`_ENTRY_CHAIN_MAX` = 6) |
-| 7 | — | — | **cannot join**: the inviter's own chain is refused |
+| 4 | 5 | 36 375 | **no longer fits a routing answer** |
+| 6 | 7 | 50 925 | **refused by every version-1 handshake** (`_ENTRY_CHAIN_MAX` = 6) |
 
-The cost is linear in `D`, and `D` is how the mesh grew, not something anybody
-chose: a fleet where machines invite machines reaches it in a week.
+Roots used to shorten these chains on request. That exchange was removed with
+version 2; what was recorded for it is still read, so that a revocation reaches the
+members below (`lineage.py`, [`security.md`](security.md)). Two things keep `D` from
+growing: only the root, designated nodes and members ticked as hosts let machines
+in, and a network closes version 1 once every machine is upgraded.
 
-**Fixed — chain compaction.** A member whose chain is longer than two sends it
-to an ancestor, the root first (`_compact_own_chain`, a `CERT_RENEW` whose
-payload starts with `_COMPACT_MAGIC`); the ancestor checks the chain runs
-through it and signs the member directly (`_serve_chain_compaction`). A root
-that does not answer is followed by the next ancestor down, then the asking
-backs off — the mesh is decentralised, and no member depends on one node being
-up: `_renew_own_membership` keeps every membership alive with its own issuer,
-so the chain through the inviter is a live fallback for the day the root is
-gone. Every member then presents two
-certificates whatever `D` is — measured to `D` = 8, each joining with three and
-ending with two. The renewal loop asks after its first sweep and every
-`_COMPACT_RETRY` until it is short, so a root that was offline is asked again.
+**What version 2 grows by instead.** Every node holds every member's document (about
+3.4 kB each, 4 096 at most), every ban (4 608) and every COMMIT (4 096), and compares
+a list of their names with each sealed neighbour every ten minutes. Past
+`V2_MEMBERS` the table makes room by dropping documents; a member that shows its own
+is still let in, but no node has the whole list any more. The tables are
+bounded per signer as well (`src/mesh/constants.py`, `V2_*`).
 
-What a direct signature would have lost is revocation: revoking an inviter used
-to void every chain through it. The root keeps, for each member it compacted,
-the issuers its chain ran through (`lineage.py`, persisted with the
-certificates), and when it accepts a revocation of any of them it revokes its
-own certificates for the members below (`_cascade_revocation`) — and for the
-named member itself when the revocation comes from one of its own ancestors,
-which could already take it out by revoking its own invitee. The book is
-bounded (`lineage.MAX_ENTRIES`) and **full refuses rather than evicts**: a member
-left with its long chain is better than one its inviter can no longer revoke.
-
-**Ceilings, measured before moved.** `_ENTRY_CHAIN_MAX` (6) is already what the
-packet cap allows: an invitation's answer carries the inviter's chain, the
-certificate it issues and the key material, and with 7 kB certificates a
-seven-long chain makes it ~64 kB, past `Packet`'s 60 000. It can only rise once
-certificates are smaller on the wire. `_FOUND_NODE_MAX_BYTES` was **not**
-raised: a simulated Kademlia mesh (1 000 to 100 000 ids) finds its targets
-equally well with 3, 5, 8 or 20 entries per answer — answer size is not what
-limits a lookup, and a bigger one only buys an attacker more reflection.
+`_FOUND_NODE_MAX_BYTES` was **not** raised for the chains: a simulated Kademlia mesh
+(1 000 to 100 000 ids) finds its targets equally well with 3, 5, 8 or 20 entries per
+answer — answer size is not what limits a lookup, and a bigger one only buys an
+attacker more reflection.
 
 What did limit it was the **lookup's end**. With tables as sparse as NMesh's
 (it never refreshes a bucket) and a share of nodes offline:
@@ -96,10 +82,6 @@ the hard case, and ends as early as before in the easy one.
 `tests/test_lookup_termination.py` runs the real loop against such a mesh
 (70 % found under the old rule, ≥ 90 % now). Keeping buckets populated is the
 other lever, left to point 3.
-
-Still to do on this point: smaller chains on the wire (the issuer's key is the
-next certificate's subject key — 27 % per certificate, negotiated so older
-nodes still parse), after which `_ENTRY_CHAIN_MAX` can rise.
 
 **Not a scale problem, recorded so it is not re-audited:** `_QUERY_RATE_MAX`
 (512 per 10 s per ingress identity) is a flood valve, measured against a

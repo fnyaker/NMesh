@@ -31,7 +31,8 @@ an unreadable file, move it aside and restart.
 |---|---|---|
 | `node.key` | `CryptoIdentity` | Never replaced by a new identity: unreadable, damaged, mismatched, or a link to something absent raises `CryptoError` and the node does not start. Only a file that does not exist makes one. Not rewritten when unchanged, so a full disk does not stop a start. |
 | `node.certs`, `node.certs.bak` | `CertStore` | See below. |
-| the session file | `SessionStore` | Over 16 MiB, the oldest goes first: queued data, then peers, then handshakes, then sessions. |
+| the session file | `SessionStore` | Version-1 sessions, peers and queued data; version-2 session keys are never written. Over 16 MiB, the oldest goes first: queued data, then peers, then handshakes, then sessions. |
+| `node.network` | `NetworkStore` | The signed documents of the network, the invitations this node made and those it answers for. Encrypted under a key of the identity. Written before anything that depends on it leaves the node: an invitation is on disk before its text is shown, a reservation before the newcomer is told. See [`network.md`](network.md#on-disk). |
 | the names file | `PseudoStore` | |
 | `<app_id>.drawer` | `AppStorage` | See below. |
 | `apps.json`, the permission book | `AppRegistry`, `PermissionBook` | Over its ceiling, the permission book drops what apps say about themselves, never a grant. |

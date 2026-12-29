@@ -16,7 +16,7 @@ import time
 
 import pytest
 
-from src.node import MeshNode, _Peer, _HANDSHAKE_DEADLINE
+from src.node import MeshNode, _Peer, _CROSSED_DIALS
 from src.node_id import NodeID
 from tests.conftest import FakeTransport, make_manager
 
@@ -123,10 +123,61 @@ class TestWhichLinkSurvives:
         now = time.monotonic()
         target = _smaller_than(node)
         mine = _link(node, target, outbound=True, uri="fake://a:1",
-                     at=now - _HANDSHAKE_DEADLINE + 5.0)
+                     at=now - _CROSSED_DIALS + 1.0)
         theirs = _link(node, target, outbound=False, uri="fake://b:2", at=now)
         assert node._redundant_links(theirs) == [theirs]
         assert mine in node._peers
+
+    @pytest.mark.parametrize("outbound", [True, False])
+    def test_a_machine_that_moved_a_moment_after_it_linked(self, outbound):
+        """It dials again within the minute, having no link left: closing that
+        one kept it out for as long as the dead one looked young."""
+        node = _node()
+        now = time.monotonic()
+        dead = _link(node, _smaller_than(node), outbound=outbound,
+                     uri="fake://home:1", at=now - _CROSSED_DIALS - 1.0)
+        back = _link(node, _smaller_than(node), outbound=False,
+                     uri="fake://cafe:1", at=now)
+        assert node._redundant_links(back) == [dead]
+
+    def test_both_ends_order_two_sealed_links_alike(self):
+        """Dialled twice by one end: each sees its own order of arrival."""
+        from types import SimpleNamespace
+        kept = []
+        for first, second in ((b"a", b"b"), (b"b", b"a")):
+            node = _node()
+            now = time.monotonic()
+            other = _smaller_than(node)
+            links = {}
+            for tag, at in ((first, now - 1), (second, now)):
+                links[tag] = _link(node, other, outbound=True, uri="fake://a:1", at=at)
+                links[tag].sealed = SimpleNamespace(tag=tag)
+            gone, = node._redundant_links(links[second])
+            kept.append(next(tag for tag, link in links.items() if link is not gone))
+        assert kept[0] == kept[1]
+
+    async def test_near_the_limit_one_end_chooses(self, monkeypatch):
+        """Ten seconds here are 9.9 there: each closed the other's link."""
+        from src import node as node_module
+        monkeypatch.setattr(node_module, "_COLLAPSE_LATER", 0.05)
+        for theirs, waits in ((_bigger_than, True), (_smaller_than, False)):
+            node = _node()
+            now = time.monotonic()
+            target = theirs(node)
+            _link(node, target, outbound=True, uri="fake://a:1",
+                  at=now - _CROSSED_DIALS - 0.02)
+            back = _link(node, target, outbound=False, uri="fake://b:1", at=now)
+            closed = []
+
+            async def stop(peer, _why=""):
+                closed.append(peer)
+                node._peers.remove(peer)
+            node._safe_stop_peer = stop
+            assert node._collapse_redundant_links(back)
+            await asyncio.sleep(0.01)
+            assert bool(closed) is not waits
+            await asyncio.sleep(0.1)
+            assert len(closed) == 1 and back not in closed
 
     def test_a_second_medium_is_not_a_duplicate(self):
         """A node reached over two transports holds one link on each, and that
@@ -162,18 +213,6 @@ class TestWhichLinkSurvives:
         assert node._redundant_links(candidate) == []
         incumbent = node._peers[0]
         assert node._redundant_links(incumbent) == []
-
-    def test_a_relayed_link_is_never_collapsed(self):
-        """A tunnelled peer is not a link on a medium; it has no scheme and no
-        port to be a duplicate on."""
-        node = _node()
-        target = _bigger_than(node)
-        _link(node, target, outbound=False)
-        virtual = _link(node, target, outbound=True, uri="fake://b:2")
-        virtual.relay_only = True
-        assert node._redundant_links(node._peers[0]) == []
-        assert node._redundant_links(virtual) == []
-
 
 class TestCollapsing:
     async def test_the_loser_is_closed_and_dropped(self):

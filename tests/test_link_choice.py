@@ -179,5 +179,5 @@ class TestSteering:
         candidate = _link(node, TARGET, "fake://b:2", rtt_ms=12, pings=4, pongs=4)
         gain = (node._address_score("fake://b:2", 12) * node._loss_factor(candidate)
                 - node._address_score("fake://a:1", 10) * node._loss_factor(lossy))
-        from src.node import _ADDR_STEER_MIN_GAIN
-        assert gain >= _ADDR_STEER_MIN_GAIN
+        from src.node import _LINK_MIN_GAIN
+        assert gain >= _LINK_MIN_GAIN

@@ -88,6 +88,11 @@ async function fire(){
         lost.length === 1, lost);
   CHANNEL.judge({ok:false, code:"unauthorized", error:"x"});
   check("a refusal still hands it back at once", lost.length === 2, lost);
+  // "Nobody can reach us" is a conflict, and an answer from a node that is there.
+  CHANNEL.judge({ok:false, code:"conflict", error:"x", detail:{why:"no_host"}});
+  check("a node that cannot do it as it is keeps the context", lost.length === 2, lost);
+  CHANNEL.judge({ok:false, code:"conflict", error:"x", detail:{no_session:true}});
+  check("no session over there hands it back", lost.length === 3, lost);
 
   Date.now = realNow;
   if(fails){ console.log(fails + " failed"); process.exit(1); }

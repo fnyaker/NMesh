@@ -18,6 +18,7 @@ from src import MeshNode
 from src.node import MESSAGE_NAMES
 from src.transport_manager import TransportManager
 from src.tcp_transport import TCPTransport, TCPServer
+from tests.network_kit import join
 
 
 def make_node() -> MeshNode:
@@ -28,11 +29,8 @@ def make_node() -> MeshNode:
 
 async def _joined_pair(addr: str):
     host, guest = make_node(), make_node()
-    code = host.generate_invite()
     await host.start([f"tcp://{addr}"])
-    await guest.join(f"tcp://{addr}", code)
-    await guest.wait_for_session(timeout=15.0)
-    await host.wait_for_session(timeout=15.0)
+    await join(guest, host, f"tcp://{addr}")
     await guest.bootstrap()
     await host.bootstrap()
     return host, guest
@@ -92,9 +90,7 @@ class TestIdleChatter:
         host, guest = await _joined_pair("127.0.0.1:19343")
         third = make_node()
         try:
-            code = host.generate_invite()
-            await third.join("tcp://127.0.0.1:19343", code)
-            await third.wait_for_session(timeout=15.0)
+            await join(third, host, "tcp://127.0.0.1:19343")
             await third.bootstrap()
             deadline = asyncio.get_event_loop().time() + 30
             while asyncio.get_event_loop().time() < deadline:

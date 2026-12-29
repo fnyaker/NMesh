@@ -27,8 +27,11 @@ Layout, and why each file is here:
     The registry: a scheme (``tcp``, ``udp``, ``spool``…) to a
     ``(transport, server)`` pair, plus the listeners a node currently holds.
 
-``tcp.py``, ``udp.py``, ``spool.py``
-    The three media the node ships. Each is written to be read: the module
+``registry.py``
+    The one list of the schemes the node ships.
+
+``tcp.py``, ``udp.py``, ``veil.py``, ``spool.py``
+    The four media the node ships. Each is written to be read: the module
     docstring says what the medium is *for* and what it cannot do, before any
     code.
 
@@ -40,13 +43,6 @@ Layout, and why each file is here:
     Store-and-forward primitives — the file container for a medium that is
     physically carried. Not a transport (it does not speak ``BaseTransport``);
     it is the format the spool transport reads and writes.
-
-**What is deliberately not here.** ``RelayedTransport`` lives in
-``src/mesh/peers.py``, beside the link it tunnels through. It satisfies
-``BaseTransport`` but it is not a medium — it is core routing wearing the
-transport interface, a link that is another node carrying frames. Putting it in
-this directory would teach the wrong lesson to the one reader this directory is
-for: somebody writing a medium by hand would find an example that is not one.
 
 There is no ``__all__`` here, and no imports of the concrete transports: a
 module is not loaded until something asks for it by name. That is what lets a

@@ -1,4 +1,5 @@
 """IP addressing helpers."""
+import concurrent.futures
 import ipaddress
 
 import pytest
@@ -218,3 +219,82 @@ class TestLocalNetworks:
         for entry in ip_utils._networks_from_guess():
             assert entry["interface"] is None
             assert entry["cidr"].endswith("/24")
+
+
+class TestAnAddressAPeerNamed:
+    HOME = ("192.168.7.0/24", "fd00:1::/64")
+
+    @pytest.mark.parametrize("address", [
+        "203.0.113.9:9000", "[2001:db8::1]:9001", "192.0.2.1:443", "192.0.2.1:80",
+        "192.168.7.20:9000", "[fd00:1::5]:9000", "node.example:9000",
+        "[::ffff:203.0.113.9]:9000"])
+    def test_that_may_be_a_node_passes(self, address):
+        assert ip_utils.gossip_address_ok("tcp://" + address, self.HOME)
+
+    @pytest.mark.parametrize("address", [
+        # this machine
+        "127.0.0.1:9000", "[::1]:9000", "0.0.0.0:9000", "[::]:9000", "0.1.2.3:9000",
+        "localhost:9000", "127.1:9000", "0x7f000001:9000", "2130706433:9000",
+        "127.0x1:9000", "[::ffff:127.0.0.1]:9000", "[::7f00:1]:9000",
+        # somebody's network, not ours
+        "192.168.8.20:9000", "10.0.0.1:9000", "172.16.0.1:9000", "100.64.0.1:9000",
+        "[fd00:2::5]:9000", "[::ffff:10.0.0.1]:9000", "[fec0::1]:9000",
+        "printer.local:9000", "nas:9000", "db.corp.internal:9000",
+        # the same behind a translation prefix
+        "[64:ff9b::a00:1]:9000", "[2002:a00:1::]:9000",
+        # no single host
+        str(ipaddress.ip_address(0xE0000001)) + ":9000", "255.255.255.255:9000", "[ff0e::1]:9000",
+        "192.168.7.255:9000", "192.168.7.0:9000", "240.0.0.1:9000",
+        "169.254.169.254:9000", "[fe80::1]:9000", "[fe80::1%2]:9000",
+        # a service that is no mesh node's
+        "203.0.113.9:22", "203.0.113.9:25", "203.0.113.9:53", "203.0.113.9:0",
+        "203.0.113.9:65536", "203.0.113.9:99999999", ":9000", "a..b:9000"])
+    def test_that_cannot_be_one_does_not(self, address):
+        assert not ip_utils.gossip_address_ok("tcp://" + address, self.HOME)
+
+    def test_a_network_of_ours_is_what_opens_a_private_range(self):
+        assert ip_utils.gossip_address_ok("tcp://127.0.0.1:9000", ["127.0.0.0/8"])
+        assert ip_utils.gossip_address_ok("udp://10.2.0.1:9000", ["bad", "10.2.0.0/16"])
+        assert not ip_utils.gossip_address_ok("udp://169.254.1.1:9000", ["169.254.0.0/16"])
+
+    def test_a_medium_without_ip_is_not_ours_to_judge(self):
+        assert ip_utils.gossip_address_ok("ble://aa:bb:cc:dd:ee:ff", ())
+        for junk in ("", "no uri", None, 5, "TCP://192.0.2.1:9000"):
+            assert not ip_utils.gossip_address_ok(junk, ())
+
+    def test_our_networks_are_the_attached_ones(self, monkeypatch):
+        monkeypatch.setattr(ip_utils, "local_networks",
+                            lambda: [{"cidr": "192.168.7.0/24"}])
+        assert ip_utils.gossip_networks(
+            ["192.168.7.2", "fd00:1::9", "2001:db8:5::1", "::1", "fe80::1", "x"]
+        )[:2] == ["192.168.7.0/24", "fd00:1::/64"]
+
+    def test_a_tunnel_gives_its_address_without_a_network(self, monkeypatch):
+        monkeypatch.setattr(ip_utils, "local_networks", lambda: [])
+        assert ip_utils.gossip_networks(["100.64.3.4", "10.8.0.2", "8.8.8.8"]) == [
+            "100.64.0.0/10", "10.8.0.0/24"]
+
+    async def test_a_name_is_judged_by_where_it_leads_and_pinned_to_it(self, monkeypatch):
+        """And looked up once: the second answer could be another."""
+        from src.transports import resolve
+        asked = []
+
+        def lookup(name, _family):
+            asked.append(name)
+            hosts = {"node.example": ["10.0.0.1", "203.0.113.9"],
+                     "trap.example": ["127.0.0.1", "192.168.1.1"]}[name]
+            answer = concurrent.futures.Future()
+            answer.set_result([(2, 1, 6, "", (host, 0)) for host in hosts])
+            return answer
+        monkeypatch.setattr(resolve, "_start_lookup", lookup)
+
+        def no_literal(*_a):
+            raise OSError("not a literal address")
+        monkeypatch.setattr(resolve.socket, "getaddrinfo", no_literal)
+        assert await resolve.pinned("tcp://node.example:9000", ()) \
+            == "tcp://203.0.113.9:9000"
+        assert await resolve.pinned("tcp://trap.example:9000", ()) is None
+        assert asked == ["node.example", "trap.example"]
+        for same in ("udp://203.0.113.9:9000", "ble://aa:bb:cc:dd:ee:ff"):
+            assert await resolve.pinned(same, ()) == same
+        assert await resolve.pinned("tcp://10.0.0.1:9000", ()) is None

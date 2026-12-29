@@ -323,6 +323,10 @@ class CertStore:
         # own is the one the root issued: its subject heads the line.
         return chain[-2].subject_id.raw if len(chain) >= 2 else node_id.raw
 
+    def subjects(self) -> list[NodeID]:
+        """The nodes a certificate here names, ourselves included."""
+        return [NodeID(raw) for raw in self._certs]
+
     def certs_for(self, node_id: NodeID) -> list[Certificate]:
         """Every certificate held for one subject, expired ones included. A
         copy: the caller must not be able to edit the store by iterating it."""
@@ -692,9 +696,7 @@ class CertStore:
                 return None
 
         for i in range(len(chain) - 1):
-            if chain[i].issuer_id != chain[i + 1].subject_id:
-                return None
-            if chain[i].issuer_pub != chain[i + 1].subject_pub:
+            if not self._issued_by(chain[i], chain[i + 1]):
                 return None
 
         last = chain[-1]
@@ -717,6 +719,20 @@ class CertStore:
         if not chain or chain[0].subject_id != holder:
             return None
         return self.verify_chain(chain)
+
+    def once_led_to(self, holder: NodeID, chain: list[Certificate],
+                    root: bytes) -> bool:
+        """Whether this chain is the holder's own and led to ``root``, whatever
+        its dates. It lets nobody in: it says a machine is worth showing."""
+        return (bool(chain) and chain[0].subject_id == holder
+                and all(self._issued_by(one, above)
+                        for one, above in zip(chain, chain[1:]))
+                and chain[-1].is_self_signed and chain[-1].subject_id.raw == root)
+
+    @staticmethod
+    def _issued_by(cert: Certificate, above: Certificate) -> bool:
+        return (cert.issuer_id == above.subject_id
+                and cert.issuer_pub == above.subject_pub)
 
     # -- on disk ----------------------------------------------------------
 

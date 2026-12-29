@@ -199,20 +199,19 @@ class TestNodeIntegration:
         assert "fake" in schemes
         json.dumps(snap)
 
-    async def test_snapshot_reports_hole_punch_state(self):
-        from src.node import _PunchState
+    async def test_snapshot_reports_a_meeting_under_way(self):
+        from src.mesh.traversal import _Meeting
         from src.node_id import NodeID
-        import time as _time
+        from src.proto2.meeting import Probing, Role
 
         node = MeshNode(transport_manager=make_manager())
-
         node._udp_server = FakeUDPServer()
         node._udp_listen_uri = "udp://0.0.0.0:9999"
         target = NodeID(b"\x01" * 20)
-        state = _PunchState(target, "198.51.100.9:40001", "203.0.113.7")
-        state.deadline = _time.monotonic() + 5.0
-        state.probes_sent = 3
-        node._punch_pending[target] = state
+        probing = Probing(b"n" * 8, b"s" * 32, Role.ASKER)
+        probing.aim([("198.51.100.9", 1), ("198.51.100.9", 2)], 0.0)
+        probing.due(0.0)
+        node._meetings[target] = _Meeting(target, Role.ASKER, probing)
         node._punch_stats["attempted"] = 1
 
         snap = await node.console_snapshot()
@@ -220,21 +219,6 @@ class TestNodeIntegration:
         hp = udp["hole_punch"]
         assert hp["stats"]["attempted"] == 1
         assert hp["pending"][0]["target"] == target.raw.hex()
-        assert hp["pending"][0]["probes_sent"] == 3
-        assert 0 < hp["pending"][0]["expires_in"] <= 5.0
+        assert hp["pending"][0]["probes"] == 2
+        assert 0 <= hp["pending"][0]["age"] < 5.0
         json.dumps(snap)
-
-    async def test_expired_punch_is_pruned_and_counted_failed(self):
-        from src.node import _PunchState
-        from src.node_id import NodeID
-        import time as _time
-
-        node = MeshNode(transport_manager=make_manager())
-        target = NodeID(b"\x02" * 20)
-        state = _PunchState(target, "198.51.100.9:40001", "203.0.113.7")
-        state.deadline = _time.monotonic() - 1.0  # already expired
-        node._punch_pending[target] = state
-
-        node._prune_punch_pending()
-        assert target not in node._punch_pending
-        assert node._punch_stats["failed"] == 1

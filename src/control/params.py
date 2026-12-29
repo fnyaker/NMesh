@@ -35,6 +35,13 @@ The management plane needs three more, and only three:
     a space at the end of a passphrase *is* the passphrase, and quietly
     removing it would unlock nothing and explain nothing. Bounded and checked
     for a null byte, and that is the whole of what may be done to it.
+``pasted``
+    Text somebody pasted, lines and all, with a ``limit`` in characters: an
+    invitation, inside whatever e-mail it came in. Never written to a file and
+    never repeated in a refusal — it is a secret until it has been read.
+``nodes``
+    A list of machines, each named by its ``NodeID`` or by the hash of its key,
+    with a ``limit`` on how many.
 
 A ``count`` may also carry a ``limit``, and it is the one value in this module
 that is **clamped rather than refused**. The reason is ownership: the thing
@@ -69,7 +76,7 @@ MAX_VALUE = 512          # length of one of its scalar values
 MAX_CHOICES = 32
 
 KINDS = app_api.KINDS + ("line", "document", "choice", "hex", "secret",
-                         "payload", "blob")
+                         "payload", "blob", "pasted", "nodes")
 
 # The largest `hex` a declaration may allow. A self-signed certificate is about
 # 14 kB of hex; the ceiling leaves room for a longer key without ever
@@ -83,6 +90,10 @@ MAX_SECRET = 512
 # actually fits a frame with its envelope around it, and this only has to refuse
 # a declaration that forgot there is a frame at all.
 MAX_BLOB = 32 * 1024
+# What a `pasted` or a `nodes` may be declared to hold. A frame carries 24 kB, so
+# both leave room for the envelope and the other arguments.
+MAX_PASTED = 16 * 1024
+MAX_NODES = 256
 # An identifier written as hex — a record, an offer, a signing key's id. They
 # are hashes, so the real ones are 40 or 64 characters; the ceiling is well
 # above that because its job is to refuse a payload, not to police a length the
@@ -95,6 +106,7 @@ _BREAKS_RE = re.compile("[\n\r\x0b\x0c\x1c-\x1e\x85\u2028\u2029]")
 _HEX_RE = re.compile(r"^[0-9a-f]*$")
 _KEY_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_.:-]{0,%d}$" % (MAX_KEY - 1))
 _NAME_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
+_NODES_RE = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})\Z")
 
 
 def param(name: str, kind: str, *, required: bool = True, default=None,
@@ -136,6 +148,11 @@ def param(name: str, kind: str, *, required: bool = True, default=None,
         if limit is None:
             raise ControlError("bad_request", f"{name}: blob needs a limit")
         field["limit"] = min(max(0, int(limit)), MAX_BLOB)
+    if kind in ("pasted", "nodes"):
+        if limit is None:
+            raise ControlError("bad_request", f"{name}: {kind} needs a limit")
+        field["limit"] = min(max(0, int(limit)),
+                             MAX_PASTED if kind == "pasted" else MAX_NODES)
     return field
 
 
@@ -283,6 +300,28 @@ def coerce(field: dict, raw):
             return base64.b64decode(raw, validate=True)
         except (ValueError, TypeError):
             raise ControlError("bad_request", "not base64") from None
+    if kind == "pasted":
+        if not isinstance(raw, str):
+            raise ControlError("bad_request", "must be text")
+        if len(raw) > field["limit"]:
+            raise ControlError("bad_request",
+                               f"longer than {field['limit']} characters")
+        if "\x00" in raw:
+            raise ControlError("bad_request", "contains a null byte")
+        return raw
+    if kind == "nodes":
+        if not isinstance(raw, (list, tuple)):
+            raise ControlError("bad_request", "must be a list")
+        if len(raw) > field["limit"]:
+            raise ControlError("bad_request",
+                               f"more than {field['limit']} machines")
+        out = []
+        for entry in raw:
+            text = entry.strip().lower() if isinstance(entry, str) else ""
+            if not _NODES_RE.match(text):
+                raise ControlError("bad_request", "not a machine's identifier")
+            out.append(text)
+        return list(dict.fromkeys(out))
     if kind == "hex":
         if not isinstance(raw, str):
             raise ControlError("bad_request", "must be hex text")

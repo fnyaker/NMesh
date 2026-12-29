@@ -3,7 +3,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable, Coroutine
 from typing import Any, TYPE_CHECKING
 
-from ..packet import Packet
+from ..packet import Packet, SealedFrame
 
 if TYPE_CHECKING:
     pass
@@ -217,6 +217,12 @@ class BaseTransport(ABC):
     #: ``TransportManager.dialable_from_gossip``.
     DIAL_FROM_GOSSIP: bool = True
 
+    #: Whether what is sent arrives whole, once and in the order it was sent, or
+    #: not at all. On such a medium a sealed frame that is missing or does not
+    #: verify can only be an attack and ends the link; on any other it is
+    #: dropped. Say yes only of a stream, or an accident will cut links.
+    ORDERED: bool = False
+
     @abstractmethod
     async def connect(self, address: str) -> None:
         """Open an outgoing connection to the given address."""
@@ -232,6 +238,11 @@ class BaseTransport(ABC):
     async def send(self, packet: Packet) -> None:
         """Send a packet over this connection.
 
+        All a medium needs of ``packet`` is ``pack()``, the bytes to carry, up to
+        ``packet.MAX_FRAME`` of them. **Called once, and only when the bytes are
+        about to go**: after any wait for room, in the order they will leave. On
+        a sealed link that call is what numbers the frame.
+
         **Bounded.** A send may wait for room, never for ever: a peer that stops
         reading must not be able to hold every coroutine that writes to it.
         Raise :class:`LinkBusy` when the packet could not be queued in time —
@@ -239,9 +250,17 @@ class BaseTransport(ABC):
         only when the link itself is gone."""
         ...
 
+    def offer(self, packet: Packet) -> bool:
+        """:meth:`send` if there is room this instant, and True; else False and
+        the packet untouched. Raises ``ConnectionError`` as ``send`` does.
+
+        Optional: a medium that leaves it out costs a task per packet passed on."""
+        return False
+
     @abstractmethod
-    async def receive(self) -> Packet:
-        """Block until a packet is received and return it."""
+    async def receive(self) -> Packet | SealedFrame:
+        """Block until a frame is received: what :func:`src.packet.read_frame`
+        makes of the bytes ``pack()`` gave at the other end."""
         ...
 
     @abstractmethod
