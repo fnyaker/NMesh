@@ -1442,8 +1442,15 @@ class FleetApp:
         rid = _rid(document)
         if not self._authorised(src, "status", rid):
             return
-        self._reply(src, STATUS_REPORT,
-                    {"rid": rid, "status": fleet_host.collect_status(self.facts)})
+        self._spawn(self._send_status(src, rid))
+
+    async def _send_status(self, src: NodeID, rid: str) -> None:
+        try:
+            status = await fleet_host.status(self.facts)
+        except fleet_host.HostBusy as exc:
+            self._fail(src, rid, str(exc))
+            return
+        self._reply(src, STATUS_REPORT, {"rid": rid, "status": status})
 
     def _on_status_report(self, src: NodeID, document: dict) -> None:
         if not self._claim_inflight(src, document, "status"):
@@ -2758,16 +2765,20 @@ class FleetApp:
         key = src.raw.hex()
         try:
             op = str(document.get("op", ""))[:16]
-            if op == "list":
-                self._file_list(src, rid, document)
-            elif op == "mkdir":
-                self._file_mkdir(src, rid, document)
-            elif op == "read":
-                self._file_read(src, rid, document)
-            elif op == "write":
-                self._file_write(src, rid, document)
-            else:
+            if op == "write":
+                await self._file_write(src, rid, document)
+                return
+            work = {"list": self._file_list, "mkdir": self._file_mkdir,
+                    "read": self._file_read}.get(op)
+            if work is None:
                 self._fail(src, rid, "unknown file operation")
+                return
+            # In a thread: a slow disk holds that thread, never the loop every
+            # link and every app runs on. Only the answer is ours to send.
+            kind, body, *trim = await fleet_host.FILES.run(lambda: work(document))
+            self._reply(src, kind, {"rid": rid, "op": op, **body}, *trim)
+        except fleet_host.HostBusy as exc:
+            self._fail(src, rid, str(exc))
         except fleet_files.FileError as exc:
             self._fail(src, rid, str(exc))
         except Exception:                       # noqa: BLE001 — never crash a handler
@@ -2779,29 +2790,35 @@ class FleetApp:
             else:
                 self._file_hosted.pop(key, None)
 
-    def _file_list(self, src: NodeID, rid: str, document: dict) -> None:
-        listed = fleet_files.listing(fleet_files.clean_path(document.get("path")))
-        self._reply(src, FILE_REPLY, {"rid": rid, "op": "list", **listed},
-                    "entries")
+    # What each operation reads or changes on disk. They run in a thread, so
+    # they touch nothing of the app's own: ``(frame, fields, *trim_keys)``.
 
-    def _file_mkdir(self, src: NodeID, rid: str, document: dict) -> None:
-        path = fleet_files.make_dir(fleet_files.clean_path(document.get("path")),
-                                    document.get("name"))
-        self._reply(src, FILE_REPLY, {"rid": rid, "op": "mkdir", "path": path})
+    @staticmethod
+    def _file_list(document: dict) -> tuple:
+        return (FILE_REPLY,
+                fleet_files.listing(fleet_files.clean_path(document.get("path"))),
+                "entries")
 
-    def _file_read(self, src: NodeID, rid: str, document: dict) -> None:
+    @staticmethod
+    def _file_mkdir(document: dict) -> tuple:
+        return FILE_REPLY, {"path": fleet_files.make_dir(
+            fleet_files.clean_path(document.get("path")), document.get("name"))}
+
+    @staticmethod
+    def _file_read(document: dict) -> tuple:
         path = fleet_files.clean_path(document.get("path"))
         offset = document.get("offset")
         offset = offset if isinstance(offset, int) and not isinstance(offset, bool) else 0
         data, eof, info = fleet_files.read_slice(path, offset,
                                                  fleet_files.READ_SLICE)
-        self._reply(src, FILE_DATA, {
-            "rid": rid, "op": "read", "path": path, "name": info["name"],
+        return FILE_DATA, {
+            "path": path, "name": info["name"],
             "size": info["size"], "offset": offset, "eof": eof,
-            "data": base64.b64encode(data).decode("ascii")})
+            "data": base64.b64encode(data).decode("ascii")}
 
-    def _file_write(self, src: NodeID, rid: str, document: dict) -> None:
-        key = (src.raw.hex(), str(document.get("uid", ""))[:32])
+    async def _file_write(self, src: NodeID, rid: str, document: dict) -> None:
+        node_hex = src.raw.hex()
+        key = (node_hex, str(document.get("uid", ""))[:32])
         offset = document.get("offset")
         offset = offset if isinstance(offset, int) and not isinstance(offset, bool) else -1
         try:
@@ -2810,28 +2827,35 @@ class FleetApp:
             raise fleet_files.FileError("that slice is not readable")
         if len(data) > fleet_files.WRITE_SLICE:
             raise fleet_files.FileError("that slice is too large")
-        upload = self._uploads.get(key)
-        if upload is None:
-            if offset != 0:
-                raise fleet_files.FileError("no upload to continue — start again")
-            self._reap_uploads(src.raw.hex())
-            upload = fleet_files.Upload(
-                fleet_files.clean_path(document.get("path")),
-                document.get("name"))
-            self._uploads[key] = upload
-        try:
-            written = upload.write(offset, data)
-        except fleet_files.FileError:
-            self._uploads.pop(key, None)
-            raise
-        if not document.get("final"):
-            self._reply(src, FILE_REPLY, {"rid": rid, "op": "write",
-                                          "written": written, "done": False})
+        # Taken out of the table while a thread writes to it: whoever drops
+        # uploads meanwhile (a right taken back, the reaper) would otherwise
+        # close a descriptor in use, and its number may already be another
+        # file's.
+        held = self._uploads.pop(key, None)
+        if held is None and offset != 0:
+            raise fleet_files.FileError("no upload to continue — start again")
+
+        def write() -> tuple:
+            upload = held or fleet_files.Upload(
+                fleet_files.clean_path(document.get("path")), document.get("name"))
+            return upload, upload.write(offset, data)
+
+        upload, written = await fleet_host.FILES.run(
+            write, late=lambda done: done[0].abort(),
+            unused=held.abort if held is not None else None)
+        if not self.state.allows(node_hex, "shell") or key in self._uploads:
+            fleet_host.discard(upload.abort)
+            raise fleet_files.FileError("that upload was dropped")
+        if document.get("final"):
+            result = await fleet_host.FILES.run(upload.finish,
+                                                unused=upload.abort)
+            self._reply(src, FILE_REPLY, {"rid": rid, "op": "write", "done": True,
+                                          **result})
             return
-        self._uploads.pop(key, None)
-        result = upload.finish()
-        self._reply(src, FILE_REPLY, {"rid": rid, "op": "write", "done": True,
-                                      **result})
+        self._reap_uploads(node_hex)
+        self._uploads[key] = upload
+        self._reply(src, FILE_REPLY, {"rid": rid, "op": "write",
+                                      "written": written, "done": False})
 
     def _reap_uploads(self, node_hex: str) -> None:
         """Make room for a new upload, and drop the ones nobody is feeding.
@@ -2842,14 +2866,14 @@ class FleetApp:
         now = time.monotonic()
         for key, upload in list(self._uploads.items()):
             if now - upload.last_active > fleet_files.UPLOAD_IDLE:
-                upload.abort()
+                fleet_host.discard(upload.abort)
                 self._uploads.pop(key, None)
         mine = [key for key in self._uploads if key[0] == node_hex]
         while len(mine) >= fleet_files.MAX_UPLOADS:
             oldest = mine.pop(0)
             upload = self._uploads.pop(oldest, None)
             if upload is not None:
-                upload.abort()
+                fleet_host.discard(upload.abort)
 
     def _drop_uploads_of(self, src: NodeID) -> None:
         """A right taken back takes its half-finished transfers with it."""

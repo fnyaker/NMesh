@@ -630,11 +630,23 @@ Four operations, and deliberately only four for now: **list**, **download**,
 | a download | pulled in `READ_SLICE` (32 KiB) slices at explicit offsets, so a slice that goes missing is re-asked for rather than a transfer restarted |
 | an upload | pushed in `WRITE_SLICE` (24 KiB) slices into a **temporary file beside its target**, renamed into place only when it is whole — an interrupted transfer never half-replaces the file it was meant to update. A replaced file keeps its permissions (without setuid, setgid or sticky), so an upload never widens who can read it; a new one is `0644`. Out-of-order slices end it |
 | the ceiling | `MAX_TRANSFER`, 32 MiB either way. This is a file manager, not a way to stream a disk image through a web page |
+| a disk that does not answer | every operation runs in a thread (`fleet_host.FILES`, a `HostWorker`: 8 at once, 20 s each), never on the loop the links and the console run on. A thread stuck in the kernel cannot be stopped, so it keeps its place until it returns; when all 8 are held that way, requests are refused at once. An operation given up on may still finish on the disk, except an upload, which is dropped |
 | an abandoned upload | reaped after `UPLOAD_IDLE` (5 min), and dropped at once if the `shell` right is taken back |
 
 The name a download arrives under is cleaned before it goes into a
 `Content-Disposition` header: it comes off a machine somebody else runs, and a
 quote or a newline in it would end the header and start writing another.
+
+### Status, and the disks it lists
+
+A status is read in threads too, in two halves of `STATUS_TIMEOUT` (5 s): the
+machine, then its disks. When the disks do not answer, the report goes out with an
+empty `disks` and everything else.
+
+Network filesystems are not listed at all (NFS, CIFS/SMB, 9p, Ceph, GlusterFS and
+the others in `fleet_host._NETWORK_FS`, and every `fuse.*` such as sshfs), nor is
+anything mounted beneath one: asking a server that went away how full it is never
+returns. `fuseblk` is a local disk and stays.
 
 ### An update's progress
 
@@ -903,6 +915,26 @@ deleted — without `v=1`, so its volumes stay. A container named by digest, or 
 image id, is `pinned` and left alone; one that another container shares a network
 with (`network_mode: container:…`) is refused, because recreating it alone would
 strand its partner.
+
+**Being interrupted puts it back too.** An update cancelled half way (the app
+turned off, the node stopping) does what a failed one does. A node killed outright
+cannot, so `fleet_stacks.recover()`, called once when the app starts, looks for
+containers named `<name>-nmesh-old-<id>` — the id being the container's own is what
+proves the name was given here — whose replacement does not exist, or was created
+and never started, and puts them back. A `-stopped` at the end marks one that was
+not running: it gets its name back and is not started. Where the replacement ran,
+the old one is only left over and is not touched.
+
+**A node never does this to itself.** A node running in a container that can reach
+the daemon would stop its own program before the replacement exists, and
+`restart: unless-stopped` does not bring back what was stopped on purpose. Its own
+container is recognised from the files the runtime mounts into it
+(`/proc/self/mountinfo`), its cgroup, or, when neither names it, its hostname
+against each container's description. Recreating it is refused, and so is anything
+but *start* on its compose project, updating it, or deploying another file under
+its name. Update it from the machine: `docker compose pull && docker compose up
+-d`. A stack that a connected Portainer owns is not concerned: Portainer does the
+work, and survives it.
 
 ### Checking for updates
 
@@ -1420,7 +1452,7 @@ accepted only if they answer a `rid` **we** issued, for that kind of action,
 | `MAX_REQUESTS` / `REQUEST_WINDOW` | 64 signed requests per 10 s from a sender this node granted nothing; a breach is reported to the node at weight 2 |
 | `MAX_OPERATOR_REQUESTS` | 1024 per 10 s from a node a human here granted a capability to (`FleetState.is_operator`), reported at weight 1 — see below |
 | `MAX_OPERATORS` / `MAX_MANAGED` | 64 / 4096 |
-| `MAX_PENDING` | 256 pending requests (TTL 7 days) |
+| `MAX_PENDING_IN` / `MAX_PENDING` | 32 requests waiting for a human here / 256 of ours waiting for an answer (TTL 7 days) |
 | `UPDATE_TIMEOUT` / `SCAN_TIMEOUT` | 1800 s / 300 s |
 | `MAX_PAYLOAD` | 16 MB pushed at provisioning |
 | `MAX_SSH_KEYS` / `MAX_SSH_KEY_BYTES` | 8 imported keys / 64 KB per key |
@@ -1462,10 +1494,48 @@ transfer at full speed. Which ceiling applies is read from **our ledger**, keyed
 by the end-to-end session's identity — never from the frame — so a stranger
 cannot claim it, and revoking a grant makes that node a stranger again at once.
 
-The ledger **fails closed**: a corrupt or tampered blob yields an **empty**
-ledger (we forget who we believed, rather than trusting a forged list), and an
-unknown capability name is dropped at load — a doctored file cannot slip a
-capability through.
+The ledger **fails closed**: what cannot be read grants nothing (we forget who we
+believed, rather than trusting a forged list), and an unknown capability name is
+dropped at load — a doctored file cannot slip a capability through.
+
+### How the ledger is stored
+
+In the app's encrypted drawer, **one entry per row**: `operator:<id>`,
+`managed:<id>`, `pending:<id>`, `asked:<id>`, `provisioned:<digest>`,
+`sshkey-info:<id>`, `group:<name>`. A change writes the rows that changed.
+
+- **Full means refused.** The drawer holds 8 MiB, and a relation weighs about
+  7 KiB (its signed proof), so it fills near a thousand of them, well before
+  `MAX_MANAGED`. A relation that does not fit is not made: `add_operator` and
+  `add_managed` return `None`, and `FleetState.refusal` says why. Nothing is ever
+  accepted in memory and forgotten at the next start.
+- **Strangers come last.** Requests waiting for a human are capped at
+  `MAX_PENDING_IN`, and their stored copies are the first thing erased when
+  anything else needs the room. A trusted operator asking for one more right
+  takes a stranger's place in a full queue. A request repeated unchanged is not
+  written again.
+- **A damaged entry costs itself.** It is ignored, named on stderr and in
+  `FleetState.problems()`, and the rest of the ledger loads. A drawer that cannot
+  be read at all grants nothing and is not written at load.
+- **Last reports are a cache.** `fleet-status` keeps them, written at most once a
+  minute: they are asked for again within seconds, and each write rewrites the
+  drawer.
+
+**Older versions.** They kept the whole ledger in one document, `fleet-state`, and
+cut it at 200 KiB — in the middle of a row, so that the next start read nothing.
+At the first start on this version the document is split into entries; one already
+cut gives back every row before the cut (operators come first in it).
+
+`fleet-state` is still written, for a node put back on an older version: the
+settings (they live only there), then keys, operators, managed nodes, groups and
+the rest while they fit in 120 KiB, without the signed proofs — which that version
+keeps but never checks. The margin is what lets it add rows without reaching its
+own cut. Rows left out are named in `fleet-left-out`, and requests from strangers
+are never copied. The document carries `format: 2`; an older version writes it
+back without, which is how this one knows that it was in charge meanwhile. What it
+then no longer lists, it **took away**: a right revoked there stays revoked here,
+proofs are put back from the entries, and only the rows it was never shown are
+kept as they were.
 
 ## Tracking operations
 
@@ -1555,8 +1625,9 @@ All behind the console session (Bearer or cookie). Details:
   slices in and out, an upload that lands only when it is whole, and transfers
   dropped when the right goes.
 - [`tests/test_fleet_state.py`](../../tests/test_fleet_state.py) — the ledger
-  (failing closed, bounds, `narrow_only` that can only take away) and machine
-  facts.
+  (failing closed, bounds, `narrow_only` that can only take away), its storage
+  against the real drawer (a fleet past the old 200 KiB, a full drawer, a damaged
+  entry, the way to and from an older version) and machine facts.
 - [`tests/test_fleet_files.py`](../../tests/test_fleet_files.py) — the file
   surface on its own: a path that is not a path, a name carrying a separator, a
   fifo pretending to be a file, a listing that is bounded and says so, and an

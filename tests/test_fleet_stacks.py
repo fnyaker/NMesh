@@ -20,12 +20,21 @@ paths from labels: each is refused, never escaped.
 No real daemon here: the Engine calls are replaced by a fake that records them,
 the way `test_fleet_docker.py` drives the client itself against a fake socket.
 """
+import asyncio
 import os
 
 import pytest
 
 from src.apps import fleet_docker as docker
 from src.apps import fleet_stacks as stacks
+
+
+@pytest.fixture(autouse=True)
+def on_a_plain_machine(monkeypatch):
+    """The suite may itself run in a container; the tests say when they do."""
+    monkeypatch.setattr(stacks, "_MOUNTINFO", "/nonexistent")
+    monkeypatch.setattr(stacks, "_CGROUP", "/nonexistent")
+    monkeypatch.setattr(stacks, "_CONTAINER_MARKS", ())
 
 
 def _entry(ident, project="", service="", *, state="running", image="img:1",
@@ -467,6 +476,244 @@ class TestRecreating:
         with pytest.raises(docker.DockerError):
             await stacks.recreate(OLD_ID)
         assert engine.calls == []
+
+
+class _Daemon:
+    """A daemon with a memory: names move, containers stop and disappear. What
+    is under test is the state an interruption leaves, not the calls."""
+
+    def __init__(self, *, running=True):
+        self.boxes = {OLD_ID: {"name": "demo-web-1", "state": "running" if running
+                               else "exited", "image": "sha256:old"}}
+        self.pause_at = None              # a call that never returns
+        self.created = 0
+
+    def install(self, monkeypatch):
+        monkeypatch.setattr(docker, "container_raw", self.container_raw)
+        monkeypatch.setattr(docker, "image_raw", self.image_raw)
+        monkeypatch.setattr(docker, "call", self.call)
+        monkeypatch.setattr(docker, "raw_containers", self.raw_containers)
+        monkeypatch.setattr(stacks, "SETTLE", 0.0)
+        return self
+
+    def _find(self, ref):
+        for ident, box in self.boxes.items():
+            if ref in (ident, box["name"]):
+                return ident, box
+        raise docker.DockerError("no such container")
+
+    async def container_raw(self, ref):
+        ident, box = self._find(ref)
+        return dict(_raw(), Id=ident, Name="/" + box["name"], Image=box["image"],
+                    State={"Running": box["state"] == "running"})
+
+    async def image_raw(self, reference):
+        return IMAGE if reference.startswith("sha256:") else {"Id": "sha256:new"}
+
+    async def raw_containers(self, _all=True):
+        return [{"Id": ident, "Names": ["/" + box["name"]], "State": box["state"]}
+                for ident, box in self.boxes.items()]
+
+    async def call(self, method, path, body=None, **_options):
+        route, _, query = path.partition("?")
+        parts = route.strip("/").split("/")
+        verb = parts[-1]
+        if method == "POST" and verb == "create":
+            name = query.partition("name=")[2]
+            if any(box["name"] == name for box in self.boxes.values()):
+                raise docker.DockerError("that name is taken")
+            self.created += 1
+            ident = f"{self.created:064x}"
+            self.boxes[ident] = {"name": name, "state": "created", "image": "sha256:new"}
+            answer = {"Id": ident}
+        elif parts[0] == "containers":
+            ident, box = self._find(parts[1])
+            answer = None
+            if method == "DELETE":
+                del self.boxes[ident]
+            elif verb == "stop":
+                box["state"] = "exited"
+            elif verb == "start":
+                box["state"] = "running"
+            elif verb == "rename":
+                name = query.partition("name=")[2]
+                if any(other["name"] == name for other in self.boxes.values()):
+                    raise docker.DockerError("that name is taken")
+                box["name"] = name
+        else:
+            answer = None
+        if self.pause_at == verb:         # done by the daemon, never heard back
+            self.pause_at = None
+            await asyncio.sleep(3600)
+        return answer
+
+    def names(self):
+        return {box["name"]: box["state"] for box in self.boxes.values()}
+
+
+class TestAnUpdateThatIsInterrupted:
+    @pytest.mark.parametrize("where", ["stop", "rename", "create", "connect", "start"])
+    async def test_being_cancelled_puts_the_old_container_back(self, monkeypatch, where):
+        daemon = _Daemon().install(monkeypatch)
+        daemon.pause_at = where
+        task = asyncio.ensure_future(stacks.recreate(OLD_ID, pull=False))
+        while daemon.pause_at is not None:
+            await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert list(daemon.boxes) == [OLD_ID]
+        assert daemon.names() == {"demo-web-1": "running"}
+        assert stacks._changing == set()
+
+    async def test_a_node_killed_half_way_puts_it_back_at_the_next_start(self,
+                                                                          monkeypatch):
+        daemon = _Daemon().install(monkeypatch)
+        daemon.boxes[OLD_ID].update(name=f"demo-web-1-nmesh-old-{OLD_ID[:8]}",
+                                    state="exited")
+        assert await stacks.recover() == ["demo-web-1"]
+        assert daemon.names() == {"demo-web-1": "running"}
+
+    async def test_a_replacement_never_started_gives_way(self, monkeypatch):
+        daemon = _Daemon().install(monkeypatch)
+        daemon.boxes[OLD_ID].update(name=f"demo-web-1-nmesh-old-{OLD_ID[:8]}",
+                                    state="exited")
+        daemon.boxes["f" * 64] = {"name": "demo-web-1", "state": "created",
+                                  "image": "sha256:new"}
+        assert await stacks.recover() == ["demo-web-1"]
+        assert daemon.names() == {"demo-web-1": "running"}
+
+    @pytest.mark.parametrize("state", ["running", "exited"])
+    async def test_a_replacement_that_ran_is_left_alone(self, monkeypatch, state):
+        daemon = _Daemon().install(monkeypatch)
+        daemon.boxes[OLD_ID].update(name=f"demo-web-1-nmesh-old-{OLD_ID[:8]}",
+                                    state="exited")
+        daemon.boxes["f" * 64] = {"name": "demo-web-1", "state": state,
+                                  "image": "sha256:new"}
+        before = daemon.names()
+        assert await stacks.recover() == [] and daemon.names() == before
+
+    async def test_one_that_was_stopped_gets_its_name_and_is_not_started(self,
+                                                                          monkeypatch):
+        daemon = _Daemon(running=False).install(monkeypatch)
+        daemon.pause_at = "rename"
+        task = asyncio.ensure_future(stacks.recreate(OLD_ID, pull=False))
+        while daemon.pause_at is not None:
+            await asyncio.sleep(0)
+        spare = next(iter(daemon.names()))
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        daemon.boxes[OLD_ID]["name"] = spare
+        assert await stacks.recover() == ["demo-web-1"]
+        assert daemon.names() == {"demo-web-1": "exited"}
+
+    async def test_a_name_that_only_looks_like_ours_is_not_touched(self, monkeypatch):
+        """Anybody can name a container; the id in the name is the proof."""
+        daemon = _Daemon().install(monkeypatch)
+        daemon.boxes[OLD_ID].update(name="demo-web-1-nmesh-old-00000bad", state="exited")
+        assert await stacks.recover() == []
+
+    async def test_one_being_updated_right_now_is_not_recovered(self, monkeypatch):
+        daemon = _Daemon().install(monkeypatch)
+        daemon.boxes[OLD_ID].update(name=f"demo-web-1-nmesh-old-{OLD_ID[:8]}",
+                                    state="exited")
+        monkeypatch.setattr(stacks, "_changing", {OLD_ID})
+        assert await stacks.recover() == []
+
+
+OTHER_ID = "9" * 64
+
+
+def _inside(monkeypatch, tmp_path, *, mounts="", cgroup="0::/\n", hostname=""):
+    (tmp_path / "mountinfo").write_text(mounts)
+    (tmp_path / "cgroup").write_text(cgroup)
+    (tmp_path / "mark").write_text("")
+    monkeypatch.setattr(stacks, "_MOUNTINFO", str(tmp_path / "mountinfo"))
+    monkeypatch.setattr(stacks, "_CGROUP", str(tmp_path / "cgroup"))
+    monkeypatch.setattr(stacks, "_CONTAINER_MARKS", (str(tmp_path / "mark"),))
+    monkeypatch.setattr(stacks.socket, "gethostname", lambda: hostname)
+
+
+def _mount(ident, point="/etc/hostname"):
+    return (f"612 590 8:1 /var/lib/docker/containers/{ident}/hostname {point} "
+            "rw,relatime - ext4 /dev/sda1 rw\n")
+
+
+class TestANodeNeverTouchesItsOwnContainer:
+    """Stopping it stops this program before the replacement exists, and
+    `restart: unless-stopped` does not bring back what was stopped on purpose."""
+
+    @pytest.mark.parametrize("evidence", [
+        {"mounts": _mount(OLD_ID)},
+        {"cgroup": f"12:pids:/docker/{OLD_ID}\n0::/\n"},
+        {"cgroup": f"0::/system.slice/docker-{OLD_ID}.scope\n"},
+        {"hostname": OLD_ID[:12]},
+        {"hostname": "chosen-name"},
+    ])
+    async def test_it_is_recognised_and_refused(self, monkeypatch, tmp_path, evidence):
+        raw = _raw()
+        if evidence.get("hostname") == "chosen-name":
+            raw["Config"]["Hostname"] = "chosen-name"
+        engine = _Engine(raw).install(monkeypatch)
+        _inside(monkeypatch, tmp_path, **evidence)
+        with pytest.raises(docker.DockerError) as failure:
+            await stacks.recreate(OLD_ID)
+        assert "itself runs in" in str(failure.value)
+        assert engine.calls == [] and engine.pulled == []
+
+    @pytest.mark.parametrize("evidence", [
+        {"mounts": _mount(OTHER_ID)},
+        # A machine whose own mounts carry other containers' ids.
+        {"mounts": _mount(OLD_ID, f"/var/lib/docker/containers/{OLD_ID}/mounts/shm")},
+        # What names us decides; a host-network container shares the hostname.
+        {"mounts": _mount(OTHER_ID), "hostname": OLD_ID[:12]},
+    ])
+    async def test_another_container_is_still_updated(self, monkeypatch, tmp_path,
+                                                      evidence):
+        _Engine(_raw()).install(monkeypatch)
+        _inside(monkeypatch, tmp_path, **evidence)
+        assert (await stacks.recreate(OLD_ID))["result"] == "updated"
+
+    async def test_one_that_shares_our_network_may_be_us(self, monkeypatch, tmp_path):
+        raw = _raw()
+        raw["HostConfig"] = dict(raw["HostConfig"], NetworkMode=f"container:{OTHER_ID}")
+        engine = _Engine(raw).install(monkeypatch)
+        _inside(monkeypatch, tmp_path, mounts=_mount(OTHER_ID))
+        with pytest.raises(docker.DockerError):
+            await stacks.recreate(OLD_ID)
+        assert engine.calls == []
+
+    async def test_nor_its_compose_project_by_any_road(self, monkeypatch, tmp_path):
+        engine = _Engine(_raw()).install(monkeypatch)
+
+        async def entries(_all=True):
+            return [_entry(OLD_ID, "mesh", "node")]
+        monkeypatch.setattr(docker, "raw_containers", entries)
+        ran = []
+
+        async def run(argv, **_options):
+            ran.append(argv)
+            return 0, "2.29.1"
+        monkeypatch.setattr(stacks, "run", run)
+        monkeypatch.setitem(stacks._compose, "at", None)
+        await stacks.compose()
+        ran.clear()
+        _inside(monkeypatch, tmp_path, mounts=_mount(OLD_ID))
+        mesh = {"name": "mesh", "files": ["/srv/a.yml"], "workdir": "", "files_ok": True,
+                "services": [{"service": "node", "container": OLD_ID, "name": "n"}]}
+        roads = [stacks.compose_update(mesh), stacks.engine_update(mesh),
+                 stacks.compose_act(mesh, "down"), stacks.engine_act(mesh, "stop"),
+                 stacks.deploy("mesh", "services: {}\n", root=str(tmp_path))]
+        for road in roads:
+            with pytest.raises(docker.DockerError) as failure:
+                await road
+            assert "itself runs in" in str(failure.value)
+        assert ran == [] and engine.calls == [] and not (tmp_path / "stacks").exists()
+        # Another project on the same machine is nobody's business but its own.
+        await stacks.compose_update(dict(mesh, name="site"))
+        assert len(ran) == 2
 
 
 class TestUpdatingAStackThroughTheEngine:

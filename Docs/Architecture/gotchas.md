@@ -2624,6 +2624,35 @@ All fixed; the mechanics are in [`state-on-disk.md`](state-on-disk.md).
 - **A page that saves a whole file saves what it did not know had changed.**
   Send and write the difference, under a lock that covers the read.
 
+## A document cut to fit is a document lost
+
+Fleet kept its trust ledger as one JSON document and stored
+`blob[:200 * 1024]`. A signed proof weighs 7 KiB, so the 28th managed node — or
+eighteen requests from strangers nobody had accepted — made the cut fall inside a
+row. Memory stayed right, so nothing showed until the next start read invalid
+JSON, trusted nobody, and the following save erased the rest.
+
+Two rules came out of it. **Refuse at the door**: a store with a ceiling says no
+to the new row, where somebody is there to hear it, and never shortens what it
+already accepted. **What a stranger can make you store is bounded apart** from
+what you decided to keep. The chat's history had the same shape: one budget for
+everybody, the oldest half dropped when it was spent, so five long messages from
+a stranger erased everybody else's (`ChatBridge._trim_locked`).
+
+## "Off the receive loop" was still on the event loop
+
+Fleet's file operations were spawned as a task "because a mount that has gone away
+can take a long time to answer". A task is not a thread: `os.listdir` on a dead NFS
+mount held every link, the console and every app with it, and a plain *status* did
+the same through `statvfs`. Anything that touches a disk path an operator chose, or
+a mount, goes through `fleet_host.HostWorker`. Two traps in doing so:
+
+- **A blocked thread cannot be cancelled**, so a timeout alone leaks one per
+  request. What was given up on has to keep counting against the limit.
+- **A file handed to a thread must be handed over.** The upload is taken out of
+  `_uploads` while a slice is written; left there, a right taken back meanwhile
+  closed the descriptor under the thread, whose number the next open file reuses.
+
 ## Miscellaneous
 
 - **A per-link ceiling that closed what the tarpit had muted.** The receive loop
@@ -2971,6 +3000,16 @@ the code, and each looked right from reading it.
   Stop, rename aside, create, start, wait `SETTLE`; on any failure the new one
   is deleted and the old one renamed back and restarted. Removing first turns a
   bad image into an outage.
+- **…and cancelling is a failure too.** Only `DockerError` triggered the way
+  back; the app stopping raises `CancelledError`, which left the old container
+  stopped under `…-nmesh-old-…` and nothing under its name. The way back now runs
+  on anything, shielded, and at the next start for a node that was killed. Read
+  what holds the name from the daemon first: a create that was cancelled may
+  still have happened.
+- **A node in a container can be asked to update itself.** `/etc/hostname`,
+  `/etc/hosts` and `/etc/resolv.conf` in `/proc/self/mountinfo` name the container
+  a process is in — only those three: on a Docker *host*, other mounts carry other
+  containers' ids, and with `network_mode: host` the hostname is the machine's.
 - **`docker` on the PATH is not compose.** The CLI is very often installed
   without the compose plugin; `compose_available()` answered from
   `shutil.which("docker")` and offered updates that then failed. Compose is
