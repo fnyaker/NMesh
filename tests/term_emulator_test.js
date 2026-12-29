@@ -6,6 +6,10 @@
 // against either. What a test can hold here is what the cells say, which is
 // also what a copy takes and what a screen reader is given.
 const src = require('fs').readFileSync(process.argv[2], 'utf8');
+// The page asks the browser which machine this is; node answers for its own.
+const on = platform => Object.defineProperty(globalThis, "navigator",
+                                             {value:{platform}, configurable:true});
+on("Linux x86_64");
 eval(src);
 
 function screen(t){ return t.lines(); }
@@ -348,10 +352,10 @@ check("Enter is not", keyIsText({key:"Enter"}), false);
 check("…and keyBytes gives the character", keyBytes({key:"|", ctrlKey:true, altKey:true}, null), "|");
 check("Ctrl-Left carries its modifier", keyBytes({key:"ArrowLeft", ctrlKey:true}, null), "\x1b[1;5D");
 check("Shift-Delete too", keyBytes({key:"Delete", shiftKey:true}, null), "\x1b[3;2~");
-// `T_MAC` is a const inside the evaluated source; the text test says which
-// side of it this machine is on.
-check("Alt as Meta off a Mac", keyBytes({key:"b", altKey:true}, null),
-      keyIsText({key:"b", altKey:true}) ? "b" : "\x1bb");
+check("Alt as Meta off a Mac", keyBytes({key:"b", altKey:true}, null), "\x1bb");
+on("MacIntel");
+check("Option composes a character on a Mac",
+      new Function(src + "; return keyBytes")()({key:"|", altKey:true}, null), "|");
 check("Alt-Backspace deletes a word", keyBytes({key:"Backspace", altKey:true}, null), "\x1b\x7f");
 check("Ctrl-/ is ^_", keyBytes({key:"/", ctrlKey:true}, null), "\x1f");
 check("an unknown chord is nobody's", keyBytes({key:"Unidentified"}, null), null);

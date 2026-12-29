@@ -1,5 +1,15 @@
 [
   {
+    "id": "nonce-pool-fork",
+    "what": "A forked child hands out the nonces its parent is about to use.",
+    "file": "src/packet.py",
+    "old": "    os.register_at_fork(after_in_child=_reset_nonce_pool)\n",
+    "new": "    pass\n",
+    "tests": [
+      "tests/test_packet.py::TestBuildingAPacketCheaply::test_the_pool_is_dropped_in_a_forked_child"
+    ]
+  },
+  {
     "id": "cert-signature",
     "what": "A certificate's signature is no longer verified.",
     "file": "src/cert.py",

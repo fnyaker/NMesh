@@ -371,11 +371,34 @@ class TestAnAppMaySayWhatIsWrongWithItself:
 
     async def test_a_notice_is_answered_by_nothing(self):
         """Like an abuse report: a reply would let an app read the node's state
-        back, and what else is wrong with this machine is the operator's."""
-        from src.data_connector import ConnectorClient
+        back, and what else is wrong with this machine is the operator's.
 
-        source = ConnectorClient.notify.__doc__ or ""
-        assert "answered by nothing" in source
+        Frames are answered in order, so the first one back after a notice and
+        a question is the answer to the question."""
+        from src.app_channel import GENERIC_APP_ID
+        from src.data_connector import (DataConnector, _read_frame,
+                                        _write_frame, _AUTH, _AUTH_OK, _NOTIFY,
+                                        _WHOAMI, _WHOAMI_RESP)
+        from tests.conftest import make_node
+        import asyncio
+
+        node, _fake = await make_node()
+        conn = DataConnector(node, host="127.0.0.1", port=0, token="tok")
+        await conn.start()
+        reader, writer = await asyncio.open_connection(conn._host, conn.port)
+        try:
+            await _write_frame(writer, _AUTH, GENERIC_APP_ID + b"tok")
+            assert (await _read_frame(reader))[0] == _AUTH_OK
+            await _write_frame(writer, _NOTIFY, b"e\x04full{}")
+            await _write_frame(writer, _WHOAMI, b"")
+            ftype, _body = await asyncio.wait_for(_read_frame(reader), 10.0)
+            assert ftype == _WHOAMI_RESP
+            [row] = node.alerts.alerts()        # and it was heard
+            assert row["key"].endswith(":full")
+        finally:
+            writer.close()
+            await conn.stop()
+            await node.stop()
 
 
 class TestThePageShowsItWithoutDecidingAnything:
