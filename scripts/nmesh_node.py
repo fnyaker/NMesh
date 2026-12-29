@@ -51,6 +51,8 @@ def _count_this_start() -> None:
     replaces itself with that tree's launcher rather than go on with this one."""
     if os.environ.pop("NMESH_BOOT_COUNTED", None) == "1":
         return
+    if os.path.basename(os.path.dirname(os.path.realpath(ROOT))) == "versions":
+        return          # `boot.py` counted it (Docs/Architecture/updates.md)
     try:
         guard = _boot_guard()
         outcome = guard.begin(ROOT)
@@ -90,7 +92,8 @@ from src.apps.fleet_state import FleetState
 from src.apps.fleet_web import FleetBridge
 from src.apps.mcp import McpApp, McpBridge
 from src.apps import fleet_provision
-from src import alerts, config, fd_limit, safe_file
+from src import alerts, boot, config, fd_limit, safe_file, updater
+from src.update_service import GitHubSource, UpdateService
 
 
 def _chat_factory(node, connector, host=None, perms=None):
@@ -155,7 +158,6 @@ def _fleet_factory(node, connector, data_dir, local_console=None):
                        state=FleetState(store=store), repo_root=ROOT,
                        state_dir=data_dir,
                        mesh_invite=node.create_invitation,
-                       release_publishers=lambda: _release_publishers(node),
                        local_console=local_console)
         return app, FleetBridge(app)
     return build
@@ -198,11 +200,7 @@ def _connector_secret(data_dir) -> bytes | None:
         pass
     secret = os.urandom(32)
     try:
-        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        try:
-            os.write(descriptor, secret)
-        finally:
-            os.close(descriptor)
+        safe_file.write_atomic(path, secret)
     except OSError as exc:
         print(f"  NOTE          : app tokens will change on restart ({exc.strerror})")
     return secret
@@ -220,24 +218,6 @@ def _connector_token_note(connector, data_dir, *, terminal: bool) -> str:
     if terminal:
         return f"token={connector.token}"
     return "shared token not shown: start the node with --data to read it from a file"
-
-
-def _release_publishers(node) -> list:
-    """Whose signed releases this node accepts, plus this node itself.
-
-    Provisioning offers to hand this to the machines it installs. Our own key is
-    in it because "my fleet runs the code I publish" is the point of publishing
-    from a node at all, and because the alternative on a headless box is a
-    machine that accepts nothing from the mesh and has nobody to tell it
-    otherwise. Nothing here is applied by this call — it is a list an operator
-    chooses to send."""
-    overview = node.release_overview()
-    mine = {"key": overview["publisher_key"],
-            "name": (node.pseudo or "the node that installed me")[:64],
-            "auto": True}
-    return [mine] + [{"key": entry["key"], "name": entry["name"],
-                      "auto": entry["auto"]}
-                     for entry in overview["publishers"]]
 
 
 # The first attempts come quickly — a cable, a router still starting — and then
@@ -263,25 +243,6 @@ async def _join_mesh(node, preauth) -> bool:
         print(f"  Fleet         : the invitation did not open the network "
               f"({outcome['why'] or 'no answer yet'})")
     return outcome["ok"]
-
-
-def _pin_publishers(node, preauth) -> int:
-    """Pin the release publishers the pre-authorisation carries.
-
-    Done before anything else, and whatever the mesh does next: whose code this
-    machine accepts has nothing to do with whether it managed to join, and this
-    is the only moment a box with no screen will ever be told. The keys arrived
-    over the same authenticated SSH channel as the operator's own, which is this
-    side's root of trust; a key that does not parse is dropped, not guessed at."""
-    pinned = 0
-    for entry in preauth.get("publishers") or []:
-        try:
-            node.trust_publisher(entry["key"], entry.get("name", ""),
-                                 entry.get("auto") is True)
-            pinned += 1
-        except Exception:                     # noqa: BLE001 — one bad key is not fatal
-            continue
-    return pinned
 
 
 def _preauth_expired(preauth, path, started: float) -> bool:
@@ -403,9 +364,11 @@ def _settle(args) -> tuple:
     settled = config.defaults()
     settled.update(values)
     overridden = []
+    args.fixed_by_launch = []       # what the file cannot change at a restart
     for name in config.SETTINGS:
         given = getattr(args, name, None)
         if given is not None and given != []:
+            args.fixed_by_launch.append(name)
             # `data` comes from start.sh on every launch; saying it is overriding
             # the file every time would be noise, not information.
             if name in values and name != "data":
@@ -417,19 +380,74 @@ def _settle(args) -> tuple:
     return path, problems, overridden, values.get("transports") or {}
 
 
-def _settle_the_trial(node) -> None:
-    """Say what the boot guard did, and end a trial this start has passed.
+# The installation this process is a version of, or None: a checkout, a
+# container, or the layout before, which still has the guard above.
+_VERSIONS = None
 
-    A rollback happened before this process had a node to tell, so it left a
-    note; the node reads it once and puts it where an operator looks. A tree
-    that has been up for `HEALTHY_AFTER` is the tree this machine runs."""
+
+def _find_versions(data_dir) -> None:
+    global _VERSIONS
+    if data_dir:
+        try:
+            _VERSIONS = boot.Versions.here(data_dir)
+        except Exception as exc:
+            print(f"  NOTE          : no updates here ({_why(exc)})", flush=True)
+
+
+def _teller(node):
+    """What updates say: on the terminal, in the log, and an error on the board."""
+    def tell(level: str, summary: str, detail: str) -> None:
+        print(f"  Updates       : {summary}" + (f" — {detail}" if detail else ""),
+              flush=True)
+        node.log(f"{summary}: {detail}" if detail else summary, source="updates",
+                 level=level)
+        if level == "error":
+            node.alerts.raise_alert("updates", summary, level=alerts.ERROR,
+                                    source="updates", detail=detail)
+    return tell
+
+
+def _update_service(node, args, config_path, restart) -> UpdateService:
+    def settings() -> dict:
+        return {**config.defaults(), **config.load(config_path)[0]}
+
+    service = UpdateService(
+        _VERSIONS, data=args.data, linked=node.linked, restart=restart,
+        sources=[node.releases,
+                 GitHubSource(lambda: updater.update_branch(config_path))],
+        settings=settings, awake=node.awake, tell=_teller(node))
+    node.update_keys = service.known_keys
+    return service
+
+
+async def _share_this_version(node, updates) -> None:
+    """Serve the version that runs to the nodes that ask for it."""
+    held = updates.held()
+    if held is None:
+        return                      # built here or unpacked: nobody signed it
+    try:
+        with open(held[0], "rb") as handle:
+            await node.releases.hold(handle.read(), held[1])
+    except Exception as exc:
+        node.log(f"this version is not shared: {_why(exc)}", source="updates",
+                 level="warn")
+
+
+def _settle_the_trial(node, tell, restart) -> None:
+    """For the layout before (`boot_guard.py`): say what the guard did, and end
+    a trial this start has passed. A node that comes from there runs it once."""
     try:
         guard = _boot_guard()
         note = guard.take_note(ROOT)
     except Exception:
         return
     if note is not None:
-        node.note_rollback(note)
+        version, why = note.get("version") or "?", note.get("reason") or "it did not stay up"
+        if note.get("restored"):
+            tell("error", f"the update to {version} was rolled back", why)
+        else:
+            tell("error", f"the update to {version} is failing and could not be undone",
+                 f"{why}: {note.get('detail') or 'nothing to go back to'}")
 
     loop = asyncio.get_running_loop()
     waited_since = loop.time()
@@ -444,12 +462,11 @@ def _settle_the_trial(node) -> None:
                 # pass for a good one, on every machine that takes it.
                 if loop.time() - waited_since < guard.LINK_WITHIN:
                     loop.call_later(guard.LINK_AGAIN, healthy)
-                    return
-                if guard.give_up(ROOT, "it never got back on the mesh"):
-                    node.leave_for_the_previous_version()
+                elif guard.give_up(ROOT, "it never got back on the mesh"):
+                    restart()       # that start puts the previous version back
                 return
             if guard.confirm(ROOT):
-                node.note_trial_passed()
+                tell("info", "this version has proved itself", "")
         except Exception:
             pass
 
@@ -490,8 +507,11 @@ def _claim_identity(data_dir):
 
 
 def _clean_stop() -> None:
-    """Tell the boot guard this start ended on purpose, if it can be told."""
+    """Say that this start ended on purpose, if there is anyone to tell."""
     try:
+        if _VERSIONS is not None:
+            _VERSIONS.note_stopped()
+            return
         told = getattr(_boot_guard(), "clean_stop", None)
         if told is not None:
             told(ROOT)
@@ -983,6 +1003,7 @@ async def main() -> None:
 
     if args.data:
         os.makedirs(args.data, exist_ok=True)
+    _find_versions(args.data)
     lock = _claim_identity(args.data)
     shutdown = Shutdown(args.console_password)
     shutdown.watch_signals()
@@ -1027,10 +1048,12 @@ async def _run(args, settled, shutdown) -> None:
         # The names this node has learned, so a restart does not blank every
         # label on every screen while gossip fills in again.
         pseudo_store_path=os.path.join(args.data, "node.names") if args.data else None,
+        # Who offers which app, and what this node publishes or installed.
+        package_store_path=os.path.join(args.data, "node.packages") if args.data else None,
+        content_dir=os.path.join(args.data, "node.content") if args.data else None,
         app_storage_path=os.path.join(args.data, "app_store") if args.data else None,
         app_store_dir=os.path.join(args.data, "appstore") if args.data else None,
-        # Pinned release publishers live with the node's state: what may
-        # replace this node's code is not something to forget on restart.
+        # Whose apps this operator chose, and the ones they watch.
         release_dir=args.data if args.data else None,
         pseudo=getattr(args, "pseudo", "") or None,
         dht_max_bytes=getattr(args, "dht_max_mb", 0) * 1024 * 1024 or None,
@@ -1041,13 +1064,8 @@ async def _run(args, settled, shutdown) -> None:
         abuse_hostile=getattr(args, "abuse_hostile", None) or DEFAULT_HOSTILE,
         abuse_halflife=getattr(args, "abuse_halflife", None) or DEFAULT_HALFLIFE,
         gossip_abuse=not getattr(args, "no_abuse_gossip", False),
-        release_quorum=getattr(args, "release_quorum", 0) or 0,
-        release_auto_publish=bool(getattr(args, "release_auto_publish", False)),
-        # When this node goes looking for an update, and whether it bothers
-        # while nobody is using it.
         update_check_minutes=getattr(args, "update_check_minutes", 5),
         update_when_active=bool(getattr(args, "update_when_active", False)),
-        recommend_version=bool(getattr(args, "recommend_version", True)),
     )
     # `--listen` takes host:port, but "tcp://host:port" is the spelling every
     # other address in this project uses, so it gets typed here too. Accept it
@@ -1185,27 +1203,31 @@ async def _run(args, settled, shutdown) -> None:
         host.register("mcp", _mcp_factory(node, connector))
         await host.apply()
 
+    # What installs versions, and proves or gives up on this one.
+    def restart() -> bool:
+        return shutdown.console is not None and shutdown.console.restart()
+    updates = _update_service(node, args, config_path, restart)
+
     def build_console():
         console = WebConsole(node, host=args.console_host, port=args.console_port,
                              state_dir=args.data, use_tls=not args.no_tls,
                              password=args.console_password, app_host=host,
-                             config_path=config_path)
+                             config_path=config_path,
+                             started_with={name: getattr(args, name)
+                                           for name in config.SETTINGS},
+                             fixed_by_launch=args.fixed_by_launch)
         for problem in console.problems:
             _warn_operator(node, *problem)
         console.attach(asyncio.get_running_loop())
         # Everything that stops this node stops it the same way.
         console.set_shutdown(shutdown.for_restart, shutdown.abandon)
+        console.bind_updates(updates)
         shutdown.console = console
         local_console.bind(console)
         if connector is not None:
             # Apps reach the node's own operations through the connector — the
             # internal API — as far as each one was granted.
             console.bind_connector(connector, registry.perms)
-        # An automatic install writes a new tree; only a restart runs it. The
-        # console owns that route (stop the node properly, exit, let the service
-        # manager bring it back), so the node borrows it rather than growing a
-        # second way to end the process.
-        node.set_restart_hook(console.restart)
         return console
 
     keeper = ConsoleKeeper(node, build_console,
@@ -1213,16 +1235,14 @@ async def _run(args, settled, shutdown) -> None:
     if not await keeper.open():
         shutdown.background.add(asyncio.ensure_future(_keep_trying(keeper.open)))
     console = keeper.console
-    _settle_the_trial(node)
+    if _VERSIONS is None:
+        _settle_the_trial(node, _teller(node), restart)
+    shutdown.background.add(asyncio.ensure_future(updates.run()))
+    shutdown.background.add(asyncio.ensure_future(_share_this_version(node, updates)))
 
     if preauth is not None and host is not None:
         started = time.monotonic()
         password = console.generated_password if console else None
-        # The publishers first, and once, whatever the mesh does next.
-        pinned = _pin_publishers(node, preauth)
-        if pinned:
-            print(f"  Updates       : accepting releases from {pinned} "
-                  f"publisher(s) named by the operator")
         if not await _adopt_operator(node, host, preauth, preauth_path,
                                      password):
             shutdown.background.add(asyncio.ensure_future(_keep_adopting(

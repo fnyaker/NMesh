@@ -206,3 +206,25 @@ class TestChatIsFullyCovered:
             assert client.reports == []
         finally:
             await app.stop()
+
+
+class TestTheMemoryOfWhoSpentTheirs:
+    """Identities are free: one that floods once and is never seen again was
+    remembered as spent for as long as the app ran."""
+
+    async def test_it_is_held_to_the_senders_the_gate_remembers(self):
+        guard, jobs = _guard(_Client(), {"messages": Limit(1, 10.0, max_senders=8)})
+        for number in range(200):
+            sender = NodeID(number.to_bytes(20, "big"))
+            for _ in range(3):
+                guard.allow("messages", sender, now=1.0)
+        assert sum(len(spent) for spent in guard._spent.values()) <= 8
+        await _drain(jobs)
+
+    async def test_one_sender_is_still_reported_once(self):
+        client = _Client()
+        guard, jobs = _guard(client, {"messages": Limit(1, 10.0, max_senders=8)})
+        for _ in range(20):
+            guard.allow("messages", NodeID(b"\1" * 20), now=1.0)
+        await _drain(jobs)
+        assert len(client.reports) == 1

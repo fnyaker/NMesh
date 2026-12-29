@@ -22,14 +22,14 @@ who wants corroboration asks for it. Counting is
 ``MeshNode._package_agreement``, over keys chosen one at a time — a key the
 operator endorsed, or the pin the release in front of them was pinned under —
 which is what keeps "several parties agree" out of reach of somebody minting
-parties. A quorum only ever *withholds* an install, never authorises one the
-pins would refuse — see ``MeshNode.may_auto_install``.
+parties.
 
 Three things this file is not
 -----------------------------
 - **Not a trust store.** Watching a package is not accepting anybody's code:
-  :class:`src.core_release.TrustedPublishers` is what says whose signature may
-  replace this node's program, and nothing here changes it.
+  :class:`src.app_publishers.AppPublishers` is whose signature counts, and
+  nothing here changes it. The node's own program is not watched here at all:
+  that is ``Docs/Architecture/updates.md``.
 - **Not writable from the network.** Every entry comes from an operator acting
   locally, exactly like a pin.
 - **Not a cache.** It is small, deliberate and persisted; a corrupt file yields
@@ -44,7 +44,7 @@ import time
 
 import hashlib
 
-from .pkg_dir import KINDS, MAX_NAME, MAX_VERSION
+from .pkg_dir import KIND_APP, MAX_NAME, MAX_VERSION
 from .pseudo import canonical, fold
 from .state_file import StateFile
 
@@ -107,7 +107,7 @@ class Subscriptions:
         kind = value.get("kind")
         if not isinstance(name, str) or not 0 < len(name) <= MAX_NAME:
             return None
-        if not isinstance(kind, int) or isinstance(kind, bool) or kind not in KINDS:
+        if not isinstance(kind, int) or isinstance(kind, bool) or kind != KIND_APP:
             return None
         # The key has to be the one this name and kind produce. A file naming a
         # row something else is a file whose rows cannot be found by the only
@@ -142,7 +142,7 @@ class Subscriptions:
         Re-subscribing updates the flags rather than adding a second entry: one
         package is one row, however many times somebody presses the toggle and
         whoever signed the release they pressed it on."""
-        if kind not in KINDS:
+        if kind != KIND_APP:
             raise SubscriptionError("unknown package kind")
         try:
             # The one accepted form of a displayed name, and the same one the

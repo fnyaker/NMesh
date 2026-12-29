@@ -6,6 +6,7 @@ process (a signal, an exit code, a second instance, a re-exec), and imported
 for the pieces that decide.
 """
 import asyncio
+import http.client
 import importlib.util
 import json
 import os
@@ -15,15 +16,17 @@ import subprocess
 import sys
 import threading
 import time
+import types
 
 import pytest
 
-from src import app_registry, console_auth, safe_file
+from src import app_registry, boot_guard, console_auth, safe_file
 from src.alerts import AlertBook
 from src.apps import fleet_provision
 from src.node import MeshNode
 from src.webconsole import WebConsole
 from tests.conftest import make_manager
+from tests.test_update_service import ADA, make
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPT = os.path.join(ROOT, "scripts", "nmesh_node.py")
@@ -100,6 +103,47 @@ class Running:
         if self.process.poll() is None:
             self.process.kill()
         self.process.wait(10)
+
+
+def _console(node, method, path, body=None, token=None):
+    """One request to a running node's console, as its page makes it."""
+    connection = http.client.HTTPConnection("127.0.0.1", node.console_port,
+                                            timeout=10)
+    headers = {"Content-Type": "application/json"}
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    try:
+        connection.request(method, path, json.dumps(body or {}), headers)
+        response = connection.getresponse()
+        return response.status, json.loads(response.read())
+    finally:
+        connection.close()
+
+
+class TestWhatTheConsoleIsTold:
+    def test_a_flag_is_a_setting_nobody_can_save(self, tmp_path):
+        """Saved, it changed the file, and the next start read the flag again."""
+        with Running(tmp_path, env={"NMESH_CONSOLE_PASSWORD": PASSWORD}) as node:
+            node.up()
+            _status, answer = _console(node, "POST", "/api/login",
+                                       {"password": PASSWORD})
+            token = answer["token"]
+            _status, shown = _console(node, "GET", "/api/config", token=token)
+            assert shown["fixed_by_launch"] == ["console_port", "data", "listen",
+                                                "no_tls"]
+            assert shown["restart_needed"] == []
+            port = next(row for row in shown["settings"]
+                        if row["name"] == "console_port")
+            assert (port["value"], port["editable"]) == (node.console_port, False)
+            status, refused = _console(node, "POST", "/api/config", {
+                "settings": {"console_port": _free_port()}}, token)
+            assert status == 409 and "command line" in refused["error"]
+            status, saved = _console(node, "POST", "/api/config", {
+                "settings": {"no_chat": True},
+                "revision": shown["revision"]}, token)
+            assert status == 200, saved
+            _status, state = _console(node, "GET", "/api/state", token=token)
+            assert state["restart_needed"] == ["no_chat"]
 
 
 # A launched program that says who it is and what it was given, then waits.
@@ -196,7 +240,7 @@ class TestOneIdentityOnce:
                 assert second.process.wait(60) == launcher.EXIT_ALREADY_RUNNING
                 second.wait_for(lambda: "already running" in second.output, 5)
             assert not (data / "node.key").exists()     # before any identity
-            # The updater's preflight, while the node it updates is live.
+            # How the updater of 0.4.x checks a new version: beside the live node.
             shown = subprocess.run([sys.executable, SCRIPT, "--data", str(data),
                                     "--help"], capture_output=True, timeout=60)
             assert shown.returncode == 0
@@ -547,6 +591,20 @@ class TestShutdown:
         assert await stop.for_restart() is False      # asked to end: it ends
         assert "NMESH_CONSOLE_PASSWORD" not in os.environ
 
+    async def test_a_version_of_an_installation_speaks_for_itself(self, launcher,
+                                                                 monkeypatch):
+        said = []
+
+        class Versions:
+            def note_stopped(self):
+                said.append("stopped")
+        monkeypatch.setattr(launcher, "_VERSIONS", Versions())
+        monkeypatch.setattr(launcher, "_boot_guard", None)      # the old layout's
+        launcher._clean_stop()
+        assert said == ["stopped"]
+        monkeypatch.setattr(launcher, "ROOT", "/app/versions/1.2.3-0123456789ab")
+        launcher._count_this_start()
+
     async def test_a_second_signal_does_not_wait(self, launcher, monkeypatch):
         class Left(BaseException):
             pass
@@ -580,6 +638,106 @@ class TestShutdown:
         with pytest.raises(asyncio.CancelledError):
             await task
         assert path.exists()
+
+
+class TestATrialOfTheLayoutBefore:
+    """A node that comes from 0.4.x, on the guard its own updater left."""
+
+    async def _settle(self, launcher, tmp_path, monkeypatch, *, needs_link=None,
+                      linked_after=None):
+        module = launcher._boot_guard()
+        for name, value in (("HEALTHY_AFTER", 0.02), ("LINK_AGAIN", 0.02),
+                            ("LINK_WITHIN", 0.3)):
+            monkeypatch.setattr(module, name, value)
+        monkeypatch.setattr(launcher, "ROOT", str(tmp_path))
+        if needs_link is not None:
+            boot_guard.start_trial(str(tmp_path), "2.0.0", "1.0.0", needs_link=needs_link)
+            boot_guard.begin(str(tmp_path))
+        node = types.SimpleNamespace(on=False)
+        node.linked = lambda: node.on
+        did = []
+        launcher._settle_the_trial(node, lambda *said: did.append(said),
+                                   lambda: did.append("restart"))
+        if linked_after is not None:
+            await asyncio.sleep(linked_after)
+            assert did == []
+            node.on = True
+        for _ in range(100):
+            if did:
+                break
+            await asyncio.sleep(0.02)
+        return did, boot_guard.trial(str(tmp_path))
+
+    @pytest.mark.parametrize("needs_link, linked_after", [(False, None), (True, 0.1)])
+    async def test_up_and_linked_if_it_was_is_proved(
+            self, launcher, tmp_path, monkeypatch, needs_link, linked_after):
+        assert await self._settle(
+            launcher, tmp_path, monkeypatch, needs_link=needs_link,
+            linked_after=linked_after) == (
+                [("info", "this version has proved itself", "")], None)
+
+    async def test_no_link_at_all_goes_back(self, launcher, tmp_path, monkeypatch):
+        did, trial = await self._settle(launcher, tmp_path, monkeypatch, needs_link=True)
+        assert did == ["restart"] and trial["boots"] > boot_guard.MAX_TRIAL_BOOTS
+        assert "mesh" in trial["reason"]
+
+    @pytest.mark.parametrize("restored, summary, detail", [
+        (True, "the update to 2.0.0 was rolled back", "why"),
+        (False, "the update to 2.0.0 is failing and could not be undone",
+         "why: nothing there")])
+    async def test_what_the_guard_did_is_said_once(
+            self, launcher, tmp_path, monkeypatch, restored, summary, detail):
+        boot_guard._note(str(tmp_path), {"version": "2.0.0", "previous": "1.0.0",
+                                         "boots": 4}, "why", restored=restored,
+                         detail="" if restored else "nothing there")
+        did, _trial = await self._settle(launcher, tmp_path, monkeypatch)
+        assert did == [("error", summary, detail)]
+        assert boot_guard.take_note(str(tmp_path)) is None
+
+    def test_an_error_is_on_the_board(self, launcher, capsys):
+        node = types.SimpleNamespace(alerts=AlertBook(), log=lambda *_a, **_k: None)
+        tell = launcher._teller(node)
+        tell("info", "ready", "")
+        assert node.alerts.alerts() == []
+        tell("error", "rolled back", "why")
+        assert [row["summary"] for row in node.alerts.alerts()] == ["rolled back"]
+        assert "rolled back — why" in capsys.readouterr().out
+
+
+class TestReleasesOverTheMesh:
+    async def test_the_mesh_is_asked_first_and_the_node_knows_the_keys(self, launcher,
+                                                                      tmp_path):
+        node = MeshNode(transport_manager=make_manager())
+        try:
+            service = launcher._update_service(
+                node, types.SimpleNamespace(data=str(tmp_path)),
+                str(tmp_path / "nmesh.conf"), lambda: True)
+            assert service.sources[0] is node.releases
+            assert [source.name for source in service.sources] == ["mesh", "github"]
+            assert node.update_keys == service.known_keys
+        finally:
+            await node.stop()
+
+    async def test_the_version_that_runs_is_served(self, launcher, tmp_path, monkeypatch):
+        node, said = MeshNode(transport_manager=make_manager()), []
+        monkeypatch.setattr(node, "log", lambda text, **_kwargs: said.append(text))
+        envelope, artifact = make(tmp_path, "9.0.0", ADA)
+        paths = [tmp_path / "envelope.json", tmp_path / "artifact.nmpkg"]
+        paths[0].write_bytes(envelope)
+        paths[1].write_bytes(artifact)
+        held = [None]
+        updates = types.SimpleNamespace(held=lambda: held[0])
+        try:
+            await launcher._share_this_version(node, updates)     # nobody signed it
+            assert await node.releases.latest() is None and said == []
+            held[0] = [str(path) for path in paths]
+            await launcher._share_this_version(node, updates)
+            assert await node.releases.latest() == envelope and said == []
+            paths[1].write_bytes(artifact + b"!")
+            await launcher._share_this_version(node, updates)     # no reason to stop
+            assert len(said) == 1 and "not shared" in said[0]
+        finally:
+            await node.stop()
 
 
 class TestConsoleFiles:

@@ -5,9 +5,11 @@ Remote management: the nodes this one manages, the nodes that manage *it*,
 deployment over SSH, an interactive shell, and the log of what happened. Served
 by the console, behind the same session, under the same strict CSP.
 
-Five sections, split along the question being asked: *whom do I control*
-(Nodes), *who controls me* (Access), *bring a machine in* (Deploy), *do
-something now* (Shell), *what happened* (Activity).
+The machines come first: *which ones can I act on*, each with one obvious
+action, and *who can act on this one*. Everything done less often — Docker, a
+terminal, installing on a new machine, the logs, the activity — sits behind
+**Tools**. A grant is shown as one of three levels; the rights it is made of are
+one fold away, and the wire and the ledger only ever know the rights.
 """
 
 from . import ui
@@ -27,16 +29,17 @@ FLEET_HTML = """<!doctype html>
 </head>
 <body data-app-name="NMesh Fleet"
       data-ctx-needs="full"
-      data-ctx-local="Fleet runs on this node — reaching that one's fleet needs its full grant.">
+      data-ctx-local="These are the machines of this node: reaching the other one's needs full control of it."
+      data-ctx-local-key="fleet.reaching_the_other_needs_full">
 
 <div id="login" class="gate hidden">
   <form id="login-form">
     <div class="mark" aria-hidden="true" data-i18n="console.nm">NM</div>
-    <div><p class="eyebrow" data-i18n="fleet.fleet">Fleet</p><h1 data-i18n="fleet.sign_in">Sign in</h1></div>
-    <p class="muted small" data-i18n="fleet.fleet_uses_the_console_password_of">Fleet uses the console password of this node.</p>
+    <div><p class="eyebrow" translate="no">Fleet</p><h1 data-i18n="fleet.sign_in">Sign in</h1></div>
+    <p class="muted small" data-i18n="fleet.fleet_uses_the_console_password_of">Fleet uses the console password of this machine.</p>
     <label class="field"><span data-i18n="console.console_password">Console password</span>
       <input id="password" type="password" autocomplete="current-password" autofocus></label>
-    <button type="submit" class="primary wide" data-i18n="fleet.enter">Enter</button>
+    <button type="submit" class="primary wide" data-i18n="fleet.sign_in">Sign in</button>
     <p id="err" class="msg error" role="alert"></p>
   </form>
 </div>
@@ -45,26 +48,30 @@ FLEET_HTML = """<!doctype html>
 <div id="shell" class="shell hidden">
   <aside class="rail">
     <a class="brand" href="/fleet"><span class="mark" aria-hidden="true" data-i18n="console.nm">NM</span>
-      <span><b>NMesh</b><span data-i18n="fleet.fleet">Fleet</span></span></a>
+      <span><b>NMesh</b><span translate="no">Fleet</span></span></a>
     <nav id="nav" class="nav" role="tablist" aria-label="Fleet sections" data-i18n-attr="aria-label:fleet.fleet_sections">
-      <button role="tab" data-tab="nodes" data-label="Nodes" aria-selected="true" data-i18n-attr="data-label:fleet.nodes"><span class="lbl" data-i18n="fleet.nodes">Nodes</span><span id="nav-managed" class="tail"></span></button>
-      <button role="tab" data-tab="access" data-label="Access" aria-selected="false" data-i18n-attr="data-label:fleet.access"><span class="lbl" data-i18n="fleet.who_controls_this_node">Who controls this node</span><span id="nav-pending" class="tail"></span></button>
-      <button role="tab" data-tab="docker" data-label="Docker" aria-selected="false" data-i18n-attr="data-label:fleet.docker"><span class="lbl" data-i18n="fleet.docker">Docker</span><span id="nav-docker" class="tail"></span></button>
-      <button role="tab" data-tab="deploy" data-label="Deploy" aria-selected="false" data-i18n-attr="data-label:fleet.deploy"><span class="lbl" data-i18n="fleet.discover_deploy">Discover &amp; deploy</span></button>
-      <button role="tab" data-tab="shell" data-label="Shell" aria-selected="false" data-i18n-attr="data-label:fleet.shell"><span class="lbl" data-i18n="fleet.shell">Shell</span></button>
-      <button role="tab" data-tab="logs" data-label="Logs" aria-selected="false" data-i18n-attr="data-label:fleet.logs"><span class="lbl" data-i18n="fleet.logs">Logs</span><span id="nav-logs" class="tail"></span></button>
-      <button role="tab" data-tab="activity" data-label="Activity" aria-selected="false" data-i18n-attr="data-label:fleet.activity"><span class="lbl" data-i18n="fleet.activity">Activity</span></button>
+      <button role="tab" data-tab="nodes" data-label="Machines" aria-selected="true" data-i18n-attr="data-label:fleet.machines"><span class="lbl" data-i18n="fleet.machines">Machines</span><span id="nav-managed" class="tail"></span></button>
+      <button role="tab" data-tab="access" data-label="Access" aria-selected="false" data-i18n-attr="data-label:fleet.access"><span class="lbl" data-i18n="fleet.who_controls_this_node">Who can act on this machine</span><span id="nav-pending" class="tail"></span></button>
+      <button role="tab" data-tab="deploy" data-label="Install" aria-selected="false" data-i18n-attr="data-label:fleet.install"><span class="lbl" data-i18n="fleet.discover_deploy">Install on a new machine</span></button>
+      <details id="nav-tools" class="tools"><summary data-i18n="fleet.tools">Tools</summary>
+        <div>
+          <button role="tab" data-tab="docker" data-label="Docker" aria-selected="false"><span class="lbl" translate="no">Docker</span><span id="nav-docker" class="tail"></span></button>
+          <button role="tab" data-tab="shell" data-label="Terminal" aria-selected="false" data-i18n-attr="data-label:term.terminal"><span class="lbl" data-i18n="term.terminal">Terminal</span></button>
+          <button role="tab" data-tab="logs" data-label="Logs" aria-selected="false" data-i18n-attr="data-label:fleet.logs"><span class="lbl" data-i18n="fleet.logs">Logs</span><span id="nav-logs" class="tail"></span></button>
+          <button role="tab" data-tab="activity" data-label="Activity" aria-selected="false" data-i18n-attr="data-label:fleet.activity"><span class="lbl" data-i18n="fleet.activity">Activity</span></button>
+        </div>
+      </details>
     </nav>
     <div class="rail-foot">
-      <div class="rail-state"><span id="rail-dot" class="dot ok"></span><span id="rail-text" data-i18n="fleet.fleet">Fleet</span></div>
+      <div class="rail-state"><span id="rail-dot" class="dot ok"></span><span id="rail-text" translate="no">Fleet</span></div>
       <a class="btn ghost wide" href="/" data-i18n="fleet.back_to_console">Back to console</a>
     </div>
   </aside>
 
   <main id="main">
     <header class="topbar">
-      <div class="who"><span class="badge" data-i18n="console.this_node">This node</span>
-        <button id="me" class="ghost sm mono" title="This node's id" data-i18n-attr="title:fleet.this_node_s_id"></button></div>
+      <div class="who"><span class="badge" data-i18n="console.this_node">This machine</span>
+        <button id="me" class="ghost sm mono" title="This machine&#x27;s id" data-i18n-attr="title:fleet.this_node_s_id"></button></div>
       <span class="grow"></span>
       <div class="menu-wrap">
         <button id="notif-open" class="icon" data-menu="notif" aria-haspopup="true"
@@ -95,13 +102,13 @@ FLEET_HTML = """<!doctype html>
         </select>
         <button id="refresh-now" class="icon sm" aria-label="Refresh now" title="Refresh now" data-i18n-attr="aria-label:console.refresh_now;title:console.refresh_now">⟳</button>
       </div>
-      <button id="palette-open" class="ghost sm">Search <span class="kbd">⌘K</span></button>
+      <button id="palette-open" class="ghost sm"><span data-i18n="common.search">Search</span> <span class="kbd" translate="no">⌘K</span></button>
       <button id="theme-toggle" class="icon" aria-label="Switch theme" data-i18n-attr="aria-label:console.switch_theme"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 14.8A8.6 8.6 0 0 1 9.2 3.5a8.6 8.6 0 1 0 11.3 11.3Z"/></svg></button>
       <div class="menu-wrap more-wrap">
         <button class="icon" data-menu="more" aria-haspopup="true" aria-expanded="false"
                 aria-label="More" data-i18n-attr="aria-label:console.more">⋯</button>
         <div id="more" class="menu" role="region" hidden aria-label="More" data-i18n-attr="aria-label:console.more">
-          <div class="menu-head"><span class="grow" data-i18n="fleet.fleet">Fleet</span></div>
+          <div class="menu-head"><span class="grow" translate="no">Fleet</span></div>
           <button class="item" id="more-search" data-menu-close data-i18n="console.search_commands">Search &amp; commands</button>
           <div class="sep"></div>
           <a href="/" data-i18n="fleet.back_to_console">Back to console</a>
@@ -109,30 +116,36 @@ FLEET_HTML = """<!doctype html>
       </div>
     </header>
 """ + ui.CTX_BAR + """
-    <!-- ── Nodes we manage ──────────────────────────────────────────────── -->
+    <!-- ── The machines we act on ───────────────────────────────────────── -->
     <section id="panel-nodes" class="content panel" role="tabpanel" data-panel="nodes">
       <div class="page-head">
-        <div class="grow"><p class="eyebrow" data-i18n="fleet.managed">Managed</p><h1 data-i18n="fleet.nodes_you_control">Nodes you control</h1>
-          <p class="lede" data-i18n="fleet.each_of_these_accepted_a_request">Each of these accepted a request from this node, and granted exactly the
-            capabilities shown. Nothing here was taken; all of it was given.</p></div>
-        <div class="actions"><button id="group-new" class="ghost" data-i18n="fleet.new_group">New group</button>
-          <button id="add-open" class="primary" data-i18n="fleet.request_access_to_a_node">Request access to a node</button></div>
+        <div class="grow"><h1 data-i18n="fleet.nodes_you_control">Your machines</h1>
+          <p class="lede" data-i18n="fleet.each_of_these_accepted_a_request">Each of these accepted this machine, and decided what you can do there.</p></div>
+        <div class="actions">
+          <button id="add-open" class="primary" data-i18n="fleet.request_access_to_a_node">Ask a machine for access</button></div>
       </div>
-      <!-- Groups: this console's own names for sets of machines. They say
-           nothing to any node in them — they are a way of pointing at several
-           at once from here. -->
       <div id="passwords" class="stack"></div>
-      <div id="groups" class="stack"></div>
+      <div id="to-tell"></div>
       <div id="nodes" class="cards"></div>
+      <!-- Groups: this console's own names for sets of machines. They say
+           nothing to any machine in them — they are a way of pointing at several
+           at once from here. -->
+      <details class="card"><summary data-i18n="fleet.groups">Groups</summary>
+        <div class="card-body stack">
+          <p class="muted small" data-i18n="fleet.a_group_is_yours_alone">A group is a name you give to several machines, to update them together. The machines are not told, and it gives nobody any right.</p>
+          <div id="groups" class="stack"></div>
+          <div class="btn-row"><button id="group-new" class="ghost" data-i18n="fleet.new_group">New group</button></div>
+        </div>
+      </details>
     </section>
 
-    <!-- ── Who controls this node ───────────────────────────────────────── -->
+    <!-- ── Who can act on this one ──────────────────────────────────────── -->
     <section id="panel-access" class="content panel" role="tabpanel" data-panel="access" hidden>
       <div class="page-head">
-        <div class="grow"><p class="eyebrow" data-i18n="fleet.inbound">Inbound</p><h1 data-i18n="fleet.who_controls_this_node">Who controls this node</h1>
-          <p class="lede" data-i18n="fleet.every_node_listed_here_can_act_on">Every node listed here can act on this machine. A right is only ever added
-            from here — a node can ask, but someone standing on this machine has to agree.</p></div>
+        <div class="grow"><h1 data-i18n="fleet.who_controls_this_node">Who can act on this machine</h1>
+          <p class="lede" data-i18n="fleet.every_node_listed_here_can_act_on">Nobody gets in without a yes given here, and you can take it back at any time.</p></div>
       </div>
+      <div id="turned-away"></div>
       <div id="inbox" class="stack"></div>
       <div id="operators" class="cards"></div>
     </section>
@@ -140,10 +153,8 @@ FLEET_HTML = """<!doctype html>
     <!-- ── Docker ───────────────────────────────────────────────────────── -->
     <section id="panel-docker" class="content panel" role="tabpanel" data-panel="docker" hidden>
       <div class="page-head">
-        <div class="grow"><p class="eyebrow" data-i18n="fleet.containers">Containers</p><h1 data-i18n="fleet.docker">Docker</h1>
-          <p class="lede" data-i18n="fleet.the_stacks_and_containers_of_one">The stacks and containers of one machine, found from what it runs —
-            whether compose or Portainer deployed them — and brought up to date the way
-            their owner would.</p></div>
+        <div class="grow"><h1 translate="no">Docker</h1>
+          <p class="lede" data-i18n="fleet.the_stacks_and_containers_of_one">What runs in Docker on one machine at a time.</p></div>
         <div class="actions">
           <label class="field"><span class="sr-only" data-i18n="fleet.machine">Machine</span><select id="dk-node"></select></label>
           <button id="dk-refresh" class="ghost" data-i18n="common.refresh">Refresh</button>
@@ -152,11 +163,11 @@ FLEET_HTML = """<!doctype html>
       <div id="dk-summary"></div>
 
       <nav id="dk-tabs" class="subnav" role="tablist" aria-label="Docker views" data-i18n-attr="aria-label:fleet.docker_views">
-        <button role="tab" data-subtab="stacks" aria-selected="true">Stacks <span id="dk-n-stacks" class="tail"></span></button>
-        <button role="tab" data-subtab="containers" aria-selected="false">Containers <span id="dk-n-containers" class="tail"></span></button>
+        <button role="tab" data-subtab="stacks" aria-selected="true"><span data-i18n="fleet.stacks">Stacks</span> <span id="dk-n-stacks" class="tail"></span></button>
+        <button role="tab" data-subtab="containers" aria-selected="false"><span data-i18n="fleet.containers">Containers</span> <span id="dk-n-containers" class="tail"></span></button>
         <button role="tab" data-subtab="images" aria-selected="false" data-i18n="fleet.images">Images</button>
         <button role="tab" data-subtab="storage" aria-selected="false" data-i18n="fleet.volumes_networks">Volumes &amp; networks</button>
-        <button role="tab" data-subtab="portainer" aria-selected="false">Portainer <span id="dk-n-portainer" class="tail"></span></button>
+        <button role="tab" data-subtab="portainer" aria-selected="false"><span translate="no">Portainer</span> <span id="dk-n-portainer" class="tail"></span></button>
       </nav>
 
       <div data-sub="stacks" class="stack">
@@ -189,8 +200,8 @@ FLEET_HTML = """<!doctype html>
         <form id="dk-pull-form" class="toolbar">
           <label class="field grow"><span class="sr-only" data-i18n="fleet.image">Image</span>
             <input id="dk-pull" class="mono" placeholder="ghcr.io/owner/image:tag"
-                   autocomplete="off" spellcheck="false" data-i18n-attr="placeholder:fleet.ghcr_io_owner_image_tag"></label>
-          <button type="submit" class="primary" data-i18n="fleet.pull">Pull</button>
+                   autocomplete="off" spellcheck="false"></label>
+          <button type="submit" class="primary" data-i18n="fleet.pull">Download</button>
         </form>
         <article class="card"><div class="card-body tight"><div id="dk-images"></div></div></article>
       </div>
@@ -207,24 +218,22 @@ FLEET_HTML = """<!doctype html>
       </div>
     </section>
 
-    <!-- ── Discover & deploy ────────────────────────────────────────────── -->
+    <!-- ── Install on a new machine ──────────────────────────────────────── -->
     <section id="panel-deploy" class="content panel" role="tabpanel" data-panel="deploy" hidden>
       <div class="page-head">
-        <div class="grow"><p class="eyebrow" data-i18n="console.expand">Expand</p><h1 data-i18n="fleet.discover_deploy">Discover &amp; deploy</h1>
-          <p class="lede">Sweep a network for SSH hosts, then install NMesh on the ones you pick —
-            with the same <code class="inline">install.sh</code> a local install runs.</p></div>
+        <div class="grow"><h1 data-i18n="fleet.discover_deploy">Install on a new machine</h1>
+          <p class="lede" data-i18n="fleet.find_then_install">Find machines you can reach over SSH, pick the ones you want, and NMesh is installed on them. They then appear among your machines.</p></div>
       </div>
 
       <article class="card">
-        <div class="card-head"><div class="grow"><h2 data-i18n="fleet.1_scan">1 · Scan</h2>
-          <div class="sub">From this node, or from any node that granted you <code class="inline">scan</code></div></div></div>
+        <div class="card-head"><div class="grow"><h2 data-i18n="fleet.1_scan">1 · Find the machines</h2></div></div>
         <div class="card-body">
           <div class="toolbar">
-            <label class="field"><span data-i18n="fleet.scan_from">Scan from</span><select id="scan-from"></select></label>
-            <label class="field grow"><span data-i18n="fleet.targets">Targets</span>
-              <input id="scan-nets" class="mono" placeholder="auto — or 192.168.1.0/24, 10.0.0.5, nas.lan:2222" spellcheck="false" data-i18n-attr="placeholder:fleet.auto_or_192_168_1_0_24_10_0_0_5_nas">
-              <span class="hint" data-i18n="fleet.a_subnet_a_machine_or_nothing_to">A subnet, a machine, or nothing to sweep every attached network.</span></label>
-            <button id="scan-btn" class="primary" data-i18n="fleet.scan">Scan</button>
+            <label class="field"><span data-i18n="fleet.scan_from">Search from</span><select id="scan-from"></select></label>
+            <label class="field grow"><span data-i18n="fleet.targets">Where</span>
+              <input id="scan-nets" class="mono" placeholder="192.168.1.0/24, nas.lan:2222" spellcheck="false" autocomplete="off">
+              <span class="hint" data-i18n="fleet.a_subnet_a_machine_or_nothing_to">Leave empty to search every network that machine is on.</span></label>
+            <button id="scan-btn" class="primary" data-i18n="fleet.scan">Search</button>
           </div>
           <div id="scan-nets-found" class="chips"></div>
           <p id="scan-note" class="msg"></p>
@@ -233,106 +242,76 @@ FLEET_HTML = """<!doctype html>
       </article>
 
       <article id="deploy" class="card hidden">
-        <div class="card-head"><div class="grow"><h2 data-i18n="fleet.2_install">2 · Install</h2>
-          <div class="sub" data-i18n="fleet.credentials_are_held_in_memory_for">Credentials are held in memory for the run only</div></div>
-          <span class="badge accent"><span id="deploy-count">0</span> selected</span></div>
+        <div class="card-head"><div class="grow"><h2 data-i18n="fleet.2_install">2 · Install</h2></div>
+          <span id="deploy-count" class="badge accent"></span></div>
         <div class="card-body">
-          <div class="notice"><span>Secrets never touch the target's disk and are never passed on a
-            command line. An uploaded key lives in this node's <b data-i18n="fleet.encrypted">encrypted</b> store and is written
-            to a private temporary file only while a command runs.</span></div>
-
+          <div class="form-grid">
+            <label class="field"><span data-i18n="fleet.ssh_user">SSH user</span>
+              <input id="ssh-user" autocomplete="off" placeholder="root" spellcheck="false"></label>
+            <label class="field"><span data-i18n="fleet.password">Password</span>
+              <input id="ssh-pass" type="password" autocomplete="new-password"></label>
+          </div>
           <div class="toolbar">
             <label class="field grow"><span data-i18n="fleet.ssh_key">SSH key</span><select id="ssh-key"></select></label>
             <input id="key-file" type="file" hidden>
-            <button type="button" id="key-add" data-i18n="fleet.upload_a_key">Upload a key…</button>
+            <button type="button" id="key-add" data-i18n="fleet.upload_a_key">Load a key…</button>
             <button type="button" id="key-del" class="danger" data-i18n="common.remove">Remove</button>
           </div>
           <p id="key-note" class="msg"></p>
+          <label class="field"><span data-i18n="fleet.key_passphrase">Key passphrase</span>
+            <input id="ssh-kpass" type="password" autocomplete="new-password" placeholder="optional" data-i18n-attr="placeholder:fleet.optional"></label>
+          <p class="muted small" data-i18n="fleet.give_a_password_a_key_or_both_both">Give a password, a key, or both. They are used for this installation only, and never written on the new machine.</p>
 
-          <div class="form-grid">
-            <label class="field"><span data-i18n="fleet.ssh_user">SSH user</span>
-              <input id="ssh-user" autocomplete="off" placeholder="root" spellcheck="false" data-i18n-attr="placeholder:fleet.root"></label>
-            <label class="field"><span data-i18n="fleet.password">Password</span>
-              <input id="ssh-pass" type="password" autocomplete="new-password" placeholder="optional" data-i18n-attr="placeholder:fleet.optional"></label>
-            <label class="field"><span data-i18n="fleet.key_passphrase">Key passphrase</span>
-              <input id="ssh-kpass" type="password" autocomplete="new-password" placeholder="optional" data-i18n-attr="placeholder:fleet.optional"></label>
-          </div>
-          <p class="muted small" data-i18n="fleet.give_a_password_a_key_or_both_both">Give a password, a key, or both — both are tried.</p>
-
-          <label class="check"><input id="ssh-sudo" type="checkbox" checked>
-            <span>This user can run <code class="inline">sudo</code></span></label>
-          <div class="form-grid">
-            <label class="field"><span data-i18n="fleet.otherwise_an_account_that_can">Otherwise, an account that can</span>
-              <input id="sudo-user" autocomplete="off" placeholder="sudo account" spellcheck="false" disabled data-i18n-attr="placeholder:fleet.sudo_account"></label>
-            <label class="field"><span data-i18n="fleet.its_password">Its password</span>
-              <input id="sudo-pass" type="password" autocomplete="new-password" placeholder="optional" disabled data-i18n-attr="placeholder:fleet.optional"></label>
-          </div>
-
-          <fieldset class="field bare">
-            <legend class="field"><span data-i18n="fleet.where_nmesh_goes_on_each_machine">Where NMesh goes on each machine</span></legend>
-            <div class="form-grid">
-              <label class="check card-like"><input type="radio" name="dep-mode" value="system" checked>
-                <span><b data-i18n="fleet.system">System</b> — <code class="inline">/opt/nmesh</code>, its own service account.
-                  A boot service, install and state owned by that account in mode 700. Needs root on
-                  the target. <b data-i18n="fleet.recommended">Recommended.</b></span></label>
-              <label class="check card-like"><input type="radio" name="dep-mode" value="user">
-                <span><b data-i18n="fleet.user">User</b> — the login account's home, no root needed. Everything that account
-                  runs can read the node's identity key.</span></label>
-            </div>
-          </fieldset>
-
-          <div class="field"><span data-i18n="fleet.capabilities_the_new_machines_grant">Capabilities the new machines grant you</span>
-            <div id="deploy-caps" class="chips"></div>
+          <div class="field"><span data-i18n="fleet.capabilities_the_new_machines_grant">What you will be able to do on the new machines</span>
+            <div id="deploy-caps" class="rights"></div>
             <p id="deploy-caps-msg" class="msg"></p></div>
 
-          <label class="check"><input id="deploy-auto" type="checkbox" checked>
-            <span data-i18n="fleet.keep_them_updated_from_the">Keep them updated from the publishers this node accepts</span></label>
-          <p class="muted small" data-i18n="fleet.the_new_machines_pin_the_same">The new machines pin the same release publishers as this node
-            (and this node itself), and install their signed releases on their own. It is set
-            here or nowhere: a headless box has nobody to paste a publisher key into a console,
-            and would accept nothing from the mesh for ever.</p>
-
-          <details class="card"><summary data-i18n="fleet.install_options">Install options</summary>
+          <details class="card" id="deploy-options"><summary data-i18n="fleet.install_options">Install options</summary>
             <div class="card-body stack">
-              <p class="muted small">Every one of these is a switch
-                <code class="inline">install.sh</code> already has. Chosen here because a machine
-                installed from this page is a machine nobody is going to log into afterwards to
-                change its mind.</p>
-              <label class="check"><input id="dep-docker" type="checkbox" checked>
-                <span>Let the node manage that machine's <b data-i18n="fleet.docker_2">docker</b> — its account joins the
-                  <code class="inline">docker</code> group</span></label>
-              <p class="muted small">On by default for a system install of a machine that has
-                docker, like <code class="inline">install.sh</code> run with sudo. It is not a small
-                tick: an account that can reach the docker socket can start a privileged container
-                bind-mounting <code class="inline">/</code> — that is root on that machine. Untick it
-                and the machine is told no, and remembers it across upgrades.</p>
-              <label class="check"><input id="dep-update" type="checkbox" checked>
-                <span data-i18n="fleet.let_it_run_its_own_system_updates">Let it run its own system updates (one fixed root command)</span></label>
               <label class="check"><input id="dep-fleet" type="checkbox" checked>
-                <span data-i18n="fleet.start_the_fleet_app_on_it_so_it_can">Start the fleet app on it, so it can be managed and can deploy further</span></label>
+                <span data-i18n="fleet.start_the_fleet_app_on_it_so_it_can">Start Fleet on it, so that it can be managed from here</span></label>
+              <label class="check"><input id="dep-update" type="checkbox" checked>
+                <span data-i18n="fleet.let_it_run_its_own_system_updates">Let NMesh run the system updates of that machine</span></label>
+              <label class="check"><input id="dep-docker" type="checkbox" checked>
+                <span data-i18n="fleet.let_it_drive_docker">Let NMesh drive Docker there, if the machine has it</span></label>
+              <div class="notice danger" data-i18n="fleet.docker_is_root_there">Docker access is the same as full control of that machine. Untick it if you do not need it.</div>
+
+              <fieldset class="field bare">
+                <legend class="field"><span data-i18n="fleet.where_nmesh_goes_on_each_machine">How it is installed</span></legend>
+                <div class="form-grid">
+                  <label class="check card-like"><input type="radio" name="dep-mode" value="system" checked>
+                    <span data-i18n="fleet.system_install">For the whole system (recommended). NMesh gets an account of its own and starts with the machine. Needs an administrator account.</span></label>
+                  <label class="check card-like"><input type="radio" name="dep-mode" value="user">
+                    <span data-i18n="fleet.user_install">For the SSH user only. No administrator needed, but every program of that user can read the identity key of NMesh.</span></label>
+                </div>
+              </fieldset>
+              <label class="check"><input id="ssh-sudo" type="checkbox" checked>
+                <span data-i18n="fleet.this_user_can_use_sudo">The SSH user is an administrator (sudo)</span></label>
+              <div class="form-grid">
+                <label class="field"><span data-i18n="fleet.otherwise_an_account_that_can">Otherwise, an administrator account</span>
+                  <input id="sudo-user" autocomplete="off" spellcheck="false" disabled></label>
+                <label class="field"><span data-i18n="fleet.its_password">Its password</span>
+                  <input id="sudo-pass" type="password" autocomplete="new-password" placeholder="optional" disabled data-i18n-attr="placeholder:fleet.optional"></label>
+              </div>
               <div class="split">
                 <label class="field"><span data-i18n="fleet.install_directory">Install directory</span>
-                  <input id="dep-prefix" class="mono" placeholder="/opt/nmesh"
-                         autocomplete="off" spellcheck="false" data-i18n-attr="placeholder:fleet.opt_nmesh"></label>
+                  <input id="dep-prefix" class="mono" placeholder="/opt/nmesh" autocomplete="off" spellcheck="false"></label>
                 <label class="field"><span data-i18n="fleet.state_directory">State directory</span>
-                  <input id="dep-data" class="mono" placeholder="/var/lib/nmesh"
-                         autocomplete="off" spellcheck="false" data-i18n-attr="placeholder:fleet.var_lib_nmesh"></label>
+                  <input id="dep-data" class="mono" placeholder="/var/lib/nmesh" autocomplete="off" spellcheck="false"></label>
                 <label class="field"><span data-i18n="fleet.service_name">Service name</span>
-                  <input id="dep-service" class="mono" placeholder="nmesh"
-                         autocomplete="off" spellcheck="false" data-i18n-attr="placeholder:console.nmesh"></label>
+                  <input id="dep-service" class="mono" placeholder="nmesh" autocomplete="off" spellcheck="false"></label>
               </div>
             </div>
           </details>
 
-          <div class="btn-row">
-            <button id="deploy-btn" class="primary">Deploy to <span id="deploy-count-2">0</span> machine(s)</button>
-            <span id="deploy-state" class="msg"></span>
-          </div>
+          <div class="btn-row"><button id="deploy-btn" class="primary"></button></div>
+          <p id="deploy-state" class="msg"></p>
           <div id="deploy-none" class="notice warn" role="alert" hidden><div class="stack">
             <p id="deploy-none-text"></p>
             <p id="deploy-none-fix"></p>
             <label class="check"><input id="deploy-alone" type="checkbox">
               <span data-i18n="fleet.deploy_alone">Install all the same: the new machine will be in no network until I invite it myself</span></label></div></div>
+          <div id="deploy-failed" class="stack"></div>
         </div>
       </article>
     </section>
@@ -340,25 +319,23 @@ FLEET_HTML = """<!doctype html>
     <!-- ── Shell ────────────────────────────────────────────────────────── -->
     <section id="panel-shell" class="content panel" role="tabpanel" data-panel="shell" hidden>
       <div class="page-head">
-        <div class="grow"><p class="eyebrow" data-i18n="console.live">Live</p><h1 data-i18n="fleet.shell">Shell</h1>
-          <p class="lede">A real terminal on a node that granted <code class="inline">shell</code>.
-            Keystrokes go straight to the remote pty — Ctrl-C, Tab, arrows, and password prompts
-            that stay invisible because the pty turns echo off.</p></div>
+        <div class="grow"><h1 data-i18n="term.terminal">Terminal</h1>
+          <p class="lede" data-i18n="fleet.what_you_type_runs_there">What you type here runs on the machine you choose.</p></div>
       </div>
       <article class="card">
         <div class="card-head">
-          <label class="field grow"><span class="sr-only" data-i18n="node.node">Node</span><select id="shell-node"></select></label>
+          <label class="field grow"><span class="sr-only" data-i18n="fleet.machine">Machine</span><select id="shell-node"></select></label>
           <span id="shell-state" class="badge" data-i18n="term.idle">idle</span>
-          <button id="shell-open" class="primary" data-i18n="fleet.open_shell">Open shell</button>
+          <button id="shell-open" class="primary" data-i18n="term.open">Open</button>
           <button id="shell-full" class="ghost" data-i18n="fleet.full_screen">Full screen</button>
           <button id="shell-kill" class="danger" data-i18n="common.close">Close</button>
         </div>
         <div class="card-body tight">
           <div id="term" class="term" tabindex="0" role="application"
-               aria-label="Remote shell" data-i18n-attr="aria-label:term.remote_shell"></div>
+               aria-label="Remote terminal" data-i18n-attr="aria-label:term.remote_shell"></div>
           <form id="term-form" class="toolbar padded">
             <label class="field grow"><span class="sr-only" data-i18n="fleet.send_a_whole_line">Send a whole line</span>
-              <input id="term-in" class="mono" placeholder="…or type a whole line here and press Enter"
+              <input id="term-in" class="mono" placeholder="Or type a whole line here, then Enter"
                      autocomplete="off" spellcheck="false" data-i18n-attr="placeholder:fleet.or_type_a_whole_line_here_and_press"></label>
             <button type="submit" class="primary" data-i18n="common.send">Send</button>
           </form>
@@ -369,35 +346,13 @@ FLEET_HTML = """<!doctype html>
     <!-- ── Logs ─────────────────────────────────────────────────────────── -->
     <section id="panel-logs" class="content panel" role="tabpanel" data-panel="logs" hidden>
       <div class="page-head">
-        <div class="grow"><p class="eyebrow" data-i18n="fleet.what_the_machines_said">What the machines said</p><h1 data-i18n="fleet.logs">Logs</h1>
-          <p class="lede" data-i18n="fleet.lines_collected_from_the_machines">Lines collected from the machines this node manages —
-            what happened on them while nobody was looking. Kept here, in memory,
-            one bounded ring per machine.</p></div>
+        <div class="grow"><h1 data-i18n="fleet.logs">Logs</h1>
+          <p class="lede" data-i18n="fleet.lines_collected_from_the_machines">What your machines wrote in their logs. The latest lines are kept here, in memory only.</p></div>
       </div>
 
       <article class="card">
-        <div class="card-head"><div class="grow"><h2 data-i18n="fleet.collection">Collection</h2>
-          <div class="sub" data-i18n="fleet.what_is_followed_and_how_much_of_it">What is followed, and how much of it is kept.</div></div></div>
-        <div class="card-body">
-          <div class="row wrap gap-4">
-            <label class="field"><span data-i18n="fleet.default_behaviour">Default behaviour</span>
-              <select id="logs-default-policy">
-                <option value="always" data-i18n="fleet.always_follow">Always follow</option>
-                <option value="active" data-i18n="fleet.only_while_a_page_is_open_on_it">Only while a page is open on it</option>
-                <option value="never" data-i18n="fleet.never_ask_when_needed">Never — ask when needed</option>
-              </select></label>
-            <label class="field"><span data-i18n="fleet.megabytes_kept_per_machine">Megabytes kept per machine</span>
-              <input id="logs-default-size" type="number" min="0.1" step="0.5"></label>
-            <span class="grow"></span>
-            <button id="logs-forget" class="danger" data-i18n="fleet.forget_everything_collected">Forget everything collected</button>
-          </div>
-          <div id="logs-collection" class="small muted"></div>
-        </div>
-      </article>
-
-      <article class="card">
-        <div class="card-head"><div class="grow"><h2>Lines <span id="logs-count" class="badge"></span></h2>
-          <div class="sub" data-i18n="fleet.newest_first_by_the_time_this_node">Newest first, by the time this node received them.</div></div></div>
+        <div class="card-head"><div class="grow"><h2><span data-i18n="fleet.lines">Lines</span> <span id="logs-count" class="badge"></span></h2>
+          <div class="sub" data-i18n="fleet.newest_first_by_the_time_this_node">Newest first, by the time they arrived here.</div></div></div>
         <div class="card-body">
           <div class="row wrap gap-4">
             <label class="field"><span data-i18n="fleet.machine">Machine</span>
@@ -411,9 +366,9 @@ FLEET_HTML = """<!doctype html>
                 <option value="error" data-i18n="console.errors_only">errors only</option>
               </select></label>
             <label class="field"><span data-i18n="console.source">Source</span>
-              <input id="logs-source" type="search" placeholder="node, peers, app:…" data-i18n-attr="placeholder:console.node_peers_app"></label>
+              <input id="logs-source" type="search" ></label>
             <label class="field"><span data-i18n="console.contains">Contains</span>
-              <input id="logs-contains" type="search" placeholder="text or a field value" data-i18n-attr="placeholder:console.text_or_a_field_value"></label>
+              <input id="logs-contains" type="search" ></label>
             <label class="field"><span data-i18n="fleet.since">Since</span>
               <input id="logs-since" type="datetime-local"></label>
             <label class="field"><span data-i18n="fleet.until">Until</span>
@@ -428,13 +383,31 @@ FLEET_HTML = """<!doctype html>
             <tbody id="logs-rows"></tbody></table></div>
         </div>
       </article>
+
+      <details class="card"><summary data-i18n="fleet.collection">What is collected</summary>
+        <div class="card-body">
+          <div class="row wrap gap-4">
+            <label class="field"><span data-i18n="fleet.default_behaviour">For a machine with no setting of its own</span>
+              <select id="logs-default-policy">
+                <option value="always" data-i18n="fleet.always_follow">Collect all the time</option>
+                <option value="active" data-i18n="fleet.only_while_a_page_is_open_on_it">Collect while its log is on screen</option>
+                <option value="never" data-i18n="fleet.never_ask_when_needed">Collect nothing, ask when needed</option>
+              </select></label>
+            <label class="field"><span data-i18n="fleet.megabytes_kept_per_machine">Megabytes kept per machine</span>
+              <input id="logs-default-size" type="number" min="0.1" step="0.5"></label>
+            <span class="grow"></span>
+            <button id="logs-forget" class="danger" data-i18n="fleet.forget_everything_collected">Erase what was collected</button>
+          </div>
+          <div id="logs-collection" class="small muted"></div>
+        </div>
+      </details>
     </section>
 
     <!-- ── Activity ─────────────────────────────────────────────────────── -->
     <section id="panel-activity" class="content panel" role="tabpanel" data-panel="activity" hidden>
       <div class="page-head">
-        <div class="grow"><p class="eyebrow" data-i18n="fleet.history">History</p><h1 data-i18n="fleet.activity">Activity</h1>
-          <p class="lede" data-i18n="fleet.what_this_node_asked_what_it_was">What this node asked, what it was asked, and how each ended.</p></div>
+        <div class="grow"><h1 data-i18n="fleet.activity">Activity</h1>
+          <p class="lede" data-i18n="fleet.what_this_node_asked_what_it_was">What was asked, by you or of you, and how it ended.</p></div>
       </div>
       <article class="card"><div class="card-body tight"><div id="log" class="log"></div></div></article>
     </section>
@@ -499,10 +472,34 @@ FLEET_PAGE_CSS = """
 .menu .notif .tiny{font-weight:400;line-height:1.4;overflow-wrap:anywhere}
 .menu .notif>.tiny{margin-top:2px}
 
-.node-card .caps{display:flex;flex-wrap:wrap;gap:var(--s-1)}
+/* The rail folds what is done less often; the strip of a phone opens it upwards. */
+.nav .tools>summary{cursor:pointer;list-style:none;display:flex;align-items:center;min-height:34px;
+  padding:0 var(--s-3);color:var(--text-faint);font:560 var(--fs-sm)/1 var(--font)}
+.nav .tools>summary::-webkit-details-marker{display:none}
+.nav .tools>summary::before{content:"";width:6px;height:6px;margin-right:var(--s-2);
+  border-right:1.6px solid;border-bottom:1.6px solid;transform:rotate(-45deg)}
+.nav .tools[open]>summary::before{transform:rotate(45deg)}
+.nav .tools>div{padding-left:var(--s-3)}
+@media (max-width:900px){
+  .nav .tools{flex:1 1 0;min-width:0;position:relative}
+  .nav .tools>summary{min-height:var(--tabbar-h);justify-content:center;padding:0 2px;
+    font-size:var(--fs-2xs);font-weight:640;color:var(--text-muted)}
+  .nav .tools:has([aria-selected="true"])>summary{color:var(--accent)}
+  .nav .tools>div{position:absolute;right:var(--s-2);bottom:calc(100% + var(--s-2));min-width:180px;
+    padding:var(--s-2);background:var(--surface);border:1px solid var(--border);
+    border-radius:var(--r-md);box-shadow:var(--shadow-2)}
+  .nav .tools button{min-height:44px;font-size:var(--fs-sm)}
+}
+.exposed{display:flex;flex-direction:column;gap:2px;font-size:var(--fs-xs);color:var(--text-muted)}
+.exposed .open{color:var(--warn);font-weight:600}
+#nodes,#operators{grid-template-columns:repeat(auto-fill,minmax(min(330px,100%),1fr))}
+#logs-count:empty{display:none}
+.node-card .who-can{margin:0;display:grid;gap:var(--s-2)}
+.node-card .who-can>div{display:flex;align-items:center;flex-wrap:wrap;gap:var(--s-2)}
+.node-card .who-can dt{color:var(--text-muted);font-size:var(--fs-sm);flex:1 1 150px}
+.node-card .who-can dd{margin:0}
 .node-card .stats{grid-template-columns:repeat(auto-fit,minmax(110px,1fr))}
 .upd{display:flex;flex-direction:column;gap:4px}
-.cap-pick{display:grid;gap:var(--s-2);grid-template-columns:repeat(auto-fit,minmax(200px,1fr))}
 
 /* Docker. A stack is a card whose title carries who owns it and where it
    stands; the counts on the sub-tabs are plain numbers, hidden while empty. */
@@ -513,6 +510,10 @@ FLEET_PAGE_CSS = """
 #panel-docker td .badge{white-space:nowrap}
 #panel-docker td.mono{overflow-wrap:anywhere;min-width:12ch}
 #panel-docker .flush{margin:0}
+#panel-docker .own{white-space:normal;min-width:180px;max-width:320px}
+#deploy-failed .notice{flex-wrap:wrap}
+#deploy-failed .notice>.grow{flex:1 1 220px}
+#deploy-failed button{align-self:center}
 #panel-docker progress.meter{flex:1 1 auto;max-width:240px}
 #panel-docker .fp{overflow-wrap:anywhere}
 #panel-docker .notice .btn-row,#panel-docker .notice button{flex:none}
@@ -532,22 +533,25 @@ let DEPLOY_RID = null;           // the remote deployment we are waiting on
 
 SESSION.onLost = () => {
   REFRESH.stop();
+  if(TERM_SESSION) TERM_SESSION.halt();
   $("shell").classList.add("hidden");
   $("login").classList.remove("hidden");
 };
 SESSION.load();
 
-// ---- capability pickers ----------------------------------------------------
-function capBoxes(container, checked){
-  const caps = ST.capabilities || [];
-  container.innerHTML = caps.map((cap) =>
-    '<label class="check" title="' + esc(cap.description) + '">' +
-    '<input type="checkbox" value="' + esc(cap.name) + '"' +
-    ((checked || []).includes(cap.name) ? " checked" : "") + "><span>" +
-    esc(cap.name) + "</span></label>").join("");
-}
-function capsOf(container){
-  return $$("input:checked", container).map((input) => input.value);
+// A sentence of the catalogue, ready to go between two tags.
+const say = (key, params) => esc(t(key, params));
+
+// ---- rights ----------------------------------------------------------------
+// What the levels and the rights are called, and the picker itself, are
+// `nodeview.py`'s: a machine's sheet and this page say them in one voice.
+function levelBadge(caps){
+  const held = listOf(caps), level = levelOf(held, ST);
+  if(!held.length) return badge(t("fleet.level_none"));
+  const risky = heavyRights(ST).some((cap) => held.includes(cap));
+  return '<span title="' + esc(rightNames(held)) + '">' +
+    badge(t(level ? level.label : risky ? "fleet.level_custom_full" : "fleet.level_custom"),
+          risky ? "danger" : "accent") + "</span>";
 }
 // A choice of rights with nothing ticked is not a choice this page can send: the
 // button waits, and the line beside it says what for.
@@ -563,28 +567,61 @@ function needsARight(box, button, note){
 // One request that changes something, and what the console said about it. `ok` is
 // the console's own word, never the mere fact that it answered; `error` is always
 // a sentence to show when it is not.
+// What is left open is left open: a card is drawn again when its machine reports,
+// and what somebody unfolded to read must not fold under them.
+const OPENED = new Set();
+function keepFold(key, open){
+  if(!open) OPENED.delete(key); else if(OPENED.size < 500) OPENED.add(key);
+}
+// Noted at the click: `toggle` comes a moment later, and a card drawn again in
+// between closed what had just been opened.
+document.addEventListener("click", (event) => {
+  const held = event.target.closest("summary") && event.target.closest("[data-fold]");
+  if(held && event.target.closest("summary").parentElement === held) keepFold(held.dataset.fold, !held.open);
+}, true);
+document.addEventListener("toggle", (event) => {
+  const key = event.target.dataset && event.target.dataset.fold;
+  if(key && event.target.isConnected) keepFold(key, event.target.open);
+}, true);
+function fold(key, inside, label){
+  return '<details class="fold" data-fold="' + esc(key) + '"' + (OPENED.has(key) ? " open" : "") +
+    "><summary>" + esc(label || t("console.more")) + '</summary><div class="stack">' + inside +
+    "</div></details>";
+}
+// A refusal comes as a sentence, and with a word (`code`) when there is something
+// to do about it. The word is what this page acts on and says in the reader's
+// language; without one — an older machine — the sentence is all there is.
+const REFUSED = {
+  no_answer:"fleet.that_machine_did_not_answer", ssh_client_missing:"fleet.no_ssh_client_there",
+  ssh_failed:"fleet.code_ssh_failed", auth_failed:"fleet.code_auth_failed",
+  key_unusable:"fleet.code_key_unusable", passphrase_refused:"fleet.code_passphrase_refused",
+  elevation_password_missing:"fleet.code_elevation_password_missing",
+  elevation_refused:"fleet.code_elevation_refused", install_failed:"fleet.code_install_failed",
+  timed_out:"fleet.code_timed_out", host_key_unconfirmed:"fleet.code_host_key_unconfirmed",
+  host_key_changed:"fleet.code_host_key_changed", stack_busy:"fleet.code_stack_busy",
+  own_container:"fleet.own_container",
+};
+const reasonOf = (answer, fallback) => {
+  const {error, code} = asRecord(answer);
+  return typeof code === "string" && known(REFUSED, code) ? t(REFUSED[code]) : asText(error) || fallback;
+};
+const refusal = (text, code) => Object.assign(new Error(text), {code:asText(code)});
 async function ask(path, body, fallback){
   const failed = fallback || t("fleet.that_change_was_refused");
   try{
-    const {ok, data} = await apiJson(path, "POST", body);
-    const said = data && typeof data === "object" ? data : {};
-    const good = ok && said.ok !== false && !said.error;
-    return {ok:good, data:said, error:good ? "" : String(said.error || failed)};
+    const answer = await apiJson(path, "POST", body);
+    const data = asRecord(answer.data);
+    const good = answer.ok && data.ok !== false && !data.error;
+    return {ok:good, data, error:good ? "" : reasonOf(data, failed)};
   }catch(error){
     if(isStale(error)) throw error;
     return {ok:false, data:{}, error:t("console.console_is_not_reachable")};
   }
 }
-// Why a machine could make no invitation, in words when it gave a reason we know.
-function whyNoInvitation(id, said){
-  const key = ["invite.why.", "net.why."].map(family => family + (said.why || ""))
-    .find(name => STRINGS[name] != null);
-  return t("fleet.invite_refused", {who: id && id !== ST.me ? machineName(id) : t("net.this_one"),
-    reason: key ? t(key) : said.error || t("common.unknown")});
-}
+const whyNoInvitation = (id, said) => noInvitationText(
+  id && id !== ST.me ? machineName(id) : t("net.this_one"), said);
 // A deployment that stopped before touching a machine, because it would have been
 // in no network: said before anything else, with the way on.
-let DEPLOY_FROM = "";
 function deployStopped(said){
   $("deploy-none").hidden = !said;
   if(!said){ $("deploy-alone").checked = false; return; }
@@ -594,6 +631,7 @@ function deployStopped(said){
   $("deploy-none").scrollIntoView({block:"nearest"});
 }
 function machineName(id){
+  if(id && id === ST.me) return t("fleet.this_machine");
   const node = (ST.managed || []).concat(ST.operators || [])
     .find((entry) => entry && entry.id === id);
   return String((node && (node.label || node.pseudo)) || shortId(id));
@@ -605,6 +643,7 @@ const asRecord = (value) => value && typeof value === "object" && !Array.isArray
 const asRows = (value) => (Array.isArray(value) ? value : [])
   .filter((row) => row && typeof row === "object");
 const asText = (value) => typeof value === "string" || typeof value === "number" ? String(value) : "";
+const asCount = (value) => typeof value === "number" && value > 0 ? value : 0;
 const asTexts = (value) => (Array.isArray(value) ? value : []).map(asText).filter(Boolean);
 function asFields(row, words, lists){
   const out = Object.assign({}, row);
@@ -632,17 +671,13 @@ function brokenCard(entry, why, act, label){
     '<button class="danger" data-' + act + '="' + esc(entry.id) + '">' + esc(label) +
     "</button></div></div></article>";
 }
-function capsList(caps){
-  return (caps || []).map((cap) => badge(cap, "accent")).join(" ");
-}
-
 // ---- polling ---------------------------------------------------------------
 // Whether what is on screen is still being confirmed. Said in the rail rather
 // than by emptying the page: a list that went blank reads as "there is nothing",
 // which is a different and much worse claim than "I have not heard lately".
 function feedState(live){
   $("rail-dot").className = "dot " + (live ? "ok" : "warn");
-  $("rail-text").textContent = live ? "Fleet" : "Not answering";
+  $("rail-text").textContent = live ? "Fleet" : t("ui.not_answering");
 }
 async function poll(){
   let data;
@@ -668,7 +703,7 @@ async function poll(){
   if(first){
     // A machine installed from here has nobody in front of it to grant
     // anything later, and whoever deploys it already has root on it.
-    capBoxes($("deploy-caps"), ["full"]);
+    rightsPicker($("deploy-caps"), ["full"], ST);
     updateCount();
   }
   // Each on its own: a part that cannot be drawn is not a page that stops there.
@@ -684,96 +719,86 @@ async function poll(){
   // …or in a job that failed, which brings no result to wait for.
   const scan = SCAN_RID && (ST.jobs || []).find((entry) => entry && entry.rid === SCAN_RID);
   if(scan && scan.state !== "running"){
-    if(scan.state !== "ok") setMessage("scan-note", scanRefused(scan.detail), true);
+    if(scan.state !== "ok") setMessage("scan-note", silent(scan)
+      ? t("fleet.that_machine_did_not_answer") : scanRefused(scan.detail), true);
     SCAN_RID = null;
   }
   if(DEPLOY_RID){
     const job = (ST.jobs || []).find((entry) => entry && entry.rid === DEPLOY_RID);
-    if(job && job.state === "failed" && job.why){
-      setMessage("deploy-state", t("fleet.deploy_stopped"), true);
-      deployStopped({why:job.why, error:job.detail});
-      DEPLOY_RID = null;
-    }else if(job && job.state !== "running"){
-      setMessage("deploy-state", (job.state === "ok" ? "Done: " : "Failed: ") +
-        (job.detail || job.state), job.state !== "ok");
+    if(job && job.state !== "running"){
+      if(Array.isArray(job.results)) deployed(job.results);
+      else if(noInvitationFor(job)) deployed([{why:job.why, error:job.detail}]);
+      else setMessage("deploy-state", silent(job) ? t("fleet.install_unanswered")
+        : job.state === "ok" ? t("fleet.done")
+        : t("fleet.deployment_refused_because",
+            {reason: reasonOf({error:job.detail, code:job.why}, jobState(job))}), job.state !== "ok");
       DEPLOY_RID = null;
     }
   }
 }
 
 // ---- decisions waiting on a human ------------------------------------------
+const nameOf = (entry) => asText(entry.label) || asText(entry.pseudo) || shortId(String(entry.id || ""));
 function paintInbox(){
   const list = ST.pending_in || [];
   $("nav-pending").textContent = list.length || "";
+  const away = asCount(ST.turned_away);
+  setHTML("turned-away", away ? '<p class="notice warn">' + say("fleet.requests_turned_away", {count: away}) + "</p>" : "");
   setHTML("inbox", eachCard(list, (request) => {
     const have = request.have || [];
-    const asked = (request.caps || []).map((cap) =>
-      badge(cap, have.length && !have.includes(cap) ? "warn" : "accent")).join(" ");
-    return '<article class="card"><div class="card-head"><div class="grow">' +
-      "<h2>" + (have.length ? "More rights requested" : "Access request") + "</h2>" +
-      '<div class="sub mono">' + esc(shortId(request.id)) +
-      (request.label ? " · " + esc(request.label) : "") + "</div></div>" +
-      badge("waiting on you", "warn") + "</div>" +
-      '<div class="card-body"><div class="stack">' +
-      (have.length ? '<div class="small muted">Already holds: ' +
-        esc(have.join(", ")) + "</div>" : "") +
-      '<div class="caps">Wants ' + asked + "</div></div>" +
-      '<div class="btn-row"><button class="primary" data-approve="' + esc(request.id) +
-      '">Review &amp; accept</button><button class="danger" data-deny="' + esc(request.id) +
-      '">Deny</button></div></div></article>';
+    if(!Array.isArray(have) || !Array.isArray(request.caps || [])) throw new TypeError("rights");
+    return '<article class="card"><div class="card-head"><div class="grow"><h2>' +
+      say(have.length ? "fleet.asks_for_more" : "fleet.asks_to_act_here", {name: nameOf(request)}) +
+      '</h2><div class="sub mono truncate">' + esc(request.id) + "</div></div>" +
+      badge(t("fleet.waiting_for_you"), "warn") + "</div>" +
+      '<div class="card-body"><dl class="kv">' +
+      "<dt>" + say("fleet.asks_for") + "</dt><dd>" + levelBadge(request.caps) + "</dd>" +
+      (have.length ? "<dt>" + say("fleet.already_has") + "</dt><dd>" + levelBadge(have) + "</dd>" : "") +
+      '</dl><div class="btn-row"><button class="primary" data-approve="' + esc(request.id) +
+      '">' + say("fleet.review") + '</button><button class="danger" data-deny="' + esc(request.id) +
+      '">' + say("fleet.deny") + "</button></div></div></article>";
   }, (request) => brokenCard(request, t("fleet.this_request_cannot_be_read"), "deny",
                              t("fleet.deny"))));
 }
 // A machine provisioned from here sent the console password it generated. The
-// list says which ones did; the password itself is fetched on a click and the
-// console forgets it as it answers.
+// list says which ones did; the password itself is fetched on a click, and the
+// console forgets it ten minutes after the first.
 function paintPasswords(){
-  const list = ST.passwords || [];
-  setHTML("passwords", list.map((entry) =>
+  setHTML("passwords", asRows(ST.passwords).map((entry) =>
     '<article class="card"><div class="card-head"><div class="grow">' +
-    "<h2>Console password waiting</h2>" +
-    '<div class="sub mono">' + esc(entry.label || entry.host || shortId(entry.node)) +
-    " · " + esc(shortId(entry.node)) + "</div></div>" + badge("once", "warn") + "</div>" +
-    '<div class="card-body"><p class="small muted">This machine was installed from here and ' +
-    "generated its console password. It can be shown once: after that, only the machine " +
-    "has it.</p>" +
+    "<h2>" + say("fleet.password_waiting", {name: asText(entry.label) || asText(entry.host) ||
+      shortId(entry.node)}) + "</h2></div></div>" +
+    '<div class="card-body"><p class="small muted">' + (entry.read_at && entry.forget_at
+      ? say("fleet.password_forgotten_at", {time: fmtTime(entry.forget_at)}) : say("fleet.password_kept_ten_minutes")) + "</p>" +
     '<div class="btn-row"><button class="primary" data-reveal-password="' + esc(entry.node) +
-    '">Show it</button></div></div></article>').join(""));
+    '">' + say("fleet.show_it") + "</button></div></div></article>").join(""));
 }
 async function passwordDialog(id){
-  const {ok, data} = await apiJson("/api/fleet/password", "POST", {node:id});
-  if(!ok || data.error){
-    toast(data.error || "That password is no longer here.", "danger");
-    return poll();
-  }
+  const {ok, data, error} = await ask("/api/fleet/password", {node:id});
+  if(!ok){ toast(error, "danger"); return poll(); }
   $("modal-title").textContent = t("fleet.console_of", {id: (data.label || data.host || shortId(id))});
   $("modal-body").innerHTML =
-    '<div class="notice"><span>Shown once. Close this and it is gone from this console; ' +
-    "change it from that machine's Settings if it was seen by anybody else.</span></div>" +
+    '<div class="notice warn">' + (data.forget_at
+      ? say("fleet.note_it_before", {time: fmtTime(data.forget_at)}) : say("fleet.password_kept_ten_minutes")) + "</div>" +
     '<div class="copyable"><code class="mono">' + esc(data.password) +
-    '</code><button class="sm" data-copy="' + esc(data.password) + '">Copy password</button></div>';
+    '</code><button class="sm" data-copy="' + esc(data.password) + '">' + say("common.copy") +
+    "</button></div>";
   $("modal").showModal();
   poll();
 }
 function approveDialog(id){
   const request = (ST.pending_in || []).find((entry) => entry.id === id);
   if(!request) return;
-  $("modal-title").textContent = t("fleet.accept", {id: shortId(id)});
+  $("modal-title").textContent = t("fleet.accept", {name: nameOf(request)});
   $("modal-body").innerHTML =
-    '<p class="muted small">Each capability you grant lets that node act on this one. You can ' +
-    "narrow the list; you cannot grant more than was asked. What you leave ticked is exactly " +
-    "what it holds afterwards" + ((request.have || []).length ? " — including what it has now." : ".") +
-    '</p><div id="ap-caps" class="cap-pick"></div>' +
-    '<div class="btn-row"><button id="ap-ok" class="primary" data-i18n="fleet.grant_access">Grant access</button>' +
-    '<button id="ap-no" data-i18n="common.cancel">Cancel</button></div>' +
+    '<p class="mono tiny muted">' + esc(id) + "</p>" +
+    '<p class="small">' + say("fleet.what_it_will_be_able_to_do") + "</p>" +
+    '<div id="ap-caps" class="rights"></div>' +
+    '<div class="btn-row"><button id="ap-ok" class="primary">' + say("fleet.grant_access") + "</button>" +
+    '<button id="ap-no">' + say("common.cancel") + "</button></div>" +
     '<p id="ap-msg" class="msg"></p>';
   const box = $("ap-caps");
-  box.innerHTML = (request.caps || []).map((cap) => {
-    const known = (ST.capabilities || []).find((entry) => entry.name === cap);
-    return '<label class="check card-like" title="' + esc(known ? known.description : "") + '">' +
-      '<input type="checkbox" value="' + esc(cap) + '" checked><span><b>' + esc(cap) +
-      "</b><br>" + esc(known ? known.description : "") + "</span></label>";
-  }).join("");
+  rightsPicker(box, request.caps, ST, request.caps);
   needsARight(box, $("ap-ok"), "ap-msg");
   $("ap-ok").addEventListener("click", (event) => withBusy(event.target, async () => {
     const caps = capsOf(box);
@@ -789,7 +814,7 @@ function approveDialog(id){
 
 // ---- nodes we manage -------------------------------------------------------
 function statusHTML(status){
-  if(!status) return '<p class="small muted" data-i18n="fleet.no_status_yet">No status yet.</p>';
+  if(!status) return '<p class="small muted">' + say("fleet.no_status_yet") + "</p>";
   const memory = status.memory || {}, disks = status.disks || [];
   const root = disks[0] || null, host = status.host || {};
   const load = (status.load && status.load.length) ? status.load[0].toFixed(2) : "—";
@@ -804,18 +829,17 @@ function statusHTML(status){
       '" value="' + share + '" max="100">' + share + "%</progress>";
   };
   let out = '<div class="stats">' +
-    cell("Uptime", esc(fmtDuration(status.uptime))) +
-    cell("Load / " + esc(status.cpu_count || "?") + " cpu", esc(load)) +
-    cell("Memory", esc(fmtBytes(memory.used)) + " / " + esc(fmtBytes(memory.total)),
+    cell(t("fleet.running_for"), fmtDuration(status.uptime)) +
+    cell(t("fleet.load_on", {count: status.cpu_count || "?"}), load) +
+    cell(t("fleet.memory"), fmtBytes(memory.used) + " / " + fmtBytes(memory.total),
          meter(memory.used, memory.total));
-  if(root) out += cell("Disk " + esc(root.mount), esc(fmtBytes(root.free)) + " free",
+  if(root) out += cell(t("fleet.free_on", {disk: root.mount}), fmtBytes(root.free),
                        meter(root.total - root.free, root.total));
   out += "</div>";
   if(host.distro || host.package_manager)
-    out += '<p class="small muted">' + esc(host.distro || host.system || "") +
-      (host.package_manager ? " · " + esc(host.package_manager) : "") +
-      (host.arch ? " · " + esc(host.arch) : "") +
-      (host.can_update === false ? " · <b>cannot self-update</b>" : "") + "</p>";
+    out += '<p class="small muted">' + esc([host.distro || host.system, host.package_manager, host.arch]
+      .filter(Boolean).join(" · ")) + "</p>" + (host.can_update === false
+        ? '<p class="small muted">' + say("fleet.cannot_update_itself") + "</p>" : "");
   return out;
 }
 // The one part of a card the machine itself wrote. What it cannot be read as is
@@ -823,25 +847,75 @@ function statusHTML(status){
 function statusPart(status){
   try{ return statusHTML(status); }
   catch(_){
-    return '<p class="small muted">' + esc(t("fleet.this_status_cannot_be_read")) + "</p>";
+    return '<p class="small muted">' + say("fleet.this_status_cannot_be_read") + "</p>";
   }
+}
+// The line under a machine's name: nothing to read while nothing is wrong.
+function healthLine(status){
+  try{
+    if(!status) return t("fleet.no_status_yet");
+    const root = (status.disks || [])[0], memory = status.memory || {};
+    if(root && root.total > 0 && root.free / root.total < 0.12)
+      return t("fleet.disk_nearly_full", {free: fmtBytes(root.free)});
+    if(memory.total > 0 && memory.used / memory.total > 0.92) return t("fleet.memory_nearly_full");
+    return t("fleet.up_for", {time: fmtDuration(status.uptime)});
+  }catch(_){ return t("fleet.this_status_cannot_be_read"); }
 }
 // An update runs for minutes. Show where it has got to, not just that a log is
 // scrolling somewhere — and keep the last outcome visible once it is over.
 function updateHTML(nodeId){
   const run = (ST.updates || {})[nodeId];
   if(!run) return "";
-  const position = run.total ? (run.index + "/" + run.total) : String(run.index || "");
+  const step = run.total ? (run.index + "/" + run.total) : String(run.index || "");
   if(run.running){
     const share = run.total ? Math.round(100 * Math.max(0, run.index - 1) / run.total) : 0;
     return '<div class="upd"><progress class="meter" value="' + share + '" max="100">' +
-      share + '%</progress>' +
-      '<span class="small muted">updating — step ' + esc(position) +
-      (run.name ? " · " + esc(run.name) : "") + "</span></div>";
+      share + '%</progress><span class="small muted">' +
+      say("fleet.updating_step", {step, name: run.name || ""}) + "</span></div>";
   }
-  const took = run.elapsed ? (" in " + Math.round(run.elapsed) + "s") : "";
-  return '<p class="small muted">Last update: ' +
-    (run.ok ? badge("done" + took, "ok") : badge("failed at step " + position, "danger")) + "</p>";
+  return '<p class="small muted">' + (run.ok
+    ? badge(t("fleet.last_update_done", {time: fmtDuration(run.elapsed)}), "ok")
+    : badge(t("fleet.last_update_failed", {step}), "danger")) + "</p>";
+}
+// ---- what was asked, and never answered --------------------------------------
+// A job that failed with `why` "no_answer" is one its machine said nothing to in
+// the time it had. That is neither a success nor a refusal, so it is said as what
+// it is, on the machine's own card, with the one thing to do about it.
+const silent = (job) => job.state === "failed" && job.why === "no_answer";
+const JOB_WORDS = {
+  status:t("fleet.right_status"), update:t("fleet.update"), logs:t("fleet.logs"), docker:"Docker",
+  invite:t("fleet.right_invite"), scan:t("fleet.right_scan"), shell:t("term.terminal"),
+  provision:t("fleet.right_provision"),
+};
+const jobWord = (job) => known(JOB_WORDS, job.kind) ? JOB_WORDS[job.kind] : asText(job.kind);
+const jobState = (job) => job.state === "running" ? t("fleet.in_progress")
+  : job.state === "ok" ? t("fleet.done")
+  : silent(job) ? t("fleet.no_answer") : t("fleet.failed");
+function unanswered(nodeId){
+  const last = {};
+  asRows(ST.jobs).forEach((job) => { if(job.node === nodeId) last[asText(job.kind)] = job; });
+  return Object.values(last).filter(silent);
+}
+function unansweredHTML(nodeId){
+  return unanswered(nodeId).map((job) =>
+    '<div class="notice warn"><span class="grow">' + say("fleet.no_answer_to", {what: jobWord(job)}) +
+    '</span><button class="sm" data-retry="' + esc(asText(job.rid)) + '">' + say("common.retry") +
+    "</button></div>").join("");
+}
+async function retryJob(rid){
+  const job = asRows(ST.jobs).find((entry) => entry.rid === rid);
+  if(!job) return;
+  const node = job.node;
+  switch(job.kind){
+    case "status": return askStatus(node);
+    case "update": return updateMachine(node);
+    case "logs": return fetchLog(node);
+    case "invite": return inviteDialog(node);
+    case "scan": return scanThere(node);
+    case "shell": return shellOn(node);
+    case "docker": return dockerOpen(node);
+    default: ROUTER.go("deploy");
+  }
 }
 // Which groups a node is in, derived from the one membership list rather than
 // stored a second time on the node — two places saying it is two chances for
@@ -857,118 +931,145 @@ function groupChips(nodeId){
 function stacksLine(node){
   const stacks = node.update_stacks || [];
   if(!stacks.length) return "";
-  return '<p class="small muted">Update also brings up ' +
-    esc(stacks.join(", ")) + "</p>";
+  return '<p class="small muted">' + say("fleet.update_also_brings_up", {names: stacks.join(", ")}) + "</p>";
+}
+// The one thing most likely wanted from a machine, by what it allows; the rest is
+// one fold away.
+function machineAction(node){
+  const can = (cap) => (node.allows || []).includes(cap), id = '="' + esc(node.id) + '">';
+  if(can("update")) return ["update", '<button class="primary" data-update' + id + say("fleet.update") + "</button>"];
+  if(can("shell")) return ["shell", '<button class="primary" data-shell' + id + say("fleet.open_a_terminal") + "</button>"];
+  if(can("status")) return ["status", '<button class="primary" data-status' + id + say("fleet.check_now") + "</button>"];
+  return ["rights", '<button class="primary" data-rights' + id + say("fleet.ask_for_more") + "</button>"];
+}
+function machineMore(node, taken){
+  const can = (cap) => (node.allows || []).includes(cap), id = '="' + esc(node.id) + '">';
+  const one = (name, allowed, label) => allowed && name !== taken
+    ? "<button data-" + name + id + esc(label) + "</button>" : "";
+  return '<div class="btn-row">' +
+    one("status", can("status"), t("fleet.check_now")) +
+    one("shell", can("shell"), t("fleet.open_a_terminal")) +
+    one("docker", can("docker"), "Docker") +
+    one("logs", can("logs"), t("fleet.logs")) +
+    one("invite", can("invite"), t("fleet.right_invite")) +
+    one("scan", can("scan"), t("fleet.scan_its_network")) +
+    one("groups", true, t("fleet.groups")) +
+    one("details", true, t("fleet.details")) + "</div>";
 }
 function paintNodes(){
-  const managed = ST.managed || [], waiting = ST.pending_out || [];
+  const managed = ST.managed || [], waiting = asRows(ST.pending_out);
   $("nav-managed").textContent = managed.length || "";
   let html = waiting.map((entry) =>
     '<article class="card node-card"><div class="card-head"><div class="grow">' +
-    "<h2>" + esc(entry.label || entry.pseudo || shortId(entry.id)) + '</h2><div class="sub mono">' +
-    esc(shortId(entry.id)) + "</div></div>" + badge("awaiting answer", "warn") + "</div>" +
-    '<div class="card-body"><p class="small muted">Waiting for someone on that node to accept. ' +
-    'Nothing runs until they do.</p><div class="btn-row"><button class="danger" data-revoke="' +
-    esc(entry.id) + '">Cancel request</button></div></div></article>').join("");
+    "<h2>" + esc(nameOf(entry)) + '</h2><div class="sub mono truncate">' +
+    esc(entry.id) + "</div></div>" + badge(t("fleet.waiting_for_its_answer"), "warn") + "</div>" +
+    '<div class="card-body"><p class="small muted">' + say("fleet.somebody_there_has_to_accept") +
+    '</p><div class="btn-row"><button class="danger" data-revoke="' +
+    esc(entry.id) + '">' + say("fleet.cancel_the_request") + "</button></div></div></article>").join("");
   html += eachCard(managed, (node) => {
-    const caps = node.caps || [], can = (cap) => (node.allows || []).includes(cap);
+    const caps = node.caps || [], operator = asRows(ST.operators).find((entry) => entry.id === node.id);
+    const [taken, action] = machineAction(node);
+    const id = esc(node.id);
+    if(!Array.isArray(caps)) throw new TypeError("rights");
     return '<article class="card node-card"><div class="card-head"><div class="grow">' +
-      "<h2>" + esc(node.label || node.pseudo || shortId(node.id)) + '</h2><div class="sub mono truncate">' +
-      esc(node.id) + "</div></div>" + badge("managed", "ok") + "</div>" +
-      '<div class="card-body">' +
-      '<div class="caps">' + capsList(caps) + "</div>" +
-      groupChips(node.id) + stacksLine(node) + logsLine(node) +
-      updateHTML(node.id) + statusPart(node.status) +
-      '<div class="btn-row">' +
-      (can("status") ? '<button data-status="' + esc(node.id) + '">Refresh</button>' : "") +
-      (can("invite") ? '<button data-invite="' + esc(node.id) + '">Invite</button>' : "") +
-      (can("update") ? '<button data-update="' + esc(node.id) + '">Update</button>' : "") +
-      (can("shell") ? '<button data-shell="' + esc(node.id) + '">Shell</button>' : "") +
-      (can("scan") ? '<button data-scan="' + esc(node.id) + '">Scan LAN</button>' : "") +
-      (can("docker") ? '<button data-docker="' + esc(node.id) + '">Docker</button>' : "") +
-      (can("logs") ? '<button data-logs="' + esc(node.id) + '">Logs</button>' : "") +
-      '<button data-groups="' + esc(node.id) + '">Groups</button>' +
-      '<button data-rights="' + esc(node.id) + '">Rights</button>' +
-      '<button data-details="' + esc(node.id) + '">Details</button>' +
-      '<button class="danger" data-revoke="' + esc(node.id) + '">Revoke</button>' +
-      "</div></div></article>";
+      "<h2>" + esc(nameOf(node)) + '</h2><div class="sub">' + esc(healthLine(node.status)) +
+      "</div></div>" + action + "</div>" +
+      '<div class="card-body">' + unansweredHTML(node.id) + updateHTML(node.id) +
+      // Two grants, never one: what was given there, and what was given here.
+      '<dl class="who-can"><div><dt>' + say("fleet.what_you_can_do_there") + "</dt><dd>" +
+      levelBadge(caps) + '</dd><button class="sm ghost" data-rights="' + id + '">' +
+      say("fleet.change") + "</button></div><div><dt>" + say("fleet.what_it_can_do_here") + "</dt><dd>" +
+      levelBadge(operator && operator.caps) + "</dd>" + (operator
+        ? '<button class="sm ghost" data-operator="' + id + '">' + say("fleet.change") + "</button>" : "") +
+      "</div></dl>" +
+      fold("machine " + node.id, '<p class="mono tiny muted truncate">' + id + "</p>" +
+        groupChips(node.id) + statusPart(node.status) + stacksLine(node) + logsLine(node) +
+        machineMore(node, taken) + '<div class="btn-row"><button class="danger" data-revoke="' + id +
+        '">' + say("fleet.cut_off") + "</button></div>") +
+      "</div></article>";
   }, (node) => brokenCard(node, t("fleet.this_machine_cannot_be_read"), "revoke",
-                          t("fleet.revoke")));
-  setHTML("nodes", html || emptyHTML("No node yet",
-    "Ask a node to let you manage it, or install one from Discover & deploy."));
+                          t("fleet.cut_off")));
+  // An end that a machine has not heard of yet, because it is off or out of reach.
+  const untold = Object.keys(asRecord(ST.to_tell));
+  setHTML("to-tell", untold.length ? '<p class="notice">' + say("fleet.not_told_yet",
+    {names: untold.map(machineName).join(", ")}) + "</p>" : "");
+  setHTML("nodes", html || emptyHTML(t("fleet.no_machine_yet"), t("fleet.ask_one_or_install_one")));
 }
 function addDialog(){
   $("modal-title").textContent = t("fleet.request_access_to_a_node");
   $("modal-body").innerHTML =
-    '<p class="muted small">The target node raises a notification; someone there must accept ' +
-    "before anything runs.</p>" +
-    '<label class="field"><span data-i18n="fleet.node_id">Node id</span><input id="add-id" class="mono" ' +
-    'placeholder="40 hex characters" autocomplete="off" spellcheck="false"></label>' +
-    '<label class="field"><span data-i18n="fleet.label_optional">Label (optional)</span><input id="add-label" ' +
-    'placeholder="What you will call it here"></label>' +
-    '<div class="field"><span data-i18n="fleet.capabilities_to_ask_for">Capabilities to ask for</span>' +
-    '<div id="add-caps" class="cap-pick"></div></div>' +
-    '<div class="btn-row"><button id="add-go" class="primary" data-i18n="fleet.send_request">Send request</button>' +
-    '<button id="add-no" data-i18n="common.cancel">Cancel</button></div>' +
+    '<p class="muted small">' + say("fleet.somebody_there_has_to_accept") + "</p>" +
+    '<label class="field"><span>' + say("fleet.id_of_the_machine") + '</span><input id="add-id" class="mono" ' +
+    'autocomplete="off" spellcheck="false"><span class="hint">' + say("fleet.where_to_find_the_id") +
+    "</span></label>" +
+    '<label class="field"><span>' + say("fleet.label_optional") + '</span><input id="add-label" ' +
+    'autocomplete="off"></label>' +
+    '<div class="field"><span>' + say("fleet.capabilities_to_ask_for") + "</span>" +
+    '<div id="add-caps" class="rights"></div></div>' +
+    '<div class="btn-row"><button id="add-go" class="primary">' + say("fleet.send_request") + "</button>" +
+    '<button id="add-no">' + say("common.cancel") + "</button></div>" +
     '<p id="add-msg" class="msg"></p>';
-  capBoxes($("add-caps"), ["status", "update"]);
+  rightsPicker($("add-caps"), rightLevels(ST)[0].caps, ST);
   $("add-go").addEventListener("click", (event) => withBusy(event.target, async () => {
     const id = $("add-id").value.trim().toLowerCase();
     if(!/^[0-9a-f]{40}$/.test(id)){
       setMessage("add-msg", t("fleet.a_node_id_is_40_hexadecimal"), true); return;
     }
     const caps = capsOf($("add-caps"));
-    if(!caps.length){ setMessage("add-msg", t("fleet.ask_for_at_least_one_capability"), true); return; }
-    const {ok} = await apiJson("/api/fleet/enrol", "POST",
-      {node:id, caps, label:$("add-label").value.trim()});
-    if(!ok){ setMessage("add-msg", t("fleet.that_request_was_refused"), true); return; }
-    $("modal").close(); toast(t("fleet.request_sent_it_is_theirs_to_accept")); poll();
+    if(!caps.length){ setMessage("add-msg", t("fleet.tick_at_least_one_right"), true); return; }
+    const {ok, error} = await ask("/api/fleet/enrol",
+      {node:id, caps, label:$("add-label").value.trim()}, t("fleet.that_request_was_refused"));
+    if(!ok){ setMessage("add-msg", error, true); return; }
+    $("modal").close(); toast(t("fleet.request_sent_it_is_theirs_to_accept"), "ok"); poll();
   }));
   $("add-no").addEventListener("click", () => $("modal").close());
   $("modal").showModal();
   $("add-id").focus();
 }
 
-// ---- who can control this node ---------------------------------------------
+// ---- who can act on this machine --------------------------------------------
 function paintOperators(){
-  const operators = ST.operators || [], caps = ST.capabilities || [];
-  // Taken off before comparing: `disabled` shows in the markup, and an operator
-  // halfway through a change would have it repainted away at every poll.
-  $$("#operators [data-caps-set]").forEach((button) => {
-    button.disabled = false; button.removeAttribute("title");
-  });
-  setHTML("operators", eachCard(operators, (operator) => {
-    const held = operator.caps || [];
-    return '<article class="card"><div class="card-head"><div class="grow">' +
-      "<h2>" + esc(operator.label || operator.pseudo || shortId(operator.id)) + '</h2>' +
-      '<div class="sub mono truncate">' + esc(operator.id) + "</div></div>" +
-      badge("controls this node", "warn") + "</div>" +
-      '<div class="card-body"><div class="cap-pick" data-ops="' + esc(operator.id) + '">' +
-      caps.map((cap) =>
-        '<label class="check card-like" title="' + esc(cap.description) + '">' +
-        '<input type="checkbox" value="' + esc(cap.name) + '"' +
-        (held.includes(cap.name) ? " checked" : "") + "><span><b>" + esc(cap.name) +
-        "</b><br>" + esc(cap.description) + "</span></label>").join("") + "</div>" +
-      '<div class="btn-row"><button class="primary" data-caps-set="' + esc(operator.id) +
-      '">Apply rights</button><button data-details="' + esc(operator.id) +
-      '">Details</button><button class="danger" data-revoke="' + esc(operator.id) +
-      '">Cut off</button></div></div></article>';
+  setHTML("operators", eachCard(ST.operators || [], (operator) => {
+    const id = esc(operator.id);
+    if(!Array.isArray(operator.caps || [])) throw new TypeError("rights");
+    return '<article class="card node-card"><div class="card-head"><div class="grow">' +
+      "<h2>" + esc(nameOf(operator)) + '</h2><div class="sub mono truncate">' + id + "</div></div>" +
+      levelBadge(operator.caps) + "</div>" +
+      '<div class="card-body"><p class="small muted">' + esc(rightNames(operator.caps)) + "</p>" +
+      '<div class="btn-row"><button class="primary" data-operator="' + id + '">' +
+      say("fleet.change_what_it_can_do") + '</button><button data-details="' + id + '">' +
+      say("fleet.details") + '</button><button class="danger" data-revoke="' + id + '">' +
+      say("fleet.cut_off") + "</button></div></div></article>";
   }, (operator) => brokenCard(operator, t("fleet.this_machine_cannot_be_read"), "revoke",
-                              t("fleet.cut_off"))) || emptyHTML("No node can control this one",
-    "A node that asks appears here first, as a request waiting on you."));
-  operatorButtons();
+                              t("fleet.cut_off"))) ||
+    emptyHTML(t("fleet.nobody_can_act_here"), t("fleet.a_request_would_show_here")));
 }
-// Taking the last right away is Cut off, which asks first and says what goes with
-// it. Applying nothing would be the same act without a word.
-function operatorButtons(){
-  $$("#operators [data-caps-set]").forEach((button) => {
-    const none = !capsOf(button.closest(".card-body")).length;
-    button.disabled = none || button.getAttribute("aria-busy") === "true";
-    if(none) button.title = t("fleet.to_take_every_right_away_cut_it_off");
-    else button.removeAttribute("title");
-  });
+// Deciding what somebody else holds *here*. In a sheet of its own: the cards are
+// drawn again whenever anything moves, and a choice half made must stay made.
+function operatorDialog(id){
+  const operator = asRows(ST.operators).find((entry) => entry.id === id);
+  if(!operator) return;
+  $("modal-title").textContent = t("fleet.what_can_do_here", {name: nameOf(operator)});
+  $("modal-body").innerHTML =
+    '<p class="mono tiny muted">' + esc(id) + '</p><div id="op-caps" class="rights"></div>' +
+    '<p class="muted small">' + say("fleet.to_take_every_right_away_cut_it_off") + "</p>" +
+    '<div class="btn-row"><button id="op-ok" class="primary">' + say("console.apply") + "</button>" +
+    '<button id="op-no">' + say("common.cancel") + "</button></div>" +
+    '<p id="op-msg" class="msg"></p>';
+  const box = $("op-caps");
+  rightsPicker(box, operator.caps, ST);
+  needsARight(box, $("op-ok"), "op-msg");
+  $("op-ok").addEventListener("click", (event) => withBusy(event.target, async () => {
+    const caps = capsOf(box);
+    if(!caps.length) return;
+    const {ok, error} = await ask("/api/fleet/caps-set", {node:id, caps});
+    poll();
+    if(!ok){ setMessage("op-msg", error, true); return; }
+    $("modal").close(); toast(t("fleet.rights_updated"), "ok");
+  }));
+  $("op-no").addEventListener("click", () => $("modal").close());
+  $("modal").showModal();
 }
-$("operators").addEventListener("change", operatorButtons);
 // Changing what *we* hold on a node we manage. The two halves are not
 // symmetric, and the dialog says so: dropping is ours to do, asking is theirs
 // to answer.
@@ -976,19 +1077,15 @@ function rightsDialog(id){
   const node = (ST.managed || []).find((entry) => entry.id === id);
   if(!node) return;
   const held = node.caps || [];
-  $("modal-title").textContent = t("fleet.rights_on", {id: shortId(id)});
+  $("modal-title").textContent = t("fleet.what_you_can_do_on", {name: nameOf(node)});
   $("modal-body").innerHTML =
-    '<p class="muted small">Untick a right and it is gone at once — giving one up needs ' +
-    "nobody's permission. Tick one and that node raises a request; someone there has to accept " +
-    "before it works.</p><div id=\"rt-caps\" class=\"cap-pick\"></div>" +
-    '<div class="btn-row"><button id="rt-ok" class="primary" data-i18n="console.apply">Apply</button>' +
-    '<button id="rt-no" data-i18n="common.cancel">Cancel</button></div>' +
+    '<p class="muted small">' + say("fleet.more_is_asked_less_is_immediate") + "</p>" +
+    '<div id="rt-caps" class="rights"></div>' +
+    '<div class="btn-row"><button id="rt-ok" class="primary">' + say("console.apply") + "</button>" +
+    '<button id="rt-no">' + say("common.cancel") + "</button></div>" +
     '<p id="rt-msg" class="msg"></p>';
   const box = $("rt-caps");
-  box.innerHTML = (ST.capabilities || []).map((cap) =>
-    '<label class="check card-like"><input type="checkbox" value="' + esc(cap.name) + '"' +
-    (held.includes(cap.name) ? " checked" : "") + "><span><b>" + esc(cap.name) + "</b><br>" +
-    esc(cap.description) + "</span></label>").join("");
+  rightsPicker(box, held, ST);
   $("rt-ok").addEventListener("click", (event) => withBusy(event.target, async () => {
     const want = capsOf(box);
     const drop = held.filter((cap) => !want.includes(cap));
@@ -1003,7 +1100,7 @@ function rightsDialog(id){
     for(const [path, caps, done] of [
         ["/api/fleet/caps-drop", drop, t("fleet.rights_given_up")],
         [last ? "/api/fleet/enrol" : "/api/fleet/caps-request", wish,
-         t("fleet.rights_asked_for", {caps: wish.join(", ")})]]){
+         t("fleet.rights_asked_for", {caps: rightNames(wish)})]]){
       if(!caps.length) continue;
       const {ok, error} = await ask(path, {node:id, caps, label:node.label || ""});
       poll();
@@ -1035,7 +1132,7 @@ function paintPickers(){
   else if(dockerPick(dockerAble.length ? dockerAble[0].id : "") && ROUTER.section === "docker")
     dockerLoad();
   const from = $("scan-from").value;
-  fill($("scan-from"), [[ST.me, "This node (local LAN)"]].concat(
+  fill($("scan-from"), [[ST.me, t("fleet.this_machine")]].concat(
     managed.filter((node) => (node.allows || []).includes("scan"))
            .map((node) => [node.id, node.label || node.pseudo || shortId(node.id)])));
   if(from && from !== $("scan-from").value) scanFromChanged();
@@ -1043,13 +1140,13 @@ function paintPickers(){
 // Rewritten only when the options actually differ. This runs on every poll, and
 // replacing the options of a `<select>` closes it — so a dropdown opened to pick
 // a node shut itself a second later, every second, on the page whose whole job
-// is picking a node.
+// is picking a node. Compared by `setHTML`, in the form the page holds: a name with
+// an apostrophe is not written back the way it was written.
 function fill(select, pairs){
-  const keep = select.value;
-  const html = pairs.map((pair) =>
-    '<option value="' + esc(pair[0]) + '">' + esc(pair[1]) + "</option>").join("");
-  if(select.innerHTML === html) return;
-  select.innerHTML = html;
+  const keep = select.value, first = select.firstChild;
+  setHTML(select, pairs.map((pair) =>
+    '<option value="' + esc(pair[0]) + '">' + esc(pair[1]) + "</option>").join(""));
+  if(select.firstChild === first) return;
   if(pairs.some((pair) => pair[0] === keep)) select.value = keep;
 }
 function paintLog(){
@@ -1059,8 +1156,7 @@ function paintLog(){
     // An empty panel that says nothing looks broken; say that nothing has
     // happened yet, which is the actual state.
     if(!box.childElementCount)
-      box.innerHTML = emptyHTML("Nothing has happened yet",
-        "Requests, updates, scans and deployments are recorded here as they run.");
+      box.innerHTML = emptyHTML(t("fleet.nothing_has_happened_yet"));
     return;
   }
   if(box.querySelector(".empty")) box.innerHTML = "";
@@ -1079,40 +1175,43 @@ function paintLog(){
 // rather than only in a settings page: the decision is about *this* machine,
 // and an operator reading its card is where they make it.
 function logsLine(node){
-  if(!(node.allows || []).includes("logs")) return "";
-  const policy = (LOGS.policies || {})[node.id] || LOGS.defaults || {};
+  const usual = asText(asRecord(ST.log_defaults).policy);
+  if(!(node.allows || []).includes("logs") || !usual) return "";
+  const policy = asRecord(node.log_policy);
   const held = ((LOGS.status || {}).nodes || {})[node.id];
-  const words = {always: "always collected",
-                 active: "collected while its page is open",
-                 never: "not collected"};
-  return '<div class="row wrap small muted"><span>Log: ' +
-    esc(words[policy.policy] || "") +
-    ((policy.own || []).length ? "" : " (the default)") +
-    (held ? " · " + esc(held.records) + " line(s) here" : "") + "</span>" +
-    '<select class="sm" data-log-policy="' + esc(node.id) + '">' +
-    ["always", "active", "never"].map((name) =>
-      '<option value="' + name + '"' +
-      (policy.policy === name ? " selected" : "") + ">" +
-      esc(words[name]) + "</option>").join("") + "</select></div>";
+  const own = asTexts(policy.own).includes("policy") ? asText(policy.policy) : "";
+  const option = (value, label) => '<option value="' + value + '"' +
+    (value === own ? " selected" : "") + ">" + esc(label) + "</option>";
+  return '<label class="field"><span>' + say("fleet.log_of_this_machine") + "</span>" +
+    '<select data-log-policy="' + esc(node.id) + '">' +
+    option("", t("fleet.same_as_the_others", {rule: logRule(usual)})) +
+    ["always", "active", "never"].map((name) => option(name, logRule(name))).join("") + "</select>" +
+    (held ? '<span class="hint">' + say("fleet.lines_kept", {count: held.records}) + "</span>" : "") +
+    "</label>";
 }
+const LOG_RULES = {always:t("fleet.always_follow"), active:t("fleet.only_while_a_page_is_open_on_it"),
+                   never:t("fleet.never_ask_when_needed")};
+const logRule = (policy) => known(LOG_RULES, policy) ? LOG_RULES[policy] : asText(policy);
 document.addEventListener("change", async (event) => {
   const picker = event.target.closest("[data-log-policy]");
   if(!picker) return;
-  const node = picker.dataset.logPolicy;
-  try{
-    const {ok} = await apiJson("/api/fleet/logs-policy", "POST",
-                               {node, policy: picker.value});
-    if(ok) toast(t("fleet.log_collection_for", {node: shortId(node), value: picker.value}));
-    else toast(t("fleet.that_could_not_be_changed"), "danger");
-  }catch(_){ toast(t("fleet.that_could_not_be_changed"), "danger"); }
-  refreshLogs(true);
+  const node = picker.dataset.logPolicy, rule = picker.value;
+  const {ok, error} = await ask("/api/fleet/logs-policy",
+    rule ? {node, policy: rule} : {node, inherit: true}, t("fleet.that_could_not_be_changed"));
+  if(ok) toast(t("common.saved"), "ok");
+  else{
+    // Back to what is written on the page: nothing changed, so nothing is redrawn.
+    for(const option of picker.options) option.selected = option.defaultSelected;
+    toast(error, "danger");
+  }
+  poll();
 });
 
 // ---- the logs of the machines we manage ------------------------------------
 // Read from what this node has already collected, never from the network: a
 // page scrolling a log must not become traffic towards forty machines. The one
 // button that *does* ask is the one labelled as asking.
-let LOGS = {lines:[], policies:{}, defaults:{}, status:{}};
+let LOGS = {lines:[], policies:{}, defaults:null, status:{}};
 let LOGS_TIMER = null;
 
 function logsFilters(){
@@ -1148,31 +1247,25 @@ async function refreshLogs(force){
 function paintLogs(){
   const lines = LOGS.lines || [];
   $("logs-count").textContent = lines.length
-    ? lines.length + " of " + (LOGS.matched || lines.length) : "";
+    ? t("fleet.shown_of", {shown: lines.length, total: LOGS.matched || lines.length}) : "";
   $("nav-logs").textContent = (LOGS.following || []).length || "";
   setHTML("logs-rows", lines.length ? lines.map(logRow).join("")
-    : '<tr><td colspan="5">' + emptyHTML("Nothing collected yet",
-        "Machines are followed by the rule above; one that is never followed " +
-        "can still be asked.") + "</td></tr>");
+    : '<tr><td colspan="5">' + emptyHTML(t("fleet.no_line_yet"), t("fleet.pick_a_machine_and_ask")) +
+      "</td></tr>");
   const held = LOGS.status || {};
-  const nodes = Object.keys(held.nodes || {}).length;
-  $("logs-collection").textContent =
-    nodes ? nodes + " machine(s) held, " + fmtBytes(held.used_bytes || 0) +
-            " in memory, " + (held.records || 0) + " line(s); following " +
-            (LOGS.following || []).length
-          : "Nothing is being kept yet.";
+  $("logs-collection").textContent = Object.keys(held.nodes || {}).length
+    ? t("fleet.kept_in_memory", {machines: Object.keys(held.nodes).length,
+        size: fmtBytes(held.used_bytes || 0), lines: held.records || 0})
+    : t("fleet.nothing_is_kept_yet");
   const chosen = $("logs-node").value;
   const policy = LOGS.policies && LOGS.policies[chosen];
   const problems = held.problems || {};
   const refusing = Object.keys(problems);
-  $("logs-policy").textContent = policy
-    ? "This machine: " + policy.policy + ", " + policy.megabytes + " MB" +
-      ((policy.own || []).length ? " (its own setting)" : " (the default)") +
-      (problems[chosen] ? " — it sends nothing: " + problems[chosen] : "")
-    : refusing.length
-      ? refusing.length + " machine(s) followed but sending nothing: " +
-        refusing.map((id) => shortId(id) + " (" + problems[id] + ")").join(", ")
-      : "";
+  $("logs-policy").textContent = (policy
+    ? [t("fleet.rule_for_this_machine", {rule: logRule(policy.policy), size: policy.megabytes + " MB"}),
+       problems[chosen] ? t("fleet.it_sends_nothing", {reason: problems[chosen]}) : ""]
+    : refusing.map((id) => machineName(id) + " — " + t("fleet.it_sends_nothing", {reason: problems[id]})))
+    .filter(Boolean).join(" ");
   const defaults = LOGS.defaults || {};
   if(document.activeElement !== $("logs-default-policy") && defaults.policy)
     $("logs-default-policy").value = defaults.policy;
@@ -1181,13 +1274,13 @@ function paintLogs(){
 }
 function logRow(line){
   const fields = line.fields || {};
-  const said = fields.said_at ? " · said " + esc(fmtTime(fields.said_at)) : "";
+  const said = fields.said_at ? " · " + say("fleet.written_at", {time: fmtTime(fields.said_at)}) : "";
   const extra = Object.entries(fields)
     .filter(([key]) => key !== "said_at" && key !== "seq")
     .map(([key, value]) => key + "=" + value).join(" ");
   return "<tr><td class=\"mono small\" title=\"" + esc(fmtTime(line.at)) + said +
     "\">" + esc(fmtTime(line.at)) + "</td>" +
-    "<td class=\"mono small\">" + esc(shortId(line.node || "")) + "</td>" +
+    "<td class=\"small\" title=\"" + esc(line.node || "") + "\">" + esc(machineName(line.node || "")) + "</td>" +
     "<td>" + badge(esc(line.level), line.level === "error" ? "danger"
       : line.level === "warn" ? "warn" : "") + "</td>" +
     "<td class=\"mono small\">" + esc(line.source || "") + "</td>" +
@@ -1199,7 +1292,7 @@ function paintLogNodes(){
   // The machines we manage, as a filter. Kept in step with the ledger rather
   // than with what has spoken: a machine that has said nothing is exactly the
   // one an operator goes looking for.
-  fill($("logs-node"), [["", "Every machine"]].concat(
+  fill($("logs-node"), [["", t("fleet.every_machine")]].concat(
     (ST.managed || []).map((node) =>
       [node.id, node.label || node.pseudo || shortId(node.id)])));
 }
@@ -1218,44 +1311,35 @@ for(const id of ["logs-node", "logs-level", "logs-source", "logs-contains",
     LOGS_TIMER = setTimeout(refreshLogs, 200);
   });
 }
-$("logs-default-policy").addEventListener("change", async () => {
-  try{
-    const {ok} = await apiJson("/api/fleet/logs-policy", "POST",
-                               {policy: $("logs-default-policy").value});
-    if(!ok) toast(t("fleet.the_default_could_not_be_changed"), "danger");
-  }catch(_){ toast(t("fleet.the_default_could_not_be_changed"), "danger"); }
-  refreshLogs();
-});
-$("logs-default-size").addEventListener("change", async () => {
-  try{
-    const {ok} = await apiJson("/api/fleet/logs-policy", "POST",
-                               {megabytes: Number($("logs-default-size").value) || 0});
-    if(!ok) toast(t("fleet.the_size_could_not_be_changed"), "danger");
-  }catch(_){ toast(t("fleet.the_size_could_not_be_changed"), "danger"); }
-  refreshLogs();
-});
+async function saveLogDefault(body, fallback){
+  const {ok, error} = await ask("/api/fleet/logs-policy", body, fallback);
+  if(ok) toast(t("common.saved"), "ok"); else toast(error, "danger");
+  poll(); refreshLogs();
+}
+$("logs-default-policy").addEventListener("change", () => saveLogDefault(
+  {policy: $("logs-default-policy").value}, t("fleet.the_default_could_not_be_changed")));
+$("logs-default-size").addEventListener("change", () => saveLogDefault(
+  {megabytes: Number($("logs-default-size").value) || 0}, t("fleet.the_size_could_not_be_changed")));
+async function fetchLog(node){
+  const {ok, error} = await ask("/api/fleet/logs-fetch", {node}, t("fleet.that_machine_could_not_be_asked"));
+  if(ok) toast(t("fleet.asked_for_its_log", {name: machineName(node)}));
+  else toast(error, "danger");
+  setTimeout(refreshLogs, 1200);
+}
 $("logs-fetch").addEventListener("click", async (event) => {
   const node = $("logs-node").value;
   if(!node){ toast(t("fleet.choose_a_machine_first"), "warn"); return; }
-  await withBusy(event.target, async () => {
-    try{
-      const {ok} = await apiJson("/api/fleet/logs-fetch", "POST", {node});
-      if(ok) toast(t("fleet.asked_for_its_log", {node: shortId(node)}));
-      else toast(t("fleet.that_machine_could_not_be_asked"), "danger");
-    }catch(_){ toast(t("fleet.that_machine_did_not_answer"), "danger"); }
-  });
-  setTimeout(refreshLogs, 1200);
+  await withBusy(event.target, () => fetchLog(node));
 });
 $("logs-forget").addEventListener("click", async (event) => {
   const agreed = await confirmAction({
-    title: "Forget every collected log?",
-    body: '<p class="muted small">The lines this node has collected from the ' +
-      "machines it manages are dropped. Their own rings are untouched.</p>",
-    confirmLabel: "Forget", danger: true});
+    title: t("fleet.erase_every_log"),
+    body: '<p class="small">' + say("fleet.only_the_copies_kept_here") + "</p>",
+    confirmLabel: t("fleet.erase"), danger: true});
   if(!agreed) return;
   await withBusy(event.target, async () => {
-    await apiJson("/api/fleet/logs-forget", "POST", {});
-    toast(t("fleet.collected_logs_dropped"));
+    const {ok, error} = await ask("/api/fleet/logs-forget", {});
+    if(ok) toast(t("fleet.collected_logs_dropped"), "ok"); else toast(error, "danger");
   });
   refreshLogs();
 });
@@ -1273,20 +1357,22 @@ const NOTIF_SEEN = new Set();
 const NOTIF_MAX = 20, NOTIF_SEEN_MAX = 200;
 
 function notifications(){
-  const items = (ST.pending_in || []).map((request) => ({
+  const items = asRows(ST.pending_in).map((request) => ({
     key: "req:" + request.id,
     kind: "warn",
-    title: (request.have || []).length ? "More rights requested" : "Access request",
-    detail: managedLabel(request.id) + " is waiting on someone here",
+    title: t("fleet.access_request"),
+    detail: t((request.have || []).length ? "fleet.asks_for_more" : "fleet.asks_to_act_here",
+              {name: nameOf(request)}),
     at: request.at || 0,
     tab: "access",
   }));
   (ST.jobs || []).filter((job) => job && typeof job === "object").slice(-NOTIF_MAX).forEach((job) => items.push({
     key: job.rid + ":" + job.state,
-    kind: job.state === "running" ? "" : (job.state === "ok" ? "ok" : "danger"),
-    title: job.kind + " · " + managedLabel(job.node),
-    detail: job.state === "running" ? "running…"
-      : (job.detail || (job.state === "ok" ? "done" : "failed")),
+    kind: job.state === "running" ? "" : job.state === "ok" ? "ok"
+      : silent(job) ? "warn" : "danger",
+    title: jobWord(job) + " · " + machineName(job.node),
+    detail: job.detail && job.state !== "running" && !silent(job)
+      ? job.detail : jobState(job),
     at: job.at || 0,
     tab: "activity",
   }));
@@ -1302,7 +1388,7 @@ function paintJobs(){
   count.textContent = unread > 9 ? "9+" : String(unread);
   count.hidden = unread === 0;
   $("notif-open").setAttribute("aria-label",
-    unread ? "Notifications, " + unread + " unread" : "Notifications");
+    unread ? t("fleet.notifications_unread", {count: unread}) : t("fleet.notifications"));
   if(MENU.open === "notif") paintNotifList(items);
 }
 
@@ -1318,7 +1404,7 @@ function paintNotifList(items){
     '<span class="tiny muted">' + esc(item.detail) + "</span></span>" +
     (item.at ? '<span class="tiny muted flex-none">' + esc(fmtTime(item.at)) + "</span>" : "") +
     "</button>").join("")
-    : '<div class="none" data-i18n="fleet.nothing_waiting_jobs_and_access">Nothing waiting. Jobs and access requests show up here.</div>');
+    : '<div class="none">' + say("fleet.nothing_waiting_jobs_and_access") + "</div>");
 }
 
 function markNotifRead(){
@@ -1334,7 +1420,7 @@ MENU.onShow.notif = () => { paintNotifList(); markNotifRead(); };
 // a name is never what you check before acting on a machine.
 function managedLabel(id){
   if(!id) return "";
-  if(id === ST.me) return "this node";
+  if(id === ST.me) return t("fleet.this_machine");
   const node = (ST.managed || []).find((entry) => entry.id === id);
   return nodeLabel(id, (node && (node.label || node.pseudo)) || "");
 }
@@ -1363,7 +1449,8 @@ async function runScan(event){
   });
 }
 function scanFromChanged(){
-  HOSTS = []; PICKED = {}; SCAN_RID = null; SCAN_AT = scanStamp(); paintHosts(null);
+  HOSTS = []; PICKED = {}; SCAN_RID = null; SCAN_AT = scanStamp(); FAILED = [];
+  paintFailed(); paintHosts(null);
   deployStopped(null);
 }
 function scanStamp(){
@@ -1374,7 +1461,7 @@ function paintNets(nets){
   $("scan-nets-found").innerHTML = (nets || []).map((net) =>
     '<span class="chip">' + esc(net.scan || net.cidr) +
     (net.interface ? ' <span class="muted">' + esc(net.interface) + "</span>" : "") +
-    (net.narrowed ? " " + badge("narrowed from " + net.cidr, "warn") : "") + "</span>").join("");
+    (net.narrowed ? " " + badge(t("fleet.part_of", {network: net.cidr}), "warn") : "") + "</span>").join("");
 }
 function paintHosts(meta){
   // A local scan answers in the POST body; a remote one lands in the polled
@@ -1386,14 +1473,13 @@ function paintHosts(meta){
     Object.assign(asFields(host, ["ip", "port", "banner"]), {keys:asRows(host.keys)}));
   paintNets(asRows((meta && meta.networks) || stored.networks));
   const notes = [];
-  if(meta && meta.ssh_client === false) notes.push("That node has no ssh client, so it cannot deploy.");
-  else if(HOSTS.length) notes.push(HOSTS.length + " SSH host(s) found.");
-  else if(SCAN_AT || meta) notes.push("No SSH hosts found.");
+  if(meta && meta.ssh_client === false) notes.push(t("fleet.no_ssh_client_there"));
+  else if(HOSTS.length) notes.push(t("fleet.machines_found", {count: HOSTS.length}));
+  else if(SCAN_AT || meta) notes.push(t("fleet.no_machine_found"));
   const rejected = asTexts((meta && meta.rejected) || stored.rejected);
-  if(rejected.length) notes.push("Could not understand: " + rejected.join(", ") + ".");
+  if(rejected.length) notes.push(t("fleet.could_not_understand", {text: rejected.join(", ")}));
   const cut = (meta && meta.truncated) || stored.truncated || 0;
-  if(cut) notes.push(cut + " result(s) dropped — the reply did not fit one frame; " +
-                     "narrow the target to see them.");
+  if(cut) notes.push(t("fleet.results_left_out", {count: asText(cut)}));
   setMessage("scan-note", notes.join(" "));
   PICKED = {};
   $("hosts").innerHTML = HOSTS.length ? HOSTS.map((host, index) => {
@@ -1402,9 +1488,8 @@ function paintHosts(meta){
       '<span class="mono">' + esc(host.ip) + ":" + esc(String(host.port)) + "</span>" +
       '<span class="muted grow truncate">' + esc(host.banner || "") + "</span>" +
       (fingerprint ? '<span class="fp mono">' + esc(fingerprint) + "</span>"
-                   : badge("no host key", "warn")) + "</label>";
-  }).join("") : (SCAN_AT || meta ? "" : emptyHTML("Nothing scanned yet",
-    "Pick where to scan from and press Scan. Only hosts with an open SSH port appear."));
+                   : badge(t("fleet.no_host_key"), "warn")) + "</label>";
+  }).join("") : (SCAN_AT || meta ? "" : emptyHTML(t("fleet.nothing_searched_yet")));
   paintKeys();
   $("deploy").classList.toggle("hidden", HOSTS.length === 0);
   updateCount();
@@ -1417,8 +1502,8 @@ $("hosts").addEventListener("change", (event) => {
 });
 function updateCount(){
   const count = Object.keys(PICKED).length;
-  $("deploy-count").textContent = count;
-  $("deploy-count-2").textContent = count;
+  $("deploy-count").textContent = t("fleet.machines_chosen", {count});
+  $("deploy-btn").textContent = t("fleet.install_on", {count});
   // Sent with no right at all, the far side would fall back on its own default —
   // the opposite of what nothing ticked says.
   const none = !capsOf($("deploy-caps")).length;
@@ -1429,11 +1514,11 @@ $("deploy-caps").addEventListener("change", updateCount);
 
 // ---- ssh keys --------------------------------------------------------------
 function keyLabel(key){
-  return key.name + (key.encrypted ? " (passphrase)" : "") +
-    (key.source === "uploaded" ? " — uploaded" : (key.comment ? " — " + key.comment : ""));
+  return key.name + (key.encrypted ? " · " + t("fleet.key_passphrase") : "") +
+    (key.source !== "uploaded" && key.comment ? " — " + key.comment : "");
 }
 function paintKeys(){
-  fill($("ssh-key"), [["", "No key — password only"]].concat(
+  fill($("ssh-key"), [["", t("fleet.no_key_password_only")]].concat(
     KEYS.map((key) => [key.id || ("file:" + key.path), keyLabel(key)])));
   const chosen = $("ssh-key").value;
   $("key-del").disabled = !(KEYS.length && chosen && chosen.indexOf("file:") !== 0);
@@ -1453,26 +1538,25 @@ async function uploadKey(file){
   if(!text.includes("PRIVATE KEY")){
     setMessage("key-note", t("fleet.that_does_not_look_like_a_private"), true); return;
   }
-  const {ok, data} = await apiJson("/api/fleet/keys", "POST", {name:file.name, data:text});
-  KEYS = data.keys || KEYS;
+  const {ok, data, error} = await ask("/api/fleet/keys", {name:file.name, data:text},
+                                      t("fleet.that_key_could_not_be_kept"));
+  if(Array.isArray(data.keys)) KEYS = data.keys;
   paintKeys();
-  if(data.key) $("ssh-key").value = data.key.id;
-  setMessage("key-note", ok
-    ? "Key " + (data.key ? data.key.name : "") + " added — it will be used to deploy."
-    : "Could not store that key.", !ok);
+  if(ok && data.key){ $("ssh-key").value = data.key.id; paintKeys(); }
+  setMessage("key-note", ok ? t("fleet.key_added", {name: (data.key && data.key.name) || file.name})
+                            : error, !ok);
 }
 async function removeKey(){
   const id = $("ssh-key").value;
   if(!id || id.indexOf("file:") === 0) return;
-  const agreed = await confirmAction({title:"Remove this key?",
-    body:'<p class="muted small">It is deleted from this node\'s encrypted store. Deployments ' +
-      "that used it will need another credential.</p>",
-    confirmLabel:"Remove key", danger:true});
+  const agreed = await confirmAction({title:t("fleet.remove_this_key"),
+    body:'<p class="small">' + say("fleet.the_key_is_deleted_here") + "</p>",
+    confirmLabel:t("common.remove"), danger:true});
   if(!agreed) return;
-  const {data} = await apiJson("/api/fleet/keys-remove", "POST", {id});
-  KEYS = data.keys || KEYS;
+  const {ok, data, error} = await ask("/api/fleet/keys-remove", {id});
+  if(Array.isArray(data.keys)) KEYS = data.keys;
   paintKeys();
-  toast(t("fleet.key_removed"));
+  if(ok) toast(t("fleet.key_removed"), "ok"); else toast(error, "danger");
 }
 function syncSudoFields(){
   const own = $("ssh-sudo").checked;
@@ -1481,12 +1565,88 @@ function syncSudoFields(){
 }
 
 // ---- deployment ------------------------------------------------------------
+// A password sent to a machine is sent to whoever answers at its address. So the
+// keys it showed are put in front of somebody first, and what is agreed to is
+// pinned: the installation then talks to that key or to nobody. Asked once per
+// machine and key in the life of this page; a key the console says it already
+// knows (`known`) is not a question.
+const AGREED_KEYS = new Set();
+const keysOf = (host) => (host.keys || []).filter((key) => asText(key.line) && asText(key.fingerprint));
+const keyMark = (host) => host.ip + " " + host.port + " " + keysOf(host).map((key) => key.fingerprint).join(" ");
+// How an installation ended, machine by machine. What failed stays on screen with
+// what to do about it, until the next one starts or another search does.
+let FAILED = [], DEPLOY_FROM = "";
+function deployed(results){
+  const rows = asRows(results), bad = rows.filter((row) => row.ok !== true);
+  const stopped = bad.find(noInvitationFor);
+  setMessage("deploy-state", stopped && bad.length === rows.length ? t("fleet.deploy_stopped")
+    : t("fleet.done_succeeded", {good: rows.length - bad.length, length: rows.length}), bad.length > 0);
+  deployStopped(stopped);
+  FAILED = bad.filter((row) => !noInvitationFor(row));
+  paintFailed();
+}
+const keyToCompare = (row) => ["host_key_unconfirmed", "host_key_changed"].includes(row.code);
+function paintFailed(){
+  setHTML("deploy-failed", FAILED.map((row, index) => {
+    const words = reasonOf(row, t("fleet.failed")), own = asText(row.error);
+    return '<div class="notice danger"><span class="grow"><b class="mono">' + esc(asText(row.host)) + "</b><br>" +
+      esc(words) + (own && own !== words ? '<br><span class="tiny muted">' + esc(own) + "</span>" : "") + "</span>" +
+      (keyToCompare(row) ? '<button class="sm" data-compare="' + index + '">' + say("fleet.compare_the_key") +
+        "</button>" : "") + "</div>";
+  }).join(""));
+}
+// The machine showed a key nobody has agreed to, or not the one that was. It is
+// put in front of somebody; a yes pins it for the next try, and only for that
+// machine. The password is typed again: this page did not keep it.
+async function compareKey(row){
+  const index = HOSTS.findIndex((host) => host.ip === row.host);
+  const shown = Object.assign({ip:asText(row.host)}, HOSTS[index], {keys:asRows(row.keys)});
+  if(index < 0 || $("scan-from").value !== DEPLOY_FROM || !keysOf(shown).length){
+    setMessage("deploy-state", t("fleet.search_again_for_its_key", {name: shown.ip}), true);
+    return;
+  }
+  const changed = row.code === "host_key_changed";
+  const agreed = await confirmAction({title:t("fleet.do_you_recognise_these"),
+    body:(changed ? '<div class="notice danger">' + say("fleet.code_host_key_changed") + "</div>" : "") +
+      '<p class="small">' + say("fleet.compare_the_fingerprints") + "</p>" + hostKeysHTML(shown),
+    confirmLabel:t("fleet.they_match"), danger:true});
+  if(!agreed || HOSTS[index].ip !== shown.ip) return;
+  HOSTS[index] = shown;
+  AGREED_KEYS.add(keyMark(shown));
+  PICKED = {[index]:true};
+  $$("#hosts [data-host]").forEach((box) => { box.checked = box.dataset.host === String(index); });
+  FAILED = FAILED.filter((entry) => entry !== row);
+  paintFailed(); updateCount();
+  setMessage("deploy-state", t("fleet.key_agreed_type_the_password", {name: shown.ip}));
+  $("ssh-pass").focus();
+}
+$("deploy-failed").addEventListener("click", (event) => {
+  const button = event.target.closest("[data-compare]");
+  if(button && FAILED[button.dataset.compare]) compareKey(FAILED[button.dataset.compare]);
+});
+const hostKeysHTML = (host) => '<p class="small"><b class="mono">' + esc(host.ip) + ":" + esc(host.port) + "</b>" +
+  keysOf(host).map((key) => '<br><span class="mono tiny fp">' + esc(key.fingerprint) + "</span>").join("") + "</p>";
+async function agreeOnKeys(hosts){
+  const blank = hosts.filter((host) => !keysOf(host).length);
+  if(blank.length){
+    setMessage("deploy-state", t("fleet.no_key_to_recognise",
+      {names: blank.map((host) => host.ip).join(", ")}), true);
+    return false;
+  }
+  const fresh = hosts.filter((host) => !AGREED_KEYS.has(keyMark(host)) &&
+    !(host.known === true || keysOf(host).every((key) => key.known === true)));
+  if(!fresh.length) return true;
+  const agreed = await confirmAction({title:t("fleet.do_you_recognise_these"),
+    body:'<p class="small">' + say("fleet.compare_the_fingerprints") + "</p>" +
+      fresh.map(hostKeysHTML).join(""),
+    confirmLabel:t("fleet.they_match_install"), danger:true});
+  if(agreed) fresh.forEach((host) => AGREED_KEYS.add(keyMark(host)));
+  return agreed;
+}
 async function deploy(event){
-  const targets = Object.keys(PICKED).map((index) => {
-    const host = HOSTS[index];
-    return {ip:host.ip, port:host.port, label:host.ip,
-            known_hosts:(host.keys || []).map((key) => key.line).filter(Boolean)};
-  });
+  const hosts = Object.keys(PICKED).map((index) => HOSTS[index]);
+  const targets = hosts.map((host) => ({ip:host.ip, port:host.port, label:host.ip,
+    known_hosts:keysOf(host).map((key) => key.line)}));
   if(!targets.length || !capsOf($("deploy-caps")).length) return;
   const body = {
     node:$("scan-from").value, targets,
@@ -1499,7 +1659,6 @@ async function deploy(event){
     sudo_password:$("ssh-sudo").checked ? null : ($("sudo-pass").value || null),
     mode:(document.querySelector('input[name="dep-mode"]:checked') || {}).value || "system",
     caps:capsOf($("deploy-caps")),
-    auto_update:$("deploy-auto").checked,
     alone:!$("deploy-none").hidden && $("deploy-alone").checked,
     // What the install itself should be. Blank means "whatever install.sh
     // would have chosen", which is the only sensible default for a path.
@@ -1522,28 +1681,26 @@ async function deploy(event){
     setMessage("deploy-state",
       t("fleet.a_system_install_needs_root_tick"),
       true);
+    $("deploy-options").open = true;
     return;
   }
+  if(!await agreeOnKeys(hosts)) return;
+  DEPLOY_FROM = body.node;
   await withBusy(event ? event.target : $("deploy-btn"), async () => {
     setMessage("deploy-state", t("fleet.deploying_watch_activity"));
+    FAILED = []; paintFailed();
     const {ok, data, error} = await ask("/api/fleet/provision", body,
                                         t("fleet.deployment_failed_to_start"));
-    const stopped = Array.isArray(data.results)
-      ? data.results.find((result) => result.why) : null;
-    DEPLOY_FROM = body.node;
-    deployStopped(stopped);
+    const stopped = asRows(data.results).some(noInvitationFor);
+    deployStopped(null);
     // Drop the secrets from the DOM as soon as the run has been handed over, which
     // one that stopped before the first machine was not.
     if(!stopped){ $("ssh-pass").value = ""; $("ssh-kpass").value = ""; }
     if(!ok){
       setMessage("deploy-state", data.error
         ? t("fleet.deployment_refused_because", {reason: error}) : error, true);
-    }else if(stopped && !data.results.some((result) => result.ok)){
-      setMessage("deploy-state", t("fleet.deploy_stopped"), true);
     }else if(Array.isArray(data.results)){
-      const good = data.results.filter((result) => result.ok).length;
-      setMessage("deploy-state", t("fleet.done_succeeded", {good, length: data.results.length}),
-                 good !== data.results.length);
+      deployed(data.results);
     }else if(data.rid){
       // Remote: the outcome arrives through the polled job list.
       DEPLOY_RID = data.rid;
@@ -1568,50 +1725,52 @@ function paintGroups(){
   setHTML("groups", groups.length ? '<div class="chips">' + groups.map((group) => {
     const live = (group.nodes || []).filter((id) => managed.has(id));
     return '<span class="chip"><b>' + esc(group.name) + "</b>" +
-      '<span class="muted">' + plural(live.length, "node") + "</span>" +
+      '<span class="muted">' + say("fleet.machines_count", {count: live.length}) + "</span>" +
       '<button class="sm" data-group-update="' + esc(group.name) + '"' +
-      (live.length ? "" : " disabled") + ">Update group</button>" +
-      '<button class="sm ghost" data-group-edit="' + esc(group.name) + '">Edit</button>' +
+      (live.length ? "" : " disabled") + ">" + say("fleet.update_the_group") + "</button>" +
+      '<button class="sm ghost" data-group-edit="' + esc(group.name) + '">' + say("common.edit") + "</button>" +
       "</span>";
   }).join("") + "</div>" : "");
 }
 function groupDialog(name){
   const existing = (ST.groups || []).find((group) => group.name === name);
   const members = new Set(existing ? existing.nodes || [] : []);
-  $("modal-title").textContent = existing ? "Group " + name : "New group";
+  $("modal-title").textContent = existing ? t("fleet.group_named", {name}) : t("fleet.new_group");
   $("modal-body").innerHTML =
-    '<p class="muted small">A group is local to this console. Nothing is sent to the nodes in ' +
-    "it, and being in one grants nobody anything.</p>" +
-    '<label class="field"><span data-i18n="fleet.name">Name</span><input id="gp-name" value="' +
-    esc(name || "") + '" placeholder="production, homelab, edge…"></label>' +
-    '<div class="field"><span data-i18n="fleet.nodes">Nodes</span><div id="gp-nodes" class="cap-pick"></div></div>' +
-    '<div class="btn-row"><button id="gp-ok" class="primary" data-i18n="common.save">Save</button>' +
-    (existing ? '<button id="gp-del" class="danger" data-i18n="fleet.delete_group">Delete group</button>' : "") +
-    '<button id="gp-no" data-i18n="common.cancel">Cancel</button></div><p id="gp-msg" class="msg"></p>';
+    '<label class="field"><span>' + say("fleet.name") + '</span><input id="gp-name" autocomplete="off" value="' +
+    esc(name || "") + '"></label>' +
+    '<div class="field"><span>' + say("fleet.machines") + '</span><div id="gp-nodes" class="cap-pick"></div></div>' +
+    '<div class="btn-row"><button id="gp-ok" class="primary">' + say("common.save") + "</button>" +
+    (existing ? '<button id="gp-del" class="danger">' + say("fleet.delete_group") + "</button>" : "") +
+    '<button id="gp-no">' + say("common.cancel") + '</button></div><p id="gp-msg" class="msg"></p>';
   $("gp-nodes").innerHTML = (ST.managed || []).map((node) =>
     '<label class="check card-like"><input type="checkbox" value="' + esc(node.id) + '"' +
-    (members.has(node.id) ? " checked" : "") + "><span><b>" +
-    esc(node.label || node.pseudo || shortId(node.id)) + "</b><br>" +
-    esc(shortId(node.id)) + "</span></label>").join("")
-    || emptyHTML("No node yet", "Ask a node to let you manage it first.");
+    (members.has(node.id) ? " checked" : "") + "><span><b>" + esc(nameOf(node)) + "</b><br>" +
+    esc(shortId(node.id)) + "</span></label>").join("") || emptyHTML(t("fleet.no_machine_yet"));
   $("gp-ok").addEventListener("click", (event) => withBusy(event.target, async () => {
     const wanted = $("gp-name").value.trim();
     if(!wanted){ setMessage("gp-msg", t("fleet.a_group_needs_a_name"), true); return; }
     const nodes = $$("#gp-nodes input:checked").map((box) => box.value);
-    // Renaming is a delete and a create: the name *is* the key, so there is no
-    // second identity to keep in step with it.
-    if(existing && wanted !== name){
-      await api("/api/fleet/groups", "POST", {op:"remove", group:name});
+    // One step for the name, so that a new one refused has not cost the group.
+    let {ok, error} = existing && wanted !== name
+      ? await ask("/api/fleet/groups", {op:"rename", group:name, to:wanted}, t("fleet.that_group_name_was_refused"))
+      : {ok:true, error:""};
+    if(ok) ({ok, error} = await ask("/api/fleet/groups",
+      {op:"set", group:wanted, nodes, create:!existing}, t("fleet.that_group_name_was_refused")));
+    await poll();
+    if(!ok){
+      const taken = wanted !== name && (ST.groups || []).some((group) => group.name === wanted);
+      setMessage("gp-msg", taken ? t("fleet.another_group_has_that_name") : error, true);
+      return;
     }
-    const {ok} = await apiJson("/api/fleet/groups", "POST",
-                               {op:"set", group:wanted, nodes});
-    if(!ok){ setMessage("gp-msg", t("fleet.that_group_name_was_refused"), true); return; }
-    $("modal").close(); toast(t("fleet.group_saved"), "ok"); poll();
+    $("modal").close(); toast(t("fleet.group_saved"), "ok");
   }));
   if(existing){
     $("gp-del").addEventListener("click", (event) => withBusy(event.target, async () => {
-      await api("/api/fleet/groups", "POST", {op:"remove", group:name});
-      $("modal").close(); toast(t("fleet.group_deleted")); poll();
+      const {ok, error} = await ask("/api/fleet/groups", {op:"remove", group:name});
+      poll();
+      if(!ok){ setMessage("gp-msg", error, true); return; }
+      $("modal").close(); toast(t("fleet.group_deleted"), "ok");
     }));
   }
   $("gp-no").addEventListener("click", () => $("modal").close());
@@ -1620,26 +1779,32 @@ function groupDialog(name){
 }
 function nodeGroupsDialog(id){
   const held = new Set(groupsOf(id));
-  $("modal-title").textContent = t("fleet.groups_for", {id: shortId(id)});
+  $("modal-title").textContent = t("fleet.groups_for", {name: machineName(id)});
   $("modal-body").innerHTML =
-    '<p class="muted small">A node can be in several. Ticking one here is the same edit as ' +
-    "adding it from the group's own row — there is one membership list, not two.</p>" +
     '<div id="ng-list" class="cap-pick"></div>' +
-    '<label class="field"><span data-i18n="fleet.or_a_new_group">Or a new group</span><input id="ng-new" ' +
-    'placeholder="name it"></label>' +
-    '<div class="btn-row"><button id="ng-ok" class="primary" data-i18n="console.apply">Apply</button>' +
-    '<button id="ng-no" data-i18n="common.cancel">Cancel</button></div>';
+    '<label class="field"><span>' + say("fleet.or_a_new_group") + '</span><input id="ng-new" autocomplete="off"></label>' +
+    '<div class="btn-row"><button id="ng-ok" class="primary">' + say("console.apply") + "</button>" +
+    '<button id="ng-no">' + say("common.cancel") + '</button></div><p id="ng-msg" class="msg"></p>';
   $("ng-list").innerHTML = (ST.groups || []).map((group) =>
     '<label class="check card-like"><input type="checkbox" value="' + esc(group.name) + '"' +
     (held.has(group.name) ? " checked" : "") + "><span><b>" + esc(group.name) +
-    "</b><br>" + plural((group.nodes || []).length, "node") + "</span></label>").join("")
-    || '<p class="muted small" data-i18n="fleet.no_group_yet_name_one_below">No group yet — name one below.</p>';
+    "</b><br>" + say("fleet.machines_count", {count: (group.nodes || []).length}) + "</span></label>").join("")
+    || '<p class="muted small">' + say("fleet.no_group_yet_name_one_below") + "</p>";
   $("ng-ok").addEventListener("click", (event) => withBusy(event.target, async () => {
     const groups = $$("#ng-list input:checked").map((box) => box.value);
     const fresh = $("ng-new").value.trim();
     if(fresh && !groups.includes(fresh)) groups.push(fresh);
-    await api("/api/fleet/groups", "POST", {op:"node", node:id, groups});
-    $("modal").close(); toast(t("fleet.groups_updated"), "ok"); poll();
+    const {ok, data, error} = await ask("/api/fleet/groups", {op:"node", node:id, groups});
+    poll();
+    // The answer is the groups this machine is in now. One missing from it was
+    // refused — a name that is not usable, or one group too many.
+    const kept = Array.isArray(data.groups) ? asTexts(data.groups) : groups;
+    const lost = groups.filter((name) => !kept.includes(name));
+    if(!ok || lost.length){
+      setMessage("ng-msg", ok ? t("fleet.not_added_to", {names: lost.join(", ")}) : error, true);
+      return;
+    }
+    $("modal").close(); toast(t("fleet.groups_updated"), "ok");
   }));
   $("ng-no").addEventListener("click", () => $("modal").close());
   $("modal").showModal();
@@ -1663,10 +1828,11 @@ function dockerNodes(){
 // `DK.node` is only what the panel shows, and by the time an answer is in — or a
 // question answered — it can be another one.
 async function dockerCall(node, op, extra){
-  if(!node) throw new Error("pick a machine first");
+  if(!node) throw new Error(t("fleet.choose_a_machine_first"));
   const answer = await apiJson("/api/fleet/docker", "POST",
                                Object.assign({node, op}, extra || {}));
-  if(!answer.ok) throw new Error((answer.data && answer.data.error) || "that was refused");
+  if(!answer.ok) throw refusal(reasonOf(answer.data, t("fleet.that_change_was_refused")),
+                               asRecord(answer.data).code);
   return dockerAnswer(op, answer.data);
 }
 // What a machine answered, in the shapes the panel draws.
@@ -1701,7 +1867,7 @@ async function dockerSlow(node, op, extra){
     const answer = await dockerCall(node, "answer", {rid:started.rid});
     if(!answer.pending) return answer;
   }
-  throw new Error("that machine stopped answering about it");
+  throw refusal(t("fleet.that_machine_did_not_answer"), "no_answer");
 }
 // Something long running, drawn as running wherever it shows, for as long as
 // it runs — and only on the machine it was started on. Two machines have a stack
@@ -1802,28 +1968,47 @@ async function dockerLoadTab(sub, force){
 // ---- what is drawn -----------------------------------------------------------
 // Which stacks *Update* also brings up on that node. Read from the ledger, not
 // from a checkbox: it is a choice this console remembers about a machine, and
-// the node card's Update button reads the same one.
-function dockerChosen(){
-  const node = (ST.managed || []).find((entry) => entry.id === DK.node);
+// the node card's Update button reads the same one. While a change is on its way
+// the choice being written stands in for it (`CHOSEN`): each request carries the
+// whole list, so the second of two quick ticks has to start from the first.
+const CHOSEN = {};
+function dockerChosen(id){
+  if(CHOSEN[id]) return CHOSEN[id].stacks;
+  const node = (ST.managed || []).find((entry) => entry.id === id);
   return new Set((node && node.update_stacks) || []);
+}
+async function chooseStack(id, stack, wanted){
+  const stacks = new Set(dockerChosen(id));
+  if(wanted) stacks.add(stack); else stacks.delete(stack);
+  const held = CHOSEN[id] || (CHOSEN[id] = {last:Promise.resolve()});
+  held.stacks = stacks;
+  // One at a time, in the order they were ticked.
+  const mine = held.last = held.last.then(() => ask("/api/fleet/stacks", {node:id, stacks:[...stacks]}));
+  const {ok, error} = await mine;
+  if(!ok) toast(error, "danger");
+  if(CHOSEN[id] !== held || held.last !== mine) return;
+  await poll();
+  if(held.last === mine) delete CHOSEN[id];
+  paintDocker();
 }
 function stat(value, key, tone){
   return '<div class="stat' + (tone ? " " + tone : "") + '"><span class="v">' +
     esc(String(value)) + '</span><span class="k">' + esc(key) + "</span></div>";
 }
-// A word a machine sent, looked up here: only our own entries count, or one named
-// `constructor` finds something that is not a colour.
-const known = (table, word) => Object.prototype.hasOwnProperty.call(table, word);
+const STATE_WORDS = {
+  running:[t("fleet.state_running"), "ok"], restarting:[t("fleet.state_restarting"), "warn"],
+  paused:[t("fleet.state_paused"), "warn"], created:[t("fleet.state_created"), ""],
+  exited:[t("fleet.state_stopped"), "danger"], dead:[t("fleet.state_dead"), "danger"],
+};
 function stateBadge(state){
-  const tones = {running:"ok", restarting:"warn", paused:"warn", created:"",
-                 exited:"danger", dead:"danger"};
-  return badge(state || "unknown", known(tones, state) ? tones[state] : "");
+  const [word, tone] = known(STATE_WORDS, state) ? STATE_WORDS[state] : [state || t("common.unknown"), ""];
+  return badge(word, tone);
 }
 // What a check said about one container, as a word and a colour.
 const UPDATE_WORDS = {
-  outdated:["update available", "warn"], pulled:["newer image here", "info"],
-  current:["up to date", "ok"], pinned:["pinned", ""], local:["local image", ""],
-  unknown:["could not check", ""],
+  outdated:[t("fleet.update_available"), "warn"], pulled:[t("fleet.newer_image_here"), "info"],
+  current:[t("fleet.up_to_date"), "ok"], pinned:[t("fleet.pinned"), ""], local:[t("fleet.local_image"), ""],
+  unknown:[t("fleet.could_not_check"), ""],
 };
 function updateBadge(id){
   const state = DK.check && DK.check.containers && DK.check.containers[id];
@@ -1831,17 +2016,18 @@ function updateBadge(id){
   const [word, tone] = known(UPDATE_WORDS, state) ? UPDATE_WORDS[state] : [state, ""];
   return badge(word, tone);
 }
+const canUpdate = (stack) => stack.own !== true || stack.method === "portainer";
 function stackNeedsUpdate(stack){
-  if(!DK.check) return false;
+  if(!DK.check || !canUpdate(stack)) return false;
   return (stack.services || []).some((row) =>
     ["outdated", "pulled"].includes(DK.check.containers[row.container]));
 }
 function portainerWord(info){
   const pt = (info && info.portainer) || {};
-  if(pt.connected) return ["connected", "ok"];
-  if(pt.server) return ["found", "warn"];
-  if(pt.agent) return ["agent", ""];
-  return ["none", ""];
+  if(pt.connected) return [t("state.connected"), "ok"];
+  if(pt.server) return [t("fleet.not_connected"), "warn"];
+  if(pt.agent) return [t("fleet.agent_only"), ""];
+  return [t("common.none"), ""];
 }
 function useText(id){
   const use = DK.stats[id];
@@ -1851,13 +2037,12 @@ function useText(id){
 function paintDockerSummary(){
   const nodes = dockerNodes();
   if(!nodes.length){
-    setHTML("dk-summary", emptyHTML("No machine has granted docker",
-      "A machine you manage has to grant the docker right before it can be read here. " +
-      "It is root on that machine, so it is never granted by default."));
+    setHTML("dk-summary", emptyHTML(t("fleet.no_machine_allows_docker"),
+      t("fleet.docker_is_asked_for")));
     return;
   }
   if(DK.error){
-    setHTML("dk-summary", errorHTML("That machine did not answer", DK.error));
+    setHTML("dk-summary", errorHTML(t("fleet.docker_could_not_be_read"), DK.error));
     return;
   }
   const info = DK.overview;
@@ -1866,55 +2051,51 @@ function paintDockerSummary(){
     return;
   }
   if(!info.engine){
-    setHTML("dk-summary", errorHTML("No docker to drive on that machine",
-      (info.problem || "") + ". Install docker there, or re-run install.sh --docker so " +
-      "the node's account can reach the socket."));
+    setHTML("dk-summary", errorHTML(t("fleet.no_docker_to_drive_there"),
+      t("fleet.install_docker_there", {command: "install.sh --docker"}) +
+      (asText(info.problem) ? " (" + asText(info.problem) + ")" : "")));
     return;
   }
   const [ptWord, ptTone] = portainerWord(info);
-  let updates = "not checked", tone = "";
+  let updates = t("fleet.not_checked"), tone = "";
   if(DK.check){
     const waiting = Object.values(DK.check.containers || {})
       .filter((state) => state === "outdated" || state === "pulled").length;
-    updates = waiting ? waiting + " behind" : "up to date";
+    updates = waiting ? t("fleet.to_update", {count: waiting}) : t("fleet.up_to_date");
     tone = waiting ? "warn" : "ok";
   }
   setHTML("dk-summary", '<div class="stats">' +
-    stat((info.running || 0) + " / " + (info.containers || 0), "containers running", "accent") +
-    stat(DK.stacks ? DK.stacks.length : (info.stacks || 0), "stacks") +
-    stat(updates, "updates", tone) +
-    stat(info.version || "—", "docker engine") +
-    stat(info.compose || "not installed", "docker compose", info.compose ? "" : "warn") +
-    stat(ptWord, "portainer", ptTone) + "</div>");
+    stat((info.running || 0) + " / " + (info.containers || 0), t("fleet.containers_running"), "accent") +
+    stat(DK.stacks ? DK.stacks.length : (info.stacks || 0), t("fleet.stacks")) +
+    stat(updates, t("fleet.updates"), tone) +
+    stat(info.version || "—", "Docker") +
+    stat(info.compose || t("fleet.not_installed"), "Docker Compose", info.compose ? "" : "warn") +
+    stat(ptWord, "Portainer", ptTone) + "</div>");
 }
 
 function stackOwner(stack){
   if(stack.owner === "portainer")
-    return badge("Portainer" + (stack.portainer_id ? " · stack " + stack.portainer_id : ""),
-                 "accent");
-  return badge(stack.nmesh ? "compose · deployed from here" : "compose");
+    return badge("Portainer", "accent");
+  return badge("Compose");
 }
 function stackStateBadge(stack){
-  if(!stack.total) return badge("stopped");
-  if(stack.running === stack.total) return badge(stack.total + " running", "ok");
-  if(!stack.running) return badge("stopped", "danger");
-  return badge(stack.running + " of " + stack.total + " running", "warn");
+  if(!stack.total || !stack.running) return badge(t("fleet.state_stopped"), stack.total ? "danger" : "");
+  if(stack.running === stack.total) return badge(t("fleet.state_running"), "ok");
+  return badge(t("fleet.partly_running", {running: stack.running, total: stack.total}), "warn");
 }
 // Where the stack comes from, said in the words an operator would look for.
 function stackSource(stack){
-  if(stack.owner === "portainer"){
-    return stack.portainer_api ? "Held by Portainer, which is connected here" +
-      (stack.git ? " — redeployed from its git repository" : "")
-      : "Held by Portainer, which is not connected here";
-  }
-  if(!(stack.files || []).length) return "No compose file is recorded for it";
-  return (stack.files || []).join(", ") + (stack.files_ok ? "" : " — not readable by the node");
+  if(stack.owner === "portainer")
+    return t(stack.portainer_api ? "fleet.held_by_portainer" : "fleet.held_by_portainer_not_connected");
+  if(!(stack.files || []).length) return t("fleet.no_compose_file_known");
+  return stack.files.join(", ") + (stack.files_ok ? "" : " — " + t("fleet.not_readable"));
 }
+const headed = (keys) => '<div class="table-wrap"><table><thead><tr>' +
+  keys.map((key) => "<th>" + (key ? say(key) : "") + "</th>").join("") + "</tr></thead><tbody>";
 function serviceRows(stack){
   if(!(stack.services || []).length)
-    return '<p class="muted small flush" data-i18n="fleet.nothing_of_it_runs_on_this_machine">Nothing of it runs on this machine.</p>';
-  return '<div class="table-wrap"><table><thead><tr><th data-i18n="fleet.service">Service</th><th data-i18n="fleet.image">Image</th>' +
-    "<th>State</th><th>Use</th><th>Image status</th><th></th></tr></thead><tbody>" +
+    return '<p class="muted small flush">' + say("fleet.nothing_of_it_runs_on_this_machine") + "</p>";
+  return headed(["fleet.service", "fleet.image", "fleet.state", "fleet.usage", "fleet.version", ""]) +
     stack.services.map((row) =>
       "<tr><td><b>" + esc(row.service || row.name) + "</b>" +
       '<div class="tiny muted mono truncate">' + esc(row.name) + "</div></td>" +
@@ -1925,7 +2106,7 @@ function serviceRows(stack){
       "<td>" + updateBadge(row.container) + "</td>" +
       '<td class="tight"><button class="sm ghost" data-dk="logs" data-id="' +
       esc(row.container) + '" data-label="' + esc(row.service || row.name) +
-      '">Logs</button></td></tr>').join("") + "</tbody></table></div>";
+      '">' + say("fleet.logs") + "</button></td></tr>").join("") + "</tbody></table></div>";
 }
 function stackCard(stack){
   const key = "stack:" + stack.name;
@@ -1934,32 +2115,34 @@ function stackCard(stack){
   const running = stack.running > 0;
   const off = busy ? " disabled" : "";
   const result = DK.results[dkOn(DK.node, stack.name)];
-  const chosen = dockerChosen().has(stack.name);
+  const chosen = dockerChosen(DK.node).has(stack.name);
+  // The stack this node runs in: stopped or changed from here, nothing would be
+  // left to start it again. Only Portainer can, from outside it.
+  const own = stack.own === true, updatable = canUpdate(stack);
+  const act = (action, label, kind) => own ? "" : '<button class="sm ' + (kind || "") + '" data-dk="stack" data-action="' +
+    action + '" data-stack="' + name + '"' + off + ">" + say(label) + "</button>";
+  const update = (kind) => !updatable ? "" : '<button class="sm ' + kind + '" data-dk="update" data-stack="' + name + '"' + off +
+    ">" + say("fleet.update") + "</button>";
   return '<article class="card"><div class="card-head"><div class="grow">' +
     '<h2 class="row wrap">' + name + " " + stackOwner(stack) + " " + stackStateBadge(stack) +
-    (stackNeedsUpdate(stack) ? " " + badge("update available", "warn") : "") + "</h2>" +
-    '<div class="sub">' + esc(stackSource(stack)) + "</div></div>" +
-    '<div class="btn-row">' +
-    '<button class="sm primary" data-dk="update" data-stack="' + name + '"' + off + ">Update</button>" +
-    '<button class="sm" data-dk="stack" data-action="' + (running ? "stop" : "start") +
-      '" data-stack="' + name + '"' + off + ">" + (running ? "Stop" : "Start") + "</button>" +
-    (running ? '<button class="sm" data-dk="stack" data-action="restart" data-stack="' + name +
-      '"' + off + ">Restart</button>" : "") +
-    '<button class="sm ghost" data-dk="file" data-stack="' + name + '">File</button>' +
-    "</div></div>" +
-    '<div class="card-body stack">' + serviceRows(stack) +
-    '<p class="muted small flush"><b data-i18n="fleet.update">Update</b> ' + esc(stack.why || "") + ".</p>" +
+    (stackNeedsUpdate(stack) ? " " + badge(t("fleet.update_available"), "warn") : "") + "</h2></div>" +
+    (running ? update("primary") : act("start", "fleet.start", "primary")) + "</div>" +
+    '<div class="card-body stack">' + (own ? '<p class="muted small flush">' +
+      say(updatable ? "fleet.own_stack_through_portainer" : "fleet.own_stack") + "</p>" : "") + serviceRows(stack) +
     (busy ? '<div class="row"><progress class="meter"></progress><span class="small nowrap" ' +
       'data-since="' + busy.since + '">' + esc(busy.label) + "</span></div>" : "") +
     (!busy && result ? '<div class="notice ' + (result.ok ? "ok" : "danger") + '">' +
       '<span class="grow">' + esc(result.text) + "</span>" +
       (result.output ? '<button class="sm ghost" data-dk="output" data-stack="' + name +
-        '">Output</button>' : "") + "</div>" : "") +
-    "</div>" +
-    '<div class="card-foot"><label class="check" title="Update on the machine\'s card also ' +
-    'brings this stack up to date"><input type="checkbox" role="switch" data-dk-pick="' + name +
-    '"' + (chosen ? " checked" : "") + "><span>Include in this machine's Update</span></label></div>" +
-    "</article>";
+        '">' + say("fleet.details") + "</button>" : "") + "</div>" : "") +
+    fold("stack " + DK.node + " " + stack.name,
+      '<p class="muted small flush">' + esc(stackSource(stack)) + "</p>" +
+      '<div class="btn-row">' + (running ? act("restart", "fleet.restart") + act("stop", "fleet.stop", "danger")
+        : update("")) + '<button class="sm" data-dk="file" data-stack="' + name + '">' +
+      say("fleet.compose_file") + "</button></div>" +
+      (updatable ? '<label class="check"><input type="checkbox" role="switch" data-dk-pick="' + name + '"' +
+        (chosen ? " checked" : "") + "><span>" + say("fleet.update_with_the_machine") + "</span></label>" : "")) +
+    "</div></article>";
 }
 function paintDockerStacks(){
   const all = DK.stacks;
@@ -1971,44 +2154,42 @@ function paintDockerStacks(){
   const shown = all.filter((stack) => !filter || stack.name.toLowerCase().includes(filter) ||
     (stack.services || []).some((row) => (row.image + " " + row.service).toLowerCase().includes(filter)));
   setHTML("dk-stacks", shown.map(stackCard).join("") ||
-    (all.length ? emptyHTML("No stack matches that filter")
-      : emptyHTML("No stack on this machine",
-          "A stack is a compose project, deployed by compose or by Portainer. Deploy one, or " +
-          "look at the containers that run on their own.")));
+    (all.length ? emptyHTML(t("fleet.nothing_matches"))
+      : emptyHTML(t("fleet.no_stack_on_this_machine"), t("fleet.a_stack_is"))));
   const behind = all.filter(stackNeedsUpdate);
   $("dk-update-all").hidden = !behind.length;
   $("dk-update-all").textContent = t("fleet.update_stacks", {count: behind.length});
   $("dk-check").disabled = !!dockerBusy("check");
-  $("dk-check").textContent = dockerBusy("check") ? "Checking…" : "Check for updates";
+  $("dk-check").textContent = dockerBusy("check") ? t("fleet.checking") : t("console.check_for_updates");
   $("dk-checked").textContent = DK.check
-    ? "Checked " + fmtAgo((Date.now() - DK.checkedAt) / 1000) : "";
+    ? t("fleet.checked_at", {time: fmtTime(DK.checkedAt / 1000)}) : "";
 }
 
 function containerRow(entry){
   const running = entry.state === "running";
   const key = "ct:" + entry.id;
   const off = dockerBusy(key) ? " disabled" : "";
-  const id = esc(entry.id);
+  const row = (what, action, label, kind) => '<button class="sm ' + kind + '" data-dk="' + what +
+    '" data-action="' + action + '" data-id="' + esc(entry.id) + '" data-label="' +
+    esc(entry.name || shortId(entry.id)) + '" data-project="' + esc(entry.project) + '"' +
+    (what === "logs" ? "" : off) + ">" + say(label) + "</button>";
   return "<tr><td><b class=\"truncate\">" + esc(entry.name || shortId(entry.id)) + "</b>" +
     (entry.ports.length ? '<div class="tiny muted mono">' + esc(entry.ports.join("  ")) +
+      "</div>" : "") + (entry.own === true ? '<div class="tiny muted own">' + say("fleet.own_container") +
       "</div>" : "") + "</td>" +
     '<td class="mono tiny">' + esc(entry.image) + "</td>" +
     "<td>" + (entry.project ? badge(entry.project) : '<span class="muted tiny">—</span>') + "</td>" +
     "<td>" + stateBadge(entry.state) + "</td>" +
     '<td class="mono tiny nowrap">' + esc(useText(entry.id)) + "</td>" +
-    "<td>" + (dockerBusy(key) ? badge("updating…", "info") : updateBadge(entry.id)) + "</td>" +
-    '<td class="tight"><span class="btn-row">' +
-    '<button class="sm" data-dk="act" data-action="' + (running ? "stop" : "start") +
-      '" data-id="' + id + '"' + off + ">" + (running ? "Stop" : "Start") + "</button>" +
-    (running ? '<button class="sm" data-dk="act" data-action="restart" data-id="' + id + '"' +
-      off + ">Restart</button>" : "") +
-    // Inside a stack, the stack's Update is the one that knows its owner.
-    (entry.project ? "" : '<button class="sm" data-dk="recreate" data-id="' + id +
-      '" data-label="' + esc(entry.name) + '"' + off + ">Update</button>") +
-    '<button class="sm ghost" data-dk="logs" data-id="' + id + '" data-label="' +
-      esc(entry.name) + '">Logs</button>' +
-    '<button class="sm danger" data-dk="remove" data-id="' + id + '" data-label="' +
-      esc(entry.name) + '"' + off + ">Remove</button></span></td></tr>";
+    "<td>" + (dockerBusy(key) ? badge(t("fleet.updating"), "info") : updateBadge(entry.id)) + "</td>" +
+    '<td class="tight">' + (entry.own === true ? row("logs", "", "fleet.logs", "ghost")
+    : (running ? row("logs", "", "fleet.logs", "ghost") : row("act", "start", "fleet.start", "")) +
+    fold("container " + DK.node + " " + entry.id, '<div class="btn-row">' +
+      (running ? row("act", "restart", "fleet.restart", "") + row("act", "stop", "fleet.stop", "danger")
+               : row("logs", "", "fleet.logs", "ghost")) +
+      // Inside a stack, the stack's Update is the one that knows its owner.
+      (entry.project ? "" : row("recreate", "", "fleet.update", "")) +
+      row("remove", "", "common.remove", "danger") + "</div>")) + "</td></tr>";
 }
 function paintDockerContainers(){
   const all = DK.containers;
@@ -2018,17 +2199,17 @@ function paintDockerContainers(){
     (!filter || (entry.name + " " + entry.image + " " + entry.project).toLowerCase().includes(filter)));
   $$("[data-dk-scope]").forEach((button) =>
     button.setAttribute("aria-selected", button.dataset.dkScope === DK.scope ? "true" : "false"));
-  setHTML("dk-containers", shown.length ? '<div class="table-wrap"><table><thead><tr>' +
-    "<th>Name</th><th>Image</th><th>Stack</th><th>State</th><th>Use</th><th>Image status</th>" +
-    "<th></th></tr></thead><tbody>" + shown.map(containerRow).join("") + "</tbody></table></div>"
-    : emptyHTML(all.length ? "No container matches" : "No container on this machine"));
+  setHTML("dk-containers", shown.length ? headed(["fleet.name", "fleet.image", "fleet.stack",
+    "fleet.state", "fleet.usage", "fleet.version", ""]) + shown.map(containerRow).join("") + "</tbody></table></div>"
+    : emptyHTML(t(all.length ? "fleet.nothing_matches" : "fleet.no_container_on_this_machine")));
 }
 
 function paintDockerImages(){
   if(DK.images === null){ setHTML("dk-images", skeletonHTML(3)); return; }
   const used = new Set((DK.containers || []).map((entry) => entry.image_id));
   setHTML("dk-images", DK.images.length ? '<div class="table-wrap"><table><thead><tr>' +
-    '<th data-i18n="fleet.image">Image</th><th class="num" data-i18n="fleet.size">Size</th><th data-i18n="fleet.created">Created</th><th></th></tr></thead><tbody>' +
+    "<th>" + say("fleet.image") + '</th><th class="num">' + say("fleet.size") + "</th><th>" +
+    say("fleet.created") + "</th><th></th></tr></thead><tbody>" +
     DK.images.map((image) => {
       const name = image.tags[0] || image.id;
       return '<tr><td class="mono tiny">' + esc(name) +
@@ -2037,25 +2218,24 @@ function paintDockerImages(){
         '<td class="num">' + fmtBytes(image.size) + "</td>" +
         '<td class="nowrap">' + (image.created
           ? esc(new Date(image.created * 1000).toLocaleDateString()) : "—") + "</td>" +
-        '<td class="tight">' + (used.has(image.id) ? badge("in use", "ok")
+        '<td class="tight">' + (used.has(image.id) ? badge(t("fleet.in_use"), "ok")
           : '<button class="sm danger" data-dk="rmi" data-image="' + esc(name) +
-            '">Remove</button>') + "</td></tr>";
-    }).join("") + "</tbody></table></div>" : emptyHTML("No image on this machine"));
+            '">' + say("common.remove") + "</button>") + "</td></tr>";
+    }).join("") + "</tbody></table></div>" : emptyHTML(t("fleet.no_image_on_this_machine")));
 }
 function paintDockerStorage(){
   setHTML("dk-volumes", DK.volumes === null ? skeletonHTML(2) : DK.volumes.length
-    ? '<div class="table-wrap"><table><thead><tr><th data-i18n="fleet.name">Name</th><th data-i18n="fleet.driver">Driver</th></tr></thead><tbody>' +
+    ? headed(["fleet.name", "fleet.driver"]) +
       DK.volumes.map((volume) => '<tr><td class="mono tiny">' + esc(volume.name) + "</td><td>" +
         esc(volume.driver) + "</td></tr>").join("") + "</tbody></table></div>"
-    : emptyHTML("No volume"));
+    : emptyHTML(t("fleet.no_volume")));
   setHTML("dk-networks", DK.networks === null ? skeletonHTML(2) : DK.networks.length
-    ? '<div class="table-wrap"><table><thead><tr><th data-i18n="fleet.name">Name</th><th data-i18n="fleet.driver">Driver</th><th data-i18n="fleet.subnet">Subnet</th>' +
-      '<th class="num" data-i18n="fleet.containers">Containers</th></tr></thead><tbody>' +
+    ? headed(["fleet.name", "fleet.driver", "fleet.subnet", "fleet.containers"]) +
       DK.networks.map((network) => "<tr><td><b>" + esc(network.name) + "</b></td><td>" +
         esc(network.driver) + '</td><td class="mono tiny">' + esc(network.subnet || "—") +
         '</td><td class="num">' + esc(network.attached) + "</td></tr>").join("") +
       "</tbody></table></div>"
-    : emptyHTML("No network"));
+    : emptyHTML(t("fleet.no_network")));
 }
 
 // The Portainer tab is a conversation in three states: none here, found but
@@ -2070,70 +2250,60 @@ let PT_DRAWN = "";
 function paintDockerPortainer(){
   const key = portainerKey();
   const pt = (DK.overview && DK.overview.portainer) || null;
-  $("dk-n-portainer").textContent = pt && pt.connected ? "connected"
-    : pt && pt.server ? "found" : "";
+  $("dk-n-portainer").textContent = pt && pt.connected ? t("state.connected")
+    : pt && pt.server ? t("fleet.not_connected") : "";
   if(key === PT_DRAWN) return;
   PT_DRAWN = key;
   if(!pt){ setHTML("dk-portainer", DK.loading ? skeletonHTML(2) : ""); return; }
   const server = pt.server;
   let html = "";
   if(server){
-    html += '<article class="card"><div class="card-head"><div class="grow"><h2>Portainer ' +
-      "runs on this machine</h2><div class=\"sub\">Found from its container — no credential " +
-      "is needed to see it, or to see which stacks are its.</div></div>" +
-      stateBadge(server.state) + "</div>" +
+    html += '<article class="card"><div class="card-head"><div class="grow"><h2>' +
+      say("fleet.portainer_runs_here") + "</h2></div>" + stateBadge(server.state) + "</div>" +
       '<div class="card-body"><dl class="kv">' +
-      "<dt>Container</dt><dd>" + esc(server.name) + "</dd>" +
-      '<dt data-i18n="fleet.image">Image</dt><dd class="mono">' + esc(server.image) + "</dd>" +
-      "<dt>Edition</dt><dd>" + esc(server.edition) + "</dd>" +
-      '<dt data-i18n="fleet.address_here">Address here</dt><dd class="mono">' + esc(server.url || "publishes no port") + "</dd>" +
-      "</dl></div></article>";
+      "<dt>" + say("fleet.container") + "</dt><dd>" + esc(server.name) + "</dd>" +
+      "<dt>" + say("fleet.image") + '</dt><dd class="mono">' + esc(server.image) + "</dd>" +
+      "<dt>" + say("fleet.edition") + "</dt><dd>" + esc(server.edition) + "</dd>" +
+      "<dt>" + say("fleet.address_here") + '</dt><dd class="mono">' +
+      esc(server.url || t("fleet.publishes_no_port")) + "</dd></dl></div></article>";
   }else if(pt.agent){
-    html += '<div class="notice">This machine runs a Portainer agent: its stacks are deployed ' +
-      "by a Portainer elsewhere. Connect that Portainer to update them through it.</div>";
+    html += '<div class="notice">' + say("fleet.a_portainer_agent_runs_here") + "</div>";
   }
   if(pt.connected){
-    html += '<article class="card"><div class="card-head"><div class="grow"><h2 data-i18n="state.connected">Connected</h2>' +
-      '<div class="sub">Stacks Portainer owns are updated through its API — it pulls and ' +
-      "redeploys with the file and environment it holds, and its own record stays true." +
-      "</div></div>" + badge("connected", "ok") + "</div>" +
-      '<div class="card-body"><dl class="kv"><dt data-i18n="fleet.address">Address</dt><dd class="mono">' + esc(pt.url) +
-      "</dd><dt>Certificate</dt><dd>" + (pt.pinned ? "pinned" :
-        pt.url.startsWith("http:") ? "none: loopback only" : "verified by its chain") +
-      "</dd><dt>Token</dt><dd>kept in that node's encrypted drawer, never read back</dd></dl></div>" +
-      '<div class="card-foot"><button class="danger" data-dk="pt-forget" data-i18n="fleet.forget">Forget</button></div>' +
+    html += '<article class="card"><div class="card-head"><div class="grow"><h2>' + say("state.connected") +
+      '</h2><div class="sub">' + say("fleet.portainer_updates_its_own_stacks") + "</div></div>" +
+      badge(t("state.connected"), "ok") + "</div>" +
+      '<div class="card-body"><dl class="kv"><dt>' + say("fleet.address") + '</dt><dd class="mono">' + esc(pt.url) +
+      "</dd><dt>" + say("fleet.certificate") + "</dt><dd>" + say(pt.pinned ? "fleet.certificate_pinned"
+        : pt.url.startsWith("http:") ? "fleet.certificate_none" : "fleet.certificate_checked") +
+      "</dd></dl></div>" +
+      '<div class="card-foot"><button class="danger" data-dk="pt-forget">' + say("fleet.forget") + "</button></div>" +
       "</article>";
   }else{
     const suggested = (server && server.url) || "";
     const probe = DK.probe;
-    html += '<article class="card"><div class="card-head"><div class="grow"><h2>Connect ' +
-      (server ? "it" : "a Portainer") + "</h2>" +
-      '<div class="sub">Without it, a Portainer stack is updated by pulling its images and ' +
-      "recreating its containers with the settings they run with. Connected, it is " +
-      "redeployed by Portainer itself.</div></div></div>" +
+    html += '<article class="card"><div class="card-head"><div class="grow"><h2>' +
+      say("fleet.connect_portainer") + '</h2><div class="sub">' + say("fleet.why_connect_portainer") +
+      "</div></div></div>" +
       '<div class="card-body stack">' +
-      '<div class="toolbar"><label class="field grow"><span data-i18n="fleet.address_as_that_machine_reaches_it">Address, as that machine reaches it</span>' +
-      '<input id="pt-url" class="mono" value="' + esc((probe && probe.url) || suggested) +
-      '" placeholder="https, host and port" autocomplete="off" spellcheck="false"></label>' +
-      '<button class="ghost" data-dk="pt-probe" data-i18n="fleet.read_its_certificate">Read its certificate</button></div>' +
-      (probe ? '<div class="notice ok"><span class="grow">Portainer ' + esc(probe.version) +
-        " answers there." + (probe.fingerprint ? ' Its certificate: <span class="mono fp">' +
-        esc((probe.fingerprint.match(/../g) || []).join(":")) + "</span>" : "") + "</span></div>" +
+      '<div class="toolbar"><label class="field grow"><span>' + say("fleet.address_as_that_machine_reaches_it") +
+      '</span><input id="pt-url" class="mono" value="' + esc((probe && probe.url) || suggested) +
+      '" placeholder="127.0.0.1:9443" autocomplete="off" spellcheck="false"></label>' +
+      '<button class="ghost" data-dk="pt-probe">' + say("fleet.read_its_certificate") + "</button></div>" +
+      (probe ? '<div class="notice ok"><span class="grow">' +
+        say("fleet.portainer_answers", {version: probe.version}) + (probe.fingerprint
+          ? '<br><span class="mono fp">' + esc((probe.fingerprint.match(/../g) || []).join(":")) + "</span>" : "") +
+        "</span></div>" +
         (probe.fingerprint ? '<label class="check"><input id="pt-pin" type="checkbox" checked>' +
-          "<span>Trust this certificate (pin it). Compare it with the one your browser shows " +
-          "for Portainer if the address is not this machine's own.</span></label>" : "") : "") +
-      '<label class="field"><span data-i18n="fleet.access_token">Access token</span><input id="pt-token" type="password" ' +
+          "<span>" + say("fleet.trust_this_certificate") + "</span></label>" : "") : "") +
+      '<label class="field"><span>' + say("fleet.access_token") + '</span><input id="pt-token" type="password" ' +
       'autocomplete="new-password" placeholder="ptr_…">' +
-      '<span class="hint">In Portainer: your account, then Access tokens, then Add access ' +
-      "token. It is written to that node's encrypted drawer and never read back.</span></label>" +
-      '<div class="btn-row"><button class="primary" data-dk="pt-connect" data-i18n="console.connect">Connect</button></div>' +
+      '<span class="hint">' + say("fleet.where_the_token_is") + "</span></label>" +
+      '<div class="btn-row"><button class="primary" data-dk="pt-connect">' + say("console.connect") + "</button></div>" +
       '<p id="pt-msg" class="msg"></p></div></article>';
   }
-  if(!server && !pt.agent && !pt.connected){
-    html = '<div class="notice">No Portainer runs on this machine. Stacks deployed with compose ' +
-      "are updated from their own files; connect a Portainer below only if one elsewhere " +
-      "manages this machine.</div>" + html;
-  }
+  if(!server && !pt.agent && !pt.connected)
+    html = '<div class="notice">' + say("fleet.no_portainer_here") + "</div>" + html;
   setHTML("dk-portainer", html);
 }
 
@@ -2178,25 +2348,21 @@ async function updateStack(node, stack, quiet){
     const services = (stack.services || []).map((row) =>
       "<li><b>" + esc(row.service || row.name) + '</b> <span class="mono tiny">' +
       esc(row.image) + "</span></li>").join("");
-    const agreed = await confirmAction({title:"Update " + name + "?",
-      body:dockerOn(node) + '<p class="small">' + esc(stack.why || "") + ".</p>" +
-        (services ? '<ul class="small">' + services + "</ul>" : "") +
-        '<p class="muted small">A container whose image changed is recreated, so its service ' +
-        "is down for a few seconds. Volumes are kept.</p>",
-      confirmLabel:"Update"});
+    const agreed = await confirmAction({title:t("fleet.update_title", {name}),
+      body:dockerOn(node) + (services ? '<ul class="small">' + services + "</ul>" : "") +
+        '<p class="muted small">' + say("fleet.down_for_a_few_seconds") + "</p>",
+      confirmLabel:t("fleet.update")});
     if(!agreed) return false;
   }
   const key = dkOn(node, name);
   try{
-    const answer = await dockerRun(node, "stack:" + name, "Updating", "stack",
+    const answer = await dockerRun(node, "stack:" + name, t("fleet.updating"), "stack",
                                    {stack:name, action:"update"});
     const info = answer.info;
     const steps = asRows(info.steps);
     const text = info.through === "engine"
-      ? (info.updated ? plural(info.updated, "container") + " recreated on a newer image"
-                      : "Already on the newest images — nothing recreated")
-      : info.through === "portainer" ? "Redeployed by Portainer, images pulled"
-      : "Pulled and brought up with compose";
+      ? (info.updated ? t("fleet.containers_updated", {count: info.updated}) : t("fleet.already_up_to_date"))
+      : t("fleet.stack_updated");
     DK.results[key] = {ok:true, text, output:info.output ||
       steps.map((step) => step.service + ": " + step.result).join("\n")};
     if(!quiet) dockerSay(node, name + ": " + text, "ok");
@@ -2213,75 +2379,80 @@ async function updateStack(node, stack, quiet){
 async function updateAll(){
   const node = DK.node;
   const behind = (DK.stacks || []).filter(stackNeedsUpdate);
-  const agreed = await confirmAction({title:"Update " + plural(behind.length, "stack") + "?",
-    body:dockerOn(node) + '<p class="small">One after the other, each the way its owner would: ' +
-      esc(behind.map((stack) => stack.name).join(", ")) + ".</p>" +
-      '<p class="muted small" data-i18n="fleet.each_container_whose_image_changed">Each container whose image changed is recreated.</p>',
-    confirmLabel:"Update all"});
+  const agreed = await confirmAction({title:t("fleet.update_stacks", {count: behind.length}),
+    body:dockerOn(node) + '<p class="small">' + esc(behind.map((stack) => stack.name).join(", ")) + "</p>" +
+      '<p class="muted small">' + say("fleet.down_for_a_few_seconds") + "</p>",
+    confirmLabel:t("fleet.update_all")});
   if(!agreed) return;
   let done = 0;
   for(const stack of behind){ if(await updateStack(node, stack, true)) done++; }
-  dockerSay(node, plural(done, "stack") + " of " + behind.length + " updated",
+  dockerSay(node, t("fleet.done_succeeded", {good: done, length: behind.length}),
             done === behind.length ? "ok" : "warn");
 }
 async function checkUpdates(quiet){
   const node = DK.node, turn = DK.turn;
   try{
-    const answer = await dockerRun(node, "check", "Checking", "check", {});
+    const answer = await dockerRun(node, "check", t("fleet.checking"), "check", {});
     const found = {containers:asRecord(answer.info.containers)};
     if(turn === DK.turn){ DK.check = found; DK.checkedAt = Date.now(); }
     if(!quiet){
       const behind = Object.values(found.containers)
         .filter((state) => state === "outdated" || state === "pulled").length;
-      dockerSay(node, behind ? plural(behind, "container") + " can be updated"
-                             : "Everything is up to date", behind ? "warn" : "ok");
+      dockerSay(node, behind ? t("fleet.to_update", {count: behind})
+                             : t("fleet.up_to_date"), behind ? "warn" : "ok");
     }
   }catch(error){ if(!quiet) dockerSay(node, String(error.message || error), "danger"); }
   paintDocker();
 }
-async function stackAct(name, action, button){
-  const node = DK.node;
+// Stopping, restarting and removing end something that is running, so each asks,
+// with the machine and the thing by name: two machines have a stack called the
+// same more often than not.
+const DOCKER_ASKS = {
+  stop:["fleet.stop_title", "fleet.stop_body", "fleet.stop"],
+  restart:["fleet.restart_title", "fleet.restart_body", "fleet.restart"],
+  remove:["fleet.remove_title", "fleet.remove_body", "common.remove"],
+};
+const DOCKER_DONE = {start:"fleet.started", stop:"fleet.stopped", restart:"fleet.restarted", remove:"fleet.removed"};
+function dockerAgreed(node, action, name, stack){
+  if(!known(DOCKER_ASKS, action)) return true;
+  const [title, body, label] = DOCKER_ASKS[action];
+  return confirmAction({title:t(title, {name}),
+    body:dockerOn(node) + (stack ? '<p class="small">' + say("fleet.in_the_stack", {name: stack}) + "</p>" : "") +
+      '<p class="muted small">' + say(body) + "</p>",
+    confirmLabel:t(label), danger:true});
+}
+async function dockerAct(button, node, op, extra, action, name, stack){
+  if(!await dockerAgreed(node, action, name, stack)) return;
   return withBusy(button, async () => {
     try{
-      await dockerCall(node, "stack", {stack:name, action});
-      dockerSay(node, name + ": " + ({start:"started", stop:"stopped", restart:"restarted"}[action] || action), "ok");
-    }catch(error){ dockerSay(node, String(error.message || error), "danger"); }
+      await dockerCall(node, op, Object.assign({action}, extra));
+      dockerSay(node, known(DOCKER_DONE, action) ? t(DOCKER_DONE[action], {name}) : name, "ok");
+    }catch(error){ dockerSay(node, name, "danger", String(error.message || error)); }
     await dockerAgain(node);
   });
 }
-async function containerAct(id, action, label, button){
-  const node = DK.node;
-  if(action === "remove"){
-    const agreed = await confirmAction({title:"Remove " + (label || "this container") + "?",
-      body:dockerOn(node) + '<p class="muted small">It is stopped and deleted. Anything it wrote ' +
-        "outside a volume goes with it.</p>", confirmLabel:"Remove", danger:true});
-    if(!agreed) return;
-  }
-  return withBusy(button, async () => {
-    try{ await dockerCall(node, "act", {id, action}); }
-    catch(error){ dockerSay(node, String(error.message || error), "danger"); }
-    await dockerAgain(node);
-  });
-}
+const stackAct = (name, action, button) => dockerAct(button, DK.node, "stack", {stack:name}, action, name, "");
+const containerAct = (data, action, button) =>
+  dockerAct(button, DK.node, "act", {id:data.id}, action, data.label || shortId(data.id), data.project);
 async function recreateContainer(id, label){
   const node = DK.node;
-  const agreed = await confirmAction({title:"Update " + (label || "this container") + "?",
-    body:dockerOn(node) + '<p class="small">Its image is pulled again. If the registry has a newer ' +
-      "one, the container is recreated from it with the settings it runs with, and put back as it " +
-      "was if the new one does not stay up.</p>", confirmLabel:"Update"});
+  const agreed = await confirmAction({title:t("fleet.update_title", {name: label}),
+    body:dockerOn(node) + '<p class="small">' + say("fleet.recreate_body") + "</p>",
+    confirmLabel:t("fleet.update")});
   if(!agreed) return;
   try{
-    const info = (await dockerRun(node, "ct:" + id, "Updating", "recreate", {id})).info;
-    dockerSay(node, (label || "Container") + ": " + (info.result === "updated" ? "recreated on a newer image"
-      : info.result === "pinned" ? "pinned to a digest, nothing to pull" : "already up to date"), "ok");
-  }catch(error){ dockerSay(node, String(error.message || error), "danger"); }
+    const info = (await dockerRun(node, "ct:" + id, t("fleet.updating"), "recreate", {id})).info;
+    if(info.leftover) dockerSay(node, t("fleet.old_container_left", {name: label, old: asText(info.leftover)}), "warn");
+    else dockerSay(node, label + ": " + t(info.result === "updated" ? "fleet.updated"
+      : info.result === "pinned" ? "fleet.pinned" : "fleet.up_to_date"), "ok");
+  }catch(error){ dockerSay(node, label, "danger", String(error.message || error)); }
   await dockerAgain(node);
 }
 function textDialog(title, sub, text){
   $("modal-title").textContent = title;
   $("modal-body").innerHTML = (sub ? '<p class="muted small mono">' + esc(sub) + "</p>" : "") +
     '<pre class="term" id="dk-text"></pre>' +
-    '<div class="btn-row"><button id="dk-text-copy" class="ghost" data-i18n="common.copy">Copy</button></div>';
+    '<div class="btn-row"><button id="dk-text-copy" class="ghost">' + say("common.copy") + "</button></div>";
   // Written as text, never as markup: these are bytes a container or a file chose.
   $("dk-text").textContent = text;
   $("dk-text-copy").addEventListener("click", () => copyText(text));
@@ -2290,15 +2461,15 @@ function textDialog(title, sub, text){
 async function dockerLogs(id, label){
   const node = DK.node;
   $("modal-title").textContent = t("fleet.logs_2", {id: (label || shortId(id))});
-  $("modal-body").innerHTML = '<pre class="term" id="dk-log">Reading…</pre>' +
-    '<div class="btn-row"><button id="dk-log-more" class="ghost" data-i18n="fleet.reload">Reload</button></div>';
+  $("modal-body").innerHTML = '<pre class="term" id="dk-log">' + say("common.loading") + "</pre>" +
+    '<div class="btn-row"><button id="dk-log-more" class="ghost">' + say("common.refresh") + "</button></div>";
   $("modal").showModal();
   // This dialog's own box: a slow answer must not land in the one opened after it.
   const box = $("dk-log");
   const read = async () => {
     try{
       const answer = await dockerCall(node, "logs", {id, tail:400});
-      box.textContent = answer.text || "(nothing)";
+      box.textContent = answer.text || t("fleet.no_line_yet");
       box.scrollTop = box.scrollHeight;
     }catch(error){ box.textContent = String(error.message || error); }
   };
@@ -2309,7 +2480,7 @@ async function stackFile(name){
   const node = DK.node;
   try{
     const info = (await dockerCall(node, "stack_file", {stack:name})).info;
-    if(node === DK.node) textDialog(name + " · compose file", info.path || "", asText(info.text));
+    if(node === DK.node) textDialog(name + " · " + t("fleet.compose_file"), info.path || "", asText(info.text));
   }catch(error){ dockerSay(node, String(error.message || error), "danger"); }
 }
 async function portainerProbe(button){
@@ -2349,10 +2520,9 @@ async function portainerConnect(button){
 }
 async function portainerForget(button){
   const node = DK.node;
-  const agreed = await confirmAction({title:"Forget that Portainer?",
-    body:dockerOn(node) + '<p class="muted small">The address and token are deleted from that node\'s drawer. ' +
-      "Its stacks keep running; they are then updated by recreating their containers " +
-      "instead of through Portainer.</p>", confirmLabel:"Forget", danger:true});
+  const agreed = await confirmAction({title:t("fleet.forget_portainer"),
+    body:dockerOn(node) + '<p class="muted small">' + say("fleet.its_stacks_keep_running") + "</p>",
+    confirmLabel:t("fleet.forget"), danger:true});
   if(!agreed) return;
   return withBusy(button, async () => {
     try{
@@ -2363,60 +2533,140 @@ async function portainerForget(button){
   });
 }
 
+// ---- what a new container is made of --------------------------------------------
+// Read the way docker reads it, and strictly: a line that is not understood stops
+// the whole thing and is shown. The address in front of a port decides who can
+// reach the service, so it is never guessed at and never dropped.
+const lines = (text) => String(text).split("\n").map((line) => line.trim()).filter(Boolean);
+function portAddress(text){
+  if(text === undefined) return "";
+  if(text.toLowerCase() === "localhost") return "127.0.0.1";
+  if(/^\d{1,3}(\.\d{1,3}){3}$/.test(text) && text.split(".").every((part) => Number(part) < 256)) return text;
+  const inside = (/^\[([0-9a-f:.]+)\]$/i.exec(text) || [])[1];
+  if(!inside || !inside.includes(":")) return null;
+  try{ new URL("ws://[" + inside + "]/"); return inside; }catch(_){ return null; }
+}
+function parsePorts(text){
+  const ports = [], bad = [], seen = new Set();
+  for(const line of lines(text)){
+    const read = /^(?:(\[[^\]]+\]|[^:\s]+):)?(\d{1,5}):(\d{1,5})(?:[/:](tcp|udp))?$/i.exec(line);
+    const address = read ? portAddress(read[1]) : null;
+    const host = read ? Number(read[2]) : 0, container = read ? Number(read[3]) : 0;
+    const proto = ((read && read[4]) || "tcp").toLowerCase();
+    const fits = (port) => port >= 1 && port <= 65535;
+    // An older machine keeps one entry for each port of the container and loses the
+    // others without a word, so a second one is said here.
+    const place = container + proto;
+    if(address === null || !fits(host) || !fits(container) || seen.has(place) ||
+       ports.length >= 32){ bad.push(line); continue; }
+    seen.add(place);
+    ports.push(address ? {host, container, proto, address} : {host, container, proto});
+  }
+  return {ports, bad};
+}
+function parseVolumes(text){
+  const volumes = [], bad = [];
+  for(const line of lines(text)){
+    const read = /^(\/[^:]{0,511}|[A-Za-z0-9][\w.-]{0,127}):(\/[^:]{0,511})(?::(ro|rw))?$/.exec(line);
+    if(!read || volumes.length >= 32) bad.push(line);
+    else volumes.push({host:read[1], container:read[2], ro:read[3] === "ro"});
+  }
+  return {volumes, bad};
+}
+function parseVariables(text){
+  const env = {}, bad = [];
+  for(const line of lines(text)){
+    const read = /^([A-Za-z_][A-Za-z0-9_]{0,63})=(.{0,1024})$/.exec(line);
+    if(!read || Object.keys(env).length >= 64) bad.push(line); else env[read[1]] = read[2];
+  }
+  return {env, bad};
+}
+// Who will be able to reach each port, in words, before anything is started.
+function exposureHTML(ports, machine){
+  return ports.map((port) => {
+    const near = /^127\.|^::1$/.test(port.address || ""), all = !port.address || /^(0\.0\.0\.0|::)$/.test(port.address);
+    const what = {port: port.host + "/" + port.proto, name: machine, address: port.address || ""};
+    return '<span class="' + (near ? "" : "open") + '">' + say(near ? "fleet.port_for_the_machine_only"
+      : all ? "fleet.port_for_everyone" : "fleet.port_on_one_address", what) + "</span>";
+  }).join("");
+}
+
+// ---- a window that waits for its answer -----------------------------------------
+// Something is typed, sent, and takes minutes. The window stays until the machine
+// has said how it went: closed before, a refusal had nowhere to be read and took
+// what was typed with it. Closed by hand, it goes on, and the end is a toast; what
+// was typed is kept until it has succeeded (`DRAFTS`), in this page only.
+const DRAFTS = {};
+function keepDraft(kind, node, ids){
+  const held = DRAFTS[kind + node] || {};
+  ids.forEach((id) => { if(held[id] !== undefined) $(id).value = held[id]; });
+  return {
+    save(){ DRAFTS[kind + node] = Object.fromEntries(ids.map((id) => [id, $(id).value])); },
+    drop(){ delete DRAFTS[kind + node]; },
+  };
+}
+async function waitHere(node, note, draft, work, done){
+  const here = () => note.isConnected && $("modal").open;
+  draft.save();
+  setMessage(note.id, t("fleet.in_progress"));
+  let problem = null;
+  try{ await work(); }catch(error){ problem = error; }
+  const words = problem && String(problem.message || problem);
+  if(!problem){
+    draft.drop();
+    if(here()) $("modal").close();
+    dockerSay(node, done, "ok");
+  }else if(here()) setMessage(note.id, words, true);
+  else dockerSay(node, t("fleet.failed"), "danger", words);
+  await dockerAgain(node);
+  return here() ? problem : null;         // to go on from, while the window is there
+}
+
 function runDialog(){
   const node = DK.node;
+  const area = (id, key, hint, rows, sample) => '<label class="field"><span>' + say(key) + "</span>" +
+    '<textarea id="' + id + '" class="mono" rows="' + rows + '" placeholder="' + sample +
+    '" spellcheck="false"></textarea><span class="hint">' + say(hint) + "</span></label>";
   $("modal-title").textContent = t("fleet.run_a_container");
   $("modal-body").innerHTML = dockerOn(node) +
-    '<div class="form-grid">' +
-    '<label class="field"><span data-i18n="fleet.name">Name</span><input id="rn-name" class="mono" ' +
-    'placeholder="my-service" autocomplete="off" spellcheck="false"></label>' +
-    '<label class="field"><span data-i18n="fleet.image">Image</span><input id="rn-image" class="mono" ' +
+    '<label class="field"><span>' + say("fleet.image") + '</span><input id="rn-image" class="mono" ' +
     'placeholder="ghcr.io/owner/image:tag" autocomplete="off" spellcheck="false"></label>' +
-    '<label class="field"><span data-i18n="fleet.ports">Ports</span>' +
-    '<textarea id="rn-ports" class="mono" rows="2" placeholder="8080:80"></textarea>' +
-    '<span class="hint" data-i18n="fleet.host_container_one_per_line_add_udp">host:container, one per line; add :udp for UDP</span></label>' +
-    '<label class="field"><span data-i18n="fleet.volumes">Volumes</span>' +
-    '<textarea id="rn-vols" class="mono" rows="2" placeholder="/srv/data:/data" data-i18n-attr="placeholder:fleet.srv_data_data"></textarea>' +
-    '<span class="hint" data-i18n="fleet.host_path_or_volume_name_container">host path or volume name : container path, :ro for read-only</span></label>' +
-    '<label class="field"><span data-i18n="fleet.environment">Environment</span>' +
-    '<textarea id="rn-env" class="mono" rows="3" placeholder="TZ=Europe/Paris" data-i18n-attr="placeholder:fleet.tz_europe_paris"></textarea>' +
-    '<span class="hint" data-i18n="fleet.key_value_one_per_line">KEY=value, one per line</span></label>' +
-    '<label class="field"><span data-i18n="fleet.restart_policy">Restart policy</span><select id="rn-restart">' +
-    '<option value="unless-stopped" data-i18n="fleet.unless_stopped">unless-stopped</option><option value="always" data-i18n="fleet.always">always</option>' +
-    '<option value="on-failure" data-i18n="fleet.on_failure">on-failure</option><option value="no" data-i18n="console.no">no</option></select></label>' +
-    "</div>" +
-    '<div class="btn-row"><button id="rn-go" class="primary" data-i18n="fleet.run">Run</button>' +
-    '<button id="rn-no" data-i18n="common.cancel">Cancel</button></div><p id="rn-msg" class="msg"></p>';
+    '<label class="field"><span>' + say("fleet.name") + '</span><input id="rn-name" class="mono" ' +
+    'autocomplete="off" spellcheck="false"></label>' +
+    area("rn-ports", "fleet.ports", "fleet.ports_hint", 2, "127.0.0.1:8080:80") +
+    '<div id="rn-exposed" class="exposed"></div>' +
+    '<details class="fold"><summary>' + say("console.more") + '</summary><div class="stack">' +
+    area("rn-vols", "fleet.volumes", "fleet.host_path_or_volume_name_container", 2, "/srv/data:/data") +
+    area("rn-env", "fleet.environment", "fleet.key_value_one_per_line", 3, "TZ=Europe/Paris") +
+    '<label class="field"><span>' + say("fleet.restart_policy") + '</span><select id="rn-restart">' +
+    [["unless-stopped", "fleet.unless_stopped"], ["always", "fleet.always"], ["on-failure", "fleet.on_failure"],
+     ["no", "fleet.never_restart"]].map(([value, key]) =>
+      '<option value="' + value + '">' + say(key) + "</option>").join("") + "</select></label></div></details>" +
+    '<div class="btn-row"><button id="rn-go" class="primary">' + say("fleet.run") + "</button>" +
+    '<button id="rn-no">' + say("common.cancel") + '</button></div><p id="rn-msg" class="msg"></p>';
+  const draft = keepDraft("run", node, ["rn-image", "rn-name", "rn-ports", "rn-vols", "rn-env", "rn-restart"]);
+  const exposed = () => {
+    const {ports, bad} = parsePorts($("rn-ports").value);
+    setHTML("rn-exposed", exposureHTML(ports, machineName(node)) + (bad.length
+      ? '<span class="open">' + say("fleet.not_understood", {text: bad.join(" · ")}) + "</span>" : ""));
+  };
+  const typed = $("rn-ports");
+  typed.addEventListener("input", exposed);
+  exposed();
   $("rn-go").addEventListener("click", (event) => withBusy(event.target, async () => {
-    const image = $("rn-image").value.trim();
+    const image = $("rn-image").value.trim(), name = $("rn-name").value.trim();
     if(!image){ setMessage("rn-msg", t("fleet.an_image_is_required"), true); return; }
-    const lines = (id) => $(id).value.split("\n").map((line) => line.trim()).filter(Boolean);
-    const ports = lines("rn-ports").map((line) => {
-      const [host, container, proto] = line.split(":");
-      return {host:parseInt(host, 10), container:parseInt(container, 10),
-              proto:proto === "udp" ? "udp" : "tcp"};
-    });
-    const volumes = lines("rn-vols").map((line) => {
-      const parts = line.split(":");
-      return {host:parts[0], container:parts[1], ro:parts[2] === "ro"};
-    });
-    const env = {};
-    lines("rn-env").forEach((line) => {
-      const at = line.indexOf("=");
-      if(at > 0) env[line.slice(0, at)] = line.slice(at + 1);
-    });
-    $("modal").close();
-    try{
-      await dockerRun(node, "run", "Starting " + image, "deploy", {spec:{
-        name:$("rn-name").value.trim(), image, ports, volumes, env,
-        restart:$("rn-restart").value}});
-      dockerSay(node, t("fleet.is_running", {image}), "ok");
-    }catch(error){ dockerSay(node, String(error.message || error), "danger"); }
-    await dockerAgain(node);
+    const {ports, bad} = parsePorts($("rn-ports").value);
+    const read = parseVolumes($("rn-vols").value), vars = parseVariables($("rn-env").value);
+    const wrong = bad.concat(read.bad, vars.bad);
+    if(wrong.length){ setMessage("rn-msg", t("fleet.not_understood", {text: wrong.join(" · ")}), true); return; }
+    const spec = {name, image, ports, volumes:read.volumes, env:vars.env, restart:$("rn-restart").value};
+    await waitHere(node, $("rn-msg"), draft,
+      () => dockerRun(node, "run", t("fleet.in_progress"), "deploy", {spec}), t("fleet.is_running", {image}));
   }));
   $("rn-no").addEventListener("click", () => $("modal").close());
   $("modal").showModal();
-  $("rn-name").focus();
+  $("rn-image").focus();
 }
 
 function stackDialog(){
@@ -2425,32 +2675,26 @@ function stackDialog(){
   const compose = !!(DK.overview && DK.overview.compose);
   $("modal-title").textContent = t("fleet.deploy_a_stack");
   $("modal-body").innerHTML = dockerOn(node) +
-    (connected ? '<div class="segmented" role="group" aria-label="Deployed by" data-i18n-attr="aria-label:fleet.deployed_by">' +
+    (connected ? '<div class="segmented" role="group" aria-label="' + say("fleet.deployed_by") + '">' +
       '<button data-sk-through="compose" aria-selected="' + (compose ? "true" : "false") +
-      '"' + (compose ? "" : " disabled") + ">Compose, on that machine</button>" +
+      '"' + (compose ? "" : " disabled") + ">Compose</button>" +
       '<button data-sk-through="portainer" aria-selected="' + (compose ? "false" : "true") +
       '">Portainer</button></div>' : "") +
-    '<p id="sk-where" class="muted small"></p>' +
-    '<label class="field"><span data-i18n="fleet.name">Name</span><input id="sk-name" class="mono" ' +
-    'placeholder="my-stack" autocomplete="off" spellcheck="false">' +
-    '<span class="hint" data-i18n="fleet.lowercase_letters_digits_and">lowercase letters, digits, - and _</span></label>' +
-    '<label class="field"><span data-i18n="fleet.docker_compose_yml">docker-compose.yml</span>' +
+    '<label class="field"><span>' + say("fleet.name") + '</span><input id="sk-name" class="mono" ' +
+    'autocomplete="off" spellcheck="false">' +
+    '<span class="hint">' + say("fleet.lowercase_letters_digits_and") + "</span></label>" +
+    '<label class="field"><span translate="no">docker-compose.yml</span>' +
     '<textarea id="sk-body" class="mono" rows="14" spellcheck="false" ' +
     'placeholder="services:&#10;  web:&#10;    image: nginx:alpine"></textarea></label>' +
-    '<div class="btn-row"><button id="sk-go" class="primary" data-i18n="fleet.deploy">Deploy</button>' +
-    '<button id="sk-no" data-i18n="common.cancel">Cancel</button></div><p id="sk-msg" class="msg"></p>';
+    '<div class="btn-row"><button id="sk-go" class="primary">' + say("fleet.deploy") + "</button>" +
+    '<button id="sk-no">' + say("common.cancel") + '</button></div><p id="sk-msg" class="msg"></p>';
+  const draft = keepDraft("stack", node, ["sk-name", "sk-body"]);
   let through = connected && !compose ? "portainer" : "compose";
-  const explain = () => {
-    $("sk-where").textContent = through === "portainer"
-      ? "Portainer keeps the file and owns the stack; it is updated through Portainer."
-      : "The file is kept on that machine under the node's own state, and compose brings it up.";
-    $$("[data-sk-through]").forEach((button) =>
-      button.setAttribute("aria-selected", button.dataset.skThrough === through ? "true" : "false"));
-  };
   $$("[data-sk-through]").forEach((button) => button.addEventListener("click", () => {
-    through = button.dataset.skThrough; explain();
+    through = button.dataset.skThrough;
+    $$("[data-sk-through]").forEach((one) =>
+      one.setAttribute("aria-selected", one === button ? "true" : "false"));
   }));
-  explain();
   if(!compose && !connected)
     setMessage("sk-msg", t("fleet.that_machine_has_no_docker_compose"), true);
   $("sk-go").addEventListener("click", (event) => withBusy(event.target, async () => {
@@ -2459,13 +2703,15 @@ function stackDialog(){
     if(!/^[a-z0-9][a-z0-9_-]{0,62}$/.test(name) || !body.trim()){
       setMessage("sk-msg", t("fleet.a_lowercase_name_and_a_compose_file"), true); return;
     }
-    $("modal").close();
-    try{
-      await dockerRun(node, "deploy:" + name, "Deploying " + name, "deploy_stack",
-                      {stack:name, compose:body, portainer:through === "portainer"});
-      dockerSay(node, t("fleet.stack_deployed", {name}), "ok");
-    }catch(error){ dockerSay(node, t("fleet.stack_failed", {name}), "danger", String(error.message || error)); }
-    await dockerAgain(node);
+    const send = (replace) => waitHere(node, $("sk-msg"), draft,
+      () => dockerRun(node, "deploy:" + name, t("fleet.in_progress"), "deploy_stack",
+                      {stack:name, compose:body, portainer:through === "portainer", replace}),
+      t("fleet.stack_deployed", {name}));
+    const problem = await send(false);
+    if(!problem || problem.code !== "stack_exists") return;
+    if(await confirmAction({title:t("fleet.replace_the_stack", {name}),
+        body:dockerOn(node) + '<p class="small">' + say("fleet.replace_the_stack_body") + "</p>",
+        confirmLabel:t("fleet.replace_the_existing_stack"), danger:true})) await send(true);
   }));
   $("sk-no").addEventListener("click", () => $("modal").close());
   $("modal").showModal();
@@ -2483,7 +2729,7 @@ async function openShell(){
   if(!TERM_SESSION) TERM_SESSION = new ShellSession($("term"), {
     state: (session) => paintShellState(session, $("shell-node"), $("shell-state")),
   });
-  if(!node){ TERM_SESSION.say("No node has granted you a shell."); return; }
+  if(!node){ TERM_SESSION.say(t("term.no_node_has_granted_a_shell")); return; }
   if(await TERM_SESSION.open(node)) TERM_SESSION.focus();
 }
 
@@ -2495,38 +2741,30 @@ document.body.addEventListener("click", async (event) => {
   if(data.approve) return approveDialog(data.approve);
   if(data.rights) return rightsDialog(data.rights);
   if(data.details) return nodeDialog(data.details);
-  if(data.capsSet){
-    const box = document.querySelector('[data-ops="' + data.capsSet + '"]');
-    if(!box) return;
-    await withBusy(button, async () => {
-      const caps = capsOf(box);
-      if(!caps.length) return;
-      const {ok, error} = await ask("/api/fleet/caps-set", {node:data.capsSet, caps});
-      if(ok) toast(t("fleet.rights_updated"), "ok");
-      else toast(t("fleet.that_change_was_refused"), "danger", error);
-      poll();
-    });
-    return;
-  }
+  if(data.operator) return operatorDialog(data.operator);
+  if(data.retry) return withBusy(button, () => retryJob(data.retry));
   if(data.deny){
-    const agreed = await confirmAction({title:"Deny this request?",
-      body:'<p class="muted small">Nothing is granted and the request disappears. They can ask ' +
-        "again.</p>", confirmLabel:"Deny", danger:true});
+    const request = asRows(ST.pending_in).find((entry) => entry.id === data.deny);
+    const agreed = await confirmAction({title:t("fleet.deny_the_request_of", {name: nameOf(request || {id:data.deny})}),
+      body:'<p class="small">' + say("fleet.nothing_is_granted") + "</p>",
+      confirmLabel:t("fleet.deny"), danger:true});
     if(!agreed) return;
     const {ok, error} = await ask("/api/fleet/deny", {node:data.deny});
-    if(ok) toast(t("fleet.request_denied"));
+    if(ok) toast(t("fleet.request_denied"), "ok");
     else toast(t("fleet.that_change_was_refused"), "danger", error);
     return poll();
   }
   if(data.revoke){
-    const agreed = await confirmAction({title:"Cut this relationship?",
-      body:'<p class="muted small">Every right in both directions is dropped, the other side is ' +
-        "told, and any shell it holds is closed.</p>" +
-        '<p class="mono small">' + esc(data.revoke) + "</p>",
-      confirmLabel:"Revoke", danger:true});
+    const asked = asRows(ST.pending_out).find((entry) => entry.id === data.revoke);
+    const held = (ST.managed || []).concat(asRows(ST.operators)).some((entry) => entry && entry.id === data.revoke);
+    const waiting = asked && !held, name = asked ? nameOf(asked) : machineName(data.revoke);
+    const agreed = await confirmAction({title:t(waiting ? "fleet.cancel_the_request_to" : "fleet.cut_off_title", {name}),
+      body:'<p class="small">' + say(waiting ? "fleet.nothing_is_granted" : "fleet.both_ways_end") + "</p>" +
+        '<p class="mono tiny muted">' + esc(data.revoke) + "</p>",
+      confirmLabel:t(waiting ? "fleet.cancel_the_request" : "fleet.cut_off"), danger:true});
     if(!agreed) return;
     const {ok, error} = await ask("/api/fleet/revoke", {node:data.revoke});
-    if(ok) toast(t("fleet.relationship_revoked"));
+    if(ok) toast(t(waiting ? "fleet.request_cancelled" : "fleet.relationship_revoked", {name}), "ok");
     else toast(t("fleet.that_change_was_refused"), "danger", error);
     return poll();
   }
@@ -2540,57 +2778,67 @@ document.body.addEventListener("click", async (event) => {
     refreshLogs();
     return;
   }
-  if(data.status){ await api("/api/fleet/status", "POST", {node:data.status}); return; }
-  if(data.update){
-    const node = (ST.managed || []).find((entry) => entry.id === data.update);
-    const stacks = (node && node.update_stacks) || [];
-    const agreed = await confirmAction({title:"Bring that machine up to date?",
-      body:'<p class="muted small">The node runs its own package manager as root, through the one ' +
-        "command it is allowed to run. It can take several minutes and may restart services.</p>" +
-        (stacks.length ? '<p class="muted small">It will also bring up ' +
-          esc(stacks.join(", ")) + " — pulled and recreated, through Portainer where " +
-          "Portainer owns the stack.</p>" : ""),
-      confirmLabel:"Update"});
-    if(!agreed) return;
-    await api("/api/fleet/update", "POST", {node:data.update});
-    toast(t("fleet.update_started_progress_shows_on_the"));
-    return;
-  }
-  if(data.scan){
-    $("scan-from").value = data.scan;
-    scanFromChanged();
-    ROUTER.go("deploy");
-    return runScan();
-  }
-  if(data.shell){
-    ROUTER.go("shell");
-    if(TERM_SESSION && TERM_SESSION.node === data.shell) return TERM_SESSION.focus();
-    if(!await switchShell(TERM_SESSION, $("shell-node"), data.shell)) return;
-    return openShell();
-  }
-  if(data.docker){
-    dockerPick(data.docker);
-    ROUTER.go("docker");
-    return dockerLoad();
-  }
+  if(data.status) return withBusy(button, () => askStatus(data.status));
+  if(data.update) return updateMachine(data.update);
+  if(data.scan) return scanThere(data.scan);
+  if(data.shell) return shellOn(data.shell);
+  if(data.docker) return dockerOpen(data.docker);
   if(data.groups) return nodeGroupsDialog(data.groups);
   if(data.groupEdit) return groupDialog(data.groupEdit);
   if(data.groupUpdate){
     const group = (ST.groups || []).find((entry) => entry.name === data.groupUpdate);
-    const count = group ? (group.nodes || []).length : 0;
-    const agreed = await confirmAction({title:"Update " + plural(count, "node") + "?",
-      body:'<p class="muted small">Each one runs its own package manager, and brings up the ' +
-        "docker stacks chosen for it. It takes minutes and may restart services.</p>",
-      confirmLabel:"Update group"});
+    const agreed = await confirmAction({title:t("fleet.update_title", {name: data.groupUpdate}),
+      body:'<p class="small">' + esc(((group && group.nodes) || []).map(machineName).join(", ")) + "</p>" +
+        '<p class="muted small">' + say("fleet.an_update_takes_minutes") + "</p>",
+      confirmLabel:t("fleet.update")});
     if(!agreed) return;
-    const answer = await apiJson("/api/fleet/update-group", "POST",
-                                 {group:data.groupUpdate});
-    const started = (answer.data && answer.data.started) || [];
-    toast(t("fleet.update_started_on_nodes", {count: started.length}),
-          started.length ? "ok" : "warn");
+    const {ok, data:said, error} = await ask("/api/fleet/update-group", {group:data.groupUpdate});
+    const started = asTexts(said.started).length || asRows(said.started).length;
+    // Which machines were left out, and why, beside how many were not.
+    const why = asRecord(said.why), out = asTexts(said.refused).map((id) => {
+      const node = (ST.managed || []).find((entry) => entry.id === id);
+      return machineName(id) + ": " + (node && !node.allows.includes("update")
+        ? t("fleet.it_did_not_allow_updates") : asText(why[id]) || t("fleet.failed"));
+    });
+    if(ok) toast(t("fleet.update_started_on_nodes", {count: started}), out.length ? "warn" : "ok", out.join(" · "));
+    else toast(error, "danger", out.join(" · "));
     return poll();
   }
 });
+// ---- one machine, one act ---------------------------------------------------------
+async function askStatus(id){
+  const {ok, error} = await ask("/api/fleet/status", {node:id}, t("fleet.that_machine_could_not_be_asked"));
+  if(!ok) toast(machineName(id), "danger", error);
+  poll();
+}
+async function updateMachine(id){
+  const node = (ST.managed || []).find((entry) => entry.id === id);
+  const name = machineName(id);
+  const agreed = await confirmAction({title:t("fleet.update_title", {name}),
+    body:'<p class="small">' + say("fleet.an_update_takes_minutes") + "</p>" + (node ? stacksLine(node) : ""),
+    confirmLabel:t("fleet.update")});
+  if(!agreed) return;
+  const {ok, error} = await ask("/api/fleet/update", {node:id});
+  if(ok) toast(t("fleet.update_started_on", {name})); else toast(name, "danger", error);
+  poll();
+}
+function scanThere(id){
+  $("scan-from").value = id;
+  scanFromChanged();
+  ROUTER.go("deploy");
+  return runScan();
+}
+async function shellOn(id){
+  ROUTER.go("shell");
+  if(TERM_SESSION && TERM_SESSION.node === id) return TERM_SESSION.focus();
+  if(!await switchShell(TERM_SESSION, $("shell-node"), id)) return;
+  return openShell();
+}
+function dockerOpen(id){
+  dockerPick(id);
+  ROUTER.go("docker");
+  return dockerLoad();
+}
 // ---- an invitation made by a machine we manage -----------------------------
 // That machine makes it, hosts it and will vouch for whoever uses it: this only
 // asks, over the mesh, and it checks the `invite` right. Shown once: this
@@ -2599,20 +2847,19 @@ function inviteDialog(id){
   const who = managedLabel(id);
   $("modal-title").textContent = t("fleet.invite_somebody_to_s_mesh", {who});
   $("modal-body").innerHTML =
-    '<p class="muted small">' + esc(t("fleet.invite_explained", {who})) + "</p>" +
+    '<p class="muted small">' + say("fleet.invite_explained", {who}) + "</p>" +
     inviteForms("inv-form") +
-    '<div class="btn-row"><button id="inv-go" class="primary" data-i18n="fleet.create">Create</button>' +
-    '<button id="inv-no" data-i18n="common.cancel">Cancel</button></div>' +
+    '<div class="btn-row"><button id="inv-go" class="primary">' + say("fleet.create") + "</button>" +
+    '<button id="inv-no">' + say("common.cancel") + "</button></div>" +
     '<p id="inv-msg" class="msg" role="status"></p><div id="inv-out"></div>';
   $("modal").showModal();
   $("inv-no").addEventListener("click", () => $("modal").close());
   $("inv-go").addEventListener("click", (event) => withBusy(event.target, async () => {
     setMessage("inv-msg", t("fleet.asking", {who}));
-    const {ok, data} = await apiJson("/api/fleet/invite", "POST",
-      {node:id, form:$("inv-form").value});
-    if(!ok || data.error){
-      setMessage("inv-msg", data.why ? whyNoInvitation(id, data)
-        : data.error || t("fleet.that_change_was_refused"), true);
+    const {ok, data, error} = await ask("/api/fleet/invite", {node:id, form:$("inv-form").value},
+      t("fleet.that_request_was_refused"));
+    if(!ok){
+      setMessage("inv-msg", noInvitationFor(data) ? whyNoInvitation(id, data) : error, true);
       return;
     }
     setMessage("inv-msg", "");
@@ -2624,7 +2871,7 @@ function inviteDialog(id){
 // a machine looks the same whether it is being managed or being talked to. The
 // fleet button is dropped — you are already here.
 function nodeDialog(id){
-  $("modal-title").textContent = t("fleet.node", {id: shortId(id)});
+  $("modal-title").textContent = machineName(id);
   $("modal-body").innerHTML = '<div id="fleet-node-view"></div>';
   $("modal").showModal();
   return NODEVIEW.mount("fleet-node-view", id, {
@@ -2663,6 +2910,11 @@ ROUTER.onChange = (section, sub) => {
     if(DK.overview === null) dockerLoad(); else dockerLoadTab(sub);
   }
   if(section === "logs") refreshLogs();
+  // The section being read is never behind a closed fold; on a phone the fold is a
+  // menu over the page, so it goes once something in it was chosen.
+  const tools = $("nav-tools");
+  tools.open = matchMedia("(max-width:900px)").matches ? false
+    : tools.open || !!tools.querySelector('[data-tab="' + section + '"]');
 };
 $("panel-docker").addEventListener("click", (event) => {
   const scope = event.target.closest("[data-dk-scope]");
@@ -2676,11 +2928,11 @@ $("panel-docker").addEventListener("click", (event) => {
     file: () => stackFile(data.stack),
     output: () => {
       const result = DK.results[dkOn(DK.node, data.stack)];
-      if(result) textDialog(data.stack + " · last update", "", result.output || result.text);
+      if(result) textDialog(data.stack + " · " + t("fleet.update"), "", result.output || result.text);
     },
     logs: () => dockerLogs(data.id, data.label),
-    act: () => containerAct(data.id, data.action, data.label, button),
-    remove: () => containerAct(data.id, "remove", data.label, button),
+    act: () => containerAct(data, data.action, button),
+    remove: () => containerAct(data, "remove", button),
     recreate: () => recreateContainer(data.id, data.label),
     rmi: () => removeImage(data.image, button),
     "pt-probe": () => portainerProbe(button),
@@ -2692,13 +2944,9 @@ $("panel-docker").addEventListener("click", (event) => {
 // The switch that decides what Update also brings up. Written the moment it
 // changes, because a preference that needs a second button to save it is one
 // that is routinely lost.
-$("panel-docker").addEventListener("change", async (event) => {
+$("panel-docker").addEventListener("change", (event) => {
   const box = event.target.closest("[data-dk-pick]");
-  if(!box) return;
-  const chosen = dockerChosen();
-  if(box.checked) chosen.add(box.dataset.dkPick); else chosen.delete(box.dataset.dkPick);
-  await api("/api/fleet/stacks", "POST", {node:DK.node, stacks:[...chosen]});
-  poll();
+  if(box) chooseStack(DK.node, box.dataset.dkPick, box.checked);
 });
 $("dk-stack-filter").addEventListener("input", paintDocker);
 $("dk-ct-filter").addEventListener("input", paintDocker);
@@ -2714,21 +2962,22 @@ $("dk-pull-form").addEventListener("submit", async (event) => {
   const node = DK.node;
   toast(t("fleet.pulling", {image}));
   try{
-    const info = (await dockerRun(node, "pull", "Pulling " + image, "pull", {image})).info;
+    const info = (await dockerRun(node, "pull", t("fleet.pulling", {image}), "pull", {image})).info;
     dockerSay(node, t("fleet.pulled", {image: (info.image || image)}), "ok");
   }catch(error){ dockerSay(node, String(error.message || error), "danger"); }
   if(node === DK.node) await dockerLoadTab("images", true);
 });
 async function removeImage(image, button){
   const node = DK.node;
-  const agreed = await confirmAction({title:"Remove this image?",
-    body:dockerOn(node) + '<p class="mono small">' + esc(image) + "</p>" +
-      '<p class="muted small" data-i18n="fleet.the_daemon_refuses_while_a_container">The daemon refuses while a container uses it.</p>',
-    confirmLabel:"Remove", danger:true});
+  const agreed = await confirmAction({title:t("fleet.remove_title", {name: image}),
+    body:dockerOn(node) + '<p class="muted small">' + say("fleet.the_daemon_refuses_while_a_container") + "</p>",
+    confirmLabel:t("common.remove"), danger:true});
   if(!agreed) return;
   return withBusy(button, async () => {
-    try{ await dockerCall(node, "remove_image", {image}); }
-    catch(error){ dockerSay(node, String(error.message || error), "danger"); }
+    try{
+      await dockerCall(node, "remove_image", {image});
+      dockerSay(node, t("fleet.removed", {name: image}), "ok");
+    }catch(error){ dockerSay(node, String(error.message || error), "danger"); }
     if(node === DK.node) await dockerLoadTab("images", true);
   });
 }
@@ -2761,7 +3010,7 @@ $("term-form").addEventListener("submit", async (event) => {
   $("term-in").value = "";
   // A return, as Enter sends: a line feed is not what a raw-mode program reads
   // as the end of a line.
-  if(TERM_SESSION) await TERM_SESSION.typed(line + "\r", true);
+  if(TERM_SESSION) await TERM_SESSION.typed(pasteText(line) + "\r", true);
 });
 // Keystrokes, the clipboard and the pointer are the session's own (see
 // `ShellSession.bind`): one keyboard path for both places a shell is drawn, so
@@ -2775,13 +3024,13 @@ if(window.ResizeObserver){
   }, 150)).observe($("term"));
 }
 
-[["Nodes you control", "nodes"], ["Who controls this node", "access"],
- ["Discover & deploy", "deploy"], ["Shell", "shell"], ["Activity", "activity"],
-].forEach(([label, section]) => PALETTE.add(label, "Go to", () => ROUTER.go(section)));
-PALETTE.add("Request access to a node", "Action", addDialog);
-PALETTE.add("Scan for machines", "Action", () => { ROUTER.go("deploy"); runScan(); });
-PALETTE.add("Switch theme", "Action", () => THEME.toggle());
-PALETTE.add("Back to the console", "Go to", () => { window.location = "/"; });
+[[t("fleet.nodes_you_control"), "nodes"], [t("fleet.who_controls_this_node"), "access"],
+ [t("fleet.discover_deploy"), "deploy"], ["Docker", "docker"], [t("term.terminal"), "shell"],
+ [t("fleet.logs"), "logs"], [t("fleet.activity"), "activity"],
+].forEach(([label, section]) => PALETTE.add(label, "Fleet", () => ROUTER.go(section)));
+PALETTE.add(t("fleet.request_access_to_a_node"), "Fleet", addDialog);
+PALETTE.add(t("common.theme"), "Fleet", () => THEME.toggle());
+PALETTE.add(t("fleet.back_to_console"), "Fleet", () => { window.location = "/"; });
 $("palette-open").addEventListener("click", () => PALETTE.open());
 $("more-search").addEventListener("click", () => PALETTE.open());
 $("notif-clear").addEventListener("click", () => markNotifRead());
@@ -2810,6 +3059,7 @@ async function enter(token){
   // nothing behind it while the page polled at a rate of its own — a control
   // that does nothing is worse than no control.
   REFRESH.mount(poll);
+  if(TERM_SESSION) TERM_SESSION.resume();
   return true;
 }
 $("login-form").addEventListener("submit", async (event) => {

@@ -304,6 +304,398 @@
     ]
   },
   {
+    "id": "reach-ack-failure",
+    "what": "A failed dial-back counts as proof of being reachable.",
+    "file": "src/node.py",
+    "old": "        if not ok:\n            # It says nothing about any other",
+    "new": "        if False:\n            # It says nothing about any other",
+    "tests": [
+      "tests/test_ipv6_autonat.py::TestAutoNAT::test_ack_failure_does_not_confirm"
+    ]
+  },
+  {
+    "id": "e2e-data-link-key",
+    "what": "E2E data is sealed under the relay's link key.",
+    "file": "src/mesh/sessions.py",
+    "old": "        session = self._e2e_sessions.get(target)\n        if session is None",
+    "new": "        session = self._peers[0].session\n        if session is None",
+    "tests": [
+      "tests/test_e2e.py::TestE2EData::test_relay_cannot_decrypt_data"
+    ]
+  },
+  {
+    "id": "encrypt-in-clear",
+    "what": "An encrypted packet carries its plaintext beside a valid tag.",
+    "file": "src/packet.py",
+    "old": "        return cls(version, type, ttl, src_id, dst_id, None, nonce, gcm_tag,\n                   ciphertext)",
+    "new": "        return cls(version, type, ttl, src_id, dst_id, None, nonce, gcm_tag,\n                   plaintext)",
+    "tests": [
+      "tests/test_e2e.py::TestE2EData::test_relay_cannot_decrypt_data"
+    ]
+  },
+  {
+    "id": "handler-raises",
+    "what": "The PONG handler raises on a payload shorter than a token.",
+    "file": "src/node.py",
+    "old": "        if len(packet.payload) >= _KA_TOKEN.size:",
+    "new": "        if packet.payload:",
+    "tests": [
+      "tests/test_fuzz.py::TestNodeHandlerFuzz::test_handle_packet_never_raises"
+    ]
+  },
+  {
+    "id": "chain-holder",
+    "what": "A chain need not belong to the node presenting it.",
+    "file": "src/cert_store.py",
+    "old": "if not chain or chain[0].subject_id != holder:",
+    "new": "if not chain:",
+    "tests": [
+      "tests/test_refusals_handshake.py::TestTheChain::test_somebody_else_s_is_refused"
+    ]
+  },
+  {
+    "id": "revocation-stranger-gossip",
+    "what": "A stranger's revocation is passed on.",
+    "file": "src/node.py",
+    "old": "        if parsed[\"known\"]:\n",
+    "new": "        if True:\n",
+    "tests": [
+      "tests/test_node_breaches.py::TestARevocationIsOnlyWorthWhatItTakesBack::test_a_stranger_s_goes_no_further"
+    ]
+  },
+  {
+    "id": "revocation-link-only",
+    "what": "A revocation leaves the link it voids when the node has another membership.",
+    "file": "src/node.py",
+    "old": "        else:\n            for peer in stale:",
+    "new": "        else:\n            for peer in ():",
+    "tests": [
+      "tests/test_node_breaches.py::TestARevocationIsOnlyWorthWhatItTakesBack::test_another_membership_keeps_the_node_and_not_the_link"
+    ]
+  },
+  {
+    "id": "revocation-table-strangers",
+    "what": "Strangers' revocations have no ceiling of their own.",
+    "file": "src/cert_store.py",
+    "old": "        while strangers and (len(strangers) > self._max_stranger_revocations\n                             or len(self._revoked) > self._max_revocations):",
+    "new": "        while strangers and len(self._revoked) > self._max_revocations:",
+    "tests": [
+      "tests/test_node_breaches.py::TestTheRevocationTable::test_strangers_have_a_small_share_and_spend_only_that"
+    ]
+  },
+  {
+    "id": "renew-revoked",
+    "what": "A revoked certificate is renewed.",
+    "file": "src/node.py",
+    "old": "        if self._cert_store.is_revoked(cert):\n            return          # we took",
+    "new": "        if False:\n            return          # we took",
+    "tests": [
+      "tests/test_node_breaches.py::TestAMembershipTakenBackIsNotGivenAgain::test_by_renewing_the_certificate_that_was_revoked"
+    ]
+  },
+  {
+    "id": "unauth-per-source",
+    "what": "One address may hold every unauthenticated place.",
+    "file": "src/node.py",
+    "old": "        if (len(held.get(source, ())) >= _MAX_UNAUTH_PER_SOURCE\n",
+    "new": "        if (False\n",
+    "tests": [
+      "tests/test_node_breaches.py::TestTheDoor::test_one_address_does_not_keep_others_out"
+    ]
+  },
+  {
+    "id": "spool-from-gossip",
+    "what": "An address on this disk is dialled because a peer named it.",
+    "file": "src/node.py",
+    "old": "                self._transport_manager.dialable_from_gossip(uri)\n                and gossip_address_ok(",
+    "new": "                True\n                and gossip_address_ok(",
+    "tests": [
+      "tests/test_node_breaches.py::TestAnAddressTheNetworkNames::test_a_spool_makes_nothing_on_this_disk"
+    ]
+  },
+  {
+    "id": "e2e-rate",
+    "what": "End-to-end handshakes are verified without limit.",
+    "file": "src/node.py",
+    "old": "        if not self._e2e_handshake_allowed(peer, src):\n            return\n",
+    "new": "",
+    "tests": [
+      "tests/test_node_breaches.py::TestAnEndToEndHandshakeIsCheapToRefuse::test_one_sender_is_bounded_and_the_next_is_served"
+    ]
+  },
+  {
+    "id": "packet-version",
+    "what": "A packet of another version is read as ours.",
+    "file": "src/packet.py",
+    "old": "        if version != 1:",
+    "new": "        if False:",
+    "tests": [
+      "tests/test_node_breaches.py::TestTheVersionByte::test_another_protocol_s_frame_is_not_read_as_ours"
+    ]
+  },
+  {
+    "id": "unproven-path",
+    "what": "A first hop nobody answered through leads.",
+    "file": "src/node.py",
+    "old": "        if all(path.unproven() for path in self._paths.live(target)):",
+    "new": "        if False:",
+    "tests": [
+      "tests/test_unproven_path.py::test_a_path_nobody_answered_on_does_not"
+    ]
+  },
+  {
+    "id": "revocation-reaches",
+    "what": "A revocation is acted on whoever signed it.",
+    "file": "src/node.py",
+    "old": "        if not reaches:\n            return\n",
+    "new": "",
+    "tests": [
+      "tests/test_node_breaches.py::TestARevocationIsOnlyWorthWhatItTakesBack::test_a_member_s_word_about_a_node_we_cannot_place_changes_nothing"
+    ]
+  },
+  {
+    "id": "spool-order",
+    "what": "Two records of a shared-directory link reach the file in either order.",
+    "file": "src/transports/spool.py",
+    "old": "        async with self._writing:\n",
+    "new": "        if True:\n",
+    "tests": [
+      "tests/test_spool.py::TestSpoolTransport::test_a_slow_write_is_not_overtaken_by_the_next"
+    ]
+  },
+  {
+    "id": "spool-close-under-write",
+    "what": "A shared-directory link closes its file under a write in progress.",
+    "file": "src/transports/spool.py",
+    "old": "        if self._writing.locked():\n",
+    "new": "        if False:\n",
+    "tests": [
+      "tests/test_spool.py::TestSpoolTransport::test_closing_waits_for_no_write_and_cuts_none"
+    ]
+  },
+  {
+    "id": "membership-on-disk",
+    "what": "A membership just received is not on disk when the join says it succeeded.",
+    "file": "src/mesh/invites.py",
+    "old": "        if not await self._keep_network():\n            if fresh:",
+    "new": "        if False:\n            if fresh:",
+    "tests": [
+      "tests/test_membership_on_disk.py::test_the_membership_is_on_disk_when_the_join_succeeds",
+      "tests/test_v2_invitations.py::TestTheDisk"
+    ]
+  },
+  {
+    "id": "certs-write-retry",
+    "what": "Certificates whose write failed are taken for written.",
+    "file": "src/node.py",
+    "old": "                self._certs_dirty = self._write_failed = True\n",
+    "new": "                pass\n",
+    "tests": [
+      "tests/test_membership_on_disk.py::test_a_write_that_failed_is_tried_again"
+    ]
+  },
+  {
+    "id": "kem-exact-length",
+    "what": "A ciphertext of the wrong size is padded and opened.",
+    "file": "src/crypto.py",
+    "old": "        if len(ciphertext) != _KEM_CIPHERTEXT:\n",
+    "new": "        if False:\n",
+    "tests": [
+      "tests/test_crypto.py::TestExactLengths::test_a_short_ciphertext_opens_nothing"
+    ]
+  },
+  {
+    "id": "directory-fill",
+    "what": "A flood of free identities evicts the records of everybody else.",
+    "file": "src/dht.py",
+    "old": "        heaviest = max(load, key=load.get)\n",
+    "new": "        heaviest = next(iter(load))\n",
+    "tests": [
+      "tests/test_directory_bounds.py::TestFillingTheNames::test_a_flood_pushes_out_itself_and_nobody_else"
+    ]
+  },
+  {
+    "id": "directory-known-last",
+    "what": "A stranger's record is worth as much as one of a node we know.",
+    "file": "src/dht.py",
+    "old": "        lowest = min(ranks.values())\n",
+    "new": "        ranks = dict.fromkeys(ranks, 0)\n        lowest = 0\n",
+    "tests": [
+      "tests/test_directory_bounds.py::TestFillingTheNames::test_whom_the_node_knows_outlives_any_number_of_strangers",
+      "tests/test_directory_bounds.py::TestFillingTheNames::test_a_stranger_does_not_enter_a_book_full_of_known_nodes"
+    ]
+  },
+  {
+    "id": "directory-admission",
+    "what": "One link may bring any number of new identities.",
+    "file": "src/dht.py",
+    "old": "        allowed = left >= 1.0\n",
+    "new": "        allowed = True\n",
+    "tests": [
+      "tests/test_directory_bounds.py::TestFillingTheNames::test_one_link_brings_only_so_many_strangers"
+    ]
+  },
+  {
+    "id": "directory-freeze",
+    "what": "Whoever filled a search term first is all it ever answers.",
+    "file": "src/dht.py",
+    "old": "            drawn = self._rng.sample(ordered[head:], self._seats - head)\n",
+    "new": "            drawn = ordered[head:self._seats]\n",
+    "tests": [
+      "tests/test_directory_bounds.py::TestFreezingAnAnswer::test_a_crowd_of_known_nodes_leaves_a_seat_for_a_stranger"
+    ]
+  },
+  {
+    "id": "directory-chosen-first",
+    "what": "A publisher the operator chose gets no seat before strangers.",
+    "file": "src/pkg_dir.py",
+    "old": "        return (self._rank(entry), entry[\"keys\"][2:3] == [key])\n",
+    "new": "        return (0, entry[\"keys\"][2:3] == [key])\n",
+    "tests": [
+      "tests/test_directory_bounds.py::TestFreezingAnAnswer::test_eight_strangers_do_not_hide_a_publisher_this_operator_chose"
+    ]
+  },
+  {
+    "id": "directory-proof-room",
+    "what": "Eight strangers fill the table of contradictions for good.",
+    "file": "src/dht.py",
+    "old": "            if ranks[least] >= self._rank(held):\n",
+    "new": "            if True:\n",
+    "tests": [
+      "tests/test_directory_bounds.py::TestContradictions::test_a_full_table_makes_room_for_somebody_the_node_knows"
+    ]
+  },
+  {
+    "id": "directory-mute-node",
+    "what": "One node that never answers loses the answers of all the others.",
+    "file": "src/dht.py",
+    "old": "                                         return_when=asyncio.FIRST_COMPLETED)\n",
+    "new": "                                         return_when=asyncio.ALL_COMPLETED)\n            if len(done) < len(waiting):\n                break\n",
+    "tests": [
+      "tests/test_directory_bounds.py::TestAsking::test_a_mute_node_takes_nobodys_answer_with_it"
+    ]
+  },
+  {
+    "id": "directory-rollback",
+    "what": "An older record that arrives last replaces the newer one.",
+    "file": "src/dht.py",
+    "old": "        if held is None or record[\"ts\"] > held[\"record\"][\"ts\"]:\n",
+    "new": "        if True:\n",
+    "tests": [
+      "tests/test_directory_bounds.py::TestMerging::test_an_old_record_that_comes_last_does_not_win"
+    ]
+  },
+  {
+    "id": "directory-empty-answers",
+    "what": "Three quick empty answers end a search before the nodes nearest the key are asked.",
+    "file": "src/dht.py",
+    "old": "            if (finding is None and result.quorum\n",
+    "new": "            if (result.quorum\n",
+    "tests": [
+      "tests/test_directory_bounds.py::TestAsking::test_empty_answers_do_not_end_it_before_the_nearest_are_asked"
+    ]
+  },
+  {
+    "id": "directory-frozen-name",
+    "what": "Strangers who spend a link's allowance keep everybody else's older record in force.",
+    "file": "src/dht.py",
+    "old": "                and (current is None or now - current[\"moved\"] < _ADMIT_EVERY)\n",
+    "new": "",
+    "tests": [
+      "tests/test_directory_bounds.py::TestFillingTheNames::test_a_name_already_held_moves_on_whatever_its_link_has_spent"
+    ]
+  },
+  {
+    "id": "directory-answered-member",
+    "what": "Whoever answers a question makes members of the identities it invents.",
+    "file": "src/dht.py",
+    "old": "return max(rank, ASKED) if entry[\"asked\"]",
+    "new": "return max(rank, KNOWN) if entry[\"asked\"]",
+    "tests": [
+      "tests/test_directory_bounds.py::TestFillingTheNames::test_an_answer_does_not_make_a_member_of_whoever_is_in_it"
+    ]
+  },
+  {
+    "id": "directory-old-name",
+    "what": "A name a node gave up is still found under it.",
+    "file": "src/dht.py",
+    "old": "                or row[\"record\"][\"ts\"] >= self._newest(ident)]",
+    "new": "                or True]",
+    "tests": [
+      "tests/test_directory_node.py::test_a_name_given_up_is_not_found_again"
+    ]
+  },
+  {
+    "id": "app-removed-still-kept",
+    "what": "An app removed goes on being kept and served.",
+    "file": "src/node.py",
+    "old": "        self._let_go(held.get(\"release_id\"))\n",
+    "new": "",
+    "tests": [
+      "tests/test_directory_node.py::test_an_app_removed_is_neither_offered_nor_kept"
+    ]
+  },
+  {
+    "id": "app-removed-still-offered",
+    "what": "An app removed goes on being offered to the network.",
+    "file": "src/node.py",
+    "old": "                self._package_records.pop(ident, None)\n                self._package_book.forget(ident)\n",
+    "new": "",
+    "tests": [
+      "tests/test_directory_node.py::test_an_app_removed_is_neither_offered_nor_kept"
+    ]
+  },
+  {
+    "id": "app-shared-parts",
+    "what": "Removing an app loses the parts another one is made of too.",
+    "file": "src/node.py",
+    "old": "        for key in self._app_values(gone) - still:\n",
+    "new": "        for key in self._app_values(gone):\n",
+    "tests": [
+      "tests/test_directory_node.py::test_an_app_removed_is_neither_offered_nor_kept"
+    ]
+  },
+  {
+    "id": "app-replaced-kept",
+    "what": "Every version replaced stays on disk, until ours no longer fit.",
+    "file": "src/node.py",
+    "old": "            self._let_go(before[\"release\"])     # the version this one replaces\n",
+    "new": "            pass\n",
+    "tests": [
+      "tests/test_directory_node.py::test_a_version_replaced_is_no_longer_kept"
+    ]
+  },
+  {
+    "id": "dht-fill",
+    "what": "One link's values push out everybody's, ours first.",
+    "file": "src/dht.py",
+    "old": "        return max(sources, key=self._load)\n",
+    "new": "        return sources[0]\n",
+    "tests": [
+      "tests/test_directory_bounds.py::TestFillingTheStore::test_a_link_pushes_out_only_what_it_brought"
+    ]
+  },
+  {
+    "id": "dht-our-half",
+    "what": "Enough links together take the room of what this node publishes.",
+    "file": "src/dht.py",
+    "old": "            sources.remove(None)\n",
+    "new": "            pass\n",
+    "tests": [
+      "tests/test_directory_bounds.py::TestFillingTheStore::test_many_links_together_leave_us_our_half"
+    ]
+  },
+  {
+    "id": "dht-kept-altered",
+    "what": "A kept value altered on the disk is served.",
+    "file": "src/dht.py",
+    "old": "        if value is None or content_key(value) != key:\n            self.release(key) ",
+    "new": "        if value is None:\n            self.release(key) ",
+    "tests": [
+      "tests/test_directory_bounds.py::TestKeeping::test_an_altered_file_is_no_answer"
+    ]
+  },
+  {
     "id": "links-one-dial-per-node",
     "what": "Two dials may run to one node at once.",
     "file": "src/mesh/links.py",
@@ -560,207 +952,6 @@
     ]
   },
   {
-    "id": "reach-ack-failure",
-    "what": "A failed dial-back counts as proof of being reachable.",
-    "file": "src/node.py",
-    "old": "        if not ok:\n            # It says nothing about any other",
-    "new": "        if False:\n            # It says nothing about any other",
-    "tests": [
-      "tests/test_ipv6_autonat.py::TestAutoNAT::test_ack_failure_does_not_confirm"
-    ]
-  },
-  {
-    "id": "e2e-data-link-key",
-    "what": "E2E data is sealed under the relay's link key.",
-    "file": "src/mesh/sessions.py",
-    "old": "        session = self._e2e_sessions.get(target)\n        if session is None",
-    "new": "        session = self._peers[0].session\n        if session is None",
-    "tests": [
-      "tests/test_e2e.py::TestE2EData::test_relay_cannot_decrypt_data"
-    ]
-  },
-  {
-    "id": "encrypt-in-clear",
-    "what": "An encrypted packet carries its plaintext beside a valid tag.",
-    "file": "src/packet.py",
-    "old": "        return cls(version, type, ttl, src_id, dst_id, None, nonce, gcm_tag,\n                   ciphertext)",
-    "new": "        return cls(version, type, ttl, src_id, dst_id, None, nonce, gcm_tag,\n                   plaintext)",
-    "tests": [
-      "tests/test_e2e.py::TestE2EData::test_relay_cannot_decrypt_data"
-    ]
-  },
-  {
-    "id": "handler-raises",
-    "what": "The PONG handler raises on a payload shorter than a token.",
-    "file": "src/node.py",
-    "old": "        if len(packet.payload) >= _KA_TOKEN.size:",
-    "new": "        if packet.payload:",
-    "tests": [
-      "tests/test_fuzz.py::TestNodeHandlerFuzz::test_handle_packet_never_raises"
-    ]
-  },
-  {
-    "id": "chain-holder",
-    "what": "A chain need not belong to the node presenting it.",
-    "file": "src/cert_store.py",
-    "old": "if not chain or chain[0].subject_id != holder:",
-    "new": "if not chain:",
-    "tests": [
-      "tests/test_refusals_handshake.py::TestTheChain::test_somebody_else_s_is_refused"
-    ]
-  },
-  {
-    "id": "revocation-stranger-gossip",
-    "what": "A stranger's revocation is passed on.",
-    "file": "src/node.py",
-    "old": "        if parsed[\"known\"]:\n",
-    "new": "        if True:\n",
-    "tests": [
-      "tests/test_node_breaches.py::TestARevocationIsOnlyWorthWhatItTakesBack::test_a_stranger_s_goes_no_further"
-    ]
-  },
-  {
-    "id": "revocation-link-only",
-    "what": "A revocation leaves the link it voids when the node has another membership.",
-    "file": "src/node.py",
-    "old": "        else:\n            for peer in stale:",
-    "new": "        else:\n            for peer in ():",
-    "tests": [
-      "tests/test_node_breaches.py::TestARevocationIsOnlyWorthWhatItTakesBack::test_another_membership_keeps_the_node_and_not_the_link"
-    ]
-  },
-  {
-    "id": "revocation-table-strangers",
-    "what": "Strangers' revocations have no ceiling of their own.",
-    "file": "src/cert_store.py",
-    "old": "        while strangers and (len(strangers) > self._max_stranger_revocations\n                             or len(self._revoked) > self._max_revocations):",
-    "new": "        while strangers and len(self._revoked) > self._max_revocations:",
-    "tests": [
-      "tests/test_node_breaches.py::TestTheRevocationTable::test_strangers_have_a_small_share_and_spend_only_that"
-    ]
-  },
-  {
-    "id": "renew-revoked",
-    "what": "A revoked certificate is renewed.",
-    "file": "src/node.py",
-    "old": "        if self._cert_store.is_revoked(cert):\n            return          # we took",
-    "new": "        if False:\n            return          # we took",
-    "tests": [
-      "tests/test_node_breaches.py::TestAMembershipTakenBackIsNotGivenAgain::test_by_renewing_the_certificate_that_was_revoked"
-    ]
-  },
-  {
-    "id": "unauth-per-source",
-    "what": "One address may hold every unauthenticated place.",
-    "file": "src/node.py",
-    "old": "        if (len(held.get(source, ())) >= _MAX_UNAUTH_PER_SOURCE\n",
-    "new": "        if (False\n",
-    "tests": [
-      "tests/test_node_breaches.py::TestTheDoor::test_one_address_does_not_keep_others_out"
-    ]
-  },
-  {
-    "id": "spool-from-gossip",
-    "what": "An address on this disk is dialled because a peer named it.",
-    "file": "src/node.py",
-    "old": "                self._transport_manager.dialable_from_gossip(uri)\n                and gossip_address_ok(",
-    "new": "                True\n                and gossip_address_ok(",
-    "tests": [
-      "tests/test_node_breaches.py::TestAnAddressTheNetworkNames::test_a_spool_makes_nothing_on_this_disk"
-    ]
-  },
-  {
-    "id": "e2e-rate",
-    "what": "End-to-end handshakes are verified without limit.",
-    "file": "src/node.py",
-    "old": "        if not self._e2e_handshake_allowed(peer, src):\n            return\n",
-    "new": "",
-    "tests": [
-      "tests/test_node_breaches.py::TestAnEndToEndHandshakeIsCheapToRefuse::test_one_sender_is_bounded_and_the_next_is_served"
-    ]
-  },
-  {
-    "id": "packet-version",
-    "what": "A packet of another version is read as ours.",
-    "file": "src/packet.py",
-    "old": "        if version != 1:",
-    "new": "        if False:",
-    "tests": [
-      "tests/test_node_breaches.py::TestTheVersionByte::test_another_protocol_s_frame_is_not_read_as_ours"
-    ]
-  },
-  {
-    "id": "unproven-path",
-    "what": "A first hop nobody answered through leads.",
-    "file": "src/node.py",
-    "old": "        if all(path.unproven() for path in self._paths.live(target)):",
-    "new": "        if False:",
-    "tests": [
-      "tests/test_unproven_path.py::test_a_path_nobody_answered_on_does_not"
-    ]
-  },
-  {
-    "id": "revocation-reaches",
-    "what": "A revocation is acted on whoever signed it.",
-    "file": "src/node.py",
-    "old": "        if not reaches:\n            return\n",
-    "new": "",
-    "tests": [
-      "tests/test_node_breaches.py::TestARevocationIsOnlyWorthWhatItTakesBack::test_a_member_s_word_about_a_node_we_cannot_place_changes_nothing"
-    ]
-  },
-  {
-    "id": "spool-order",
-    "what": "Two records of a shared-directory link reach the file in either order.",
-    "file": "src/transports/spool.py",
-    "old": "        async with self._writing:\n",
-    "new": "        if True:\n",
-    "tests": [
-      "tests/test_spool.py::TestSpoolTransport::test_a_slow_write_is_not_overtaken_by_the_next"
-    ]
-  },
-  {
-    "id": "spool-close-under-write",
-    "what": "A shared-directory link closes its file under a write in progress.",
-    "file": "src/transports/spool.py",
-    "old": "        if self._writing.locked():\n",
-    "new": "        if False:\n",
-    "tests": [
-      "tests/test_spool.py::TestSpoolTransport::test_closing_waits_for_no_write_and_cuts_none"
-    ]
-  },
-  {
-    "id": "membership-on-disk",
-    "what": "A membership just received is not on disk when the join says it succeeded.",
-    "file": "src/mesh/invites.py",
-    "old": "        if not await self._keep_network():\n            if fresh:",
-    "new": "        if False:\n            if fresh:",
-    "tests": [
-      "tests/test_membership_on_disk.py::test_the_membership_is_on_disk_when_the_join_succeeds",
-      "tests/test_v2_invitations.py::TestTheDisk"
-    ]
-  },
-  {
-    "id": "certs-write-retry",
-    "what": "Certificates whose write failed are taken for written.",
-    "file": "src/node.py",
-    "old": "                self._certs_dirty = self._write_failed = True\n",
-    "new": "                pass\n",
-    "tests": [
-      "tests/test_membership_on_disk.py::test_a_write_that_failed_is_tried_again"
-    ]
-  },
-  {
-    "id": "kem-exact-length",
-    "what": "A ciphertext of the wrong size is padded and opened.",
-    "file": "src/crypto.py",
-    "old": "        if len(ciphertext) != _KEM_CIPHERTEXT:\n",
-    "new": "        if False:\n",
-    "tests": [
-      "tests/test_crypto.py::TestExactLengths::test_a_short_ciphertext_opens_nothing"
-    ]
-  },
-  {
     "id": "box-unbounded",
     "what": "What is left on a full link piles up without end.",
     "file": "src/mesh/sending.py",
@@ -864,8 +1055,8 @@
     "id": "have-ignored",
     "what": "A new link is sent again all that it said it had.",
     "file": "src/mesh/catchup.py",
-    "old": "                if name_of(record) in known:\n",
-    "new": "                if False:\n",
+    "old": "\n                           if name_of(r) not in known]",
+    "new": "]",
     "tests": [
       "tests/test_catchup.py::test_only_what_it_lacks_is_sent_and_once"
     ]
@@ -878,6 +1069,16 @@
     "new": "        if False:\n",
     "tests": [
       "tests/test_catchup.py::test_only_what_it_lacks_is_sent_and_once"
+    ]
+  },
+  {
+    "id": "catch-up-cap",
+    "what": "A new link is sent more records than its other end reads, and it drops the rest.",
+    "file": "src/mesh/catchup.py",
+    "old": "[:shelf.most]:",
+    "new": ":",
+    "tests": [
+      "tests/test_pseudo_mesh.py"
     ]
   },
   {

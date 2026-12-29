@@ -108,6 +108,23 @@ class TestTheSwitchIsTheOperatorsRatherThanTheCodes:
         assert answer["running"] is True and answer["records"] == 0
 
 
+    async def test_clearing_a_trace_leaves_the_lines_somebody_keeps(self):
+        """The trace is one hold among others on the node's log."""
+        node = _Node()
+        chan = _chan(node)
+        chan.call("logs.set", {"action": "start"})
+        chan.call("trace.set", {"action": "start"})
+        node.logs.record("node", "a line")
+        chan.call("trace.set", {"action": "clear"})
+        assert chan.call("logs.query").result["matched"] == 1
+        chan.call("trace.set", {"action": "stop"})
+        chan.call("logs.set", {"action": "stop"})
+        chan.call("trace.set", {"action": "start"})
+        node.logs.record("node", "another line")
+        chan.call("trace.set", {"action": "clear"})
+        assert chan.call("logs.query").result["matched"] == 0
+
+
 class TestReadingItFromAConsole:
     def _ready(self):
         node = _Node()

@@ -4,7 +4,14 @@ name: Release
 # once the tag is the version the tree declares and the suite has passed on that
 # very commit:
 #   - nmesh.pyz         attached to the GitHub release
+#   - nmesh-<v>-any.nmpkg and nmesh-<v>.manifest.json, attached as well: the
+#     package nodes install, and what there is to sign about it
 #   - Docker image      pushed to GHCR as ghcr.io/<owner>/nmesh:<tag>
+# The manifest is UNSIGNED and no key is ever here. Two people each check it and
+# sign on their own machine, then upload the envelope, `nmesh-<v>.json`:
+#     scripts/nmesh_release.py sign <manifest or envelope> --key K \
+#         --artifact nmesh-<v>-any.nmpkg --verify-tree <checkout of the tag>
+# A node takes no release before that (Docs/Architecture/updates.md).
 # `:latest` belongs to ci.yml alone (one publisher, one order: BUGSVULNS 111).
 on:
   push:
@@ -50,12 +57,16 @@ jobs:
           python-version: "3.12"
       - name: Build zipapp
         run: python scripts/build_pyz.py -o nmesh.pyz
+      - name: Pack the release, unsigned
+        run: python scripts/nmesh_release.py pack --out "$RUNNER_TEMP/package"
       # Who built this file, from which commit, in which workflow — signed by
       # Sigstore through GitHub, checked with `gh attestation verify nmesh.pyz
       # --repo <owner>/NMesh`.
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: nmesh.pyz
+          subject-path: |
+            nmesh.pyz
+            ${{ runner.temp }}/package/*
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: nmesh-pyz
@@ -71,6 +82,21 @@ jobs:
           else
             gh release create "$GITHUB_REF_NAME" nmesh.pyz --verify-tag \
               --title "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY"
+          fi
+      # Never replaced: people may have signed these very bytes already. The
+      # artifact goes last, so its presence means both are there.
+      - name: Attach the package to sign
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd "$RUNNER_TEMP/package"
+          attached="$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --json assets --jq '.assets[].name')"
+          if grep -q '\.nmpkg$' <<<"$attached"; then
+            echo "this release already has its package: left as it is"
+          else
+            gh release upload "$GITHUB_REF_NAME" ./*.manifest.json --clobber --repo "$GITHUB_REPOSITORY"
+            gh release upload "$GITHUB_REF_NAME" ./*.nmpkg --repo "$GITHUB_REPOSITORY"
           fi
 
   docker:

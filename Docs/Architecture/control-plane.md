@@ -94,6 +94,28 @@ reply     {"v": 1, "id": "7f3a", "ok": true,  "result": {…}}
   `{"rejected": ["console_port: …"]}` is. `config.save` also refuses there an
   address it just failed to open (`settings.address_problems`): it blocks, so it
   runs in the caller's thread, never on the loop.
+* **A failure is translated once** (`src/control/causes.py`). Whatever an
+  operation did not foresee — a port taken, a disk full, no answer in time —
+  becomes a sentence with a cause and a gesture, `detail.cause` holds the stable
+  word a page translates from (`port_taken`, `address_not_here`,
+  `not_permitted`, `disk_full`, `too_slow`, `unexpected`…: the keys of
+  `SENTENCES`), and the exception itself goes to the node's log through
+  `faults.note`. Never its text, which describes this machine, and never its
+  class name. A module raises its own sentences through `Context.run(…,
+  mistakes=…, elsewhere=…)`; it does not spell an exception.
+* **What the node says is also named** (`src/control/said.py`). The sentence
+  stays English, for `nmeshctl`, for MCP and for the log; beside it goes what it
+  is, `{"cause": id, "with": {name: value}}`, and a page says `cause.<id>` in
+  the reader's language. A refusal carries the pair in its `detail` (added by
+  `Reply.refusal` and by the HTTP door, never over a cause already given);
+  `rejected_said` and `problems_said` name a list line for line, with the
+  `setting` concerned. A row of an answer — an alert, a line of the feed, a
+  connection turned away, an address that failed — carries `said: {field: …}`.
+  A value may be such a pair itself (`why`), three deep at most. Sentences are
+  recognised whole, as the answer leaves: a peer's or an app's words match
+  nothing and stay as they came, and so does everything to a page that does not
+  know the id. `tests/test_said.py` reads the source and fails on a sentence
+  that is neither in the table nor on its short list of those left in English.
 * Decoding is hostile-input first: a size cap **on the bytes** before parsing, a
   type check on every field, a bound on every string, and no recursion of our
   own — the *parser* recurses, so a frame of nothing but brackets is refused by
@@ -173,7 +195,7 @@ each a `NodeID` or the hash of a key, with a limit on how many) and `payload`
 
 `payload` is deliberately not a `document`: a document is a settings file's
 worth of values and caps a leaf at 512 characters, which would have quietly
-refused the 8 kB signing key `releases.publish` takes. So its shape is checked
+refused the signing key `updates.trust` takes, 4 kB as hex. So its shape is checked
 — a mapping, named keys, no more of them than a frame carries — and every value
 is handed on untouched for the target operation's own `bind` to judge. One
 authority per argument, and it is the operation that declared it.
@@ -296,7 +318,7 @@ the mistake — they were two lists with nothing in common but the symptom.
 
 The relay carries one bounded call and its answer. `REMOTE_BUDGET` (15 s) is
 what fits inside `fleet_console.CALL_TIMEOUT` (20 s) and `fleet.CONSOLE_TIMEOUT`
-(25 s), and installing a release takes four hundred. So the *work* stays here
+(25 s), and installing an app may take four hundred. So the *work* stays here
 and a **ticket** travels: `jobs.start` checks the call exactly as a direct one is
 checked, runs it on a daemon thread, and answers with an identifier; `jobs.poll`
 says what became of it. Both are small calls with room to spare.
@@ -311,7 +333,7 @@ Both halves are refused *at declaration*, at import, not on the press
 (`tests/test_control_plane.py`). A caller therefore never has to work out which
 mechanism an operation uses — its ceiling already says — and a remote console
 calling a job operation directly is not left to time out: it is refused with
-`detail: {"background": true, "job": "releases.install"}`, which is what
+`detail: {"background": true, "job": "packages.install"}`, which is what
 `CHANNEL.call` in the browser re-asks on, so no page had to learn about jobs.
 
 The book is bounded in every direction that an attacker could push
@@ -347,8 +369,8 @@ what program the machine is allowed to become.
 
 So there is a capability for exactly that — `govern`, granted by a human at the
 target and taken back the same way, useless without `manage` because `manage` is
-what carries the call. `MeshNode.trust_publisher` still says the only way a key
-enters its list is an operator acting locally, and that is still true of a
+what carries the call. The only way a key
+enters a list is still an operator acting locally, and that is still true of a
 *packet*; what changed is that a console two grants deep is now one of the ways
 somebody is "at" a node.
 
@@ -356,10 +378,9 @@ What each of them covers:
 
 | `govern` | Why it is not `manage` |
 |---|---|
-| `releases.trust` `untrust` `auto` `endorse` | which signing keys this node accepts a program from |
-| `releases.apply` `publish` `install` | what program it becomes, and what it signs in its own name |
-| `packages.trust` `subscribe` `install` | the same decision, reached through a record |
-| `keys.*` (bar the overview) | private keys this node holds, and the passphrases over them |
+| `updates.install` `rollback` `send` | what program this machine becomes |
+| `updates.mode` `trust` `untrust` | whose signature decides that, and whether a person is asked |
+| `packages.trust` `untrust` `endorse` `subscribe` `install` | whose apps it takes, and which of them install themselves |
 | `invite.*` | who is let into its network — a credential, not a setting |
 | `members.*` (bar `status`, `list` and `falls_with`) | who belongs to that network and who decides: signed with this node's key, binding on every member |
 | `trust.*` | which roots it accepts, whose memberships and grudges it drops, whose word it counts |
@@ -367,10 +388,10 @@ What each of them covers:
 | some settings of `config.save` | the same decisions under a setting's name, below |
 
 **A setting is classified like an operation.** `config.save` is one operation
-over the whole file, and while it asked for `manage` alone, `release_quorum`,
-`release_auto_publish` and `update_branch` were the first two rows of this table
-through another door. So `MANAGED` (`src/control/modules/settings.py`) names the
-settings `manage` may write; every other one — those three, `no_abuse_gossip`,
+over the whole file, and while it asked for `manage` alone, `update_branch` was the
+first row of this table through another door. So `MANAGED` (`src/control/modules/settings.py`) names the
+settings `manage` may write; every other one — `update_branch`, `updates` (what
+installs with nobody asking), `no_abuse_gossip`,
 and what opens or moves the door the node is managed through (`console_host`,
 `console_port`, `no_tls`, `connector_port`) — needs `govern`, and so does one
 added tomorrow until somebody classifies it. What counts is what *changes*: a
@@ -378,8 +399,36 @@ form sends every field back, and leaving a value alone takes no right. A refused
 save applies nothing, names the settings in `detail.rejected`, and `config.get`
 answers `editable: false` for them to a console that may not write them. An app
 is asked for the permission that names the decision instead: `control.updates`
-for the first three, `control.trust` for the gossip. `launch` and the other
+for the first two, `control.trust` for the gossip. `launch` and the other
 file-only settings are nobody's to write from here, whatever they hold.
+
+**What the settings page is told beside the values** (`config.get`):
+
+| Field | What it says |
+|---|---|
+| `restart_needed` | the settings the file holds and the running node does not follow. Also in `node.state`, so it is asked of the node and a page that reloads still shows it. Emptied by a restart, or by putting the value back (`src/control/in_force.py`: the values this process runs with, compared with the file) |
+| `fixed_by_launch` | the settings the command line gives. They win over the file at every start, so they are shown as they are, `editable: false`, never wait for a restart, and a save that changes one is a `conflict` with `detail.fixed_by_launch` |
+| `revision` | an opaque digest of what was read, to hand back as `config.save`'s `revision` |
+
+**Two pages, one file** (`src/control/revision.py`). A `config.save` that
+carries a `revision` is refused as `conflict` when one of the settings it
+*changes* has moved since: `detail.conflicts` is `[{name, value}]` with the
+value now in the file, `detail.revision` the one to try again with. Nothing is
+written then; settings nobody else touched go through. A digest per setting
+rather than a counter: it names what moved, needs no memory, and outlives a
+restart. One save at a time, from the look to the write.
+Without a `revision`, a caller that names most of the form is a page from
+0.4.123 or before, which sends every field back: it is refused where it would
+put back a value this process has seen replaced. The limit of that: what was
+replaced before the last restart is not known. A caller naming a setting or two
+(`nmeshctl config save`) means it, and is taken at its word. A page sends
+`revision` only when `config.get` gave one — an older node refuses an argument
+it did not declare.
+
+**`reachable`** in `node.state` is `{"ok": true|false|null, "why": code}` — can
+another node open a connection to this one? Read off the same snapshot as the
+details under it (`modules/node.py:reachable`, which lists the codes). `null`
+is "nothing says": a listener nobody has tried is not a closed door.
 
 **The older routes outside the plane ask for the same.** `/api/app/publish` and
 `/api/store/publish` sign in the node's name; the relay reaches them by path, so
@@ -387,16 +436,12 @@ the console holds a replayed call to `govern` there itself
 (`webconsole._GOVERN_ROUTES`).
 
 `store` stays on `manage`, and the distinction is worth stating: installing a
-**node release** replaces the code this process is running, while installing an
+**version of the program** replaces the code this process is running, while installing an
 **app** writes a directory and starts something beside it. Managing a machine is
 managing its apps. It is not choosing its program.
 
-A passphrase now travels, and that is a real change rather than an oversight.
-It crosses inside the mesh session (ML-KEM-768, AES-256-GCM) to a node whose
-operator granted `govern` deliberately, and it is the only way "install this
-release on that machine" can be a thing an operator does from where they are.
-An operator who does not want that grants `manage` and not `govern`, which is
-the whole reason the two are separate words.
+An operator who does not want those decisions made from a distance grants `manage` and
+not `govern`, which is the whole reason the two are separate words.
 
 ## The channels
 
@@ -427,7 +472,9 @@ and a *relayed* one with **200 carrying whatever the far node said**. That is
 not cosmetic: every client here reads an HTTP 401 as "this console signed me
 out", so a managed node dropping our session used to sign the operator out of
 their own console. Now that arrives as `{"ok": false, "code": "unauthorized"}`
-and the page asks for that node's password again.
+and the page asks for that node's password again. A refusal the far plane made is
+handed on as it is, whatever status carried it, so its `detail` and `id` survive;
+only a failure of the pipe itself is phrased here.
 
 ## Calling it from Python
 
@@ -447,7 +494,8 @@ differently depending on who asked.
 waits. Calling it **from** that loop is refused immediately with a sentence
 naming the fix, because waiting there is a freeze that reads as "the console is
 slow" and says nothing about where it is. `Context.ask` is the same call phrased
-in the plane's vocabulary (a node that is stopping or slow is `unavailable`), and
+in the plane's vocabulary (a node that is stopping or slow is `unavailable`; a
+call that ran out of time says it may still be going on), and
 every module goes through it so that "the node is stopping" reads the same
 whichever operation the operator happened to press.
 
@@ -473,9 +521,8 @@ keeps working, with one implementation behind it.
 | `control` | `catalogue` `changes` | — |
 | `jobs` | `start` `poll` `list` `forget` | — (new) |
 | `apps` | `catalogue` `call` `list` `set` `grant`\* `permissions` `permit`\* `forget`\* `token`° `api` | `/api/app-api`, `/api/app-call`, `/api/apps/*` |
-| `releases` | `overview` `check`~ `apply`\*~ `publish`\*~ `install`\*~ `trust`\* `untrust`\* `auto`\* `endorse`\* | `/api/releases`, `/api/releases/*`, `/api/update/check`, `/api/update/apply` |
-| `packages` | `search` `held` `entry` `lookup`~ `describe`~ `install`\*~ `trust`\* `subscribe`\* | `/api/packages`, `/api/packages/<id>`, `/api/packages/*` |
-| `keys` | `overview` `create`\*~ `adopt`\*~ `offer`\*~ `accept`\*~ `refuse`\* `forget`\* | `/api/keys`, `/api/keys/*` |
+| `updates` | `status` `check`~ `install`\* `rollback`\* `send`\* `mode`\* `keys` `trust`\* `untrust`\* | — (new) |
+| `packages` | `search` `held` `entry` `lookup`~ `describe`~ `install`\*~ `trust`\* `publishers` `untrust`\* `endorse`\* `subscriptions` `subscribe`\* | `/api/packages`, `/api/packages/<id>`, `/api/packages/*` |
 | `store` | `overview` `list` `install` `update` `uninstall` | `/api/store`, `/api/store/catalog`, `/api/store/installed`, `/api/store/install|update|uninstall` |
 | `transfer` | `kinds` `fetch`~ `take` `offer` `put` `commit`~ `drop` | `/api/packages/<id>/download`, `/api/app/publish`, `/api/store/publish` |
 | `join` | `read` `start` `status` | — (new) |
@@ -514,7 +561,7 @@ list than it used to be, and each entry is outside for a reason that is not
   key rather than the node's state. A managed node's password is typed once, by
   the operator, into their own console (`/api/remote/connect`); `passwordless`
   is the grant that replaces even that.
-* **Bytes.** Publishing an app or a release's files, downloading a package, a
+* **Bytes.** Publishing an app's files, downloading a package, a
   chat file, an avatar. A control frame is capped to fit `fleet.CONSOLE_REQ_MAX`
   (24 kB) and a reply to `CONSOLE_RESP_MAX`; a 64 MB upload is not a sentence,
   and cutting it into frames would be a transport written twice. The fleet app
@@ -585,7 +632,7 @@ never fleet's. An app reaches `web.request` only with `control.appweb`.
 
 `apps.api` answers every operation this node exposes — the plane's, the apps',
 and the page routes — with how it is reached, the permission an app needs, any app
-modding it, and the MCP tool it becomes. It is what *Apps → Internal API* shows and
+modding it, and the MCP tool it becomes. It is what *Advanced → Developer* shows and
 the same derivation the MCP app's tools come from (`Docs/Apps/mcp`), so the two
 cannot disagree.
 

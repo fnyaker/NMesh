@@ -31,7 +31,7 @@ CHAT_HTML = """<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#f6f8fa" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#0a0e13" media="(prefers-color-scheme: dark)">
-<title>NMesh Chat</title>
+<title translate="no">NMesh Chat</title>
 <script src="/theme.js"></script>
 <script src="/i18n.js"></script>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
@@ -451,6 +451,8 @@ a.ch-file:hover{text-decoration:none;background:var(--surface-3)}
 .ch-file .fm{display:flex;flex-direction:column;min-width:0}
 .ch-file .fn{font-weight:600;font-size:var(--fs-sm);overflow-wrap:break-word}
 .ch-failed{color:var(--danger);font-size:var(--fs-xs);margin-top:4px}
+.ch-quiet{color:var(--text-muted);font-size:var(--fs-xs);margin-top:4px}
+.ch-again{margin-top:4px;min-height:var(--ctl-h-sm);font-size:var(--fs-xs)}
 
 .ch-reacts{display:flex;flex-wrap:wrap;gap:4px;margin-top:4px}
 .ch-react{padding:1px 7px;border-radius:var(--r-full);background:var(--surface-2);
@@ -613,17 +615,18 @@ CHAT_PAGE_JS = r"""
 // keyed — a row is created once, updated in place, and removed when it goes.
 
 let VER = 0, sel = null, timer = null;
-let ST = {me:null, pseudo:"", bio:"", has_avatar:false, contacts:[], known:[], groups:[],
+let ST = {me:null, pseudo:"", bio:"", has_avatar:false, avatar_rev:"", contacts:[], known:[], groups:[],
           contacts_access:"unavailable"};
 let PANE = "chats";            // which list the side shows: conversations or contacts
 const OPENED = new Set();      // chats started this session that have no message yet
 let UNREAD = {}, TYPING = {}, replyTo = null, ncSel = {};
 const MSGS = {};                 // conv -> {id -> record}
+let QUIET = "";                  // the message that says nobody answered yet
 const REACTS = ["👍","❤️","😂","😮","😢","🔥","🎉","👏"];
 const initials = (s) => { s = (s || "").trim(); return s ? s.slice(0, 2).toUpperCase() : "?"; };
 
 SESSION.onLost = () => {
-  if(timer){ clearInterval(timer); timer = null; }
+  if(timer){ clearTimeout(timer); timer = null; }
   EVENTS.stop();
   $("app").classList.add("hidden"); $("login").classList.remove("hidden");
 };
@@ -638,9 +641,14 @@ function view(next){
 }
 
 // ---- identity / naming -----------------------------------------------------
-function hasAvatar(id){
-  if(id === ST.me || id === "self") return ST.has_avatar;
-  const r = findPerson(id); return !!(r && r.has_avatar);
+// The address of a picture names which picture it is, so it is fetched when it
+// changes and not when a message arrives.
+function avatarPath(id){
+  const own = id === ST.me || id === "self";
+  const r = own ? ST : findPerson(id);
+  if(!r || !r.has_avatar) return "";
+  return "/api/chat/avatar?id=" + encodeURIComponent(own ? "self" : id) +
+    "&v=" + encodeURIComponent(r.avatar_rev || "0");
 }
 function findPerson(id){
   return ST.contacts.find((c) => c.id === id) || ST.known.find((c) => c.id === id) || null;
@@ -659,10 +667,9 @@ function convName(conv){
 function convAvatarId(conv){ return convIsGroup(conv) ? null : conv; }
 function avatarHTML(id, name, cls){
   const c = "ch-av" + (cls ? " " + cls : "");
-  if(id && hasAvatar(id))
-    return '<span class="' + c + '"><img alt="" ' +
-           MEDIA.attr("/api/chat/avatar?id=" + encodeURIComponent(id) + "&v=" + VER) +
-           "></span>";
+  const picture = id ? avatarPath(id) : "";
+  if(picture)
+    return '<span class="' + c + '"><img alt="" ' + MEDIA.attr(picture) + "></span>";
   return '<span class="' + c + '">' + esc(initials(name)) + "</span>";
 }
 
@@ -677,6 +684,7 @@ async function poll(){
   catch(_){ j = null; }
   if(!j) return;                 // keep what is on screen: it was true a moment ago
   ST.me = j.me; ST.pseudo = j.pseudo || ""; ST.bio = j.bio || ""; ST.has_avatar = !!j.has_avatar;
+  ST.avatar_rev = j.avatar_rev || "";
   ST.contacts = j.contacts || []; ST.known = j.known || []; ST.groups = j.groups || [];
   ST.contacts_access = j.contacts_access || "unavailable";
   UNREAD = j.unread || {}; TYPING = j.typing || {};
@@ -694,9 +702,24 @@ async function poll(){
     if(m.conv === sel) touched = true;
   }
   if(typeof j.version === "number") VER = j.version;
+  // What arrives in a conversation somebody is looking at has been read.
+  if(sel && UNREAD[sel] && !document.hidden && view() !== "list") markRead();
   renderMe(); renderPane(); renderPermCard();
-  if(sel){ renderHead(); if(touched) renderLog(); }
+  if(sel){ renderHead(); if(touched || quietIn(sel) !== QUIET) renderLog(); }
 }
+// Nobody is looking at a hidden tab, so it asks seldom; coming back to it asks
+// at once.
+const POLL_MS = 1200, POLL_HIDDEN_MS = 15000;
+function schedulePoll(){
+  clearTimeout(timer);
+  timer = setTimeout(() => { schedulePoll(); poll(); },
+                     document.hidden ? POLL_HIDDEN_MS : POLL_MS);
+}
+document.addEventListener("visibilitychange", () => {
+  if(!timer) return;
+  schedulePoll();
+  if(!document.hidden) poll();
+});
 
 // ---- the conversation list -------------------------------------------------
 function lastMsg(conv){
@@ -821,12 +844,63 @@ function renderHead(){
 function sameDay(a, b){
   return new Date(a * 1000).toDateString() === new Date(b * 1000).toDateString();
 }
-function tickHTML(status){
+// What is known of a message of ours. "Taken by this node" is not among it: a
+// message is waiting until the other machine says it has it. In a group nobody
+// answers for everybody, so there one member is what the words claim.
+function tickHTML(status, group){
   if(status === "sending") return "<span>" + esc(t("chat.file.sending")) + "</span>";
-  if(status === "failed") return "";      // said in words, under the file
-  if(status === "read") return '<span class="tick">' + icon("checkTwice", "read") + "</span>";
-  if(status === "delivered") return "<span>" + icon("checkTwice", "delivered") + "</span>";
-  return "<span>" + icon("check", "sent") + "</span>";
+  if(status === "failed") return "";      // said in words, under the message
+  if(status === "read")
+    return '<span class="tick">' + icon("checkTwice",
+      t(group ? "chat.status.group_read" : "chat.status.read")) + "</span>";
+  if(status === "delivered")
+    return "<span>" + icon("checkTwice",
+      t(group ? "chat.status.group_delivered" : "chat.status.delivered")) + "</span>";
+  if(group) return "<span>" + icon("check", t("chat.status.group_waiting")) + "</span>";
+  return "<span>" + esc(t("chat.status.waiting")) + "</span>";
+}
+// Messages nobody confirmed, newest last: those after the last one somebody
+// did. A machine that is there answers within a second or two, so after this
+// long it is not, and the newest of them says so.
+const QUIET_AFTER_S = 30, AGAIN_MAX = 20;
+function unconfirmed(conv){
+  if(!conv || convIsGroup(conv)) return [];
+  let waiting = [];
+  for(const m of Object.values(MSGS[conv] || {}).sort((a, b) => a.id - b.id)){
+    if(m.src !== "me" || m.deleted) continue;
+    if(m.status === "sent") waiting.push(m);
+    else if(m.status === "delivered" || m.status === "read") waiting = [];
+  }
+  return waiting.slice(-AGAIN_MAX);
+}
+function quietIn(conv){
+  const last = unconfirmed(conv).pop();
+  return last && Date.now() / 1000 - (last.tried || last.t) >= QUIET_AFTER_S
+    ? conv + "/" + last.id + "/" + last.seq : "";
+}
+function againHTML(m){
+  if(m.src !== "me" || m.deleted) return "";
+  const quiet = QUIET && QUIET === sel + "/" + m.id + "/" + m.seq;
+  const failed = m.status === "failed" && m.available !== false;
+  if(!quiet && !failed) return "";
+  return (quiet ? '<div class="ch-quiet">' + esc(t("chat.status.quiet")) + "</div>" : "") +
+    '<button type="button" class="ch-again" data-again="' + esc(quiet ? "" : m.mid) + '">' +
+    esc(t("chat.again")) + "</button>";
+}
+// Under the same id, so somebody who had it after all still has it once.
+async function sendAgain(mid){
+  const list = mid ? [recordFor(mid)].filter(Boolean) : unconfirmed(sel);
+  for(const m of list)
+    if(!await change("/api/chat/edit", {conv:m.conv, mid:m.mid, text:m.text || ""},
+                     t("chat.err.again"))) return;
+}
+// One change to a message, said to have worked only when the node says so.
+async function change(path, body, refused){
+  let done = false;
+  try{ done = (await api(path, "POST", body)).ok; }catch(_){}
+  if(!done) toast(refused, "danger");
+  poll();
+  return done;
 }
 // Why a file is not there: ours that never left or never arrived, or one that
 // somebody was sending and that stopped on the way.
@@ -847,6 +921,7 @@ function toBottom(log, smooth){
 function renderLog(force){
   const log = $("log");
   const pinned = force || atBottom(log);
+  QUIET = quietIn(sel);
   const list = Object.values(MSGS[sel] || {}).sort((a, b) => a.id - b.id);
   const have = new Map();
   for(const el of log.children) if(el.dataset.key) have.set(el.dataset.key, el);
@@ -914,29 +989,33 @@ function paintMsg(el, m, prev){
   }
   if(m.deleted){
     html += '<div class="ch-txt">' + esc(t("chat.deleted")) + "</div>";
-  }else if(m.kind === "image"){
+  }else if(m.kind === "image" && m.available !== false){
     html += '<img class="ch-media" alt="' + esc(m.name || "") + '" ' +
             MEDIA.attr("/api/chat/file?mid=" + encodeURIComponent(m.mid)) + ">";
     if(m.text) html += '<div class="ch-txt">' + linkify(m.text) + "</div>";
-  }else if(m.kind === "voice"){
+  }else if(m.kind === "voice" && m.available !== false){
     html += voiceHTML(m);
-  }else if(m.kind === "file"){
-    // Nothing to download from a file that never arrived.
+  }else if(m.kind !== "text"){
+    // Nothing to download from a file that never arrived, or is not here now.
     const here = m.available !== false;
     html += (here ? '<a class="ch-file" ' +
         MEDIA.attr("/api/chat/file?mid=" + encodeURIComponent(m.mid), "href") +
         ' download="' + esc(m.name || "file") + '">' : '<div class="ch-file">') +
       '<span class="fi">' + icon("file") + "</span>" +
-      '<span class="fm"><span class="fn">' + esc(m.name || "file") + "</span>" +
+      '<span class="fm"><span class="fn">' +
+        esc(m.kind === "file" ? m.name || "file" : preview(m)) + "</span>" +
       '<span class="muted tiny">' + esc(fmtBytes(m.size)) + "</span></span>" +
       (here ? "</a>" : "</div>");
+    // Files stay in the node's memory: said while it can still be saved.
+    if(!m.failed && (!here || !mine))
+      html += '<div class="ch-quiet">' + esc(t(here ? "chat.file.kept" : "chat.file.gone")) + "</div>";
   }else{
     html += '<div class="ch-txt">' + linkify(m.text) + "</div>";
   }
-  html += failureHTML(m);
+  html += failureHTML(m) + againHTML(m);
   html += '<div class="ch-meta">' +
     (m.edited && !m.deleted ? '<span class="edited">' + esc(t("chat.edited")) + "</span>" : "") +
-    esc(clock(m.t)) + (mine && !m.deleted ? tickHTML(m.status) : "") + "</div>";
+    esc(clock(m.t)) + (mine && !m.deleted ? tickHTML(m.status, convIsGroup(sel)) : "") + "</div>";
   html += reactsHTML(m) + "</div>";
   setHTML(el, html);
   syncVoice();
@@ -972,6 +1051,7 @@ function flash(id){
 async function sendText(){
   const box = $("msg"), text = box.value.trim();
   if(!text || !sel) return;
+  if(tooLong(text)) return;
   const conv = sel, reply = replyTo;
   box.value = ""; autoGrow();
   replyTo = null; setReplyBar();
@@ -988,8 +1068,19 @@ async function sendText(){
   }
   toBottom($("log")); poll();
 }
+// What one message may hold (`chat._MAX_TEXT`), and one upload once encoded.
+const TEXT_MAX_BYTES = 16000, FILE_MAX_BYTES = 47 * 1024 * 1024;
+function tooLong(text){
+  if(new TextEncoder().encode(text).length <= TEXT_MAX_BYTES) return false;
+  toast(t("chat.err.too_long"), "warn");
+  return true;
+}
 async function sendFile(file){
   if(!file || !sel) return;
+  if(file.size > FILE_MAX_BYTES){
+    toast(t("chat.err.file_too_big", {name:file.name, size:fmtBytes(FILE_MAX_BYTES)}), "warn");
+    return;
+  }
   const conv = sel, reply = replyTo;
   let b64;
   try{ b64 = await toB64(file); }
@@ -1077,7 +1168,7 @@ function ctxAction(action){
     confirmAction({title:t("chat.delete.title"),
       body:'<p class="muted small">' + esc(t("chat.delete.body")) + "</p>",
       confirmLabel:t("common.delete"), danger:true}).then((yes) => {
-        if(yes) api("/api/chat/delete", "POST", {conv:sel, mid}).then(poll);
+        if(yes) change("/api/chat/delete", {conv:rec.conv, mid}, t("chat.err.delete"));
       });
   }else if(action === "react"){ openEmoji(mid); }
 }
@@ -1094,10 +1185,8 @@ function editMessage(mid, rec){
   }).then((agreed) => {
     const box = $("edit-text");
     const text = box ? box.value.trim() : "";
-    if(!agreed || !text || text === (rec.text || "")) return;
-    api("/api/chat/edit", "POST", {conv, mid, text}).then(poll).catch(() => {
-      toast(t("chat.err.edit"), "danger");
-    });
+    if(!agreed || !text || text === (rec.text || "") || tooLong(text)) return;
+    change("/api/chat/edit", {conv, mid, text}, t("chat.err.edit"));
   });
   const box = $("edit-text");
   if(box){ box.value = rec.text || ""; box.focus(); }
@@ -1114,7 +1203,7 @@ function openEmoji(mid){
   $("ctx").hidden = true;
 }
 function react(mid, emoji){
-  api("/api/chat/react", "POST", {conv:sel, mid, emoji}).then(poll).catch(() => {});
+  change("/api/chat/react", {conv:sel, mid, emoji}, t("chat.err.react"));
 }
 
 // ---- profile ---------------------------------------------------------------
@@ -1124,13 +1213,15 @@ function openSettings(){
   $("set-bio").value = ST.bio || "";
   $("set-id").textContent = ST.me || "";
   setHTML("set-av", ST.has_avatar
-    ? '<img alt="" ' + MEDIA.attr("/api/chat/avatar?id=self&v=" + VER) + ">"
+    ? '<img alt="" ' + MEDIA.attr(avatarPath("self")) + ">"
     : esc(initials(ST.pseudo)));
   $("set-details").value = detailMode();
   pendingAvatar = undefined; $("settings").showModal();
 }
 async function pickAvatar(file){
-  const b64 = await resizeImage(file, 256);
+  let b64;
+  try{ b64 = await resizeImage(file, 256); }
+  catch(_){ toast(t("chat.err.unreadable"), "danger"); return; }
   pendingAvatar = b64;
   setHTML("set-av", '<img alt="" src="data:image/jpeg;base64,' + b64 + '">');
 }
@@ -1167,8 +1258,8 @@ async function saveProfile(){
   }
   const body = {bio:$("set-bio").value};
   if(pendingAvatar !== undefined) body.avatar = pendingAvatar;
-  await api("/api/chat/profile", "POST", body).catch(() => {});
-  $("settings").close(); toast(t("chat.profile.saved")); poll();
+  if(!await change("/api/chat/profile", body, t("chat.err.profile"))) return;
+  $("settings").close(); toast(t("chat.profile.saved"));
 }
 
 // ---- new chat, search, groups ---------------------------------------------
@@ -1176,6 +1267,7 @@ function openNew(){
   ncSel = {};
   $("nc-search").value = ""; $("nc-results").replaceChildren();
   $("grp-name").value = ""; $("nc-id").value = "";
+  asked++;
   switchNc("dm"); $("newchat").showModal();
 }
 function switchNc(mode){
@@ -1198,17 +1290,27 @@ function noneRow(text){
   const el = document.createElement("div");
   el.className = "ch-res none"; el.textContent = text; return el;
 }
+// The people who answer to a name, or null when the node could not say.
+async function findPeople(query){
+  try{
+    const response = await api("/api/chat/search", "POST", {pseudo:query});
+    return response.ok ? (await response.json()).results || [] : null;
+  }catch(_){ return null; }
+}
+// Answers come back in any order. Only the last question's is shown, or the
+// person picked would be the one an earlier name found.
+let asked = 0;
 async function doSearch(query){
-  const host = $("nc-results");
+  const host = $("nc-results"), mine = ++asked;
   if(!query || !query.trim()){ host.replaceChildren(); return; }
   host.replaceChildren(noneRow(t("chat.searching")));
-  let hits = [];
-  try{ hits = (await (await api("/api/chat/search", "POST", {pseudo:query.trim()})).json()).results || []; }
-  catch(_){}
+  const hits = await findPeople(query.trim());
+  if(mine !== asked) return;
   host.replaceChildren();
-  for(const r of hits)
+  for(const r of hits || [])
     host.appendChild(resRow(r.id, r.pseudo || shortId(r.id), shortId(r.id), () => startChat(r.id)));
-  if(!hits.length) host.appendChild(noneRow(t("chat.search.none")));
+  if(!hits) host.appendChild(noneRow(t("chat.err.search")));
+  else if(!hits.length) host.appendChild(noneRow(t("chat.search.none")));
 }
 async function startChat(id){
   OPENED.add(id);
@@ -1218,8 +1320,10 @@ async function startChat(id){
 // The list search filters the conversations *and* offers people who are not in
 // them yet — pseudos are not unique, so the id under each hit is what picks the
 // right node.
-let sideTimer = null;
+let sideTimer = null, sideAsked = 0;
 function sideSearch(){
+  const mine = ++sideAsked;
+  clearTimeout(sideTimer);
   renderPane();
   const query = ($("side-search").value || "").trim();
   const drop = $("side-results");
@@ -1242,14 +1346,12 @@ function sideSearch(){
   const waiting = noneRow(t("chat.searching"));
   drop.appendChild(waiting);
   drop.hidden = false;
-  clearTimeout(sideTimer);
   sideTimer = setTimeout(async () => {
-    if(($("side-search").value || "").trim() !== query) return;    // stale
-    let hits = [];
-    try{ hits = (await (await api("/api/chat/search", "POST", {pseudo:query})).json()).results || []; }
-    catch(_){}
-    hits = hits.filter((x) => !chats.some((c) => c.conv === x.id));
+    const found = await findPeople(query);
+    if(mine !== sideAsked) return;
     waiting.remove();
+    if(!found){ drop.appendChild(noneRow(t("chat.err.search"))); return; }
+    const hits = found.filter((x) => !chats.some((c) => c.conv === x.id));
     if(hits.length){
       for(const r of hits)
         drop.appendChild(resRow(r.id, r.pseudo || shortId(r.id), shortId(r.id),
@@ -1260,6 +1362,7 @@ function sideSearch(){
   }, 320);
 }
 function closeSide(){
+  sideAsked++;
   $("side-results").hidden = true; $("side-search").value = ""; renderPane();
 }
 function renderGroupPicker(){
@@ -1283,10 +1386,14 @@ async function createGroup(){
   const name = $("grp-name").value.trim();
   const members = Object.keys(ncSel).filter((k) => ncSel[k]);
   if(!name || !members.length){ toast(t("chat.err.group"), "warn"); return; }
-  const j = await (await api("/api/chat/group", "POST",
-                             {op:"create", name, members})).json().catch(() => ({}));
+  let made = null;
+  try{
+    const response = await api("/api/chat/group", "POST", {op:"create", name, members});
+    if(response.ok) made = (await response.json()).id;
+  }catch(_){}
+  if(!made){ toast(t("chat.err.group_not_made"), "danger"); return; }
   $("newchat").close(); await poll();
-  if(j.id) openConv("g:" + j.id);
+  openConv("g:" + made);
 }
 
 // ---- who you are talking to ------------------------------------------------
@@ -1618,6 +1725,8 @@ function bind(){
     if(quote){ flash(quote.dataset.goto); return; }
     const play = e.target.closest("[data-vplay]");
     if(play){ toggleVoice(play.dataset.vplay); return; }
+    const again = e.target.closest("[data-again]");
+    if(again){ withBusy(again, () => sendAgain(again.dataset.again)); return; }
     const chip = e.target.closest(".ch-react");
     if(chip){ react(chip.dataset.mid, chip.dataset.react); return; }
   });
@@ -1714,8 +1823,7 @@ async function enter(token){
   autoGrow();
   await poll();
   openFromHash();
-  if(timer) clearInterval(timer);
-  timer = setInterval(poll, 1200);
+  schedulePoll();
   return true;
 }
 $("login-form").addEventListener("submit", async (e) => {

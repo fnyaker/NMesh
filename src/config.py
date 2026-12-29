@@ -314,18 +314,6 @@ def _as_seconds(raw: str) -> float:
     return value
 
 
-def _as_quorum(raw: str) -> int:
-    """How many endorsed publishers must agree. 0 disables the route entirely.
-
-    Bounded by `MAX_PUBLISHERS`: a quorum larger than the number of keys this
-    node can even hold is the feature switched off by arithmetic rather than by
-    decision, which is the worst way to switch anything off."""
-    value = int(str(raw).strip())
-    if not 0 <= value <= 32:
-        raise ValueError("between 0 and 32 publishers")
-    return value
-
-
 def _as_check_minutes(raw: str) -> int:
     """How often the node looks for an update it may install. 0 turns the sweep
     off — the node still hears announcements, it just stops going to look.
@@ -381,6 +369,16 @@ def _as_language(raw: str) -> str:
     value = raw.strip().lower()
     if value and value not in LANGUAGES:
         raise ConfigError("not a shipped language (%s)" % ", ".join(LANGUAGES))
+    return value
+
+
+UPDATE_MODES = ("manual", "auto")
+
+
+def _as_updates(raw: str) -> str:
+    value = raw.strip().lower()
+    if value not in UPDATE_MODES:
+        raise ConfigError("expected one of: " + ", ".join(UPDATE_MODES))
     return value
 
 
@@ -542,52 +540,25 @@ SETTINGS = {
                         "(file only)"),
     "no_abuse_gossip": (_as_bool, False, True,
                         "Neither send nor act on other nodes' abuse reports"),
-    # Updating from parties none of whom you would hand the machine to alone.
-    # 0 is off, and off is the default: an operator asks for this deliberately,
-    # because it is the setting that lets code install itself without a key this
-    # node has pinned for that. What it counts is endorsed *signatures* over the
-    # same content, never nodes serving it — mirroring bytes is free.
-    "release_quorum":  (_as_quorum, 0, True,
-                        "Endorsed publishers that must independently sign the "
-                        "same release before it installs itself (0 = never)"),
-    # Publishing this node's own code, unattended. Off, and off is the only
-    # sane default: a release is the one payload that replaces somebody else's
-    # program, and this signs it with the identity the node keeps unlocked for
-    # as long as it runs. Turning it on says "whoever holds this machine may
-    # offer its code to everyone who pinned it" — which is already true of
-    # anyone who can press the button, but pressing it is a decision and this
-    # is a standing one. It publishes each version once and announces nothing
-    # else; nobody installs it who has not pinned this key.
-    "release_auto_publish": (_as_bool, False, True,
-                        "Publish this node's own code to the mesh whenever its "
-                        "version changes (signed with the node identity)"),
     # Where "is there a newer version?" gets its answer. Empty is the default
     # and means the published releases: a tag is something somebody decided to
     # publish. A branch is whatever was pushed to it a minute ago, so following
     # one is a deliberate choice — a test fleet tracking `main` — and the answer
     # then comes from `src/version.py` at that branch, not from a release.
-    # How often this node goes looking for an update, and whether it bothers
-    # when nobody is using it. Announcements still arrive and still wake the
-    # pass; this is the sweep that covers what a missed announcement dropped.
-    # A phone is the case that wants both: hourly rather than every five
-    # minutes, and not at all while it sits in a pocket.
+    # Whether a signed release installs with nobody asking. That takes two
+    # accepted signatures; a person takes one (Docs/Architecture/updates.md).
+    "updates":         (_as_updates, "manual", True,
+                        "Install signed releases without asking (auto), or "
+                        "only when somebody does (manual)"),
+    # How often this node looks for a new version of itself (in `auto`) and of
+    # the apps it watches, and whether it does when nobody is using it. A phone
+    # wants both: every hour, and not at all while it sits in a pocket.
     "update_check_minutes": (_as_check_minutes, 5, True,
-                        "Minutes between sweeps for an installable update "
-                        "(0 = never go looking; announcements still arrive)"),
+                        "Minutes between two looks for a new version of this "
+                        "node and of the apps it watches (0 = never)"),
     "update_when_active": (_as_bool, False, True,
                         "Only sweep for updates while somebody is using this "
                         "node (a console, an app, a call)"),
-    # Serving the release this node runs, and saying so — on by default, because
-    # a node is meant to stand on its own and carry the mesh's updates onward
-    # rather than leave every download to whoever published. It hands out bytes
-    # a publisher already signed (or that pack to exactly what one signed), so
-    # it authorises nothing and publishes no code of its own: nobody installs
-    # anything from it that their own pins would not accept from anyone else.
-    # It does say which version this node runs; an operator who would rather
-    # not say that turns it off.
-    "recommend_version": (_as_bool, True, True,
-                        "Serve the release this node runs to nodes that ask "
-                        "for it, and say so in the package directory"),
     "update_branch":   (_as_branch, "", True,
                         "Branch whose src/version.py says what the latest "
                         "version is, instead of the published GitHub releases "
@@ -619,9 +590,8 @@ LIVE = frozenset({
     "leaf_size", "finger_links", "link_idle_minutes",
     "keepalive_fast_min_ms", "keepalive_fast_max_ms",
     "keepalive_slow_min_ms", "keepalive_slow_max_ms",
-    "pseudo", "no_abuse_gossip", "release_quorum", "release_auto_publish",
-    "update_check_minutes", "update_when_active", "recommend_version",
-    "update_branch", "language",
+    "pseudo", "no_abuse_gossip", "update_check_minutes", "update_when_active",
+    "updates", "update_branch", "language",
 })
 
 # Settings of earlier versions, with the help :func:`render` wrote above them.
@@ -633,6 +603,9 @@ REMOVED = {
     "dynamic_address": "Move a live link onto a lower-latency address of the "
                        "same node when one measures better",
     "punch_keepalive": "Keep the NAT mapping open so the node stays reachable",
+    "release_quorum": "Publishers that had to agree on a release",
+    "release_auto_publish": "Publish this node's own program to the mesh",
+    "recommend_version": "Serve the version this node runs",
 }
 
 # Keys the launcher takes on the command line, spelled as CLI flags.
@@ -768,7 +741,7 @@ def language(path: str | None) -> str:
 _HEADER = """\
 # NMesh — node configuration.
 #
-# Written by install.sh and by the web console (Settings → Configuration).
+# Written by install.sh and by the web console (Advanced → Configuration).
 # Command-line flags still win over anything set here. Saved from the console,
 # most settings apply to the running node at once; the console marks the ones
 # that wait for a restart.
@@ -814,7 +787,7 @@ def render(values: dict) -> str:
     transports = values.get("transports") or {}
     if transports:
         out.append("\n# Transport settings. Each medium declares its own; the "
-                   "console\n# (Network → Reachability) renders and validates them.")
+                   "console\n# (Advanced → Network) renders and validates them.")
         for scheme in sorted(transports):
             fields = transports[scheme] or {}
             for name in sorted(fields):
@@ -1065,7 +1038,8 @@ def apply_edits(current: dict, edits) -> tuple[dict, list]:
 
 _KINDS = {_as_language: "choice", _as_bool: "bool", _as_port: "int", _as_optional_port: "int",
           _as_store_mb: "int", _as_score: "text", _as_seconds: "text",
-          _as_quorum: "int"}
+          _as_updates: "choice"}
+_CHOICES = {"language": ("", *LANGUAGES), "updates": UPDATE_MODES}
 
 
 def _kind_of(name: str) -> str:
@@ -1090,6 +1064,6 @@ def public(values: dict) -> list:
             "live": name in LIVE,
             "help": help_text,
             "flag": CLI_NAMES[name],
-            **({"choices": [""] + list(LANGUAGES)} if name == "language" else {}),
+            **({"choices": list(_CHOICES[name])} if name in _CHOICES else {}),
         })
     return shown

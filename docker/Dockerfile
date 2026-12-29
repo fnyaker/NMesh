@@ -39,6 +39,10 @@ COPY --from=deps /usr/local/lib/python3.14/site-packages /usr/local/lib/python3.
 RUN python -m pip uninstall -y pip >/dev/null \
     && python -c "import oqs; oqs.KeyEncapsulation('ML-KEM-768'); oqs.Signature('ML-DSA-65')"
 
+# The account the node runs as. The number is fixed: a bind-mounted directory can
+# be given to it from the host. /app stays root's; the node cannot write it.
+RUN useradd --uid 9000 --user-group --create-home --shell /usr/sbin/nologin nmesh
+
 COPY src/ ./src/
 COPY scripts/ ./scripts/
 # The fleet app pushes this tree to machines it provisions, and the bootstrap it
@@ -47,7 +51,8 @@ COPY scripts/ ./scripts/
 # tree at /app".
 COPY start.sh install.sh pyproject.toml requirements.txt LICENSE ./
 COPY docker/entrypoint.sh /entrypoint.sh
-RUN chmod +x /entrypoint.sh
+# The bytecode now: the account cannot write it later.
+RUN chmod +x /entrypoint.sh && python -m compileall -q src
 
 # Persistent state: identity, cert store, session store, console credentials,
 # and the settings (/data/nmesh.conf).
@@ -57,4 +62,6 @@ VOLUME ["/data"]
 # 8787 = web console.
 EXPOSE 9000 9001/udp 8787
 
+# No USER: the entrypoint starts as root to hand an existing volume over, then
+# becomes `nmesh` before the node starts. `user: "9000:9000"` skips that.
 ENTRYPOINT ["tini", "--", "/entrypoint.sh"]

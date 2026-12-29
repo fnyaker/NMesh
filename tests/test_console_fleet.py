@@ -1094,14 +1094,14 @@ class TestInviteRoute:
 
 class TestProvisionedPasswordRoute:
     """A provisioned machine's console password reaches the operator who
-    installed it, and is handed over exactly once."""
+    installed it, and is forgotten soon after it was read."""
 
     def _adopted(self, password="generated-password-123"):
         from src.apps.fleet import NodeAdopted
         return NodeAdopted(NodeID(bytes.fromhex("cd" * 20)), "10.0.0.5",
                            "new box", password)
 
-    async def test_it_is_handed_over_once_and_never_polled(self):
+    async def test_it_is_handed_over_then_forgotten_and_never_polled(self, monkeypatch):
         node, console, host, _ = await _make(enabled=True)
         try:
             _status, token = await _login(console)
@@ -1114,8 +1114,18 @@ class TestProvisionedPasswordRoute:
             status, _, _, body = await _post(console, "/api/fleet/password", token,
                                              {"node": "cd" * 20})
             assert status == 200 and body["password"] == "generated-password-123"
+            # The answer can be lost with the tab: it can be asked for again...
+            status, _, _, again = await _post(console, "/api/fleet/password", token,
+                                              {"node": "cd" * 20})
+            assert status == 200 and again["forget_at"] == body["forget_at"]
+            # ...for a while.
+            from src.apps import fleet_state
+            now = fleet_state.time.time()
+            monkeypatch.setattr(fleet_state.time, "time",
+                                lambda: now + fleet_state.PASSWORD_GRACE + 1)
             status, _, _, _ = await _post(console, "/api/fleet/password", token,
                                           {"node": "cd" * 20})
+            monkeypatch.undo()
             assert status == 404
             assert bridge.waiting_passwords() == []
         finally:
@@ -1131,15 +1141,15 @@ class TestProvisionedPasswordRoute:
             console.stop(); await host.stop_all(); await node.stop()
 
     async def test_what_it_holds_is_bounded(self):
-        from src.apps import fleet_web
+        from src.apps import fleet_state
         node, console, host, _ = await _make(enabled=True)
         try:
             bridge = host.bridge("fleet")
             from src.apps.fleet import NodeAdopted
-            for index in range(fleet_web.MAX_PASSWORDS + 5):
+            for index in range(fleet_state.MAX_PASSWORDS + 5):
                 bridge._on_event(NodeAdopted(
                     NodeID(index.to_bytes(20, "big")), "h", "", "password-%06d" % index))
-            assert len(bridge.waiting_passwords()) == fleet_web.MAX_PASSWORDS
+            assert len(bridge.waiting_passwords()) == fleet_state.MAX_PASSWORDS
         finally:
             console.stop(); await host.stop_all(); await node.stop()
 
@@ -1174,7 +1184,7 @@ class TestOperationTracking:
             rid = await asyncio.to_thread(bridge.status, "aa" * 20)
             job = next(j for j in bridge.snapshot()["jobs"] if j["rid"] == rid)
             assert job == {"rid": rid, "kind": "status", "node": "aa" * 20,
-                           "state": "running", "detail": "", "at": job["at"]}
+                           "state": "running", "detail": "", "why": "", "at": job["at"]}
         finally:
             bridge.stop()
             await node.stop()
@@ -1183,7 +1193,7 @@ class TestOperationTracking:
         """The page has a sentence for the key; the words are the other node's."""
         node, app, bridge = await self._bridge()
         try:
-            for why, shown in (("not_allowed", "not_allowed"), ("<b>", None)):
+            for why, shown in (("not_allowed", "not_allowed"), ("<b>", "")):
                 rid = await asyncio.to_thread(bridge.status, "aa" * 20)
                 bridge._on_event(CommandResult(
                     src=NodeID(bytes.fromhex("aa" * 20)), rid=rid, kind="provision",

@@ -27,6 +27,18 @@ CODES = (
 )
 
 
+# Said when whoever refused gave no words: a refusal with an empty sentence is a
+# page showing nothing at all.
+_FALLBACK = {
+    "bad_request": "that request cannot be used as it is",
+    "unauthorized": "sign in to do that",
+    "refused": "that is not allowed from here",
+    "not_found": "there is no such thing here",
+    "conflict": "that cannot be done in the state this node is in",
+    "unavailable": "the node did not answer in time",
+    "failed": "that did not work — this node's log may say why",
+}
+
 # Keys a refusal's structured half may carry. Bounded because it travels: a
 # refusal from a node somebody else runs reaches us through this same shape.
 MAX_DETAIL = 8
@@ -48,7 +60,7 @@ class ControlError(Exception):
 
     def __init__(self, code: str, message: str = "", detail=None) -> None:
         self.code = code if code in CODES else "failed"
-        self.message = str(message)[:200]
+        self.message = str(message).strip()[:200] or _FALLBACK[self.code]
         self.detail = {}
         if isinstance(detail, dict):
             self.detail = {str(key): value for key, value

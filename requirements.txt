@@ -1,6 +1,2 @@
 liboqs-python==0.16.0.1
 cryptography
-pytest
-pytest-asyncio
-pytest-xdist
-pytest-timeout

@@ -1,9 +1,12 @@
 """
 The network, on the console: who is in it, letting a machine in, getting in.
 
-Three views of the console's Network section — Members, Invite, Join — and what
-they share: the one reading of ``members.status`` (``NET``) and the sentences for
-a refusal. The node decides everything; each reason it gives is a key
+Its views stand under Machines: ``MEMBERS_HTML`` is the page of the network
+(`#machines/network`), ``INVITE_HTML`` and ``JOIN_HTML`` are the two halves of
+*Add a machine* (`#machines/add/invite`, `#machines/add/use`). What only an
+expert needs, ``SETTINGS_HTML``, is on *Advanced, Trust*. They share the one
+reading of ``members.status`` (``NET``) and the sentences for a refusal. The node
+decides everything; each reason it gives is a key
 (``net.why.*``, ``invite.why.*``, ``join.why.*``) and the sentence says what to do
 next. ``NET`` carries the first rows of each list; ``members.list`` gives the rest.
 
@@ -12,8 +15,11 @@ to write down, and a long text or ``.nmesh`` file. One field takes both, and say
 what it was given while it is typed.
 """
 
-HTML = """
-      <div data-sub="members" class="stack" hidden>
+MEMBERS_HTML = """        <div class="page-head">
+          <div class="grow"><h1 data-i18n="net.title">Your network</h1>
+            <p class="lede" data-i18n="net.lede">The machines that belong together, and who may let another one in.</p></div>
+          <a class="btn" href="#machines" data-i18n="console.back_to_machines">Back to machines</a>
+        </div>
         <p id="net-loading" class="msg" role="status" data-i18n="common.loading">Loading…</p>
         <article id="net-offers-card" class="card" hidden>
           <div class="card-head"><div class="grow"><h2 data-i18n="net.choose">Which network is yours?</h2>
@@ -99,7 +105,11 @@ HTML = """
             <div class="btn-row"><button id="net-close" class="danger" data-i18n="net.close_do">Close version 1</button></div>
           </div>
         </article>
-        <details id="net-settings" class="card" hidden><summary data-i18n="net.settings">Name and duration of memberships</summary>
+        <div class="btn-row"><button id="net-leave" class="danger" hidden data-i18n="net.leave">Leave this network</button></div>
+"""
+
+# On *Advanced, Trust*.
+SETTINGS_HTML = """        <details id="net-settings" class="card" hidden><summary data-i18n="net.settings">Name and duration of memberships</summary>
           <form id="net-settings-form" class="card-body">
             <div class="form-grid">
               <label class="field"><span data-i18n="net.name">Name of the network</span>
@@ -111,37 +121,13 @@ HTML = """
             <div class="btn-row"><button class="primary" type="submit" data-i18n="common.save">Save</button></div>
           </form>
         </details>
-        <details id="net-v1" class="card" hidden><summary data-i18n="net.v1">Version 1 membership</summary>
-          <div class="card-body">
-            <dl id="trust" class="kv"></dl>
-            <h3 data-i18n="console.anchors_this_node_trusts">Anchors this node trusts</h3>
-            <p class="muted small" data-i18n="net.v1_anchors">Machines of version 1 are accepted when their certificate leads to one of these.</p>
-            <div id="roots-list" class="stack"></div>
-            <h3 data-i18n="console.take_back_a_membership">Take back a membership</h3>
-            <p class="muted small" data-i18n="net.v1_revoke">Only for a machine this one let in with version 1.</p>
-            <div class="toolbar">
-              <label class="field grow"><span class="sr-only" data-i18n="node.node">Node</span>
-                <input id="revoke-node" class="mono" placeholder="Node id" spellcheck="false" data-i18n-attr="placeholder:fleet.node_id"></label>
-              <label class="field"><span class="sr-only" data-i18n="console.reason">Reason</span>
-                <select id="revoke-reason">
-                  <option value="1" data-i18n="console.key_compromised">Key compromised</option>
-                  <option value="3" data-i18n="console.left_the_network">Left the network</option>
-                  <option value="2" data-i18n="console.superseded">Superseded</option>
-                  <option value="0" data-i18n="console.unspecified">Unspecified</option>
-                </select></label>
-              <button id="revoke-btn" class="danger" data-i18n="console.revoke">Revoke</button></div>
-            <p id="manage-status" class="msg" role="status"></p>
-          </div>
-        </details>
-        <div class="btn-row"><button id="net-leave" class="danger" hidden data-i18n="net.leave">Leave this network</button></div>
-      </div>
+"""
 
-      <div data-sub="invite" class="stack" hidden>
-        <article id="invite-none" class="card" hidden>
-          <div class="card-head"><div class="grow"><h2 data-i18n="invite.none">This machine is in no network yet</h2>
-            <div class="sub" data-i18n="invite.none_sub">Create your network here, or join one that exists. After that you can invite other machines.</div></div></div>
+INVITE_HTML = """        <article id="invite-none" class="card" hidden>
+          <div class="card-head"><div class="grow"><h2 id="invite-none-title" data-i18n="invite.none">This machine is in no network yet</h2>
+            <div id="invite-none-text" class="sub" data-i18n="invite.none_sub">Create your network here, or join one that exists. After that you can invite other machines.</div></div></div>
           <div class="card-body"><div class="btn-row">
-            <button class="primary" data-go="members" data-i18n="net.create">Create your network</button>
+            <button id="invite-create" class="primary" data-go="members" data-i18n="net.create">Create your network</button>
             <button data-go="join" data-i18n="join.title">Join a network</button></div></div>
         </article>
         <article id="invite-not-allowed" class="card" hidden>
@@ -223,10 +209,9 @@ HTML = """
             <div class="card-body"><div id="invite-list" class="net-rows"></div></div>
           </article>
         </div>
-      </div>
+"""
 
-      <div data-sub="join" class="stack" hidden>
-        <div id="join-has" class="notice" hidden><div class="stack"><p id="join-has-text"></p>
+JOIN_HTML = """        <div id="join-has" class="notice" hidden><div class="stack"><p id="join-has-text"></p>
           <div class="btn-row"><button data-go="members" data-i18n="net.see">See this network</button></div></div></div>
         <article id="join-card" class="card">
           <div class="card-head"><div class="grow"><h2 data-i18n="join.title">Join a network</h2>
@@ -253,7 +238,6 @@ HTML = """
           </form>
         </article>
         <div id="join-result" role="status"></div>
-      </div>
 """
 
 
@@ -283,8 +267,9 @@ JS = r"""
 // ── the network: members, inviting, joining ─────────────────────────────────
 
 // `members.status` as last read, or null. The one description of the network
-// this page has; every view below, and the bar across the top, reads it.
-let NET = null;
+// this page has; every view below, Home and the bar across the top read it.
+// `NET_OLD`: the machine being driven is from before these networks.
+let NET = null, NET_OLD = false;
 
 // ---- words -----------------------------------------------------------------
 // A name somebody else chose, shown without the characters that could hide it
@@ -316,7 +301,7 @@ function refusal(answer){
   if(answer.code === "failed") return t("net.why.failed");
   if(answer.code === "refused") return t("net.no_right");
   if(answer.code === "unavailable") return t("net.no_answer");
-  return t("net.refused", {reason: answer.error || t("common.unknown")});
+  return t("net.refused", {reason: refusalText(answer) || t("common.unknown")});
 }
 
 // ---- reading it ------------------------------------------------------------
@@ -324,8 +309,10 @@ let NET_ERROR = "";
 async function loadNet(){
   try{
     const answer = await CHANNEL.ask("members.status");
+    NET_OLD = !answer.ok && answer.code === "not_found";
+    if(NET_OLD) NET = null;
     if(answer.ok){ NET = answer.data; NET_ERROR = ""; await turnPages(); }
-    else NET_ERROR = refusal(answer);
+    else NET_ERROR = NET_OLD ? t("net.too_old") : refusal(answer);
   }catch(error){
     if(isStale(error)) return;
     NET_ERROR = t("net.no_answer");
@@ -333,7 +320,7 @@ async function loadNet(){
   paintNet();
 }
 function forgetNet(){
-  NET = null; NET_ERROR = ""; NET_IGNORED.clear(); NET_TICKED.clear(); GIVEN_UP.clear();
+  NET = null; NET_OLD = false; NET_ERROR = ""; NET_IGNORED.clear(); NET_TICKED.clear(); GIVEN_UP.clear();
   for(const page of Object.values(NET_PAGES)) Object.assign(page, {query:"", offset:0, rows:null});
   $$(".net-find").forEach((field) => { field.value = ""; });
   $("invite-address").value = "";
@@ -346,17 +333,21 @@ function forgetNet(){
 }
 EVENTS.on(["network"], () => {
   loadNet();
-  if(ROUTER.section === "network" && ROUTER.sub === "invite") loadInvitations();
+  if(ROUTER.sub === "add" && ROUTER.part === "invite") loadInvitations();
 });
-function enterNet(sub){
-  if(sub !== "join") stopScan();
-  if(["members", "invite", "join"].includes(sub)) loadNet();
-  if(sub === "invite"){ loadInvitations(); loadHosts(); }
-  if(sub === "join") followJoin(true);
+// The two halves of *Add a machine*: `half` is the one on show, if any.
+function enterAdd(half){
+  if(half !== "use") stopScan();
+  loadNet();
+  if(half === "invite"){ loadInvitations(); loadHosts(); }
+  if(half === "use") followJoin(true);
 }
+const NET_VIEWS = {members: ["machines", "network"], invite: ["machines", "add/invite"],
+                   join: ["machines", "add/use"], update: ["settings", "update"]};
+const goNet = (view) => ROUTER.go(...NET_VIEWS[view]);
 document.addEventListener("click", (event) => {
   const go = event.target.closest("[data-go]");
-  if(go) ROUTER.go("network", go.dataset.go);
+  if(go) goNet(go.dataset.go);
 });
 
 // ---- lists longer than a page ------------------------------------------------
@@ -408,32 +399,64 @@ $("net-find-known").addEventListener("keydown", (event) => {
 
 // ---- where this machine stands ---------------------------------------------
 const inNetwork = () => !!(NET && NET.adopted);
-// What is wrong with it, for the bar on every page; null when nothing is.
+const inVersion1 = () => !!(NET && !NET.adopted && (NET.other_root ||
+  ["member", "root"].includes(((STATE || {}).trust || {}).standing)));
+// What is wrong with it, for the bar on every screen and for Home; null when
+// nothing is. `soon` is what Home does not say by itself.
 function netNotice(net, trust){
-  if(!net) return null;
+  const said = trust.standing;
+  if(!net){
+    return NET_OLD && (said === "expired" || said === "none")
+      ? {tone:"warn", go:"update", head:t("net.too_old")} : null;
+  }
   if(!net.adopted){
     if((net.offers || []).length) return {tone:"warn", go:"members", head:t("net.bar_choose")};
-    if(trust.standing === "member" || trust.standing === "root") return null;
-    return {tone:"warn", go:"join", head:t("net.bar_none")};
+    if(said === "member" || said === "root") return null;
+    return said === "expired" ? {tone:"danger", go:"join", head:t("net.bar_v1_expired")}
+      : {tone:"warn", go:"join", head:t("net.bar_none")};
   }
   if(net.banned) return {tone:"danger", go:"members", head:t("net.bar_banned")};
   if(net.membership == null && !net.legacy_allowed)
     return {tone:"danger", go:"members", head:t("net.bar_expired")};
-  const own = net.own || (net.members || []).find((row) => row.self);
+  const own = ownRow(net);
   if(own && own.expires_at && secondsLeft(own.expires_at) <= 3 * 86400)
-    return {tone:"warn", go:"members",
+    return {tone:"warn", go:"members", soon:true,
             head:t("net.bar_expires", {date:fmtDate(own.expires_at)})};
   return null;
 }
+const ownRow = (net) => net.own || (net.members || []).find((row) => row.self);
+const GO_WORDS = {join:"join.title", members:"net.see", update:"console.updates"};
 function paintStandingBar(){
-  const notice = netNotice(NET, (STATE || {}).trust || {});
-  $("standing-bar").hidden = !notice;
+  const notice = STATE ? netNotice(NET, STATE.trust || {}) : null;
+  // Home says the same thing in its own first line, and Machines, to a machine
+  // in no network, in the card above its list and on the pages behind it.
+  $("standing-bar").hidden = !notice || (ROUTER.section === "home" && !notice.soon) ||
+    (ROUTER.section === "machines" && !!NET && !NET.adopted);
   if(!notice) return;
   $("standing-bar").classList.toggle("warn", notice.tone === "warn");
   $("standing-head").textContent = notice.head;
   $("standing-go").dataset.go = notice.go;
-  $("standing-go").textContent = t(notice.go === "join" ? "join.title" : "net.see");
+  $("standing-go").textContent = t(GO_WORDS[notice.go]);
 }
+// One line on the list of machines: which network this is, and what waits there.
+function paintNetLine(){
+  const adopted = inNetwork(), asking = netAsking().length;
+  $("net-line").hidden = !NET;
+  if(!NET) return;
+  $("net-line-name").textContent = adopted ? plainName(NET.name) : t("net.title");
+  $("net-line-mark").textContent = adopted ? inFours(NET.mark) : "";
+  $("net-line-what").textContent = adopted ? plural(netCount("members"), "machine")
+    : t((NET.offers || []).length ? "net.bar_choose" : inVersion1() ? "net.elsewhere"
+        : (STATE && STATE.trust || {}).standing === "expired" ? "net.bar_v1_expired" : "net.bar_none");
+  $("net-line-go").textContent = t(adopted || NET.other_root ? "net.see"
+    : (NET.offers || []).length ? "console.home_choose" : "net.create");
+  $("net-line-asking").hidden = !asking;
+  $("net-line-asking").textContent = asking ? t("net.asking", {count: asking}) : "";
+}
+// Those nothing speaks for, that this machine may let back in and has not been
+// told to ignore.
+const netAsking = () => inNetwork() && NET.may_invite
+  ? (NET.unrecognised || []).filter((row) => !NET_IGNORED.has(row.key)) : [];
 
 // ---- the page --------------------------------------------------------------
 const NET_IGNORED = new Set();
@@ -471,8 +494,9 @@ function memberHTML(net, row){
     memberActs(net, row) + "</div>";
 }
 function paintNet(){
-  paintStandingBar(); paintInvitePanel(); paintJoinHas();
-  if(STATE) paintFirstRun(STATE);
+  paintStandingBar(); paintNetLine(); paintInvitePanel(); paintJoinHas();
+  if(ROUTER.sub === "add") paintAdd();
+  if(STATE && ROUTER.section === "home") paintHome(STATE);
   const net = NET;
   $("net-loading").hidden = !!net && !NET_ERROR;
   setMessage("net-loading", NET_ERROR || t("common.loading"), !!NET_ERROR);
@@ -492,8 +516,8 @@ function paintNet(){
   $("net-leave").hidden = !adopted;
   ["net-card", "net-members-card"].forEach((id) => { $(id).hidden = !adopted; });
   const trust = (STATE || {}).trust || {};
-  $("net-v1").hidden = !(net && (net.legacy_allowed ||
-    (out && trust.standing && trust.standing !== "none")));
+  $("net-v1").hidden = !(NET_OLD || (net && (net.legacy_allowed ||
+    (out && trust.standing && trust.standing !== "none"))));
   $("net-settings").hidden = !(adopted && net.is_root);
   if(!adopted){
     ["net-unknown-card", "net-bans-card", "net-old-card", "net-upgrade"].forEach((id) => { $(id).hidden = true; });
@@ -516,8 +540,7 @@ function paintNet(){
   $("net-old-card").hidden = !(net.may_invite && netCount("known"));
   setHTML("net-old", netRows("old").map((row) => '<div><span class="who">' + esc(netWho(row)) +
     "</span>" + act("accept", row.node, "net.accept") + "</div>").join("") + nobodyFound("old"));
-  const unknown = net.may_invite
-    ? (net.unrecognised || []).filter((row) => !NET_IGNORED.has(row.key)) : [];
+  const unknown = netAsking();
   $("net-unknown-card").hidden = !unknown.length;
   setHTML("net-unknown", unknown.map((row) => '<div><span class="who mono">' +
     esc(shortId(row.key)) + (row.address ? '<span class="sub">' + esc(plainName(row.address)) +
@@ -596,8 +619,8 @@ async function netDo(op, params, button, where, done){
   if(!ok) $(where).scrollIntoView({block:"nearest"});
   return ok;
 }
-const ask = (title, text, label, danger, extra) => confirmAction({
-  title: t(title), danger, confirmLabel: t(label),
+const ask = (title, text, label, danger, extra) => confirmHere({
+  title: t(title), danger: !!danger, confirmLabel: t(label),
   body: "<p>" + esc(text) + "</p>" + (extra || "")});
 const findMember = (key) => Object.keys(NET_PAGES).flatMap(netRows)
   .find((row) => row.key === key || row.node === key) || {node:key.slice(0, 40), name:""};
@@ -688,8 +711,8 @@ async function leaveNetwork(button, where){
   }
 }
 $("net-leave").addEventListener("click", (event) => leaveNetwork(event.currentTarget, "net-msg"));
-$("net-invite").addEventListener("click", () => ROUTER.go("network", "invite"));
-$("net-to-join").addEventListener("click", () => ROUTER.go("network", "join"));
+$("net-invite").addEventListener("click", () => goNet("invite"));
+$("net-to-join").addEventListener("click", () => goNet("join"));
 
 // ---- from version 1 to version 2 -------------------------------------------
 // Machines the closing would leave behind: members that have not confirmed version
@@ -766,6 +789,14 @@ let MADE = null, MADE_TIMER = null, INVITING = false;
 
 function paintInvitePanel(){
   $("invite-none").hidden = !NET || inNetwork();
+  if(NET && !inNetwork()){
+    // One of version 1 is in a network, which cannot let anybody in this way.
+    const far = NET.other_root;
+    $("invite-none-title").textContent = t(inVersion1() ? "net.elsewhere" : "invite.none");
+    $("invite-none-text").textContent = far ? t("net.elsewhere_text", {node: shortId(far)})
+      : t("invite.none_sub");
+    $("invite-create").hidden = !!far;
+  }
   const may = inNetwork() && NET.may_invite && !NET.banned;
   $("invite-panel").hidden = !may;
   $("invite-not-allowed").hidden = !inNetwork() || may;
@@ -1185,7 +1216,8 @@ function stopScan(){ if(SCAN_STOP) SCAN_STOP(); }
 $("join-scan").addEventListener("click", startScan);
 $("join-scan-stop").addEventListener("click", stopScan);
 
-PALETTE.add(t("invite.title"), t("console.network"), () => ROUTER.go("network", "invite"));
-PALETTE.add(t("join.title"), t("console.network"), () => ROUTER.go("network", "join"));
-PALETTE.add(t("net.members"), t("console.network"), () => ROUTER.go("network", "members"));
+for(const [word, view] of [["net.title", "members"], ["invite.title", "invite"], ["join.title", "join"]])
+  PALETTE.add(t(word), t("console.go_to"), () => goNet(view));
+
+SCREENS["machines/network"] = {enter: loadNet};
 """

@@ -18,13 +18,13 @@ import pytest
 from src import app_perms, app_storage, config, faults, safe_file, session_store
 from src import state_file
 from src.app_catalog import InstalledApps
+from src.app_publishers import AppPublishers
 from src.app_registry import AppRegistry
 from src.app_storage import AppStorage
 from src.cert_store import CertStore
 from src.control.modules import settings
 from src.crypto import CryptoError, CryptoIdentity, SessionKey
 from src.node_id import NodeID
-from src.publisher_key import KeyStore, PublisherKeyError
 from src.session_store import SessionStore
 from src.subscriptions import Subscriptions
 
@@ -276,7 +276,7 @@ class TestIdentity:
         path = str(tmp_path / "node.key")
         CryptoIdentity().save(path)
         identity = CryptoIdentity.load(path)
-        os.chmod(path, 0o644)
+        os.chmod(path, 0o640)
         disk.fills_up()
         identity.save(path)                          # what every start does
         assert os.stat(path).st_mode & 0o777 == 0o600
@@ -599,7 +599,8 @@ class TestSmallStores:
             assert rows["readstate.logs"] is True
 
     @pytest.mark.parametrize("make,change,holds", [
-        (Subscriptions, lambda s: s.add(1, "nmesh"), lambda s: len(s) == 1),
+        (Subscriptions, lambda s: s.add(2, "notes"), lambda s: len(s) == 1),
+        (AppPublishers, lambda s: s.add(b"p" * 40, "ada"), lambda s: len(s) == 1),
         (InstalledApps, lambda s: s.record({"app_id": "ab" * 8, "name": "x"}),
          lambda s: s.is_installed("ab" * 8)),
     ])
@@ -624,22 +625,6 @@ class TestSmallStores:
         path.write_bytes(before[:-1])
         assert not holds(make(str(path)))
         assert len(_kept(path)) == 1
-
-    def test_publisher_keys_and_their_labels(self, tmp_path, disk):
-        costs = {"n": 2, "r": 1, "p": 1}
-        keys = KeyStore(str(tmp_path))
-        row = keys.put(b"p" * 40, b"s" * 40, "pass", label="mine", **costs)
-        index = tmp_path / "index.json"
-        disk.breaks(index)
-        keys.put(b"q" * 40, b"s" * 40, "pass", label="other", **costs)
-        disk.heals()
-        assert keys.get(row["id"])["label"] == "mine"
-        disk.fills_up()
-        with pytest.raises(PublisherKeyError):
-            keys.put(b"p" * 40, b"s" * 40, "changed", **costs)
-        disk.is_freed()
-        from src import publisher_key
-        assert publisher_key.load(keys.path_for(row["id"]), "pass")[1] == b"s" * 40
 
 
 # ---------------------------------------------------------------------------
@@ -712,7 +697,7 @@ class TestConfigurationFile:
         path = self._file(tmp_path)
         disk.breaks(path)
         saved, why = settings.write_settings(str(path), {"fleet": False})
-        assert saved is False and "Too many open files" in why
+        assert saved is False and "too many files" in why
         with pytest.raises(OSError):
             config.save(str(path), config.defaults())
         disk.heals()
@@ -802,7 +787,7 @@ class TestConfigurationFile:
 
         def meanwhile(merged, changed):
             settings.write_settings(str(path), {"console_port": 9200})
-            return {}, []
+            return {}, [], set()
 
         monkeypatch.setattr(module, "_apply", meanwhile)
         module.op_save({"pseudo": "Ada",

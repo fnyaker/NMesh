@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import json
 
+from . import said
 from .errors import ControlError, FrameError
 
 VERSION = 1
@@ -158,7 +159,8 @@ class Reply:
     @classmethod
     def refusal(cls, error: ControlError, ident: str = "") -> "Reply":
         return cls(False, None, error.code, error.message, ident=ident,
-                   detail=getattr(error, "detail", None))
+                   detail=said.refusal(error.message,
+                                       getattr(error, "detail", None)))
 
     def document(self) -> dict:
         base = {"v": VERSION, "id": self.id, "ok": self.ok}

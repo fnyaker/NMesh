@@ -54,7 +54,9 @@ from . import app_api
 from . import app_perms
 from . import faults
 from . import logbook
+from . import safe_file
 from .app_auth import CTX_LEN, MAX_PURPOSE_LEN
+from .app_storage import MAX_KEY_LEN, MAX_VALUE
 from .app_channel import (APP_ID_LEN, GENERIC_APP_ID, builtin_id,
                           frame as _frame, unframe as _unframe)
 from .ip_utils import wait_closed_bounded
@@ -62,6 +64,10 @@ from .node_id import NodeID
 
 _LEN = struct.Struct("!I")
 _MAX_FRAME = 70_000        # 1 type byte + 20-byte id + up to ~60 KiB payload
+# The one frame that is larger: a value for the app's drawer, up to what the
+# drawer takes (`app_storage.MAX_VALUE`), its key and their lengths. The limit
+# of the other frames cut the connection on it, and with it the app.
+_MAX_STORE_FRAME = MAX_VALUE + 4 * MAX_KEY_LEN + 8
 _MAX_CLIENTS = 64
 # Connections accepted but not yet authenticated. `_clients` only counts a
 # client *after* AUTH, so counting that alone meant a process that never sent
@@ -263,14 +269,17 @@ def _fit(answer: dict) -> bytes:
     return blob
 
 
-async def _read_frame(reader: asyncio.StreamReader,
-                      limit: int = _MAX_FRAME) -> tuple[int, bytes]:
-    header = await reader.readexactly(_LEN.size)
-    (length,) = _LEN.unpack(header)
-    if length < 1 or length > limit:
+async def _read_frame(reader: asyncio.StreamReader, limit: int = _MAX_FRAME,
+                      larger: dict | None = None) -> tuple[int, bytes]:
+    """``larger``: the frame types with a limit of their own."""
+    larger = larger or {}
+    (length,) = _LEN.unpack(await reader.readexactly(_LEN.size))
+    if length < 1 or length > max([limit, *larger.values()]):
         raise ValueError("frame length out of bounds")
-    body = await reader.readexactly(length)
-    return body[0], body[1:]
+    ftype = (await reader.readexactly(1))[0]
+    if length > larger.get(ftype, limit):
+        raise ValueError("frame length out of bounds")
+    return ftype, await reader.readexactly(length - 1)
 
 
 async def _write_frame(writer: asyncio.StreamWriter, ftype: int, body: bytes) -> None:
@@ -463,17 +472,13 @@ class DataConnector:
         if not state_dir:
             return None
         path = os.path.join(state_dir, "connector.token")
-        tmp = f"{path}.tmp.{os.getpid()}"
+        tmp = f"{path}.tmp.{os.getpid()}"       # as versions to 0.4.124 named it
         try:
-            # A new file, never one that was there: its mode is set on creation.
             if os.path.lexists(tmp):
                 os.unlink(tmp)
-            descriptor = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            try:
-                os.write(descriptor, self._token_bytes + b"\n")
-            finally:
-                os.close(descriptor)
-            os.replace(tmp, path)
+            if os.path.lexists(path):
+                os.unlink(path)     # a link there is not followed
+            safe_file.write_atomic(path, self._token_bytes + b"\n")
         except OSError as exc:
             faults.note("connector token file", exc)
             return None
@@ -686,14 +691,17 @@ class DataConnector:
             if own:
                 self._identified.add(writer)
                 self._app_arrived(app_id)
-            await _write_frame(writer, _AUTH_OK, b"")
+            # …and the largest drawer value it takes, which a node that says
+            # nothing here cuts the connection on (0.4.124 and before).
+            await _write_frame(writer, _AUTH_OK, _LEN.pack(MAX_VALUE))
             queue: asyncio.Queue = asyncio.Queue(_MAX_CLIENT_QUEUE)
             self._outbox[writer] = queue
             self._writers[writer] = asyncio.create_task(
                 self._drain_client(writer, queue))
             self._pending -= 1
             while True:
-                ftype, body = await _read_frame(reader)
+                ftype, body = await _read_frame(
+                    reader, larger={_STORE_PUT: _MAX_STORE_FRAME})
                 if self._lapsed(writer):
                     break
                 needed = _FRAME_PERMISSION.get(ftype)
@@ -1591,6 +1599,11 @@ class _Hook:
 # Client library — what an application uses to talk to the connector.
 # ---------------------------------------------------------------------------
 
+# What a node up to 0.4.124 takes, whatever its drawers would: its frame limit
+# less the type, the longest key and its length.
+_OLD_MAX_VALUE = _MAX_FRAME - 1 - _KLEN.size - 4 * MAX_KEY_LEN
+
+
 class ConnectorClient:
     """Async client for the data connector. An app connects, authenticates, and
     then sends/receives end-to-end mesh messages.
@@ -1615,6 +1628,9 @@ class ConnectorClient:
         # apps, a daemon, anything the machine wired up for itself: it must not
         # be read as somebody using the node (`DataConnector.attended_clients`).
         self._attended = bool(attended)
+        # The largest value the node's drawer takes from here, as it said when
+        # we connected.
+        self.max_value = _OLD_MAX_VALUE
         self._reader: asyncio.StreamReader | None = None
         self._writer: asyncio.StreamWriter | None = None
         self._inbox: list[tuple[NodeID, bytes]] = []
@@ -1673,6 +1689,8 @@ class ConnectorClient:
             why = reason[:200].decode("utf-8", "replace")
             raise ConnectionError("connector authentication failed"
                                   + (f": {why}" if why else ""))
+        self.max_value = (_LEN.unpack(reason[:_LEN.size])[0]
+                          if len(reason) >= _LEN.size else _OLD_MAX_VALUE)
         if not self._attended:
             # Only when it is *not* the default: a frame nobody sends is a
             # frame an old node never has to understand.
@@ -1962,7 +1980,11 @@ class ConnectorClient:
             except Exception as exc:            # noqa: BLE001 — the node falls back
                 reply["error"] = type(exc).__name__
         try:
-            await _write_frame(self._writer, _RETURN, json.dumps(reply).encode("utf-8"))
+            blob = json.dumps(reply).encode("utf-8")
+            if len(blob) + 1 > _MAX_FRAME:
+                blob = json.dumps({"call": reply.get("call"), "ok": False,
+                                   "error": "the answer is too long"}).encode("utf-8")
+            await _write_frame(self._writer, _RETURN, blob)
         except Exception:                       # noqa: BLE001 — the link is gone
             pass
 
@@ -1970,12 +1992,21 @@ class ConnectorClient:
         return NodeID(await self._roundtrip(_WHOAMI, b"", _WHOAMI_RESP))
 
     async def send(self, target: NodeID, payload: bytes) -> None:
+        self._fits(target.raw + payload)
         await _write_frame(self._writer, _SEND, target.raw + payload)
 
     # -- local secure store (this app's drawer) ---------------------------
     #
     # The drawer is keyed by the app id this client authenticated with; the node
     # supplies it, so these calls never name another app's section.
+
+    @staticmethod
+    def _fits(body: bytes) -> None:
+        """The node hangs up on a frame past its limit, and everything the app
+        does afterwards fails: refuse it here, to whoever made it."""
+        if len(body) + 1 > _MAX_FRAME:
+            raise ValueError(f"{len(body)} bytes is more than one message to the "
+                             f"node carries ({_MAX_FRAME - 1})")
 
     async def _roundtrip(self, req_type: int, req_body: bytes,
                          resp_type: int, timeout: float = _ASK_TIMEOUT) -> bytes:
@@ -1996,6 +2027,8 @@ class ConnectorClient:
         its way, which the next question of that kind would take for its own,
         and every one after it. So whoever abandons one says so, and the next
         question first waits for that answer to have gone past."""
+        if req_type != _STORE_PUT:
+            self._fits(req_body)
         if self._dead is not None:
             raise self._dead
         if self._asking is None:
@@ -2069,6 +2102,14 @@ class ConnectorClient:
         return bool(resp) and resp[0] == 1
 
     async def store_put(self, key: str, value: bytes) -> bool:
+        """Keep ``value`` under ``key``. False when the drawer would not take it
+        (full, or the disk); ``ValueError`` when no drawer could — a value is at
+        most :attr:`max_value` bytes, a key 256 characters."""
+        if not key or len(key) > MAX_KEY_LEN:
+            raise ValueError(f"a key is 1 to {MAX_KEY_LEN} characters")
+        if len(value) > self.max_value:
+            raise ValueError(f"{len(value)} bytes is more than one value may "
+                             f"hold ({self.max_value}): split it")
         kb = key.encode("utf-8")
         body = _KLEN.pack(len(kb)) + kb + value
         resp = await self._roundtrip(_STORE_PUT, body, _STORE_OK)

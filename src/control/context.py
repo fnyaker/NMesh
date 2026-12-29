@@ -23,7 +23,9 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 
+from .causes import refusal, verdict
 from .errors import ControlError
+from .in_force import InForce
 
 
 class NotRunning(RuntimeError):
@@ -45,10 +47,13 @@ class Context:
     """
 
     def __init__(self, *, node, loop=None, config_path=None, apps=None,
-                 changes=None, api=None, host=None, restart=None) -> None:
+                 changes=None, api=None, host=None, restart=None,
+                 in_force=None) -> None:
         self.node = node
         self._loop = loop
         self.config_path = config_path or ""
+        # What this process runs with, beside what the file says.
+        self.in_force = in_force or InForce(self.config_path)
         self._apps = apps
         self.changes = changes
         self._api = api
@@ -59,7 +64,7 @@ class Context:
         # Named, so a module asks for one of these and nothing else.
         self._provided: dict = {}
 
-    PROVIDED = ("plane", "perms", "connector", "web")
+    PROVIDED = ("plane", "perms", "connector", "web", "updates")
 
     def provide(self, **things) -> None:
         for name, value in things.items():
@@ -119,9 +124,37 @@ class Context:
         same whichever operation the operator happened to press."""
         try:
             return self.call(coro, timeout)
-        except (NotRunning, concurrent.futures.TimeoutError,
-                asyncio.TimeoutError):
-            raise ControlError("unavailable", "the node did not answer") from None
+        except NotRunning:
+            raise ControlError("unavailable", "the node did not answer: it is "
+                               "starting or stopping") from None
+        except (concurrent.futures.TimeoutError, asyncio.TimeoutError):
+            raise ControlError("unavailable", "the node did not answer in time "
+                               "— it may still be going on: look at the result "
+                               "before trying again",
+                               {"cause": "too_slow"}) from None
+
+    def run(self, coro, timeout: float, what: str, *, mistakes=(),
+            elsewhere=()):
+        """:meth:`ask`, with every failure phrased for whoever asked.
+
+        ``mistakes`` are the exceptions of the layer below that are verdicts on
+        what was sent, beside ``ValueError``: their text is the node's own
+        sentence and the thing to read. ``elsewhere`` are a far side's failures
+        with a sentence of their own: ``unavailable``. The rest — a port taken,
+        a disk full, a bug — is translated and written down once
+        (:mod:`.causes`), under ``what``."""
+        try:
+            return self.ask(coro, timeout)
+        except ControlError:
+            raise
+        except mistakes as exc:
+            raise ControlError("bad_request", str(exc)) from None
+        except elsewhere as exc:
+            raise ControlError("unavailable", str(exc)) from None
+        except ValueError as exc:
+            raise ControlError("bad_request", verdict(exc)) from None
+        except Exception as exc:
+            raise refusal(exc, what) from None
 
     def api(self):
         """The app API surface as it is *right now*, or ``None``."""

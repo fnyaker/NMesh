@@ -5,6 +5,7 @@ same keys everywhere, the same parameters in every translation, the plural
 forms each language needs. The browser reads the same files, so its plural rule
 and its parameter filling are held to the Python ones by running both.
 """
+import glob
 import json
 import os
 import pathlib
@@ -412,7 +413,7 @@ class TestEveryKeyAPageAsksForIsDefined:
         # What a page builds from a code (`contacts.err.<why>`, `.color.<name>`)
         # is asked for by prefix; each code the node can send is listed here.
         for why in ("no_book", "read_only", "no_contact", "empty", "full", "bad_node",
-                    "not_owner", "self", "gone", "permission"):
+                    "not_owner", "self", "gone", "permission", "no_cards"):
             asked.add("contacts.err." + why)
         for color in ("blue", "green", "teal", "amber", "red", "purple", "pink", "gray"):
             asked.add("contacts.color." + color)
@@ -431,8 +432,14 @@ class TestEveryKeyAPageAsksForIsDefined:
 
 import html as _html
 
-_PAGES = ("chat", "console", "contacts", "fleet", "network", "nodeview", "packages",
-          "terminal", "ui")
+from tests.test_said import FAMILIES as SAID_FAMILIES
+
+# The console is one page in several files, so its parts are asked of the
+# directory: a screen added tomorrow is held to the catalogue too.
+_CONSOLE = tuple(sorted(os.path.basename(path)[:-3] for path in glob.glob(
+    os.path.join(os.path.dirname(ui.__file__), "console*.py"))))
+_PAGES = ("channel", "chat", *_CONSOLE, "contacts", "fleet", "network", "nodeview",
+          "packages", "terminal", "ui")
 _SOURCES = {name: open(os.path.join(os.path.dirname(ui.__file__), name + ".py"),
                        encoding="utf-8").read() for name in _PAGES}
 _LEAF = re.compile(
@@ -534,9 +541,11 @@ class TestThePagesUseTheCatalogue:
     def test_no_key_is_left_unused(self):
         used = _used_keys()
         shared = ("common.", "state.", "count.", "language.", "config.")
-        # Families built from a code the node sends.
+        # Families built from a code the node sends, and these from what
+        # `tests/test_said.py` lists.
         built = shared + ("contacts.err.", "contacts.color.", "invite.why.", "join.why.",
-                          "net.why.", "console.alert.")
+                          "net.why.", "console.alert.",
+                          *(family + "." for family in SAID_FAMILIES))
         orphans = sorted(key for key in _raw("en")
                          if key not in used and not key.startswith(built))
         assert not orphans, orphans[:10]

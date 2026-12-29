@@ -1,11 +1,23 @@
 [build-system]
-requires = ["setuptools"]
-build-backend = "setuptools.backends.legacy:build"
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
 
 [project]
 name = "nmesh"
 version = "0.5.0"
 license = "GPL-3.0-only"
+requires-python = ">=3.11"
+dynamic = ["dependencies"]
+
+[tool.setuptools.dynamic]
+dependencies = { file = ["requirements.txt"] }
+
+# The code imports itself as `src`, so that is the package's name.
+[tool.setuptools.packages.find]
+include = ["src*"]
+
+[tool.setuptools.package-data]
+"*" = ["*.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

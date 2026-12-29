@@ -20,7 +20,7 @@ in internally (section `CHAT_APP_ID`), and surfaces it on the web console at
 in, reachable from the UI, and reuses the console session. `--no-chat` turns it
 off. Being shipped with the node (its code is in the repository), it uses a
 reserved app_id and is **not signed** — unlike an app deployed over the mesh
-(see `Docs/AppSharing/guide`). Console details: `Docs/WebConsole/guide`.
+(see `Docs/AppStore/guide`). Console details: `Docs/WebConsole/guide`.
 
 ## Self-contained demo
 
@@ -39,34 +39,6 @@ and a real-time stream, with a latency/throughput report. For example:
         latency ms   : avg 0.5 | p50 0.5 | p95 0.8 | max 0.9
 ```
 
-## Interactive client
-
-Against a node exposing a connector (see `Docs/DataConnector/guide`). The chat
-section takes **chat's own token**; the connector's shared one is refused. Start
-the node with `--no-chat`, or its built-in chat answers too:
-
-```bash
-python scripts/nmeshctl.py call apps.token --params '{"app": "chat"}'
-NMESH_CONNECTOR_HOST=127.0.0.1 NMESH_CONNECTOR_PORT=8790 \
-NMESH_CONNECTOR_TOKEN=<chat's token> python scripts/chat_app.py --peer <node_id_hex>
-```
-
-Commands: `<text>` sends a message; `/peer <hex>` changes recipient;
-`/file <path>` sends a file; `/quit` leaves.
-
-### Web interface (an option of the chat app)
-
-```bash
-... python scripts/chat_app.py --peer <hex> --web 8791
-# web UI: http://127.0.0.1:8791/   token=<token>
-```
-
-With `--web` on, **the chat app** (not the node, not the management console)
-pushes its messages to a small web page and routes what you send through the
-app. Everything goes through the chat app: the web UI subscribes to its event
-stream (`ChatApp.add_listener`). Loopback + Bearer token, strict CSP,
-same-origin assets.
-
 ## Library
 
 ```python
@@ -80,6 +52,12 @@ await app.send_frame(peer, stream_id, seq, payload)  # real time
 ev = await app.next_event()          # TextMessage | FileReceived | FileFailed | Frame
 ```
 
+Events nobody has asked for yet are bounded: 1000 of them, and 32 MiB of file
+contents. A program that only listens (`add_listener`), as the console's bridge
+does, calls `listeners_only()` and nothing is queued. `stop()` closes the
+connector client. To write an app of your own, start from
+`scripts/example_app.py`.
+
 ## Application format
 
 Every E2E DATA payload: `type(1) ‖ body`.
@@ -92,11 +70,11 @@ exchange with the sender.
 | Type           | Body                                                          |
 |----------------|---------------------------------------------------------------|
 | `TEXT`         | msg_id(16), reply_to(16), utf-8 text                          |
-| `FILE_OFFER`   | msg_id(16), reply_to(16), transfer_id, total, size, sha256, name |
+| `FILE_OFFER`   | msg_id(16), reply_to(16), transfer_id, total, size, sha256, name, group_id(16) when sent to a group |
 | `FILE_CHUNK`   | transfer_id, index, data                                      |
 | `STREAM`       | stream_id, seq, ts_ns, payload                                |
 | `PROFILE`      | bio, avatar (announces my profile — **no name**, see below)    |
-| `GROUP_INVITE` | group_id(16), name, roster (a list of node ids)               |
+| `GROUP_INVITE` | group_id(16), name, roster (a list of node ids), nonce(16) proving the founder |
 | `GROUP_TEXT`   | group_id(16), msg_id(16), reply_to(16), text                  |
 | `RECEIPT`      | kind (delivered/read), scope(16), a list of msg_id            |
 | `TYPING`       | scope(16), state (typing / stopped)                           |
@@ -104,6 +82,11 @@ exchange with the sender.
 | `DELETE`       | scope(16), msg_id(16)                                         |
 | `REACTION`     | scope(16), msg_id(16), emoji (empty removes it)               |
 | `FILE_FAILED`  | reason(1), msg_id(16) of a file that will not arrive (1 stalled, 2 no room, 3 damaged) |
+| `FILE_WANT`    | msg_id(16), transfer_id, count, then count runs (first chunk, how many) that are missing |
+
+The group id of a file and the nonce of an invitation come after the last field
+0.4.124 and earlier read, so those versions see what they always saw: the file
+as a direct message, the invitation as before. `FILE_WANT` is a type they drop.
 
 ### How much of it one peer may send
 
@@ -132,6 +115,7 @@ would never be reached.
 | group invitations | 10 | 3 |
 | profile updates | 5 | 3 |
 | file reports (`FILE_FAILED`) | 32 | 1 |
+| file requests (`FILE_WANT`) | 32 | 1 |
 
 Over the ceiling, chat **drops the message and reports the sender** to the node
 (`AppGuard`, `src/app_guard.py`), once per spent window rather than per refused
@@ -161,7 +145,15 @@ conversation shows the file as *Not received*, with the reason — and sends
 stops there (`FileNotReceived`). Only the peer a file was sent to can say so,
 and never after its delivered receipt. A node older than this message ignores
 it, as it does any unknown type: it shows *sent* and never *delivered*, as
-before. Nothing asks for missing chunks again: an older sender could not answer.
+before.
+
+**Missing chunks.** A transfer that took nothing for `_RESUME_AFTER` (15 s) asks
+its sender for what it lacks, and again every 15 s until it is whole or the idle
+limit ends it. The sender keeps a file it sent for that: 32 files, 96 MiB, three
+minutes, and not past the receipt or the deletion of the message. It answers
+only the peer the file went to, one request at a time, at the usual pace, and
+resends at most twice the file over its life. With an older node on either side
+nothing is asked or answered, and the transfer ends as before.
 
 **Pace.** Every version of the receiver counts 2000 chunks per 10 s, drops the
 rest and reports the sender, so `send_file` sends at most 1600 chunks (77 MB) in
@@ -174,11 +166,50 @@ it is through: its record says `sending`, then `sent`, `delivered` or `failed`
 most 16 files are on their way at once. A restart does not resume one: it is
 shown as not sent.
 
+**Files are not kept.** Their bytes live in the node's memory, 64 files and
+96 MiB; the app drawer takes 256 KiB a value and is rewritten whole each time,
+which is no place for them. A record whose bytes are gone, by a restart or by
+the bound, carries `available: false` and the page says so instead of drawing a
+broken picture. Under a received file it says to save it.
+
+### What is known of a message that was sent
+
+The connector answers nothing to a send: a message "sent" was handed to the
+local node, no more. So the page shows what the other side said:
+
+| `status` | On the page |
+|---|---|
+| `sent` | *Waiting…*. After 30 s without a receipt, the newest one says the other machine may be off and offers **Send again** |
+| `delivered` | a receipt came: that node has it |
+| `read` | the conversation was opened there |
+| `failed` | it was not sent, or the other side said the file is lost; a file still in memory offers **Send again** |
+
+In a group no member speaks for the others, so *delivered* and *read* mean at
+least one member, and the page words them that way.
+
+**Send again** keeps the message id. A node of this version that already has the
+message drops the copy and repeats its receipt; an earlier one shows it twice.
+On the route it is an edit that gives back the text the message already has
+(`POST /api/chat/edit`).
+
+Receipts to one peer leave together, at most every half second, so that they
+stay under what any version counts. *Read* goes once per message, to whoever
+wrote it (`acked` in the record).
+
+### Whose word counts
+
+- **A receipt or a reaction** counts only from somebody the conversation is
+  with: the peer, or a member of the group. So do typing notices and messages
+  that name a group.
+- **An edit or a deletion** counts only from the author. A deletion is a
+  request: here the message goes; elsewhere the other nodes are asked, and one
+  that is off, or modified, may keep it. The page promises no more than that.
+- **A message id already held keeps its message.** A second message under it,
+  from anybody, is dropped.
+
 Solidity: every application message is validated and bounded; a malformed one is
 ignored, never fatal (the charter applies at app level too). File integrity is
-verified (SHA-256) before delivery. The sensitive primitives are guarded: a
-**reaction/edit/deletion** only acts if it comes from the message's original
-sender; a peer's `EDIT`/`DELETE` only ever alters its own messages. A profile
+verified (SHA-256) before delivery. A profile
 (bio/avatar) is **learned** from the peer; the **name is not in it** — that
 comes from the node's signed claim, and the node_id stays the real identity.
 
@@ -245,7 +276,8 @@ here (see `Docs/WebConsole/design` → *Constraints you cannot see*):
 - the message width cap sits on the row, which has a definite width, not on the
   bubble inside a row that was itself shrink-to-fit.
 
-Both lists are **keyed**: the page polls every 1.2 s, and a row is created once,
+Both lists are **keyed**: the page polls every 1.2 s (every 15 s while its tab
+is hidden, and at once when it is shown again), and a row is created once,
 updated in place, and removed when it goes. Rebuilding them threw away the
 scroll position, any selection, and the click somebody was in the middle of
 making.
@@ -317,13 +349,32 @@ real data.
   failing. Starting a chat does **not** save the person — a conversation and an
   address book are two decisions — and any conversation shows **Add to
   contacts** while the node is in no book.
-- **Groups**: `create_group(name, members)` mints a `group_id`, adds me to the
-  roster and sends a `GROUP_INVITE` to each member. `send_group_text` **fans**
+- **Pictures**: a profile picture's address carries a checksum of it
+  (`avatar_rev`), so a page fetches it again when it changes and not when a
+  message arrives.
+- **Groups**: `create_group(name, members)` mints a `group_id`, puts me at the
+  head of the roster and sends a `GROUP_INVITE` to each member.
+  `send_group_text` **fans**
   the message out to every member (members never relay → no loop, no
   amplification). The mesh has no multicast: a group is purely an application
   notion.
+- **Who owns a group**: its founder, and only they change its name or members
+  (no screen does it yet; the rule is for what arrives). The owner is whoever
+  invited us first, or, in a group stored before owners were, the head of the
+  roster, which is where every version puts the founder. An invitation must list
+  both its sender and us. A new `group_id` is a hash of the founder's node id and
+  a nonce, and the invitation carries the nonce: that proves the founder, and
+  takes the group back from somebody who learned the id and invited us first.
+  *Limits*: a group founded by 0.4.124 or earlier has no proof, so there the
+  first invitation wins; an older member does not apply any of this, and may
+  hold a different list; a removed member still knows the id and may write to
+  members that did not hear of the removal.
+- **Invitations have shares of the table** of 256: 16 per inviter, 64 for all
+  the people in no address book here, 192 in all. The rest is for the groups
+  founded here, and `create_group` fails when even that is full.
 - **Names come from the node, always.** `refresh_pseudos` re-reads them from the
-  node every `_NAMES_REFRESH` seconds, and on demand; the node holds the signed
+  node every `_NAMES_REFRESH` seconds, and on demand, and are written to the drawer
+  once and only when one changed; the node holds the signed
   claims, chat only mirrors them. A name never arrives in a chat message: an
   unsigned pseudo in a peer-to-peer profile is a peer telling us what to call
   it, which is exactly how impersonation works. That field is gone, and so are

@@ -1,5 +1,5 @@
 """
-Embedded web assets — one design system, three pages.
+Embedded web assets — one design system, several pages.
 
 Everything the browser loads lives here as Python strings: the console is often
 installed read-only, and a page that reads files at runtime is a page that can
@@ -19,8 +19,10 @@ Layout, and the rule that keeps it from drifting:
 * :mod:`.console`, :mod:`.chat`, :mod:`.contacts`, :mod:`.fleet` and :mod:`.nodeview` hold one
   page each: markup, the page's own JS, and only the CSS that genuinely belongs
   to that page.
-* :mod:`.network` is the part of the console page about the network itself: its
-  members, inviting, joining.
+* The console page is several files: :mod:`.console` is the shell and what every
+  screen shares, ``console_<screen>.py`` holds one screen each (its markup, its
+  script), and :mod:`.network` is what several of them show of the network itself:
+  its members, inviting, joining.
 * :mod:`.terminal` is the other shared piece: the emulator, the session driver
   and the styles a terminal needs, mounted by ``/fleet`` for its panel and by
   ``/term`` for the full-screen page it also carries. Two terminals would be two
@@ -31,7 +33,7 @@ Layout, and the rule that keeps it from drifting:
   window or tab a viewer may prefer. One description of a node, not four that
   drift.
 * :mod:`.packages` is the same exception for a package: one search and one
-  detail card, mounted by the console's Updates and Apps pages and by the node
+  detail card, mounted by the console's Apps and Advanced screens and by the node
   view, and served at ``/package``. It replaced two lists — a publisher table
   and an app store — with a question, which is what took the flooding problem
   off the table: nothing is listed, so there is nothing to fill.
@@ -53,7 +55,7 @@ from . import nodeview, packages, terminal
 from .terminal import PAGE_HTML as TERM_HTML
 
 # The node view and the package view ride along with the console page: both are
-# mounted there — the node dialog, and the Updates and Apps pages.
+# mounted there — the node dialog, and the Apps and Advanced screens.
 STYLE_CSS = ui.CSS + packages.CSS + nodeview.CSS + CONSOLE_PAGE_CSS
 APP_JS = ui.JS + channel.JS + packages.JS + nodeview.JS + CONSOLE_PAGE_JS
 

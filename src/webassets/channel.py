@@ -45,12 +45,17 @@ const CONTROL_PATH = "/api/control";
 // not have to check a flag first, and the ones that do care ask `isRefused`.
 class Refused extends Error {
   constructor(reply){
-    super((reply && reply.error) || "refused");
+    super(refusalText(reply));
+    // The node's own sentence, for whoever looks one up by its words.
+    this.raw = (reply && reply.error) || "";
     this.code = (reply && reply.code) || "failed";
     this.detail = (reply && reply.detail) || {};
     this.refused = true;
   }
 }
+// A refusal in the reader's language where it has a name, else as it was said.
+const refusalText = (reply) => causeText((reply || {}).detail) ||
+  (reply || {}).error || t("cause.code_refused");
 const isRefused = (error) => !!(error && error.refused);
 
 const CHANNEL = {
@@ -88,13 +93,11 @@ const CHANNEL = {
   judge(reply){
     if(!CONTEXT.node) return;
     if(reply.ok || reply.code !== "unavailable"){
+      this.misses = 0; this.failingSince = 0;
       if(reply.code === "unauthorized" ||
          (reply.code === "conflict" && (reply.detail || {}).no_session)){
-        this.misses = 0; this.failingSince = 0;
-        CONTEXT.lost(reply.error || "");
-        return;
+        CONTEXT.lost(refusalText(reply)); return;
       }
-      this.misses = 0; this.failingSince = 0;
       CONTEXT.trouble(false);
       return;
     }
@@ -103,8 +106,8 @@ const CHANNEL = {
     if(!this.failingSince) this.failingSince = now;
     if(this.misses >= this.MISSES && now - this.failingSince >= this.LOST_AFTER){
       this.misses = 0; this.failingSince = 0;
-      CONTEXT.lost(reply.error || "");
-    }else CONTEXT.trouble(true, reply.error || "");
+      CONTEXT.lost(refusalText(reply));
+    }else CONTEXT.trouble(true, refusalText(reply));
   },
 
   // `options.local` forces one call to this node whatever is being driven. A
@@ -142,15 +145,16 @@ const CHANNEL = {
       if(!here && CONTEXT.epoch !== at) throw new StaleContext();
       throw error;
     }
-    // An HTTP 401 is this console's own session, and only ever that: a managed
-    // node's refusal comes back as a 200 carrying `unauthorized`.
-    if(response.status === 401 && !CONTEXT.node){
+    // An HTTP 401 is this console's own session, and only ever that, whichever
+    // node was asked: a managed one's refusal comes back as a 200 carrying
+    // `unauthorized`.
+    if(response.status === 401){
       SESSION.clear(); SESSION.onLost(); throw new Error("unauthorized");
     }
     let reply = null;
     try{ reply = await response.json(); }catch(_){ reply = null; }
     if(!reply || typeof reply !== "object"){
-      throw new Refused({code:"failed", error:"the console answered with nothing"});
+      throw new Refused({code:"failed", error:t("ui.the_console_answered_with_nothing")});
     }
     // A reply belongs to the node that was being driven when it was asked for,
     // and must not paint over the one that replaced it.
@@ -191,7 +195,7 @@ const CHANNEL = {
     const started = await this.call("jobs.start", {op, params: params || {}},
                                     options);
     const ticket = started.job;
-    if(!ticket) throw new Refused({code:"failed", error:"that node started no job"});
+    if(!ticket) throw new Refused({code:"failed", error:t("ui.that_machine_started_no_job")});
     const until = Date.now() + this.JOB_FOR;
     for(;;){
       await new Promise((wake) => setTimeout(wake, this.JOB_EVERY));
@@ -201,11 +205,10 @@ const CHANNEL = {
       if(state.state === "done") return state.result || {};
       if(state.state !== "running"){
         throw new Refused({code: state.code || "failed", detail: state.detail,
-                           error: state.error || (op + " did not finish")});
+                           error: state.error || t("ui.op_did_not_finish", {op})});
       }
       if(Date.now() > until){
-        throw new Refused({code:"unavailable", error:
-          "that node is still working on it — it is listed under its jobs"});
+        throw new Refused({code:"unavailable", error:t("ui.still_working_on_it")});
       }
     }
   },
@@ -308,7 +311,9 @@ const CHANNEL = {
               data: await this.call(op, params, options)};
     }catch(error){
       if(isStale(error)) throw error;
-      if(isRefused(error)) return {ok:false, code:error.code, error:error.message,
+      // The invitation block looks a failed join up by the node's words.
+      if(isRefused(error)) return {ok:false, code:error.code,
+                                   error:String(op).startsWith("join.") && error.raw || error.message,
                                    detail:error.detail, data:{}};
       throw error;
     }
@@ -337,7 +342,12 @@ const CHANNEL = {
       (data.modules || []).forEach((entry) => { out[entry.module] = entry.operations; });
       this.catalogue = out;
       this.catalogueAt = CONTEXT.epoch;
-    }catch(_){ this.catalogue = {}; this.catalogueAt = CONTEXT.epoch; }
+    }catch(error){
+      // Only an answer is remembered. A read that failed says nothing about what
+      // the node can do: kept, it hid half the page until the next reload.
+      if(!isRefused(error) || error.code === "unavailable") return this.catalogue || {};
+      this.catalogue = {}; this.catalogueAt = CONTEXT.epoch;
+    }
     return this.catalogue;
   },
 

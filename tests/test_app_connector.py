@@ -18,6 +18,7 @@ import os
 import pytest
 
 from src import app_perms, control
+from src.app_api import AppAPI
 from src.app_perms import ControlGate, PermissionBook
 from src.data_connector import (
     DataConnector, ConnectorClient, _read_frame, _write_frame,
@@ -294,6 +295,35 @@ class TestAnAppsOwnApi:
             assert conn.api_catalogue()[0]["app"] == "demo"
             answer = await asyncio.to_thread(conn.api_call, "demo", "hello", {"who": "you"})
             assert answer == {"greeting": "hello you"}
+        finally:
+            await _close(node, conn, client)
+
+    async def test_an_app_that_breaks_is_said_to_and_stays(self):
+        """An answer over the frame limit had the node hang up on the app; an
+        exception came out as its class name, alone."""
+        node, conn, _book, _plane = await _setup()
+        client = await _client(conn, APP)
+        surface = AppAPI(None, extra=conn)
+        channel = control.LocalChannel(control.build(control.Context(
+            node=node, loop=asyncio.get_running_loop(), api=lambda: surface)))
+
+        def answer(params):
+            if params["who"] == "big":
+                return {"text": "x" * 80_000}
+            raise KeyError("a private name")
+        try:
+            client.serve("hello", answer)
+            await client.declare(self.MANIFEST)
+            for who in ("big", "bug"):
+                reply = await asyncio.to_thread(channel.call, "apps.call", {
+                    "app": "demo", "op": "hello", "args": {"who": who}})
+                assert (reply.code, reply.detail) \
+                    == ("failed", {"cause": "unexpected"})
+                assert "Error" not in reply.error and "private" not in reply.error
+            assert await client.whoami() == node.id
+            with pytest.raises(ValueError, match="one message"):
+                await client.dht_put(bytes(80_000))
+            assert await client.whoami() == node.id
         finally:
             await _close(node, conn, client)
 

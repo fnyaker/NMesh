@@ -41,7 +41,7 @@ from __future__ import annotations
 import asyncio
 import os
 import re
-import socket
+import stat
 import time
 
 from ..process_launcher import inherited_env
@@ -75,6 +75,7 @@ _PATH_RE = re.compile(r"\A/[^\0\n\r]{0,511}\Z")
 _PORTAINER_DIR = re.compile(r"\A/data/compose/(\d{1,9})(?:/|\Z)")
 _PORTAINER_IMAGE = re.compile(r"(?:\A|/)portainer/portainer(?:-ce|-ee)?(?::|@|\Z)")
 _AGENT_IMAGE = re.compile(r"(?:\A|/)portainer/agent(?::|@|\Z)")
+_LISTS_SERVICES = re.compile(rb"^['\"]?(?:services|include)['\"]?[ \t]*:", re.M)
 _VERSION_RE = re.compile(r"(\d{1,3})\.(\d{1,3})")
 _HEX64 = re.compile(r"\A[0-9a-f]{64}\Z")
 # The name a container waits under while its replacement is tried. The id in it
@@ -177,73 +178,12 @@ async def run(argv: list[str], *, cwd: str | None = None,
 
 
 # ---------------------------------------------------------------------------
-# The container this node runs in
+# This node's own stack
 # ---------------------------------------------------------------------------
-
-_MOUNTINFO = "/proc/self/mountinfo"
-_CGROUP = "/proc/self/cgroup"
-_CONTAINER_MARKS = ("/.dockerenv", "/run/.containerenv")
-# Files the runtime mounts into every container from that container's own
-# directory. Only these are read: on a machine that *hosts* containers, other
-# mounts carry the ids of others.
-_RUNTIME_FILES = ("/etc/hostname", "/etc/hosts", "/etc/resolv.conf")
-_ID_IN_PATH = re.compile(r"/(?:containers|overlay-containers)/([0-9a-f]{64})(?:/|\Z)")
-_ID_IN_CGROUP = re.compile(r"(?:/|docker-|libpod-|crio-|containerd-)([0-9a-f]{64})"
-                           r"(?:\.scope)?(?:/|\Z)")
-
-
-def _lines(path: str) -> list[str]:
-    try:
-        with open(path, encoding="utf-8", errors="replace") as handle:
-            return handle.read(256 * 1024).splitlines()
-    except OSError:
-        return []
-
-
-def own_ids() -> tuple[set[str], str]:
-    """The ids that may be this program's own container, and, when nothing
-    names one, the hostname to look for instead. ``(set(), "")`` outside a
-    container."""
-    ids: set[str] = set()
-    for line in _lines(_MOUNTINFO):
-        fields = line.split()
-        if len(fields) > 4 and fields[4] in _RUNTIME_FILES:
-            ids.update(_ID_IN_PATH.findall(fields[3]))
-    for line in _lines(_CGROUP):
-        # The last one: a container inside a container names both.
-        ids.update(_ID_IN_CGROUP.findall(line.partition(":")[2])[-1:])
-    if ids or not any(os.path.exists(mark) for mark in _CONTAINER_MARKS):
-        return ids, ""
-    try:
-        return ids, socket.gethostname()
-    except OSError:
-        return ids, ""
-
-
-def is_own(raw: dict) -> bool:
-    """Whether this inspected container is the one this program runs in.
-
-    One sharing the network of ours counts too: the runtime's files are then
-    the *other* container's, so which of the two we are cannot be told, and
-    the wrong guess stops the node."""
-    ids, hostname = own_ids()
-    ident = _short(raw.get("Id"), 64)
-    if ids:
-        mode = _short(_dict(raw.get("HostConfig")).get("NetworkMode"), 256)
-        return ident in ids or mode.partition("container:")[2] in ids
-    return bool(hostname) and (
-        _dict(raw.get("Config")).get("Hostname") == hostname
-        or (len(hostname) >= 12 and ident.startswith(hostname)))
-
-
-_OWN = ("this node itself runs in {}, and changing it would stop the node half "
-        "way: do it on the machine, with docker compose pull && docker compose "
-        "up -d")
-
 
 async def refuse_own_stack(name: str) -> None:
     """Raise when this node's own container belongs to that project."""
-    if not any(own_ids()):
+    if not any(docker.own_ids()):
         return
     for entry in await docker.raw_containers(True):
         if _labels(entry).get(LABEL_PROJECT) != name:
@@ -252,8 +192,22 @@ async def refuse_own_stack(name: str) -> None:
             raw = await docker.container_raw(_short(entry.get("Id"), 64))
         except DockerError:
             raw = entry                   # gone meanwhile, or half described
-        if is_own(raw):
-            raise DockerError(_OWN.format(f"the stack {name}"))
+        if docker.is_own(raw):
+            raise docker.own_refusal(f"the stack {name}")
+
+
+async def refuse_own_portainer_stack(number: int) -> None:
+    """The same for a stack Portainer owns, by the id Portainer gave it."""
+    if not any(docker.own_ids()):
+        return
+    for entry in await docker.raw_containers(True):
+        labels = _labels(entry)
+        name = labels.get(LABEL_PROJECT)
+        if isinstance(name, str) and number == portainer_stack_id(
+                _short(labels.get(LABEL_WORKDIR), 512),
+                compose_files(labels.get(LABEL_CONFIG))):
+            await refuse_own_stack(name)
+            return
 
 
 # ---------------------------------------------------------------------------
@@ -354,6 +308,7 @@ def discover(entries: list[dict], *, root: str = "") -> list[dict]:
     One entry per project, with what decides how it can be updated: who owns
     it, which files it came from, and whether those files are readable here."""
     projects: dict = {}
+    who = docker.own_ids()
     for entry in entries:
         labels = _labels(entry)
         name = docker.clean_id(labels.get(LABEL_PROJECT))
@@ -365,7 +320,7 @@ def discover(entries: list[dict], *, root: str = "") -> list[dict]:
                 continue
             stack = projects[name] = {
                 "name": name, "workdir": "", "files": [], "services": [],
-                "running": 0, "total": 0}
+                "running": 0, "total": 0, "own": False}
         if not stack["workdir"]:
             workdir = _short(labels.get(LABEL_WORKDIR), 512)
             stack["workdir"] = workdir if _PATH_RE.match(workdir) else ""
@@ -373,6 +328,9 @@ def discover(entries: list[dict], *, root: str = "") -> list[dict]:
             stack["files"] = compose_files(labels.get(LABEL_CONFIG))
         state = _short(entry.get("State"), 32)
         stack["total"] += 1
+        # This node's own: a page offers nothing that would stop it.
+        if any(who) and docker.is_own(entry, who):
+            stack["own"] = True
         if state == "running":
             stack["running"] += 1
         if len(stack["services"]) < MAX_SERVICES:
@@ -639,8 +597,8 @@ async def recreate(container: str, *, pull: bool = True, entries=None,
     result = {"container": ident, "name": name, "image": reference}
     if not docker.clean_id(name) or not docker.clean_id(ident):
         raise DockerError("the daemon named that container in no usable way")
-    if is_own(raw):
-        raise DockerError(_OWN.format(f"the container {name}"))
+    if docker.is_own(raw):
+        raise docker.own_refusal(f"the container {name}")
     if not docker.clean_image(reference) or reference.startswith("sha256:") \
             or docker.split_reference(reference)[2]:
         return dict(result, result="pinned")
@@ -703,11 +661,16 @@ async def recreate(container: str, *, pull: bool = True, entries=None,
             raise
         raise DockerError(
             f"{exc}; {problem or 'the old container was put back'}") from None
+    done = dict(result, result="updated", container=fresh_id)
     try:
         await docker.call("DELETE", f"/containers/{ident}?force=1", timeout=60.0)
+    except DockerError as exc:
+        # The new one runs: that is an update, with something left to tidy.
+        say(f"the old container is still there as {spare} ({exc})")
+        done["leftover"] = spare
     finally:
         _changing.discard(ident)
-    return dict(result, result="updated", container=fresh_id)
+    return done
 
 
 # Containers being replaced right now, which :func:`recover` must not touch,
@@ -956,12 +919,35 @@ async def read_file(stack: dict, *, server: str = "") -> dict:
         raise DockerError("Portainer's directory for that stack holds no compose file")
     if not files:
         raise DockerError("no compose file is recorded for that stack")
-    path = files[0]
-    if not path.endswith((".yml", ".yaml")) or not _readable(path):
-        raise DockerError("that compose file is not readable by this node")
-    with open(path, "rb") as handle:
-        return {"path": path, "text": _text(handle.read(docker.MAX_COMPOSE + 1)),
-                "source": "disk"}
+    return {"path": files[0], "text": _text(_read_compose(files[0])), "source": "disk"}
+
+
+def _read_compose(path: str) -> bytes:
+    """A compose file on this machine, and nothing else.
+
+    The path comes from a label, written by whoever created the container. So
+    the file has to be one: the right ending, a regular file, still in the
+    directory it is named in once links are followed, and listing services."""
+    refusal = DockerError("that compose file is not readable by this node",
+                          "compose_file_unreadable")
+    if not path.endswith((".yml", ".yaml")):
+        raise refusal
+    real = os.path.realpath(path)
+    if os.path.dirname(real) != os.path.realpath(os.path.dirname(path)):
+        raise refusal
+    try:
+        # Not followed, not waited on: it may have changed since.
+        handle = os.fdopen(os.open(real, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK),
+                           "rb")
+        with handle:
+            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                raise refusal
+            raw = handle.read(docker.MAX_COMPOSE + 1)
+    except OSError:
+        raise refusal from None
+    if not _LISTS_SERVICES.search(raw):
+        raise refusal
+    return raw
 
 
 def _text(raw: bytes) -> str:
@@ -986,8 +972,14 @@ def stack_dir(root: str = "") -> str:
     return os.path.join(base, "stacks")
 
 
-async def deploy(project: str, content: str, *, root: str = "", say=None) -> dict:
+async def deploy(project: str, content: str, *, root: str = "",
+                 replace: bool = False, say=None) -> dict:
     """Deploy a stack from a compose file an operator wrote.
+
+    A name already in use is refused (``stack_exists``) unless ``replace`` says
+    that is what was meant: compose would turn the stack of that name, whoever
+    deployed it, into this file. When it does not come up, the file that was
+    there before is put back.
 
     The file is written under a directory of this node's own, named for the
     project, so a later update finds it where compose recorded it — and so
@@ -1005,15 +997,76 @@ async def deploy(project: str, content: str, *, root: str = "", say=None) -> dic
         raise DockerError("this machine has no docker compose")
     await refuse_own_stack(name)
     directory = os.path.join(stack_dir(root), name)
-    os.makedirs(directory, mode=0o700, exist_ok=True)
     path = os.path.join(directory, "docker-compose.yml")
+    if name in _deploying:
+        raise DockerError(f"{name} is already being deployed", "stack_busy")
+    _deploying.add(name)
+    try:
+        held = await _project(name)
+        if held and portainer_stack_id(held["workdir"], held["files"]):
+            raise DockerError(f"Portainer deployed the stack {name}: change it there",
+                              "stack_portainer")
+        if (held or os.path.lexists(path)) and not replace:
+            raise DockerError(f"a stack named {name} is already on this machine: "
+                              "choose another name, or ask to replace it",
+                              "stack_exists")
+        return await _deploy(argv, name, directory, path, body, say)
+    finally:
+        _deploying.discard(name)
+
+
+_deploying: set[str] = set()
+
+
+async def _project(name: str) -> dict | None:
+    """What the daemon knows of a project, one-off containers included."""
+    for entry in await docker.raw_containers(True):
+        labels = _labels(entry)
+        if labels.get(LABEL_PROJECT) == name:
+            return {"workdir": _short(labels.get(LABEL_WORKDIR), 512),
+                    "files": compose_files(labels.get(LABEL_CONFIG))}
+    return None
+
+
+def _write_private(path: str, body: str) -> None:
     tmp = path + ".new"
     with open(tmp, "w", encoding="utf-8") as handle:
         os.chmod(tmp, 0o600)
         handle.write(body)
     os.replace(tmp, path)
+
+
+async def _deploy(argv: list[str], name: str, directory: str, path: str,
+                  body: str, say) -> dict:
+    os.makedirs(directory, mode=0o700, exist_ok=True)
+    before = None
+    if os.path.exists(path):
+        with open(path, encoding="utf-8", errors="surrogateescape") as handle:
+            before = handle.read()
+    _write_private(path, body)
     stack = {"name": name, "files": [path], "workdir": directory, "files_ok": True}
-    code, text = await run(_compose_argv(argv, stack, "up", "-d"), on_output=say)
-    if code != 0:
-        raise DockerError(f"bringing that stack up failed: {text[-300:]}")
+    up = False
+    try:
+        code, text = await run(_compose_argv(argv, stack, "up", "-d"), on_output=say)
+        if code != 0:
+            raise DockerError(f"bringing that stack up failed: {text[-300:]}")
+        up = True
+    finally:
+        if not up:
+            await _undo_file(name, directory, path, before)
     return {"stack": name, "through": "compose", "output": text[-4000:]}
+
+
+async def _undo_file(name: str, directory: str, path: str, before: str | None) -> None:
+    """Leave the file as it was before a deployment that failed.
+
+    A first one that created containers keeps its file: it is what takes them
+    down again. Never raises, it is the way out."""
+    try:
+        if before is not None:
+            _write_private(path, before)
+        elif await _project(name) is None:
+            os.unlink(path)
+            os.rmdir(directory)
+    except (OSError, UnicodeError, DockerError):
+        pass

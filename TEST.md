@@ -8,8 +8,9 @@ covers, and the traps that make a green run lie. The charter itself is in
 ## Quick start
 
 ```bash
-NMESH_SETUP_ONLY=1 ./start.sh   # installs everything, starts no node
+NMESH_SETUP_ONLY=1 ./start.sh   # installs what a node needs, starts none
 . .venv/bin/activate
+pip install -r requirements-dev.txt   # pytest and its plugins
 
 pytest -q                       # unit tests: fast, no real network
 pytest tests/integration -q     # real nodes, real crypto, real sockets
@@ -231,7 +232,7 @@ first sightings of lines and branches under `src/`.
 ```
 python -m tests.fuzz --list
 python -m tests.fuzz                       # every target, 60 s each
-python -m tests.fuzz packet core_release -s 600
+python -m tests.fuzz packet release_envelope -s 600
 ```
 
 Every parser a peer's bytes reach is a target in `tests/fuzz/targets.py`, with

@@ -26,12 +26,12 @@ relay, blocks to exchange, finding each other on the local network) are gone.
 
 ### The way that works
 
-1. On your **first** machine, once: **Network → Members → Create your network** (or
+1. On your **first** machine, once: **Home → Create your network** (or
    `nmeshctl network create Home`). Copy its key file to a USB key: only this machine
    can name the ones that may invite.
-2. On it, or on a machine it has allowed: **Network → Invite** (or `nmeshctl invite`,
+2. On it, or on a machine it has allowed: **Machines → Add a machine → Invite a machine** (or `nmeshctl invite`,
    `nmeshctl invite --long --file laptop.nmesh`).
-3. On the new machine: **Network → Join**, type, paste or open the file (or
+3. On the new machine: **Home → Use an invitation**, type, paste or open the file (or
    `nmeshctl join laptop.nmesh`).
 4. Compare the **mark** shown on both. If they differ, you are in somebody else's
    network: leave it.
@@ -78,7 +78,7 @@ machine and refused to any other.
 
 ### It joined, then disappeared
 
-Look at **Network → Members** on the new machine.
+Look at **Machines → See this network** on the new machine.
 
 - *Its membership has run out*, or *no valid membership*: it was off for longer than a
   membership lasts (a year unless you changed it). Invite it again.
@@ -160,10 +160,11 @@ refusal shown when you click Update. The three cases:
 
 ### The node updates, then does not come back
 
-After an update **of NMesh** (Settings → Updates) the node replaces its own
-files and restarts. If it is managed by a service (`systemd`, OpenRC, launchd)
-it comes back on its own and the console says so. Otherwise the old version is
-kept: the post-update message gives the backup path.
+After an update **of NMesh** the node restarts on the new version. If that one dies
+three times, or does not find the mesh again within half an hour, the next start goes back
+to the version before; `nmeshctl updates status` says which runs and why. To go back by
+hand, or when the console does not answer:
+[`Docs/Updates/guide`](Docs/Updates/guide#going-back).
 
 ---
 
@@ -209,7 +210,7 @@ privilege such a power deserves.
 
 ### I never had it — how do I reach a node I provisioned?
 
-You do not need it. A machine deployed from *Fleet → Discover & deploy*
+You do not need it. A machine deployed from *Fleet → Install on a new machine*
 generates its own password on first start and prints it to a log nobody reads,
 so the deploy form grants `manage` **and** `passwordless` by default: pick that
 node in the console's context selector and it lets you straight in, on the
@@ -224,7 +225,7 @@ above, or grant `passwordless` from that node's own *Fleet* page.
 
 ### Two nodes cannot see each other although the addresses look right
 
-Open the peer's details (**Network → Peers → Details**): the **Addresses** table
+Open the peer's details (**Machines → the machine's name**): the **Addresses** table
 says what each address did — `in-use`, `timeout`, `refused`, `untried` — with
 the reason and the duration. That is nearly always enough to tell "firewall"
 from "wrong address" from "never tried".
@@ -234,7 +235,7 @@ from "wrong address" from "never tried".
 Look at **jitter** and **loss** in the same view, and the transport's own
 counters below them: on UDP, *retransmits* climbing while the RTT looks fine is
 the signature of a path losing packets. The expanded map (click the map on
-Overview) turns those links amber.
+Home) turns those links amber.
 
 ### The console says "Offline" although the machine has internet
 
@@ -295,6 +296,6 @@ deployment has got to.
 |---|---|
 | the tree | `/opt/nmesh` |
 | the state (identity, sessions, certificates) | `/var/lib/nmesh`, mode 700 |
-| the configuration | `<prefix>/nmesh.conf` |
+| the configuration | `<data>/nmesh.conf`, with a link in `/opt/nmesh` |
 | the update wrapper | `/usr/local/lib/nmesh/nmesh-update` (root) |
 | the sudoers rule | `/etc/sudoers.d/nmesh` |

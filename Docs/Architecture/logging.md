@@ -215,7 +215,7 @@ whose packet headers you have no business recording.
 
 ## Looking at it
 
-Console → **Settings → Logs** ([`../WebConsole/guide`](../WebConsole/guide)).
+Console → **Advanced → Diagnostics** ([`../WebConsole/guide`](../WebConsole/guide)).
 The ring had a control plane and no page: the only log anybody could look at in
 the product was the copy a fleet console collected from somebody else. The page
 has two halves — the recording (start, stop, size, clear, and who is keeping

@@ -384,11 +384,12 @@ class TestThePageShowsItWithoutDecidingAnything:
 
         assert 'id="alerts-card"' in webassets.INDEX_HTML
         block = webassets.APP_JS.split("// ---- what wants attention")[1]
-        block = block.split("// The rail is hidden")[0]
+        block = block.split('SCREENS["home"]')[0]
         # Read from the snapshot, acted on through the plane — not through a
         # route of its own, which is what every new surface used to grow.
         assert "state.alerts" in block
-        assert 'CHANNEL.ask(seen ? "alerts.ack" : "alerts.drop"' in block
+        assert 'CHANNEL.ask(op, {key})' in block
+        assert 'askAlerts(seen ? "alerts.ack" : "alerts.drop"' in block
         assert "/api/" not in block
 
     def test_the_count_is_of_problems_rather_than_of_occurrences(self):

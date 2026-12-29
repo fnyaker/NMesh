@@ -5,14 +5,13 @@ Two scripts, one brain:
 | | What it does | When |
 |---|---|---|
 | `./start.sh` | installs the dependencies then runs the node **from the current tree** | trying it out, development, a container |
-| `./install.sh` | copies the tree somewhere durable, lays down a startup service, then calls `start.sh` | **the recommended method** on a machine meant to host a node |
+| `./install.sh` | lays the version down somewhere durable, and a startup service that calls `start.sh` | **the recommended method** on a machine meant to host a node |
 
-`install.sh` reimplements **nothing** from `start.sh`: it delegates all the
-dependency work to it (`NMESH_SETUP_ONLY=1 ./start.sh`), and the service it
-writes points at `start.sh`, never at `python` directly. The intended
-consequence: a node that restarts re-checks its own installation and repairs
-itself after a distro upgrade or a broken venv. Docker is still possible
-(`docker/`), but it is no longer the advised route for a dedicated machine.
+`install.sh` reimplements **nothing**: the packages and liboqs are `start.sh`'s
+work, versions are `src/boot.py`'s
+([`../Architecture/updates.md`](../Architecture/updates.md)). It takes care of the
+account, the directories, the service and the grants. Docker is still possible
+([below](#docker)), but it is no longer the advised route for a dedicated machine.
 
 ```bash
 ./install.sh                        # installs, enables at boot, runs
@@ -21,7 +20,7 @@ sudo ./install.sh                   # as root it also manages this machine's doc
 ./install.sh --no-docker            # …unless told not to (remembered)
 ./install.sh --prefix /srv/nmesh    # choose where it lands
 ./install.sh --no-start             # installs and enables, without running
-./install.sh --uninstall            # removes the service and the program
+./install.sh --uninstall            # removes everything but the state
 ./install.sh --uninstall --purge    # …and the node's identity and state
 ```
 
@@ -29,10 +28,10 @@ Any other argument is passed to the node, exactly as with `start.sh`.
 
 ### Where it lands
 
-| | Tree | State (identity, certs, sessions) |
+| | Program | State (identity, certs, sessions, `nmesh.conf`) |
 |---|---|---|
 | root | `/opt/nmesh` | `/var/lib/nmesh` |
-| user | `~/.local/share/nmesh` | `~/.local/share/nmesh/data` |
+| user | `~/.local/share/nmesh` | `~/.local/state/nmesh` (`$XDG_STATE_HOME`) |
 
 Overrides: `--prefix` / `NMESH_PREFIX`, `--data` / `NMESH_DATA`,
 `--service` / `NMESH_SERVICE` (default `nmesh`), `--run-as` / `NMESH_USER`.
@@ -46,9 +45,16 @@ A new `--prefix` alone moves the program, not the node: the state stays where it
 is. When the state directory holds no identity and another usual place does, the
 installer names it before going on.
 
-The copied tree excludes `.git`, `.venv`, `data/` and the `__pycache__`
-directories: neither history, nor the origin machine's virtual environment, nor
-another node's state travels.
+In the program directory, `versions/` holds whole trees, `envs/` the Python packages
+and liboqs they run with, `current` names the version that runs and `previous` the
+one to go back to. `data` and `nmesh.conf` there are links to the state.
+
+**From an older install.** Running `./install.sh` once converts it. The version in
+place becomes the one to go back to. State that was inside the program directory
+(`~/.local/share/nmesh/data`) is moved out by one rename, with the node stopped,
+and a link stays behind. It is never copied: when a rename cannot do it (another
+filesystem, a state already at the new place, a node that will not stop), it stays
+where it is and the installer says why. `--data` given by hand is never moved.
 
 ### The node has an account of its own
 
@@ -60,8 +66,9 @@ included.
 
 A **root** installation therefore creates a system account `nmesh` (no login
 shell, no password, nothing else on the machine belongs to it) and gives it the
-tree **and** the state, both **mode 700**. Nothing but that account and root can
-read the identity key.
+state, **mode 700**. Nothing but that account and root can read the identity key.
+The program is **root's**: the node reads it and cannot change it, so a node taken
+over cannot make itself permanent.
 
 - `--run-as root`: create no account, the node runs as root.
 - `--run-as someone`: use an existing account.
@@ -69,7 +76,7 @@ read the identity key.
 - Account impossible to create (an exotic distro) → a warning, falling back on
   the previous behaviour; the installation does not fail for it.
 - A **non-root** installation: no account can be created, everything belongs to
-  the current user in 700, and the script says so plainly.
+  the current user, and the script says so plainly.
 - `--uninstall --purge` removes the account too, since nothing belongs to it any
   more. Without `--purge` it is kept: it owns the state being kept.
 
@@ -90,58 +97,37 @@ writes. A node that cannot take a security update is a worse outcome than a
 node that can, and what is granted is one fixed script and nothing else (below).
 `--no-allow-update` is how to say no: it removes the sudoers rule **and**
 restores the hardened unit, because the two cannot be chosen separately or one
-would silently undo the other.
+would silently undo the other. The refusal is remembered, like `--no-docker`:
+running the installer again to upgrade does not grant it back.
 
 The symptom and the fix: [`FAQ.md`](../../FAQ.md).
 
-An accepted trade-off: the tree belongs to the node's account and not to root,
-so the process can rewrite its own code. That is the price of self-repair at
-startup and of updating from the console — two things a root-only tree would
-break.
-
 ### Root never runs what the node can rewrite
 
-It follows that **nothing in the tree is executed by root**, and nothing in it is
-written by root: a compromised node would otherwise be root at the next upgrade
-or password reset. Root does what only root can — system packages, the account,
-the service, the sudoers rule — from the copy `install.sh` was launched from,
-with the system's Python. Everything inside the tree goes through `as_account`
-(`runuser`, or `su`, or `sudo`), with an environment reduced to `PATH`, `HOME`
-and the proxy and certificate variables:
+Before each start root takes one step (`boot.py step`): it installs the version the
+node asked for, once *it* has checked the signatures, or puts the last one back.
+systemd runs it as `ExecStartPre=+`, with an hour to finish because a small machine
+may have liboqs to compile. OpenRC and launchd run `<prefix>/service`, which takes
+the step and then becomes the node's account. A step that fails never stops the node
+from starting.
 
-| Step | Who |
-|---|---|
-| system packages: `NMESH_SYSTEM_ONLY=1 <source>/start.sh` | root |
-| copying the tree (root reads the source, the account writes) | account |
-| virtualenv, `pip`, liboqs: `NMESH_SETUP_ONLY=1 <prefix>/start.sh` | account |
-| bytecode, `nmesh.conf`, the new console password | account |
-| `nmeshctl`, the sudoers rule, the unit | root, from the source |
+So nobody but root may be able to replace the program:
 
-What an installed script *prints* is not trusted either: the options that end up
-in the unit are worked out by root from its own copy. State kept inside the
-prefix is only ever touched as the account, which could swap it for a link.
+- the installer refuses a `--prefix` under a directory that somebody else can
+  write, and names it;
+- the step and the installer run with root's own `HOME`; the node's is its state
+  directory, where it could leave settings for pip or git;
+- what is done to the state is done as the node's account (`runuser`, `su` or
+  `sudo`), with an environment reduced to `PATH`, `HOME` and the proxy and
+  certificate variables: that directory is the node's to fill with links;
+- converting an older install, whose program the node could write, drops every link
+  in it and everything already named like a file of the new layout. Signing keys
+  are not carried over: add yours again.
 
-So **run it from a checkout of your own**, not from `/opt/nmesh`: launched from
-there, root is running the node's copy, and the script says so.
-`--run-as root` has no such separation; moving a node to root rebuilds the
-program instead of keeping what the account built.
+**Run it from a checkout of your own.** `--run-as root` has no such separation.
 
-### The installation stands on its own
-
-`HOME` is pinned to the installation directory, for the installation's
-`start.sh` **as well as** for the service. The consequence: `liboqs` is built in
-`<prefix>/_oqs` instead of the installer's home. That is what lets the node —
-running under a system account with no usable home — find its crypto library at
-startup and repair itself. The venv is already in `<prefix>/.venv`; the liboqs
-build tree is deleted afterwards.
-
-A service inherits no session environment: neither `HOME` nor `USER`. `start.sh`
-therefore never dereferences a bare `$HOME` any more — under `set -u` that
-killed the script at startup (*"HOME: unbound variable"*) and the node went into
-a restart loop. `node_home()` resolves a genuinely writable directory: the
-environment if it is usable, otherwise the account's passwd entry, otherwise the
-installation directory. In practice: a node whose unit is old (with no
-`Environment=HOME=`) still starts.
+A service inherits no session environment, neither `HOME` nor `USER`: `start.sh`
+never dereferences a bare `$HOME` (`node_home()`).
 
 ### liboqs is compiled once per machine
 
@@ -154,11 +140,10 @@ wrapper:
 | root | `/var/cache/nmesh/liboqs-<version>` |
 | user | `${XDG_CACHE_HOME:-~/.cache}/nmesh/liboqs-<version>` |
 
-A new installation location (a different `--prefix`, moving from a user install
-to `/opt`, a second node on the same machine) **reuses** that cache instead of
-recompiling. `start.sh` also looks at the prefixes `install.sh` points it at
-(`OQS_REUSE_FROM`, a `:`-separated list): the installer's home, their old user
-installation, `/opt/nmesh`.
+A new environment **reuses** it instead of recompiling. `start.sh` also looks at the
+other environments of this install and at the prefixes `install.sh` points it at
+(`OQS_REUSE_FROM`, a `:`-separated list): the installer's home, an older install.
+It is built beside its destination, never under `HOME`.
 
 Reuse is never decided on a version number or a file name: the candidate must
 carry **`nmesh-liboqs.lock`**, the stamp `scripts/build_liboqs.sh` writes beside
@@ -180,21 +165,20 @@ wrapper and library must stay paired.
 Filling the cache is *best effort*: a read-only or full `/var/cache` costs a
 rebuild at the next install, never a failure of this one.
 
-A root install whose node has an account of its own keeps that account's builds
-under `/var/cache/nmesh/<account>`: what an account built is taken by no other.
+A root install takes nothing an account built: the first one after an older install
+compiles it once more. `--uninstall` removes the cache.
 
 Settings: `NMESH_LIBOQS_CACHE=path` (where the cache lives),
 `OQS_REUSE_FROM=a:b:c` (prefixes to examine), `OQS_INSTALL_PATH` (the
 destination).
 
-Updating the node (from the console or by reinstalling) does not touch `_oqs`:
-nothing is recompiled.
+A new version with the same `scripts/liboqs.lock` recompiles nothing.
 
 ### The configuration file
 
-Everything the launcher accepts as an option lives in **`<prefix>/nmesh.conf`**
-(by default `/opt/nmesh/nmesh.conf`). That is the file `install.sh` writes and
-the console edits: the options of a node installed as a service are no longer
+Everything the launcher accepts as an option lives in **`<state>/nmesh.conf`**
+(by default `/var/lib/nmesh/nmesh.conf`; `<prefix>/nmesh.conf` is a link to
+it). That is the file `install.sh` writes and the console edits: the options of a node installed as a service are no longer
 buried in a unit nobody wants to open.
 
 Precedence: **command line > file > default**. An explicitly passed flag always
@@ -214,7 +198,7 @@ pseudo = Alice Ada
 `pseudo` is validated exactly as the network validates it, so a name the mesh
 would reject is reported here instead of leaving a node running unnamed — see
 [`Docs/Pseudos/guide`](../Pseudos/guide). It is also editable live from the
-console (Settings → Identity), which writes it back to this file.
+console (Settings → Name of this machine), which writes it back to this file.
 
 **When other nodes cannot reach this one.** A node finds its own addresses, and
 announces a public one once another node has dialled it back. In a container it
@@ -247,8 +231,7 @@ the reason, and tries again for as long as it runs.
 - A change made in the console is a change to that line: your comments, and
   settings this version does not know, stay. A file that cannot be read is left
   alone and the console says so. `nmesh.conf.lock` beside it is normal.
-- It survives updates (the updater replaces only code and documentation) and a
-  reinstallation (`copy_tree` erases nothing).
+- It survives updates and reinstallations: it is with the state.
 - The location can be overridden: `--config path` or `NMESH_CONFIG`.
 - Written **0600**, atomically, like the identity key.
 
@@ -301,7 +284,7 @@ incomprehensible file is reported and then set aside, never fatal** — a node
 that refuses to start is a worse outcome than a node on its defaults. The
 problems appear at startup *and* in the console.
 
-Editing from the console: **Settings → Configuration**. The form is built from
+Editing from the console: **Advanced → Configuration**. The form is built from
 what the node declares, never from a list hard-coded in the page — a setting
 added on the node side appears by itself, and a setting the node refuses to
 expose cannot be invented from the browser. Most settings apply to the running
@@ -335,7 +318,7 @@ answers must prove it is a member.
 `lan_discovery`, `dynamic_address` and `punch_keepalive` are gone. In an old file they are reported and
 dropped at the next change.
 
-**Network → Reachability** writes the same file: hole punching (`no_punch`), UDP (`udp`, `no_udp`), and the addresses listened
+**Advanced → Network** writes the same file: hole punching (`no_punch`), UDP (`udp`, `no_udp`), and the addresses listened
 on. The first TCP address is `listen`; removing it sets `no_listen` rather than
 losing it. Every other address goes in `also_listen`, URIs separated by spaces:
 
@@ -397,7 +380,7 @@ spool.poll_interval = 0.5
 The file carries them **as text and does not validate them**: the medium is the
 only thing that knows what it takes. At startup they are distributed before
 anything listens or dials; a refused value or an unknown scheme comes out as
-`Config warn` and stays at its default. In the console: **Network → Reachability**,
+`Config warn` and stays at its default. In the console: **Advanced → Network**,
 one panel per transport, rendered from what the transport declares. See
 [`Docs/Architecture/transports.md`](../Architecture/transports.md).
 
@@ -440,7 +423,7 @@ running, this account cannot reach its socket, here is the switch — rather tha
 something an operator fixes in a minute.
 
 The same choice is offered where a machine is **installed from another node**:
-*Fleet → Discover & deploy → Install options*, ticked by default like the local
+*Fleet → Install on a new machine → Install options*, ticked by default like the local
 installer. A machine installed from there is one nobody will log into
 afterwards, so an untick reaches its installer as `--no-docker` and is
 remembered there.
@@ -467,9 +450,9 @@ refuses every argument and runs a fixed sequence:
 nmesh ALL=(root) NOPASSWD: /usr/local/lib/nmesh/nmesh-update
 ```
 
-It sits deliberately under `/usr/local/lib` and not in the installation prefix:
-that one belongs to the node's account, which could otherwise rewrite what it is
-allowed to run as root. The sudoers file is **validated by `visudo` before
+It sits under `/usr/local/lib`, where only root writes. Homebrew gets no such
+script: it belongs to an account, refuses to run as root, and is run as the node's
+own account or not at all. The sudoers file is **validated by `visudo` before
 installation** — a file that does not parse can break `sudo` for the whole
 machine.
 
@@ -502,9 +485,8 @@ From the console, with the current password: **Settings → Console password**
 
 ### Reinstalling over the top
 
-Running `./install.sh` again **updates in place**: the tree is replaced, **the
-state is never touched** (identity, certificates, sessions, venv), the service
-is restarted. That is the normal path for a manual update. From a newer
+Running `./install.sh` again **updates**: the new version is laid beside the one
+that runs and tried, **the state is never touched**, the service is restarted. That is the normal path for a manual update. From a newer
 checkout, whatever the first install was given:
 
 ```bash
@@ -512,23 +494,30 @@ sudo ./install.sh        # a root install
 ./install.sh             # a user install, macOS, Termux
 ```
 
-If an update installed over the network was still on trial, its count is
-dropped: it must not put an older version back over the one just installed by
-hand.
+If something fails on the way, the service that was stopped is started again. The
+new version is on trial like any other: one that does not stay up is replaced by
+the one before.
 
 ### Uninstalling
 
-`./install.sh --uninstall` removes the service, `nmeshctl`, the update grant
-(sudoers rule and script) and, from the prefix, the entries it knows to be the
-program: the tree, `.venv`, `_oqs`, `.nmesh-*`. A list of what goes, not of what
-stays — on a user install the state is *inside* the prefix. The state directory,
-`nmesh.conf` and anything else found there are kept, and an entry with a
-`node.key` somewhere in it is never removed. A directory with no NMesh program
-in it is left alone, and so are the sources of a git checkout.
+`./install.sh --uninstall` removes the service and its log, `nmeshctl`, the update
+grant (sudoers rule and script), the cached liboqs and, from the prefix, the entries
+it knows to be NMesh's. A list of what goes, not of what stays. The state directory
+(settings included) and anything else found in the prefix are kept, and an entry
+with a `node.key` somewhere in it is never removed. A directory with no NMesh
+program in it is left alone, and so are the sources of a git checkout. What it
+leaves on purpose: the account (it owns the state) and the record that lets a
+reinstall find the state. Lingering, if it was turned on for a user install, stays
+on: something else may rely on it (`loginctl disable-linger`).
 
 `--purge` also deletes the state directory (following a link to it), the
 settings, the record and the account. It refuses a `--data` that does not look
-like a node's state, and keeps a prefix that holds *another* node's identity.
+like a node's state, and keeps a prefix that holds *another* node's identity, or anything NMesh did not
+put there. Uninstalling takes the `nmesh` account out of the `docker` group.
+
+As root, the installer refuses a prefix that already holds somebody's files, a
+prefix inside the state directory, a system directory however it is spelled, and
+paths or a service name that a service definition could misread.
 
 ### Service managers handled
 
@@ -552,12 +541,9 @@ what lets a node install an update and then **exit to come back on the new
 code**. Replacing the tree does nothing to a process that already has the old
 code loaded, so leaving is the update.
 
-OpenRC was the other unit where the pair did not hold. It was written with
-`command_background=true`, which is `start-stop-daemon` starting the node and
-forgetting it: the unit said something would restart the node, the node believed
-it, left to come back on an update — and stayed down. It is supervised now, so a
-node that exits, or crashes, is started again five seconds later like everywhere
-else.
+OpenRC is supervised (`supervise-daemon`), not backgrounded: `start-stop-daemon`
+starts a node and forgets it, so one that left to come back on an update stayed
+down.
 
 The runit service under Termux was the one that did not export it, and the
 consequence was invisible in the worst way: `runsv` would have restarted the
@@ -572,21 +558,22 @@ impossible does it stay up and say to restart it by hand. See
 [`../Updates/guide`](../Updates/guide).
 
 The tests source `install.sh` with `NMESH_INSTALL_LIB=1` and exercise init
-detection, privileges, paths, account creation, the generated units and the tree
-copy without installing anything (`tests/test_install_script.py`).
+detection, privileges, paths, account creation and the generated units without
+installing anything (`tests/test_install_script.py`); `tests/test_install_lifecycle.py`
+runs it for real in a directory of its own, conversions of an older install included.
 
 ## Making a network
 
 Installing gives a machine that belongs to no network.
 
-1. **Create it, once**, on the machine that will be the main one: **Network → Members**,
+1. **Create it, once**, on the machine that will be the main one: **Home → Create your network**,
    or `nmeshctl network create NAME`. Pick one that you keep: it alone can name the
    machines that may invite, close version 1 and remove a stolen machine.
 2. **Keep a copy of its `node.key`** (in the state directory) off that machine. With it a
    dead main machine is brought back; without it the network goes on, and its list of
    inviting machines never changes again. Never run the copy beside the original: two
    machines with one key sign contradictory decisions, and every member raises an alert.
-3. **Let a second machine invite**: *Let it invite* on the Members page, or
+3. **Let a second machine invite**: *Let it invite* under Machines, or
    `nmeshctl members designate NODE`. Take one that is always on and that you trust
    fully: it can let anybody in. Memberships are renewed by these machines.
 4. **Invite the others**: a short code for a machine in front of you, a long invitation
@@ -630,32 +617,25 @@ them in this order.
 Until step 5 the network keeps the weaknesses of version 1, its unencrypted links
 between machines not updated included.
 
-## Updating from GitHub
+## Updating
 
-A node can check whether a newer release exists and install it — **never without
-the operator's explicit confirmation**.
-
-Web console → **Settings → Updates**: *Check for updates* queries GitHub's
-releases API; if a newer version exists it is shown with its notes, and
-*Install* asks for a confirmation that **names the version**. The install
-request repeats that version: if GitHub changed between the display and the
-click, the mismatch is refused rather than installing something nobody has seen.
-
-The matching API: `GET /api/update/check`, `POST /api/update/apply` (see
-[`../WebConsole/guide`](../WebConsole/guide)).
+A node updates to a release that somebody it accepts has signed, from GitHub, from a
+linked node or from a file, and goes back alone if the new version does not hold.
+**Settings → Updates** in the console, or `nmeshctl update` in a terminal. The whole of
+it, keys and automatic updates included: [`../Updates/guide`](../Updates/guide).
 
 ### What an update replaces
 
-An update swaps whole entries, listed in `boot_guard.REPLACE_ENTRIES`:
-`src`, `scripts`, `start.sh`, `install.sh`, `requirements.txt`,
-`pyproject.toml`, `Docs`, `docker`, `README.md`, `AGENTS.md`, `CLAUDE.md` and
-`LICENSE`. Anything not listed is left alone — which is what keeps the state
-directory, the venv and an operator's own files out of it.
+Nothing in place. A version is a directory of its own under `<prefix>/versions/`, and
+installing it moves the link `<prefix>/current`. The state directory, `nmesh.conf` and the
+environments of the other versions are left alone; the version before stays, and is what
+`nmeshctl rollback` returns to. The layout: [`../Architecture/updates.md`](../Architecture/updates.md#on-disk).
 
-A **new top-level directory** in the repository that this list does not name
-will not ship to nodes updating from GitHub. Add its entry in the same commit
-as the directory; `src/` and `scripts/` are already listed, so code inside them
-travels without a change.
+A node on 0.4.x still swaps the entries it knows, `boot_guard.REPLACE_ENTRIES`, for the
+first update that brings it here. A **new top-level directory** in the repository must be
+named there in the same commit, or it does not reach those nodes.
+
+A node running from a container image or a git checkout installs nothing and says so.
 
 ### Following a branch instead of the releases
 
@@ -665,44 +645,22 @@ happens next. With a branch set, "is there a newer version?" is answered by the
 `__version__` declared in `src/version.py` at that branch —
 `raw.githubusercontent.com/<repo>/<branch>/src/version.py`, read with a regular
 expression and never executed — and *Install* takes that branch's tree rather
-than a tag's. It is for a fleet that tracks development instead of waiting for a
+than a release. It is for a fleet that tracks development instead of waiting for a
 release to be published.
 
-A branch **moves under its own name**, which a tag does not, so the version is
-checked twice more: when the install request arrives, and again against the
-`src/version.py` inside the downloaded tree. A branch that has moved past the
-version the operator confirmed is refused, not installed under the name that was
-on screen.
+Nobody signed what a branch holds. So only a person installs it, by saying so
+(`nmeshctl update --unsigned`), and only while this node accepts no signing key and root
+does not own the program. It then trusts TLS, GitHub, and whoever can push there. While a
+branch is followed, GitHub's releases are not looked at.
+
+A branch **moves under its own name**, which a tag does not, so the version is read again
+from the `src/version.py` inside the downloaded tree: one that is not the version the
+operator confirmed is refused.
 
 The name is validated where it is stored (`src/config.py`), because it lands in
 a URL path: anything that could walk out of the repository's own namespace — a
 `..`, a leading slash, a space — is refused rather than escaped, and a value the
 file would refuse means "follow the releases" rather than a guess.
-
-What is replaced: **only** the code and documentation directories of the
-installed tree. The node's state, the venv and everything else are left intact.
-The previous tree is moved to `.nmesh-previous` and restored if the replacement
-fails halfway — or if the new tree does not import (the launcher is run from it
-with `--help` before anything restarts), or does not stay up after the restart
-(put back after three starts that did not last two minutes). The same checks
-apply whichever way the release arrived; see
-[`../Updates/guide`](../Updates/guide#when-the-new-version-does-not-start).
-
-Explicit refusals (`updatable()`), rather than breaking an installation:
-
-- the current tree has no `src/`;
-- the installation directory is not writable;
-- the node runs from a container image → update the image, not the tree.
-
-The trust model, said plainly: this path trusts TLS, GitHub, and whoever can
-publish a release in the pinned repository. There is no signature over a GitHub
-release that the node verifies.
-
-**That is why the mesh path exists.** A node can also publish its own code as a
-package signed with its ML-DSA identity, and a node installs such a release only
-from a publisher key its operator pinned by hand — no web host in the trusted
-set at all. See [`../Updates/guide`](../Updates/guide). The GitHub route remains
-how a node with no peers yet gets its first version.
 
 The current version: `src/version.py` (a test binds that file to
 `pyproject.toml`, so the two cannot diverge).
@@ -710,7 +668,8 @@ The current version: `src/version.py` (a test binds that file to
 A release is a tag: `0.4.120` (or `v0.4.120`). `release.yml` runs on that push
 alone, refuses a tag that is not the tree's version
 (`.github/scripts/check-tag.sh`), runs the suite, then attaches `nmesh.pyz` and
-publishes the image under the tag.
+publishes the image under the tag. Signing it is two people's work, on their own machines:
+[`../Updates/guide`](../Updates/guide#signing-a-release-two-people).
 
 ## Docker
 
@@ -743,6 +702,20 @@ docker compose -f docker/docker-compose.yml exec nmesh cp /app/nmesh.conf /data/
 — and the compose file now publishes the console on loopback; put `"8787:8787"`
 back if you reach it from other machines.
 
+The node runs as `nmesh` (uid 9000), not as root. The entry point starts as root
+to hand `/data` over — a volume from an older image belongs to root — then gives
+root up for good. With `user:` in the compose file nothing is handed over: that
+account must be able to write `/data`. SSH keys mounted at `/root/.ssh` are copied
+for the node, and a mounted Docker socket gives it that socket's group, which is
+root on the host in all but name.
+
+An image is one version. The node does not update itself there; replace the image:
+
+```bash
+docker compose -f docker/docker-compose.yml pull
+docker compose -f docker/docker-compose.yml up -d
+```
+
 `tini` is process 1: it passes the stop signal on to the node and reaps what
 the apps leave behind. `stop_grace_period` gives the node 30 seconds to close.
 
@@ -760,7 +733,7 @@ NMESH_SETUP_ONLY=1 ./start.sh  # installs and verifies, without running the node
 ```
 
 Before anything else — a definition, the system, Python — it counts this start
-against a tree an update has just put **on trial** (`src/boot_guard.py`, run as a
+against a tree an update of 0.4.x has just put **on trial** (`src/boot_guard.py`, run as a
 file with any Python already here — importing the package would import the very
 code on trial). A tree
 started three times without staying up two minutes is replaced by the previous
@@ -808,10 +781,10 @@ compiled: a node that has its library starts without them.
 | **Interactive `apt`** | Debian/Ubuntu | `DEBIAN_FRONTEND=noninteractive` |
 | **A partial upgrade** | Arch (`pacman -Sy` then install = a broken system) | `pacman -Syu --needed` before any install |
 | **A package name this release does not know** | `ninja` vs `ninja-build`, `python3-dev` vs `python3-devel` | The batch is retried **package by package**: one unknown name does not cancel the others |
-| **`cmake` too old** | CentOS 7 and friends (2.8) — liboqs will not configure | The version is checked (≥ 3.18), otherwise `pip install cmake ninja` inside the venv |
+| **`cmake` too old** | CentOS 7 and friends (2.8) — liboqs will not configure | The version is checked (≥ 3.18), otherwise cmake and ninja from pip inside the venv, by the digests in `scripts/build-tools.lock` |
 | **An unknown distro** | Exotic derivatives | `ID`/`ID_LIKE` first, otherwise the package manager actually installed; as a last resort cmake/ninja through pip |
 | **Declarative distros** | NixOS, Gentoo | We install nothing behind the user's back: a `nix-shell` / `emerge` command is printed |
-| **No wheel for the platform** | musl, 32-bit ARM, RISC-V: `cryptography` compiles | On a `pip install` failure, installs Rust + the OpenSSL/FFI headers (`pkg_names native`) and retries |
+| **No wheel for the platform** | 32-bit ARM, RISC-V: `cryptography` compiles | On a `pip install` failure, installs Rust + the OpenSSL/FFI headers (`pkg_names native`) and retries from the locked sources, then, there only, with whatever pip finds — and says so |
 | **No `git`** | Minimal images | The liboqs sources are fetched as the locked tag's archive with `curl`, and must hash to `scripts/liboqs.lock` |
 | **An inherited broken venv** | A distro upgrade that removes the interpreter, a venv created without pip | `venv_broken()` detects it on every run and recreates it, keeping the old one until the new one works |
 | **Little RAM, many cores** | The liboqs build gets OOM-killed (~1.5 GB per compilation unit) | Parallelism capped by `MemAvailable` |
@@ -833,6 +806,26 @@ first definition. The test suite sources the file with
 `NMESH_START_LIB=1`: it exercises detection, package names, `sudo`, the venv
 probe and the `cmake` check with an isolated `PATH` and fake package managers,
 without ever installing anything (`tests/test_start_script.py`).
+
+## The Python packages are locked
+
+Every install takes its packages from **`scripts/requirements.lock`**: one version
+of each, with the SHA-256 of every file it may be (`pip --require-hashes`). The
+Docker image installs from the same file. `requirements.txt` says what a node needs,
+and is what the lock is made from; pytest and its plugins are in
+`requirements-dev.txt` and never on a node.
+
+Where the lock cannot be used, the script says so and takes what pip finds:
+
+- Termux: `cryptography` is Termux's own package (PyPI's does not load there); the
+  liboqs wrapper still comes from the lock;
+- a platform the lock has no wheel for, once compiling the locked sources failed;
+- a tree without the lock, left by an updater that did not know the file.
+
+On Linux x86-64 and ARM64 and on Apple silicon there is no way around it: a locked
+install that fails is a failure, or whoever can make it fail would choose what is
+installed instead. Compiling from source still lets pip fetch its build tools
+unlocked.
 
 ## Why liboqs is compiled
 
@@ -907,7 +900,7 @@ milliseconds on each bundled link — which is cheap on Ethernet and expensive o
 a battery, so nothing here is on by default.
 
 Which **media** may be bundled is *not* set here: it is a checkbox per transport
-(`tcp.mlo`, `udp.mlo`, under Network → Reachability, or `tcp.mlo = true` in this
+(`tcp.mlo`, `udp.mlo`, under Advanced → Network, or `tcp.mlo = true` in this
 file), because only the operator knows what a probe ten times a second costs on
 that medium. A transport that does not offer the option at all — the spool, a
 USB stick carried on foot — can never be bundled.
@@ -952,41 +945,25 @@ pl sk`, else English). Set to one of those codes it wins over the browser, for
 every page and every app. It applies **live** and is read from the file on every
 page load. See [`../I18n/guide`](../I18n/guide).
 
+### `updates` — whether anything installs on its own
+
+`manual` (the default): the node looks when somebody asks, and installs what they confirm.
+`auto`: it also looks by itself and installs a release two different accepted keys signed.
+See [`../Updates/guide`](../Updates/guide#automatic-updates).
+
 ### `update_check_minutes` / `update_when_active` — when the node goes looking
 
-`update_check_minutes` (5) is how often the node sweeps for an installable
-update; **0 means it never goes looking**. `update_when_active` (off) holds that
-sweep back while nobody is using the node — no console open, no app attached, no
-call.
+`update_check_minutes` (5) is how often the node looks for new versions of the apps it
+watches and, with `updates = auto`, of itself; GitHub is asked once an hour at most.
+**0 means it never goes looking.** `update_when_active` (off) holds that back while nobody
+is using the node: no console open, no app attached, no call.
 
-Neither touches what *arrives*: an announcement from the mesh still wakes the
-node, so an operator who publishes an update and is watching for it to land does
-not have to wait for anything. What these control is the node going to look on
-its own, which on a phone is where the battery goes. An hourly sweep that skips
-while the screen is off is a different machine from one checking every five
-minutes in a pocket:
+On a phone this is where the battery goes:
 
 ```
 update_check_minutes = 60
 update_when_active = true
 ```
-
-### `recommend_version` — serving the version this node runs
-
-**On by default.** The node serves the release it runs to whoever asks, and
-files a signed record saying so, carrying the **source digest of the tree
-actually running here**. A node that updated from GitHub or by hand holds that
-release too, as long as its tree packs to exactly the bytes a publisher signed
-(the archive is deterministic); one whose tree differs offers nothing.
-
-It publishes no code and authorises nothing: whoever installs from this node
-still checks the publisher's signature against their own pins. What it is worth
-is twofold — every node running a version is somewhere the next node can get it,
-instead of the publisher alone, and a second party saying "this code is what I
-am executing" is the one thing in a supply chain an attacker cannot obtain by
-minting identities. It does say which version this node runs; set
-`recommend_version = false` to keep that to yourself. See
-[`../Updates/guide`](../Updates/guide#serving-what-it-runs).
 
 One report is worth at most 4, so it always takes several to reach either
 threshold. What the numbers mean, and why an accusation from a stranger counts

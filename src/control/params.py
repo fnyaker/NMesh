@@ -254,7 +254,7 @@ def coerce(field: dict, raw):
         # The arguments of *another* operation, on their way to `jobs.start`.
         # Deliberately not a `document`: a document is a settings file's worth
         # of values and caps a leaf at 512 characters, which would quietly
-        # refuse the 8 kB signing key `releases.publish` takes. So the shape is
+        # refuse a long value another operation takes. So the shape is
         # checked here — a mapping, named keys, no more of them than a frame
         # carries — and every value is left exactly as it arrived for the
         # target operation's own `bind` to judge. One authority per argument,

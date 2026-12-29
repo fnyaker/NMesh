@@ -46,8 +46,7 @@ cryptography; relays never see the content.
   front of it, open a shell — a real terminal, so `btop` and `vim` draw; full
   screen in a tab, usable from a phone, with the machine's files behind the same
   right — discover the LAN and install NMesh over SSH. A machine deployed this
-  way comes up trusting the operator who installed it, accepting their release
-  publishers, and reachable from their console without a password nobody ever
+  way comes up trusting the operator who installed it, and reachable from their console without a password nobody ever
   typed on it.
 - **App permissions** — an app asks in a manifest (`readstate.logs`,
   `control.network`, `modding`…), a person grants on the Apps page, and only what
@@ -77,9 +76,9 @@ installed remotely from another node's *Fleet* page prints it where nobody is
 looking, which is why that route grants the deploying operator a way in that
 does not need it — see [`Docs/Apps/fleet`](Docs/Apps/fleet).)
 
-Then make a network. On the first machine: **Network → Members → Create your
-network**, and keep a copy of the key file it names. For each other machine:
-**Network → Invite** there, **Network → Join** on the new one. From a terminal, once
+Then make a network. On the first machine: **Home → Create your network**, and keep a
+copy of the key file it names. For each other machine: **Machines → Add a machine →
+Invite a machine** there, **Home → Use an invitation** on the new one. From a terminal, once
 `install.sh` has put `nmeshctl` in place:
 
 ```bash
@@ -111,16 +110,16 @@ refuse installs into the system Python):
 
 ```bash
 python3 -m venv .venv && . .venv/bin/activate      # Python 3.11 or newer
-pip install -r requirements.txt
+pip install --require-hashes -r scripts/requirements.lock
 bash scripts/build_liboqs.sh "$HOME/_oqs"          # needs cmake and a C compiler
 python scripts/nmesh_node.py --data ./data
 ```
 
 ## Installing for good (the recommended way)
 
-For a machine that is meant to **host** a node, `install.sh` copies the tree to
-a durable location, enables start-at-boot (systemd, OpenRC or launchd) and then
-starts the node:
+For a machine that is meant to **host** a node, `install.sh` lays this version
+down in a durable location, enables start-at-boot (systemd, OpenRC or launchd) and
+then starts the node:
 
 ```bash
 ./install.sh                       # install, enable at boot, start
@@ -129,34 +128,34 @@ starts the node:
 ./install.sh --uninstall --purge   # …and the node's identity, for good
 ```
 
-`--uninstall` keeps the identity, the state and `nmesh.conf`; running
+`--uninstall` keeps the state (identity, settings) and nothing else; running
 `./install.sh` again finds that node, wherever it was.
 
-It reimplements nothing from `start.sh`: it delegates dependencies to it, and
-the service it writes points at `start.sh`, so a node that restarts re-checks
-and repairs its own installation. Running `install.sh` again updates in place —
-**the node's state is never touched**, and no flag has to be repeated: it reads
-back where this service was installed.
+Versions sit side by side and installing one is replacing a link, so the previous
+one is always there to go back to
+([`Docs/Architecture/updates.md`](Docs/Architecture/updates.md)). Running
+`install.sh` again updates — **the node's state is never touched**, and no flag has
+to be repeated: it reads back where this service was installed.
 
-As root, the node gets **a system account of its own** (`nmesh`, no shell, no
-password) which alone owns the installation and the state, mode 700: the
-identity key is unreadable by any other account on the machine. Use
-`--run-as root` or `--run-as someone` to decide otherwise.
+As root, the program **belongs to root** and the node cannot change it. The node
+runs as **a system account of its own** (`nmesh`, no shell, no password) that owns
+the state alone, mode 700: the identity key is unreadable by any other account on
+the machine. Use `--run-as root` or `--run-as someone` to decide otherwise.
 
 ### Where the files live
 
 | | Installation | Configuration | State (identity, certs, sessions) |
 |---|---|---|---|
-| root | `/opt/nmesh` | `/opt/nmesh/nmesh.conf` | `/var/lib/nmesh` |
-| user | `~/.local/share/nmesh` | `~/.local/share/nmesh/nmesh.conf` | `~/.local/share/nmesh/data` |
+| root | `/opt/nmesh` | `/var/lib/nmesh/nmesh.conf` | `/var/lib/nmesh` |
+| user | `~/.local/share/nmesh` | `~/.local/state/nmesh/nmesh.conf` | `~/.local/state/nmesh` |
 | from a checkout (`./start.sh`) | the current directory | `./nmesh.conf` | `./data` |
 
 The configuration file carries **every launch option**. The installer writes it
-and the console edits it (**Settings → Configuration**) — no more opening a
+and the console edits it (**Advanced → Configuration**) — no more opening a
 systemd unit to change a port. It survives updates and reinstalls.
 
 ```bash
-./install.sh --prefix /srv/nmesh          # move the installation, and the config with it
+./install.sh --prefix /srv/nmesh          # move the program; state and settings stay
 NMESH_CONFIG=/etc/nmesh.conf ./start.sh   # or name the file directly
 ./start.sh --config /etc/nmesh.conf       # same, as an argument
 ```
@@ -170,26 +169,16 @@ Console password: changeable from the console (**Settings → Console password**
 the current one is required), or resettable on the machine itself with
 `./install.sh --reset-password` if you have lost it.
 
-The node can also update itself from GitHub: web console →
-**Settings → Updates**. Checking is manual, installing asks for a confirmation
-that names the version, and nothing is ever installed without that click.
-Details: [`Docs/Setup/guide`](Docs/Setup/guide).
+A node updates to a release that somebody it accepts has **signed**, from GitHub, from a
+linked node that already runs it, or from a file: `nmeshctl update`, or
+**Settings → Updates** in the console. The new version is installed beside the one that
+runs, has to stay up and find the mesh again, and otherwise the machine goes back alone.
+Nothing installs without you unless you ask for it, and then only what two accepted keys
+signed. See [`Docs/Updates/guide`](Docs/Updates/guide).
 
-Better: **updates over the mesh itself**. A node signs its own code into one
-package and announces it — publishing touches no network at all. Whoever pinned
-that publisher's key asks for the package, from the publisher or from any node
-that already kept a copy, checks every byte against the signature, and installs
-it — automatically if asked. One publisher becomes a swarm, and no web host is
-in the trusted set.
-
-Finding one is a question rather than a list: type part of a name, or open a
-node's details and see whether that machine publishes a version or simply says
-which one it runs. The record carries its publisher's key, so pinning is one
-press and a confirmation instead of a hex string copied from somewhere. A
-package's page shows what it says about itself, how many publishers signed the
-same code, and lets you download the archive to read it before installing it.
-Same page in the console; the mechanism is in
-[`Docs/Updates/guide`](Docs/Updates/guide).
+Apps are found by asking for a name, not by reading a list: a package's page says who
+signed it and how many others signed the same code, and lets you read it before
+installing it. See [`Docs/AppStore/guide`](Docs/AppStore/guide).
 
 Docker is still possible (`docker/`), but it is no longer the recommended route
 for a dedicated machine.
@@ -199,7 +188,7 @@ for a dedicated machine.
 A node is identified by its id — twenty bytes from its signing key, unique and
 impossible to choose. Beside it sits a **pseudo**: a name you pick, change
 whenever you like, and see everywhere the node appears (console, chat, fleet).
-Set it in **Settings → Identity**, with `--pseudo`, or in `nmesh.conf`.
+Set it in **Settings → Name of this machine**, with `--pseudo`, or in `nmesh.conf`.
 
 A pseudo is a label, never an identity — names are not unique and decide
 nothing, so the id is always shown with them. What is guaranteed is that nobody
@@ -214,21 +203,23 @@ of its prefixes.
 
 ## Web console
 
-A **responsive** management interface (four sections: Overview, Network, Apps,
-Settings):
+A **responsive** management interface in four screens, plus an *Advanced* one
+that stays hidden until somebody asks for it:
 
-- Overview: local status, live throughput (chart), a **clickable mesh map**
-  (click a node to open its details; click the map itself for a bigger one you
-  can pan and zoom), the table of active peers (direction, session, RTT, bytes).
-- Network: peers and known nodes, reachability, one block per transport (what
-  is bound, what it carries, what it takes), and the network
-  itself: making one, its members and bans, inviting a machine, joining.
-- Apps: installed apps, and **finding one by name**. There is no store: a store
-  is a list, and a list is a thing to flood. You ask for a name and signed
-  records come back.
-- Settings: this node's name and a search for other nodes' names, updates,
-  console password, this browser's preferences, the startup configuration file,
-  diagnostics.
+- **Home**: one sentence of state with the one useful thing to do next, whether
+  other machines can reach this one and why, what wants attention, and the map.
+- **Machines**: who this machine is connected to, a sheet for each (message,
+  manage, test, forget), your network with its members and bans, and *Add a
+  machine*: invite one, or use an invitation.
+- **Apps**: installed apps and what each may do, and **finding one by name**.
+  There is no store: a store is a list, and a list is a thing to flood. You ask
+  for a name and signed records come back.
+- **Settings**: one page — name, language, theme, energy, password, updates,
+  restart.
+- **Advanced**: network and transports, trust, publishing and keys, the
+  configuration file, diagnostics, and what a developer needs.
+
+A strip says *You are acting on …* whenever the page drives another machine.
 
 → [`Docs/WebConsole/guide`](Docs/WebConsole/guide)
 

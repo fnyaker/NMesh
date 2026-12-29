@@ -30,40 +30,61 @@ Options:
 
 ## Navigation
 
-Four sections, in the order you need them: what the node is doing, who it talks
-to, what runs on it, what you can change. **Every section is a route** —
-`#section/subsection` — so it is linkable, bookmarkable, and the browser's Back
-button works.
+Four screens, and a fifth in expert mode. **Every screen is a route** —
+`#screen/part` — so it is linkable, bookmarkable, and the browser's Back button
+works.
 
-| Section | Subsections | Route |
+| Screen | What it answers | Route |
 |---|---|---|
-| **Overview** | — | `#overview` |
-| **Network** | Peers · Members · Invite · Join · Reachability | `#network/peers`, `#network/members`, `#network/invite`, `#network/join`, `#network/reach` |
-| **Apps** | Installed · Find an app | `#apps/installed`, `#apps/store` |
-| **Settings** | Identity · Updates · Security · This browser · Configuration · Diagnostics · Advanced | `#settings/identity`, `#settings/updates`, `#settings/security`, `#settings/appearance`, `#settings/config`, `#settings/diagnostics`, `#settings/advanced` |
+| **Home** | is this machine all right, and what is the one thing to do if not; can others reach it; what wants attention; who it is connected to; the map | `#home` |
+| **Machines** | who it is connected to, who it knows of, finding one by name; *your network* and its members; *Add a machine* | `#machines`, `#machines/network`, `#machines/add`, `#machines/add/invite`, `#machines/add/use` |
+| **Apps** | what is installed and what each may do, then finding another | `#apps`, `#apps/find` |
+| **Settings** | one page: name, language, this browser, energy, password, updates, restart | `#settings`, or a card by name: `#settings/update` |
+| **Advanced** (expert mode) | Network · Trust · Keys and publishing · Configuration · Diagnostics · Developer | `#advanced/network`, `trust`, `publishing`, `config`, `diagnostics`, `developer` |
 
-Belonging to a network is a **network** matter, not a setting: creating it, its members
-and bans are under *Members*, letting a machine in under *Invite*, entering under *Join*.
+Adding a machine is something done to the **machines**, not a setting: letting one in
+and entering with an invitation are the two halves of *Machines → Add a machine*, and the
+network itself is a line at the top of *Machines*. What only its root sets, machines under
+suspicion and what is left of version 1 are under *Advanced → Trust*.
+
+**An address given out before still works.** `ROUTER.moved` in
+[`console.py`](../../src/webassets/console.py) maps every old one to the screen
+that took its place (`#network/join` → `#machines/add/use`, `#network/invite` →
+`#machines/add/invite`, `#network/members` → `#machines/network`, `#settings/updates` →
+`#settings/update`, `#settings/logs` → `#advanced/diagnostics/logs`…). An
+Advanced address opens its page in the simple view too: only the tab is hidden.
+
+**Home says one sentence and one thing to do**, two where there is a real choice. In no
+network: *Use an invitation* or *Create your network*. Offered several networks: *Choose*.
+Alone in a new one: *Invite a machine*. Let in on one machine's word: whose word, until a
+machine that may invite confirms it. Banned, or a membership that ran out: what happened,
+and the network's page. No internet: a re-check. A node from before 0.5.0 has none of
+these commands: Home and *Add a machine* send it to its updates. *Can other machines
+reach this one?* is the node's own answer (`reachable` in `node.state`): yes, no, or not
+known yet, with the reason in words. A node too old to say leaves the card out instead of
+guessing.
 
 **Nodes and links are two counts, never one.** A node may hold several links at
-once — a LAN address and a punched UDP path, say — so "connected to 2 nodes" and
-"3 links up" are both true at the same time. Every number on screen names which
-one it is: the Overview headline and the **Network** tab badge count *nodes*;
-the rail line, the *Active links* card (expert mode) and each transport's badge count *links*.
-They come from two separate fields (`node_count`, `link_count`), because one
-field under two labels is a field that is wrong under one of them.
+once — a LAN address and a punched UDP path, say — so "connected to 2 machines"
+and "3 links up" are both true at the same time. Every number on screen names
+which one it is: Home's sentence and the badge on **Machines** count *nodes*;
+the rail line and each transport's badge count *links*. They come from two
+separate fields (`node_count`, `link_count`), because one field under two labels
+is a field that is wrong under one of them.
 
-**Simple and expert.** The console opens simple: the decisions a person makes
-(who to connect, how much the node may spend) and the four figures worth a
-glance. The **Expert mode** switch — in the rail, in the ⋯ menu on a phone, and
-under *Settings → This browser* — adds every number and setting those are made
-of: links against nodes, known nodes, sessions, relayed bytes, memory, the
-multi-link and transport cards, refused handshakes, the full configuration
-form. Remembered per browser; it changes what is shown, never what the node
-does.
+**Simple and expert.** The console opens simple: the four screens and the
+decisions a person makes. The **Expert mode** switch — in the rail, in the ⋯
+menu on a phone, and under *Settings → This browser* — adds the **Advanced**
+screen and the figures behind the simple ones: node ids, the medium, latency and
+jitter of each link, what an energy step stands for. Remembered per browser; it changes what is shown,
+never what the node does.
 
-**⌘K / Ctrl-K** opens a command palette: any section, plus the common actions
-(ping, check for updates, switch theme). **The theme** follows
+**Only the screen on show is asked for and drawn.** Each one declares what it
+paints, reads on arrival and drops on a switch of node (`SCREENS` in
+`console.py`); the rest cost nothing until somebody opens them.
+
+**⌘K / Ctrl-K** opens a command palette: any screen, plus the common actions
+(ping, add a machine, check for updates, switch theme). **The theme** follows
 the system by default; the top bar's button picks light or dark, and the choice
 stays in this browser.
 
@@ -160,9 +181,19 @@ the stream answers from the start of this run: everything it has noted is news
 to that page. It used to be clamped to "now", which answered *nothing moved*
 about a node that had just rebuilt every link it has.
 
+**One browser holds two streams at most** (16 in all). Many tabs used to take
+every one of them, and with the terminals' held reads every connection an address
+may have, for everybody. One too many lets the oldest go: it is told `retry:
+15000` and asks again a quarter of a minute later, its page on its timer
+meanwhile; anything else that cuts a stream is `retry: 3000`. A terminal's held
+reads are shared the same way: three to a browser session.
+
 The page does not rely on that alone. Whenever the stream comes back after
 having been down, it repaints every view once and re-reads the moving numbers
-(`EVENTS.dropped`): what moved during the gap was told to nobody. And a stream
+(`EVENTS.dropped`): what moved during the gap was told to nobody. A **hidden
+tab closes its stream** and reads everything once when it is looked at again: a
+browser holds about six connections to one site, and one stream per forgotten tab
+was enough for the next page never to load. And a stream
 the browser **gave up on** — it reconnects after a network error, never after a
 refusal such as a 503 (too many streams open) or a 401 — is opened again by the
 page, waiting longer each time (5 s doubling to 60 s), instead of leaving the
@@ -177,8 +208,8 @@ stream reconnects by itself after exactly that.
 When the fleet app is running and at least one node has granted the `manage`
 capability, a **context selector** appears in the top bar. Choosing it asks for
 **that node's console password** — the grant opens the channel, the password
-opens the session — and then the whole console talks about that node: overview,
-peers, transports, apps, configuration, trace.
+opens the session — and then the whole console talks about that node: every
+screen, its settings, its trace.
 
 A node that also granted `passwordless` asks for nothing: there, the grant *is*
 the second key. That right exists for machines nobody can type a password on —
@@ -201,14 +232,14 @@ that every new route joined by default.
 **Everything that list holds can be done from here**, and getting there took two
 mechanisms rather than a wider permission:
 
-- **What takes longer than the relay can hold travels as a job.** Installing a
-  release is four hundred seconds and the relay carries fifteen, so the work
+- **What takes longer than the relay can hold travels as a job.** Installing an
+  app may take four hundred seconds and the relay carries fifteen, so the work
   stays there and a *ticket* comes back: `jobs.start` runs it, `jobs.poll` says
   what became of it. The page does not have to know — a node refusing a call
   because it is too long says so with a shape, and `CHANNEL.call` re-asks as a
   job by itself. A button simply takes as long as the thing behind it.
 - **What a node *trusts* is a second grant.** Pinning a signing key, installing
-  a release, minting an invitation, holding a private key, pinning a root,
+  a release, minting an invitation, pinning a root,
   exposing the console — those are not "drive this console", and folding them into `manage` would have made one grant mean
   two things. They need the fleet's **`govern`** capability as well, asked for
   and taken back like every other. Without it a console reaches every read and
@@ -239,17 +270,25 @@ never get wrong.
   snapshot, the throughput window, the map's names, the transport form, the
   configuration fields, what the apps offer, the trace poll) is dropped at the
   same moment, by a subscription rather than by a list somebody has to remember
-  to extend.
+  to extend. So is what the operator had typed, opened or been asked: a question
+  about one machine must not be answered over another. Each question names the
+  machine it is about. Every page but the console, which resets itself, is
+  simply **loaded again** (`CONTEXT.renew`), unless the browser keeps nothing
+  between loads: it would then reload for ever.
 
 - **The strip is on every page.** It is written once (`ui.CTX_BAR`) and embedded
   by the console, chat and fleet, so the three cannot say it differently. It
+  says *You are acting on* and the machine's name, for the whole time. It
   stays for as long as you are driving another machine, `Sign out` hands the
   remote session back and returns here, and the context survives a page reload —
   checked against the console that holds the session before it is believed.
 
 - **A node that stops answering hands the context back — once it has really
-  gone.** A session it dropped, or a relay with no session left to it, ends the
-  context at once and says so; silence is marked in the strip (*not answering*)
+  gone.** A session it dropped ends the context at once and says so. A `conflict`
+  means either that no session is left, and then its detail carries `no_session`,
+  or that the node refused *that request* (a file changed elsewhere, a job already
+  running), which changes nothing;
+  silence is marked in the strip (*not answering*)
   from the first miss and ends the context only after **90 seconds** in which
   nothing answered (`CHANNEL.LOST_AFTER`). It used to be two misses in a row,
   and a page asks several things at once — so one link being rebuilt failed two
@@ -384,7 +423,7 @@ not the same as being read.
 
 ## Watching the mesh live
 
-- **The map** (Overview → Topology) opens large in one click — on the map
+- **The map** (Home → Map) opens large in one click — on the map
   itself, or on **Expand**. The expanded map labels each link with its medium,
   latency and loss, thickens the stroke with the volume carried, turns a link
   losing probes amber and a failing one red and dashed, and draws a second line
@@ -473,7 +512,7 @@ not the same as being read.
   answers no question. Unfold the row to see each link. The unfolded state is
   per table (active and known are independent) and survives the refresh; a row
   folds back only when the node it belongs to is gone.
-  The count beside the heading, and the one on the Network tab, are therefore
+  The count beside the heading, and the one on the Machines tab, are therefore
   **nodes**; the page is paged by node too, so a node's links can never be split
   across two pages and show it twice.
 - **A node's card** is the *same* everywhere: the console's dialog, a panel
@@ -525,11 +564,11 @@ not the same as being read.
     by asking — the request lands on the other machine and a human there decides,
     and may grant less than was asked.
 - **Settings → This browser** keeps what belongs to this screen and not to the
-  node: the theme, the auto-refresh interval, and how a link into another app
+  node: the theme, expert mode, the auto-refresh interval, and how a link into another app
   opens (a window, a tab, or by screen size). Two machines connected to the same
   console each keep their own; nothing is sent anywhere.
 
-### Network → Reachability
+### Advanced → Network
 
 Reachability is organised as **one block per medium**. Unfolding a medium gives
 two views, chosen with a Status / Settings pair at the top of the block:
@@ -596,13 +635,13 @@ dialling a closed door lands here too.
 Two families mean the two nodes are not in the same network, or no longer, and are worth
 acting on: the ones naming a membership (*it does not recognise this machine as a
 member*), and in version 1 the ones naming a certificate chain. The first are answered
-under *Members*. The rest are noise or a bug worth reporting.
+under *Machines → your network*. The rest are noise or a bug worth reporting.
 
 These numbers come from the transport itself (`endpoints()` / `stats()`), so a
 new medium appears here with no change to the console. See
 [`Docs/Architecture/transports.md`](../Architecture/transports.md).
 
-### Network → Members
+### Machines → your network
 
 **Which network this machine is in, and who decides.** A machine in none shows two
 doors: *Create your network*, for the first one only, and *I have an invitation*.
@@ -620,20 +659,23 @@ actions offered are those this machine may take:
   main one lifts any.
 - **Machines asking to come back**: they proved a key that no document names. *Accept*
   makes one a member; compare its identifier on its own screen first.
-- **Name and duration of memberships** (main machine).
 - **Finish moving to version 2**, in three steps: update every machine, confirm version 2
   on each, close version 1. The last is on the main machine only, and shows the machines
   it would cut off. The reasons are in [`../Setup/guide`](../Setup/guide), *Moving a
   network to version 2*.
-- **Version 1 membership**, folded away while it is still accepted: its own certificate,
-  the anchors trusted, and *revoke*, for a machine this one let in with version 1.
+
+Two things only an expert needs are under *Advanced → Trust*: **name and duration of
+memberships** (main machine), and **version 1 membership**, there for as long as version 1
+is accepted: this machine's certificate, the anchors trusted, and *revoke*, for a machine
+this one let in with version 1.
 
 A long network is shown by its first machines; a search finds the others.
 
 A machine whose membership ran out, that was banned, or that must choose between two
-networks says so in a bar across the top of every page, with what to do.
+networks says so in a bar across the top of every screen but Home, whose sentence says it. In no
+network, *Machines* says it in the card at its top instead.
 
-### Network → Invite
+### Machines → Add a machine → Invite a machine
 
 Two buttons, **Make a short code** and **Make a long invitation**, then the text once, with
 Copy, a QR code when the text is short enough, and *Save as a .nmesh file*. *Options*
@@ -647,7 +689,7 @@ offers the way round ([`FAQ.md`](../../FAQ.md#i-cannot-get-a-machine-into-the-ne
 besides those that may invite. A machine that answers holds the secrets of the
 invitations placed on it, so tick only machines you trust fully.
 
-### Network → Join
+### Machines → Add a machine → I have an invitation
 
 One field for both forms, a file to open or drop, and the camera. What is typed is read
 as it is typed (`join.read`): how many characters are missing, which cannot be there,
@@ -662,12 +704,19 @@ permission **and** a secure context (HTTPS or localhost).
 ## Every route answers
 
 `do_GET` and `do_POST` both run through `_answering`, which turns any unhandled
-exception into **500** with a fixed sentence. Without it an exception unwinds
+exception into an answer: **503** when something ran out of time, else **500**,
+with what the failure means and what to do about it, its stable `cause`
+(`src/control/causes.py`), and the exception in the node's log. Without it an exception unwinds
 through `handle_one_request`, which sends no status and closes the socket: a
 page sees a dropped connection rather than an error, and whatever spinner it
-drew stays on screen for ever. The text is fixed on purpose — an exception's
-message is this machine's internals, and some routes answer before anybody has
-proved anything.
+drew stays on screen for ever. The exception's own text never travels — it is
+this machine's internals, and some routes answer before anybody has proved
+anything.
+
+A body past its limit is answered **413** `{error, cause: "too_big", limit}`,
+and what is still coming is read and thrown away for ten seconds at most:
+closing at once resets the connection under a client still sending, which then
+reports a network failure instead of the answer.
 
 The page side is the same rule: `PACKAGES.ask` returns a failure rather than
 throwing, so a fetch that dies draws an error card instead of leaving a
@@ -748,6 +797,11 @@ skeleton. A spinner with no end is a bug report nobody can act on.
   take every slot), and a client that hangs up
   mid-request is not written to stderr (one traceback of about 1.4 kB per
   connection, for whoever cared to reset them).
+  Silence is not the only way to hold a place: the head of a request has 30 s in
+  all, its body and an answer on its way out that plus what they take at 2 KiB/s,
+  and where the connections are full the one that has asked for nothing the
+  longest (two seconds at least) is closed for the new one. The address may be
+  an IPv6 one (`::1`, `::`).
 - The HTTP server runs in a dedicated thread and **marshals** every interaction
   with the node onto the asyncio loop: the node's state is never touched outside
   the loop's thread.
@@ -776,7 +830,7 @@ node must not be something the network can do to it.
 | `/fleet`, `/fleet.css`, `/fleet.js` | the fleet app, if enabled |
 | `/term`, `/term.css`, `/term.js` | the terminal, full screen, under the fleet `shell` right |
 | `/node`, `/node.css`, `/node.js` | the node card as a page (`/node#<id>`) |
-| `/package`, `/package.css`, `/package.js` | one signed package, described (`/package#<record id>`) — mounted by Settings → Updates, Apps → Find an app and the node card, and served on its own for the window or tab an operator prefers |
+| `/package`, `/package.css`, `/package.js` | one signed package, described (`/package#<record id>`) — mounted by Apps → Find an app and the node card, and served on its own for the window or tab an operator prefers |
 | `/theme.js` | sets the chosen theme **before the first paint** (blocking in `<head>`) |
 | `/favicon.svg` | the icon; without it every load takes a 404 on `/favicon.ico` |
 
@@ -822,7 +876,7 @@ now answers `{"error": …}` with the same status.
 | POST    | `/api/trust/accept-change` | `{node}` — "that was me": clears one entry of *Noticed, not judged* and the history behind it (the peer's profile, an issuer's admission rate, and the rule's charge) |
 | POST    | `/api/trust/witness` | `{node, remove?}` — counts a node's abuse reports as if we had seen it ourselves |
 | POST    | `/api/app/publish` | `{name, version, files:{path:b64}}` → `{app_id}`. The older spelling, answering for **this** node only: the console publishes through `transfer` now, which follows the context and is not capped by what one HTTP body may be |
-| POST    | `/api/app/fetch`   | `{app_id}` → `{name, version, files:{path:b64}}` |
+| POST    | `/api/app/fetch`   | `{app_id}` → `{name, version, files:{path:b64}}`. Two downloads at once (**503** past them), 64 MiB at most (**413**), stopped once nobody waits for it |
 | GET     | `/api/store`       | the local view: `{catalog, installed}` — `store.overview`, annotated by the node so a page renders rather than re-derives |
 | POST    | `/api/store/publish` | `{name, version, notes?, files:{path:b64}}` — publishes and files it under its name. Older spelling, as above (`transfer`, kind `release`) |
 | POST    | `/api/store/install` / `update` / `uninstall` | `{app_id}` — `store.*`, and these **do** travel: an app is not the node's own program, so managing a machine includes managing its apps |
@@ -853,7 +907,7 @@ now answers `{"error": …}` with the same status.
 | POST    | `/api/fleet/logs-forget` | `{node?}` → drop what was collected, from one machine or from all |
 | POST    | `/api/fleet/links-forget` | `{node?}` → drop the links being reported; whatever is still true is reported again within seconds |
 | POST    | `/api/fleet/stacks` | `{node, stacks[]}` → which of that node's docker stacks *Update* also brings up |
-| POST    | `/api/fleet/groups` | `{op:set\|remove\|node, …}` → this console's own names for sets of machines; nothing about a group travels |
+| POST    | `/api/fleet/groups` | `{op:set\|rename\|remove\|node, …}` → this console's own names for sets of machines; nothing about a group travels |
 | POST    | `/api/fleet/update-group` | `{group}` → *Update* on every node in that group |
 | GET     | `/api/transports` | what each transport declares it takes, with the values in force — `transports.options` |
 | POST    | `/api/transports` | `{scheme, values}` → applies then persists; returns `applied` / `rejected` — `transports.save` |
@@ -866,31 +920,21 @@ now answers `{"error": …}` with the same status.
 | POST    | `/api/fleet/status` / `update` / `scan` | actions on a managed node. `scan` takes `targets` (subnets **and/or** precise machines: `10.0.0.5`, `nas.lan:2222`); empty → **every** attached network |
 | POST    | `/api/fleet/shell` / `input` / `resize` / `close` | remote shell |
 | POST    | `/api/fleet/provision` | SSH deployment: `{username, password?, key_id?, can_sudo, sudo_user?, sudo_password?, mode:system\|user, caps}` — `caps` defaults to `full` |
-| POST    | `/api/fleet/password` | `{node}` → the console password a machine provisioned from here generated and sent back, **read once** (404 after) ([`../Apps/fleet`](../Apps/fleet)) |
+| POST    | `/api/fleet/password` | `{node}` → the console password a machine provisioned from here generated and sent back, readable for ten minutes after the first time (404 after) ([`../Apps/fleet`](../Apps/fleet)) |
 | POST    | `/api/apps/enable` / `disable` / `install` / `uninstall` | `{id}` — **built-in** apps; the answer carries the new list — `apps.set` |
-| GET     | `/api/releases`  | mesh-native releases: what the network offers, the publishers pinned here, what this node watches, when it next looks, and its own publisher key — `releases.overview`, the one operation here a console *managing* this node may read |
-| POST    | `/api/releases/publish` | `{notes, key_id?, passphrase?}` — signs the installed tree with the node identity or with a publisher key held here, announces it, and files it in the package directory — `releases.publish`, local only, and the passphrase is the one field never trimmed |
-| POST    | `/api/releases/install` | `{release, confirm}` — fetches, verifies and installs one release, named by its descriptor's content key — `releases.install`, local only |
-| POST    | `/api/releases/trust` / `untrust` / `auto` / `endorse` | pin a publisher key, take it back, let their releases install by themselves (**404** for a key not accepted for this node's code — there is no such install to allow), or let their signature count towards a quorum. `releases.*`, **local only**: what a node accepts for replacing its own program is pinned by a human at that node |
 | GET     | `/api/packages`  | the package directory — `?q=<name>` asks by name (`packages.search`), `?node=<id>` asks what one node holds and serves (`packages.held`), `&wide=1` asks the *network* instead, which is its own operation with its own ceiling (`packages.lookup`, local only). Nothing is listed: it answers questions |
 | GET     | `/api/packages/<id>` | one signed record, as a page reads it (`packages.entry`); `?fetch=1` also pulls the descriptor it points at (`packages.describe`, local only — it fetches from whoever serves it) |
 | GET     | `/api/packages/<id>/download` | the package itself, every byte verified against the hash its author signed, served as an opaque `tar.gz`. Older spelling: a browser navigation cannot carry `X-NMesh-Node`, so this always answers for **this** node — the card downloads through `transfer` (kind `package`) instead |
-| POST    | `/api/packages/install` | `{id, confirm:true}` — fetch, verify, install (a node release restarts; an app does not) |
-| POST    | `/api/packages/trust` | `{id, confirm:true, auto?, endorsed?}` — pin the key that **signed the release**, carried inside that record's publication proof. What it is accepted for follows the record: node software pins a key that may replace this program, an app pins a party to that app. **400** when the node only holds the bytes: pinning a mirror would hand the machine to whoever handed you a copy |
+| POST    | `/api/packages/install` | `{id, confirm:true}` — fetch, verify and install the app |
+| POST    | `/api/packages/trust` | `{id, confirm:true, endorsed?}` — pin the key that **signed the app**, carried inside that record's publication proof. It says nothing about the node's own program. **400** when the node only holds the bytes: pinning a mirror would hand the choice to whoever handed you a copy |
 | POST    | `/api/packages/subscribe` | `{id, on, auto?, quorum?}` — watch the **package** that record names, and say how many of the signing keys this operator chose must agree on the code first. Stopping also accepts the subscription's own id: it is all the watching table has when this node holds no record for the package |
-| GET     | `/api/keys`      | publisher keys held here, offers made from here and still standing, offers waiting for an answer — `keys.overview`, and the **only** key operation a console managing this node may reach: a passphrase is typed at the machine that will hold the key |
-| POST    | `/api/keys/create` / `import` / `forget` | make a key under a passphrase, adopt an existing file by path, or drop one from this node (`forget` needs `confirm:true`) — `keys.create` / `keys.adopt` / `keys.forget`, all local only |
-| POST    | `/api/keys/offer` | `{node, key_id, passphrase, confirm:true, label?}` — offer the key to another node. Signed by the key itself; **nothing secret travels yet** |
-| POST    | `/api/keys/accept` / `refuse` | `{offer_id, …}` — accept (a passphrase of your own, `confirm:true`) and the secret is sealed to a fresh KEM key the acceptance carries, or refuse and it lapses |
-| GET     | `/api/update/check` | asks GitHub → `{current, latest, available, notes, source, branch, can_apply, blocked}`. `source` is `release` (the published releases) or `branch` (`src/version.py` at the branch `update_branch` names) — `releases.check`; GitHub not answering comes back *as the answer*, beside the version that is running |
-| POST    | `/api/update/apply` | `{version, confirm}` — installs that **exact** version; a mismatch with what GitHub offers is refused, and a branch that moved past it is refused again when its tree arrives — `releases.apply`, local only |
 | POST    | `/api/restart`   | `{confirm:true}` — restarts the node: it exits when a supervisor will start it again, and otherwise re-execs itself. **409** with the reason when neither is possible — `node.restart`, and under a remote context it is the *managed* node that restarts |
 | GET     | `/api/config`    | the node's settings: current values, editable or not, problems in the file — `config.get` |
-| POST    | `/api/config`    | `{settings:{…}}` — applies the changed live settings to the running node, then writes the file; answers `applied` (in force now), `pending` (wait for a restart) and `problems` (what the node would not take). One refused value applies and writes **nothing**, and the refusal names which — `config.save`. `config.profile {step}` (1–10) applies one step of the energy bar the same way. A value may not span two lines or carry a control character: the file is one `name = value` per line, so a line break in one would write a *second setting* rather than a longer value. From a remote console, the settings that decide what the node trusts or who can reach its console need `govern` (**403**, naming them) |
+| POST    | `/api/config`    | `{settings:{…}, revision?}` — applies the changed live settings to the running node, then writes the file; answers `applied` (in force now), `pending` (wait for a restart) and `problems` (what the node would not take). One refused value applies and writes **nothing**, and the refusal names which — `config.save`. `config.profile {step}` (1–10) applies one step of the energy bar the same way. A value may not span two lines or carry a control character: the file is one `name = value` per line, so a line break in one would write a *second setting* rather than a longer value. From a remote console, the settings that decide what the node trusts or who can reach its console need `govern` (**403**, naming them) |
 | GET     | `/api/trace`     | `?events=1` → state + totals per message type (and the events) — `trace.status` |
 | POST    | `/api/trace`     | `{action:start\|stop\|clear, seconds?, events?}` — requested bounds are **capped**, never obeyed (the trace owns the ceiling; the plane clamps to that same constant) — `trace.set` |
 | GET     | `/api/trace/export` | the whole trace as JSON (download) — `trace.export`, which is what the page now calls, so the download follows the node being driven |
-| —       | (plane only)     | `logs.status`, `logs.set`, `logs.query`, `logs.since`, `logs.sources` — the node's own log ring, held while somebody keeps it, bounded in megabytes; what Settings → Logs reads ([`../Architecture/logging.md`](../Architecture/logging.md)) |
+| —       | (plane only)     | `logs.status`, `logs.set`, `logs.query`, `logs.since`, `logs.sources` — the node's own log ring, held while somebody keeps it, bounded in megabytes; what Advanced → Diagnostics reads ([`../Architecture/logging.md`](../Architecture/logging.md)) |
 | —       | (plane only)     | `alerts.list`, `alerts.ack`, `alerts.drop` — the notice board, always on ([`../Architecture/alerts.md`](../Architecture/alerts.md)). It also rides `node.state` as `alerts`, so a page that reads the snapshot already has it |
 | POST    | `/api/apps/grant` | `{id, capability, granted}` — gives or takes back one grant from a built-in app — `apps.grant` |
 | POST    | `/api/password`  | `{current, new}` — changes the password; **the current one is required** even with a valid session |
@@ -910,25 +954,24 @@ is a machine that changed identity — the old id is still being gossiped, and
 answers nowhere. The snapshot carries it as `silent` on the routing row; see
 `Docs/Architecture/routing.md`.
 
-In a node's card (**Network → Peers**, the **Details** button), **Forget node**
+In a node's card (**Machines**, the **Details** button), **Forget node**
 removes that node from the local routing table and cuts its session if it is
 live. It is **not a ban**: automatic merging into the routing table on receiving
 an authenticated PONG (and neighbourhood maintenance) can learn the node again
 if it is still reachable — see `Docs/Architecture/gotchas.md`.
 
-The interface's **Apps (DHT)** section publishes an application (pick files → an
-identifier shared over the mesh) and fetches one by its identifier (files
-verified, then downloadable). See `Docs/AppSharing/guide`.
+**Content-addressed transfer** (*Advanced → Developer*) publishes files (pick
+them → an identifier shared over the mesh) and fetches some by their identifier
+(verified, then downloadable). See `Docs/AppStore/guide`.
 
 **Find an app** does not list anything. A store is a list, and a list is a thing
 to flood — keeping one clean needs an authority nobody on a decentralised mesh
 can be. So it asks: you type part of a name and signed records filed under it
 come back from the package directory, each carrying its author's key. Opening one
-gives the same page a node release opens (`/package#<id>`): what it is, what it
+gives the package page (`/package#<id>`): what it is, what it
 says about itself, who else signed the same code, and download / install / watch.
-The **Installed** tab is still a list, because what is on this disk is a finite
-set this operator put there. See `Docs/AppStore/guide` and
-`Docs/Updates/guide`.
+**Apps** itself is still a list, because what is on this disk is a finite
+set this operator put there. See `Docs/AppStore/guide`.
 
 Creating a network, its members, inviting and joining have no route of their own: they are
 the operations `members.*`, `invite.*` and `join.*` of `POST /api/control`
@@ -970,17 +1013,17 @@ server** (same session, same cookie) as the chat sub-page. **Off by default**:
 it can open a shell, so it is enabled explicitly (`--fleet`, or the **Enable**
 button in the Apps section).
 
-The page has six sections, split by the question being asked: **Nodes** (the
-ones we control, with their status and the update / docker / shell / scan
-actions), **Who controls this node** (the ones controlling us, with their rights
-and the pending requests), **Docker** (stacks — compose's and Portainer's, found
+The page has three sections, split by the question being asked, and four tools
+folded under them. **Machines** (the ones we control: one obvious action on each
+card, everything else under *More*), **Who can act on this machine** (the ones controlling us, with their rights
+and the pending requests) and **Install on a new machine** (LAN discovery and SSH
+provisioning). Under **Tools**: **Docker** (stacks — compose's and Portainer's, found
 from what runs — with what *Update* will do for each, containers, images,
 volumes and networks, and the Portainer in front of them, on one node at a
-time; see [`../Apps/fleet`](../Apps/fleet), "Docker"), **Discover & deploy** (LAN
-discovery and SSH provisioning), **Shell** (an interactive terminal),
-**Activity** (the log).
+time; see [`../Apps/fleet`](../Apps/fleet), "Docker"), **Terminal** (an interactive shell),
+**Logs** (what the machines wrote) and **Activity** (what was asked).
 
-**Groups** sit above the node list: this console's own names for sets of
+**Groups** are folded below the machines: this console's own names for sets of
 machines. A node can be in several, membership lives in one list so editing from
 either side is the same edit, and **Update group** runs *Update* on every node in
 it — each with the docker stacks chosen for it. Nothing about a group is sent to
@@ -1020,7 +1063,7 @@ the shared one), installed with a `nmesh.json`, or remembered — with its conne
 token (this machine only) and a way to forget it. The model, the tree and the
 manifest are in [`../AppPermissions/guide`](../AppPermissions/guide).
 
-### Apps → Internal API
+### The internal API (Advanced → Developer)
 
 Every operation the node exposes — the console's own, the operations apps declare,
 and the routes of apps that declare none (read off their page bundles) — with what
@@ -1034,9 +1077,9 @@ Wiring: pass an `app_host` (a `src.app_registry.AppHost`) to `WebConsole(...)`.
 `scripts/nmesh_node.py` does it; the `chat_bridge` parameter stays supported for
 a runner that hosts a single app itself.
 
-## This node's name (Settings → Identity)
+## This node's name (Settings → Name of this machine)
 
-Two cards. The first sets **what this node is called** — the name shown beside
+The card sets **what this node is called** — the name shown beside
 its id everywhere, in the console and in every app. Saving does two things: the
 node signs a new claim and announces it to the mesh straight away, and the name
 is written to the configuration file when there is one.
@@ -1051,17 +1094,17 @@ A name the network would refuse is refused here, in the same words: at most 50
 characters, nothing invisible or directional, plain spaces only. See
 [`Docs/Pseudos/guide`](../Pseudos/guide).
 
-The second card **finds a node by name**, whole or partial, ranked best-first
+*Machines* also **finds a machine by name**, whole or partial, ranked best-first
 and answered instantly from what this node already knows. *Ask the network* adds
 one directory lookup for the exact name, which reaches somebody this node has
 never met. Every result carries the node id and opens the node card.
 
-The **Connected nodes** and **Known nodes** tables filter on names too, through the
+The **Connected machines** and **Other machines this one knows** tables filter on names too, through the
 search box they already have.
 
 ## Updates (Settings → Updates)
 
-*Settings → Diagnostics* opens with **What is running**: every background job
+*Advanced → Diagnostics* carries **What is running**: every background job
 the node keeps, what it does, **what wakes it**, how many passes it has made and
 how long it has been idle. A process CPU figure says how much work is happening
 and never which part is doing it; this is the other half. Each loop declares
@@ -1071,96 +1114,82 @@ on* matters more than it looks: since these loops stopped polling, what each one
 waits for is a real question, and the answer is read off the loop rather than
 kept in a second list somebody has to remember to update.
 
-Overview also carries **Happening now**: the last handful of things this node
+It also carries **Happening now**: the last handful of things this node
 did or was told — a link up or lost, a handshake refused and why, an address
-dropped for answering as somebody else, its own code published. It is written
+dropped for answering as somebody else, a watched app offered in a new version. It is written
 where the node already knows something happened, never per packet, and the text
 is always the node's own words: nothing a peer wrote reaches it, which is what
 keeps a log an adversary can write into from existing. Repeats coalesce onto one
 row with a count, so a peer flapping twice a second cannot push everything else
-out of view, and the card is hidden entirely while nothing has happened. It sits
-**under** the graph and the map, so its coming and going never moves them.
+out of view, and the card is hidden entirely while nothing has happened.
 
-The **Throughput** graph carries its own scale: gridlines at round values (1,
+The **Throughput** graph (*Advanced → Diagnostics*) carries its own scale: gridlines at round values (1,
 2, 2.5 or 5 of a unit, every label in the one unit the top is named in), and
 the time span along the bottom read from the samples' own clock. The scale
 moves only when the traffic changes by a real amount, not with every sample.
 The current rates and the peak sit in the legend, each in a box as wide as its
 widest reading, so a figure growing a digit moves nothing beside it.
 
-Overview's tiles (expert mode; the simple view keeps nodes, the two rates and
-CPU) say **Relayed** — of what left this node, how much was carried
+Its figures say **Relayed** — of what left this node, how much was carried
 for somebody else. Relaying is the one thing a node spends bandwidth on with
 nothing of its own to show for it, and it used to be indistinguishable from its
 own traffic in every number on the page. **CPU** and **Memory** are this
 process, never the machine.
 
-*Settings → Updates* opens by saying which version is running, because that is
-the question the page exists to answer. Under it the two channels are grouped
-apart, since they are independent and neither is a fallback for the other:
-**getting an update** (the project's releases, and the mesh's), **who may
-replace this node's code** (the publishers), and **giving one** (publishing this
-node's own tree).
+*Settings → Updates* draws one document, `updates.status`
+([`../Architecture/updates.md`](../Architecture/updates.md)), and asks for it again
+while something is going on:
 
-**From the project** carries a *Check for updates* button. If a newer GitHub release exists, it is shown with its notes; *Install*
-opens a confirmation that **names the version**, and the request sent repeats
-that same version — a mismatch with what GitHub offers at click time is refused
-rather than installing something the operator has not seen. No update ever
-happens without that click.
+- **one sentence** for the version that runs and how it came to: it works, it is on
+  trial, it was put back after another one failed (with why), or the last update was
+  not installed (with why);
+- **the version on offer**, its notes and who signed it. *Install this version* asks
+  first, naming the version and the machine; the request repeats the version, and the
+  node refuses any other. A version nobody signed says so twice and is asked for as
+  such; one signed only with keys that are not accepted has no button;
+- while it installs, how far the download is, then that the machine is restarting;
+  a version on trial is asked about every ten seconds until it is proven or taken back. The
+  page waits and comes back alone. What it then says is what the node reports: a
+  version that did not hold is never shown as installed;
+- *Go back to version …*, where the node has one to go back to;
+- *Install new versions by itself* (`updates.mode`), whose text says what that takes:
+  two different people whose keys are accepted.
 
-What is checked depends on one setting: with `update_branch` empty (the default)
-it is the published releases, and with a branch named it is the `__version__`
-declared in `src/version.py` at that branch — the card says which, on every
-answer, since "up to date" means a different thing against each. See
-[`../Setup/guide`](../Setup/guide).
+**A machine from before `updates`** (0.4.x), driven from this page, has no such
+operations. The card says so in one sentence and keeps the way that machine knows:
+`releases.check`, then `releases.apply` for the version named. With neither, it says to
+update it on the machine itself.
 
-A row says three separate things about a release and each says only what it
-knows: **this node** is who signed it, **pinned** is whether that key is one this
-node accepts *code* from — a key pinned from an app's page is on the list and is
-not that — and the state on the right is what can be done with it.
-A node that publishes its own code and has not pinned its own key is the ordinary
-case — publishing is not trusting — and the row shows both badges rather than
-leaving you to read "unpinned" against your own release. A version this node is
-already running says so, whoever signed it: there is nothing to install and no
-trust to decide.
+*Advanced → Keys and publishing* holds, in this order:
 
-**From the mesh** lists releases **published by nodes**, signed with their own identity, with no web host in the way. Publishing
-signs the tree and announces it; the package itself moves only when someone asks
-for it, and whoever receives it can serve the next node. You pin the publisher
-keys this node accepts; a release from anyone else is shown and relayed but
-never installed, and pinning a publisher is a separate decision from letting
-them install while nobody is watching. **Signing keys you accept** lists what is
-pinned and, per key, what its signature is accepted for: this node's code, or
-only the apps it signs. This node's own code can be signed and
-offered from the same page. The full mechanism — the descriptor, the
-gossip, the three gates before anything touches disk:
-[`../Updates/guide`](../Updates/guide).
+- **Who may sign NMesh** (`updates.keys`): the keys that come with the program, which
+  only another version changes, and those added here. Adding one takes the key, or the
+  whole line `keygen` printed, and shows its fingerprint to compare with its owner. Where
+  root owns the program the list is read-only, and the page gives the command.
+- **What you follow** (`packages.subscriptions`): the apps this node looks for new
+  versions of, and whether it installs them on its own.
+- **Signing keys you accept** (`packages.publishers`): the keys pinned from an app's
+  record. The switch (`packages.endorse`) says whether a key counts for a followed app
+  that asks for several signatures. None of them can sign NMesh.
+- **Publish an app**.
 
-Either way, installing replaces the files and then **restarts the node** so the
-new code is the code that runs — but only when a service manager is there to
-bring it back (`NMESH_SERVICE_MANAGED`). Without one, the node stays up and the
-page says to restart it yourself rather than pretending. An unattended install
-restarts on the same terms: a tree written and never started is an update that
-did not happen. What keeps that from looping is a record written **before** the
-node leaves — a release that installs and never becomes the running version is
-retried once and then abandoned, and the log on the page says so.
+Apps are looked for under *Apps → Find an app*. How often the node looks for new versions
+is `update_check_minutes` and `update_when_active`, under *Advanced → Configuration*. An
+0.4.x machine answers the two lists in one `releases.overview` and takes a key back with
+`releases.untrust`; the page asks it that way, and leaves out the program such a machine
+files among its packages.
 
 ### A node's packages (the node card, and `/node`)
 
-The details window for any node carries a **Packages** section, and it is the
+In expert mode, the details window for any node carries a **Packages** section, and it is the
 only place in the console where a package is tied to a machine. What it lists is
 what that node signed about itself — *I hold this release and I serve it* — in
-four groups:
-
-```
-Node software it publishes     Node software it serves
-Apps it publishes              Apps it serves
-```
+two groups, *Apps it publishes* and *Apps it passes on*.
 
 "Publishes" is the same sentence plus a proof that the node also holds the key
-which signed the release; "serves" is a node that has the bytes and will hand
+which signed the release; "passes on" is a node that has the bytes and will hand
 them over. Both mean the package can be had from there. Neither is authority:
-what may be installed is decided by the keys this console has pinned, never by
+what installs on its own is decided by the keys this operator pinned, never by
 which list a row landed in — and only a published row carries a key to pin,
 because pinning a mirror would hand the machine to whoever handed you a copy.
 
@@ -1168,51 +1197,39 @@ Each row opens the package page (version, who signed it, the mini-readme, a
 download, install, and the watch toggle). *Ask the network* re-runs the lookup
 wide instead of answering from what this node already holds.
 
-### Publisher keys, and handing one to somebody else
-
-Below the publishing form, two cards say what this node can sign with and who
-else it has been shared with. **Publisher keys held here** lists each key by id
-and label, whether it was made here or received and from whom, and lets an
-operator create one, adopt an existing file by path, or forget one. The publish
-form then picks a signer — this node's identity, or one of those keys, in which
-case it asks for that file's passphrase at the moment of signing and keeps it
-nowhere.
-
-**Sharing a key** is the handover: choose a key, name the node to give it to,
-unlock it, confirm. Nothing secret leaves at that point — the offer only says "I
-hold this key and I offer it to you", signed *by the key itself* so the claim is
-not free. On the other side the offer appears with its id, who sent it, what
-they call it and how long it stands; *Accept* asks for a passphrase of the
-recipient's own choosing and a confirmation, and *Refuse* drops it silently. The
-secret travels only after that acceptance, sealed to a key the acceptance
-carried, which is why a human saying yes is not a check but the thing that makes
-the transfer possible at all. The three messages and their signatures:
-[`../Updates/guide`](../Updates/guide).
-
-### Restarting on demand (⋯ → *Restart this node*)
+### Restarting on demand (Settings → Restart)
 
 The same mechanism, asked for outright rather than by an update: the node stops
 its links properly and then comes back — by exiting so a supervisor starts it
 again, or, when there is no supervisor, by **re-execing itself** (`os.execv`
 replaces the process image with a fresh interpreter on the same command line).
-It is in the **⋯** menu because it is a node action rather than a section of
-one, and because from there it is one click away wherever the operator is.
+A setting that waits for a restart also puts a bar at the top of every screen,
+naming what waits, with the button beside it. The bar is the node's own answer
+(`restart_needed`), so it survives a reload and shows whoever changed the
+setting.
 
 Only when *neither* route is available — no interpreter to run, or the script the
-node was started from is gone — is the item disabled and the reason said
+node was started from is gone — is the button disabled and the reason said
 underneath; `POST /api/restart` then answers **409** with that reason rather
 than "restarting" for a node that would simply stop. The page reads
 `can_restart` and `restart_blocked` from `/api/state`, which is that question
 asked rather than the narrower "is a service manager watching?" it used to be.
 
 Under a remote context it reaches the *managed* node's console, which is the
-point: it is that machine's service manager that answers for it. The console
-returns to the local node while the other one is away.
+point: it is that machine's service manager that answers for it.
+
+**After a restart or an installed update the page waits and comes back by
+itself** (`RETURNING` in `ui.py`): it asks every two seconds, for four minutes,
+until the node answers with a shorter uptime or another version, then loads
+itself again — or, for a node being driven, reads that one again and keeps
+driving it. Past the four minutes it says that the machine did not come back.
+A browser's session ends with the restart: the sign-in page then says that NMesh
+has restarted (`AWAITED` in `console.py`), and signing in goes on at the same place.
 
 What is replaced, what is not, and the refusal cases (container, non-writable
 directory): [`../Setup/guide`](../Setup/guide).
 
-## Node configuration (Settings → Configuration)
+## Node configuration (Advanced → Configuration)
 
 Every launch option is editable from the console and stored in
 `<prefix>/nmesh.conf`. The form is built from what the node declares
@@ -1225,18 +1242,39 @@ answers for a value nobody touched, nor puts back one edited elsewhere since the
 form was read. Saving applies the live settings that *changed* to the running
 node first and writes the file second (`config.save` answers `applied`,
 `pending` and `problems`), so the page can say exactly what is in force and
-what waits. Applying is grouped where the values only make sense together — the
+what waits. `restart_needed` keeps saying it, here and in `/api/state`, until a
+restart: a page that reloads has not forgotten. A setting given on the command
+line (`fixed_by_launch`) is shown and refused; one changed elsewhere since this
+page read it is refused too, by name, rather than put back
+([`../Architecture/control-plane.md`](../Architecture/control-plane.md)). An
+address is opened once before it is accepted — the console's, the node's own and
+any added `tcp://` one — and serving the console without TLS is accepted for the
+loopback address only. Applying is grouped where the values only make sense together — the
 four keepalive bounds move in one call, because `mlo.clamp_bounds` sorts them
 and moving them one at a time would clamp each against its old neighbours — and
 what the node actually took (bounds sorted into shape) is what the file
-records. Settings read only at startup — a socket already bound, an app already
+records.
+
+What the page adds to that:
+
+- **A box ticked means on.** The file spells some settings the other way round
+  (`no_udp`, `no_chat`, `no_tls`…). The page shows them turned round
+  (`CONFIG_POSITIVE`) and writes the file's own spelling.
+- **A setting fixed on the command line** is marked and cannot be moved here.
+- **A file changed elsewhere is not overwritten.** The page sends back the
+  `revision` it read; when the node refuses with a `conflict`, the form is read
+  again and the page says so. A node that sends no `revision` is not sent one.
+- **One setting, one place to meet it.** Those with a control of their own (name,
+  language, energy, address preference…) carry a link to it.
+
+Settings read only at startup — a socket already bound, an app already
 started — stay in the second group. A refused value applies nothing and writes
 nothing at all — one bad field does not carry the others with it, and the
 console cannot produce a file the node would refuse to start on.
 
 ### Energy and performance
 
-Above the form, one bar with ten steps from *Minimal* to *Maximum*: how much
+In *Settings*, one bar with ten steps from *Minimal* to *Maximum*: how much
 this node may spend to stay quick. A step is a named set of **live** settings
 (`src/power.py`: the four keepalive bounds, `mlo_always`,
 `update_check_minutes`, `update_when_active`, `route_hold_minutes`, and the link budget: `leaf_size`, `finger_links`, `link_idle_minutes`) applied
@@ -1249,15 +1287,13 @@ Which step a node is on is **read off its values**, never stored beside them:
 a node whose settings match a step is on it, and one tuned by hand is *custom* —
 the bar says so, and moving it replaces the hand-tuned values. Without a
 configuration file a step still applies, and is forgotten at restart; the card
-says so. **Adaptive** (five tendencies, the node moving along the bar by itself)
-is shown and marked *Soon*: its control is disabled until it exists.
+says so.
 
 ### Simple and expert
 
-The simple view shows this card and nothing else on the page. **Expert mode**
-(the switch in the rail, in the ⋯ menu on a phone, and under *This browser*)
-adds the values each step stands for and the whole configuration form. It is a
-preference of this browser and changes what is shown, never what the node does.
+The simple view shows the bar alone. **Expert mode** adds the values each step
+stands for, and the whole configuration form under *Advanced*. It is a preference
+of this browser and changes what is shown, never what the node does.
 
 `launch` (what the node runs) and `data` (where the state lives) are **shown but
 not editable here**: the first belongs to whoever holds the file, the second to
@@ -1287,7 +1323,7 @@ lock out the person it belongs to.
 Password lost entirely → `./install.sh --reset-password` on the machine itself
 (see [`../Setup/guide`](../Setup/guide)).
 
-## Protocol trace (Settings → Protocol trace)
+## Protocol trace (Advanced → Diagnostics)
 
 The throughput graph says *how much*, never *what*. The trace records what the
 node really sends and receives, per message type — for questions like "why are
@@ -1322,9 +1358,9 @@ events that fit and says how many it left out (`omitted`, beside `exported`). It
 being driven — so on a console managing another machine it downloaded *this*
 machine's trace under the other one's page.
 
-## What wants attention (Overview)
+## What wants attention (Home)
 
-Above everything else on the overview, and hidden when there is nothing: one
+Right under Home's sentence, and hidden when there is nothing: one
 card listing what this node noticed about itself and about the machines it talks
 to — a peer whose standing crossed, a guard that swallowed a failure, a problem
 an app reported about itself.
@@ -1340,7 +1376,7 @@ a question about the count. *Dismiss* forgets it; whatever raised it raises it
 again if it is still true. Nothing on this card acts on anything — it is a
 sentence for a person, and what acts on a peer is the reputation book.
 
-## The node's log (Settings → Logs)
+## The node's log (Advanced → Diagnostics)
 
 Beside the trace, and answering the other half of the question: the trace says
 what crossed the wire, the log says what the node was thinking while it crossed

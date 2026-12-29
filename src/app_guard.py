@@ -45,6 +45,7 @@ messages a second must not make us call the node ten thousand times.
 """
 from __future__ import annotations
 
+import collections
 from dataclasses import dataclass
 
 from .node_id import NodeID
@@ -80,8 +81,12 @@ class AppGuard:
                        for name, limit in self._limits.items()}
         # (kind, sender) whose window is already spent and already reported.
         # Cleared when the gate lets that sender through again, which is how
-        # "once per spent window" is expressed without a second timer.
-        self._spent: set[tuple[str, bytes]] = set()
+        # "once per spent window" is expressed without a second timer. Held to
+        # the number of senders the gate itself remembers, oldest out first:
+        # identities are free, and one that floods once and never comes back
+        # would otherwise stay here for good.
+        self._spent: dict[str, collections.OrderedDict] = {
+            name: collections.OrderedDict() for name in self._limits}
         self._kind = kind
 
     def allow(self, kind: str, sender: NodeID, *, now: float | None = None) -> bool:
@@ -93,10 +98,13 @@ class AppGuard:
         if gate is None:
             return True          # a kind with no declared limit is not gated
         if gate.allow(sender, now=now):
-            self._spent.discard((kind, sender.raw))
+            self._spent[kind].pop(sender.raw, None)
             return True
-        if (kind, sender.raw) not in self._spent:
-            self._spent.add((kind, sender.raw))
+        spent = self._spent[kind]
+        if sender.raw not in spent:
+            while len(spent) >= max(1, self._limits[kind].max_senders):
+                spent.popitem(last=False)
+            spent[sender.raw] = None
             self._report(sender, kind)
         return False
 
@@ -104,7 +112,7 @@ class AppGuard:
         """Drop what we hold for one sender — a peer that has gone."""
         for kind, gate in self._gates.items():
             gate.forget(sender)
-            self._spent.discard((kind, sender.raw))
+            self._spent[kind].pop(sender.raw, None)
 
     def _report(self, sender: NodeID, kind: str) -> None:
         """Hand the breach to the node. Never fatal, never awaited inline: an

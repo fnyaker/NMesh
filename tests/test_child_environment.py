@@ -16,8 +16,6 @@ from src.apps import fleet_ssh, fleet_stacks
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SECRET = "correct-horse"
-# The preflight runs the *next node*, not a program: `src/updater.py` decides.
-NOT_HERE = {"updater.py"}
 
 
 @pytest.fixture(autouse=True)
@@ -65,8 +63,6 @@ def test_every_launch_says_which_environment_it_gives():
     """A launch with no ``env`` inherits everything, silently."""
     silent = []
     for path in sorted((ROOT / "src").rglob("*.py")):
-        if path.name in NOT_HERE:
-            continue
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
                     and (node.func.attr in ("create_subprocess_exec", "Popen",

@@ -7,6 +7,7 @@ names everywhere. We source start.sh in library mode (NMESH_START_LIB=1):
 nothing is installed, nothing is launched.
 """
 
+import os
 import shutil
 import subprocess
 import textwrap
@@ -704,12 +705,13 @@ def test_the_fast_start_probe_uses_it():
     assert not any('"import cryptography, pytest' in line for line in fast)
 
 
-def test_a_binding_that_will_not_load_is_reinstalled_past_the_pip_cache():
-    """pip is satisfied by a version: the cached wheel built for the previous
-    interpreter is never replaced unless it is asked for explicitly."""
+def test_a_binding_that_will_not_load_is_reinstalled_past_the_pip_cache(tmp_path):
+    """pip is satisfied by a version: with the bad wheel in its cache, nothing is
+    missing, so nothing is ever repaired. And from the lock, like the first time."""
     main = START.read_text().split("MAIN", 1)[1]
-    assert "--force-reinstall --no-cache-dir cryptography" in main
-    assert "--no-binary cryptography" in main
+    assert "reinstall_packages --quiet --only-binary" in main
+    said = run_snippet(tmp_path, 'python() { echo "$*"; }; reinstall_packages --quiet')
+    assert "--force-reinstall --no-cache-dir" in said and "--require-hashes" in said
 
 
 # ── Android ──────────────────────────────────────────────────────────────────
@@ -801,7 +803,7 @@ def test_android_is_served_before_pip_reaches_for_a_wheel():
     repair is a second round with a download in between."""
     main = START.read_text().split("MAIN", 1)[1]
     termux = main.index("termux_cryptography")
-    requirements = main.index("pip install --quiet -r requirements.txt")
+    requirements = main.index("    install_packages ||")
     assert termux < requirements
 
 
@@ -870,6 +872,15 @@ class TestTheProvenLibrary:
         prefix = self._prefix(tmp_path, stamp=self._current())
         (prefix / "lib" / "liboqs.so").symlink_to("liboqs.so.9")
         assert self._ask(tmp_path, "liboqs_writable_by_others", prefix) == "no"
+
+    @pytest.mark.skipif(os.getuid() != 0, reason="the rule is root's")
+    def test_root_never_loads_what_the_node_account_wrote(self, tmp_path):
+        """Given to root since, an older install's library is still the node's."""
+        for name in ("versions", "envs/legacy/oqs", "envs/ab12/oqs", "_oqs"):
+            (tmp_path / name).mkdir(parents=True)
+        said = {name: self._ask(tmp_path, "liboqs_was_the_nodes", tmp_path / name)
+                for name in ("envs/legacy/oqs", "envs/ab12/oqs", "_oqs")}
+        assert said == {"envs/legacy/oqs": "yes", "envs/ab12/oqs": "no", "_oqs": "yes"}
 
 
 # ── the start is counted before anything can fail ───────────────────────────
@@ -1108,3 +1119,89 @@ class TestBuildToolsOnlyToBuild:
                 for name in ("EXTRA_ARGS", "GENERATOR", "NODE_ARGS", "LEFTOVER"):
                     if f'"${{{name}[@]}}"' in line:
                         assert f"${{{name}[@]+" in line, line
+
+
+class TestThePackagesAreLocked:
+    """scripts/requirements.lock says which file, by digest. What pip would pick
+    on its own is taken only where the lock has nothing to offer, and aloud."""
+
+    PIP = """
+        python() {
+            echo "$*" >> "$LOG"
+            case "$*" in
+                *--require-hashes*) return "$LOCKED";;
+                *"-r $NMESH_TREE/requirements.txt") return 0;;
+                *) return 1;;
+            esac
+        }
+        pkg_install_role() { :; }
+        have_packages() { return 1; }
+    """
+
+    def _run(self, tmp_path, *, machine="Linux x86_64", locked=1, pkg="apt", more=""):
+        log = tmp_path / "log"
+        log.write_text("")
+        system, arch = machine.split()
+        said = run_snippet(
+            tmp_path,
+            textwrap.dedent(self.PIP) + f"PKG={pkg}\n{more}\n"
+            "install_packages 2>&1 && echo DONE || echo REFUSED",
+            fake_bins=[("uname", f'[ "$1" = -m ] && echo {arch} || echo {system}')],
+            env={"LOG": str(log), "LOCKED": str(locked)})
+        return said, log.read_text().splitlines()
+
+    def test_the_lock_is_all_pip_is_given(self, tmp_path):
+        said, calls = self._run(tmp_path, locked=0)
+        assert said == "DONE" and len(calls) == 1
+        assert "--require-hashes" in calls[0] and "--only-binary :all:" in calls[0]
+        assert calls[0].endswith("-r " + str(START.parent / "scripts/requirements.lock"))
+
+    @pytest.mark.parametrize("machine", ["Linux x86_64", "Linux aarch64", "Darwin arm64"])
+    def test_where_the_lock_has_a_wheel_there_is_no_way_around_it(self, tmp_path, machine):
+        """Making the locked install fail (a blocked download, a file that does not
+        hash) must not be a way to choose what is installed instead."""
+        said, calls = self._run(tmp_path, machine=machine)
+        assert said.endswith("REFUSED")
+        assert all("--require-hashes" in call for call in calls), calls
+
+    def test_elsewhere_the_fallback_is_said(self, tmp_path):
+        said, calls = self._run(tmp_path, machine="Linux riscv64")
+        assert said.endswith("DONE") and "unverified" in said and "riscv64" in said
+        assert "--require-hashes" in calls[0] and "--require-hashes" not in calls[-1]
+
+    def test_a_tree_without_the_lock_still_installs_and_warns(self, tmp_path):
+        """What an updater older than the lock may leave."""
+        said, calls = self._run(tmp_path, more='REQUIREMENTS_LOCK="$PWD/none"')
+        assert "requirements.lock is missing" in said and said.endswith("DONE")
+        assert len(calls) == 1
+
+    def test_termux_keeps_its_own_cryptography_and_a_locked_wrapper(self, tmp_path):
+        said, calls = self._run(tmp_path, pkg="termux", locked=0,
+                                more='crypto_ready() { return 0; }; mktemp() { echo "$HOME/one"; }; rm() { :; }')
+        assert said == "DONE" and len(calls) == 1
+        assert "--no-deps" in calls[0] and "--require-hashes" in calls[0]
+        wanted = (tmp_path / "one").read_text()
+        assert wanted.startswith("liboqs-python==") and "cryptography==" not in wanted
+        assert "--hash=sha256:" in wanted
+
+    def test_offline_with_everything_here_goes_on(self, tmp_path):
+        said, calls = self._run(tmp_path, more="have_packages() { return 0; }")
+        assert "going on with the packages already installed" in said and "DONE" in said
+        assert len(calls) == 1
+
+
+class TestWhereLiboqsIsBuilt:
+    def test_beside_its_destination_never_in_home(self, tmp_path):
+        """Root prepares the environment of a node whose HOME it does not own."""
+        said = run_snippet(tmp_path, f"""
+            ensure_build_tools() {{ :; }}
+            bash() {{ echo "$LIBOQS_BUILD_DIR"; }}
+            build_liboqs_into "{tmp_path}/envs/a/oqs" | tail -n 1""")
+        assert said == f"{tmp_path}/envs/a/oqs.build"
+
+    def test_the_environment_next_door_is_looked_at(self, tmp_path):
+        for name in ("a", "b"):
+            (tmp_path / "envs" / name / "oqs").mkdir(parents=True)
+        said = run_snippet(
+            tmp_path, f'OQS_PREFIX="{tmp_path}/envs/a/oqs"; liboqs_candidates 1').splitlines()
+        assert f"{tmp_path}/envs/b/oqs" in said and f"{tmp_path}/envs/a/oqs" not in said
