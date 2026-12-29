@@ -579,7 +579,7 @@ copy without installing anything (`tests/test_install_script.py`).
 
 Installing gives a machine that belongs to no network.
 
-1. **Create it, once**, on the machine that will be the main one: **Network → Members**,
+1. **Create it, once**, on the machine that will be the main one: **Home → Create your network**,
    or `nmeshctl network create NAME`. Pick one that you keep: it alone can name the
    machines that may invite, close version 1 and remove a stolen machine.
 2. **Keep a copy of its `node.key`** (in the state directory) off that machine. With it a
