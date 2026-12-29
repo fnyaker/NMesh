@@ -240,7 +240,13 @@ puts it in the node's **encrypted drawer** (`node.app_storage`, section
 `CHAT_APP_ID`, through `DrawerStore`): contacts and the names they go by are
 **never in the clear on disk**, and survive a restart. **Message history** (the web UI's feed,
 `ChatBridge`) is persisted in the same place → it no longer vanishes on a
-refresh or a restart. Without `--data`, the drawer stays in RAM (demos/tests). A
+refresh or a restart. It is bounded in two separate shares, so a stranger's
+messages can never push out anybody else's: 188 KiB and 1,600 messages for
+contacts and for conversations this node has written in, 48 KiB and 400 for
+everyone else — including a group nobody here has written in, since anyone can
+invite us into one. Over its share, the **longest** conversation loses its oldest
+message first, and none may exceed 94 KiB. Unread counts follow what is kept.
+Without `--data`, the drawer stays in RAM (demos/tests). A
 `ChatState(path=…)` in plain JSON remains available for tests and demos with no
 real data.
 
