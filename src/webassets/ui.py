@@ -1397,6 +1397,8 @@ async function apiJson(path, method, body, options){
 // `retry_after` says for how long, in seconds, and a console from before it was
 // told (0.4.123 and older) only says that it is.
 function loginRefusal(status, data){
+  // Not a refusal: the console is checking as many passwords as it will at once.
+  if(status === 503 && data && data.error === "busy") return t("login.busy");
   if(status !== 429) return (data && data.error) || t("login.failed");
   const wait = Math.ceil(Number(data && data.retry_after));
   if(!(wait > 0 && Number.isFinite(wait))) return t("login.locked");
@@ -1418,6 +1420,15 @@ async function signIn(password){
   return response.ok && data.token
     ? {token:data.token, error:""}
     : {token:"", error:loginRefusal(response.status, data)};
+}
+
+// The one drawing a page is handed ready-made — by another node's console when
+// the page follows one. Squares are all a QR is, so a picture made of anything
+// else is not drawn; the code above it still works.
+const QR_SVG = new RegExp('^<svg(?: (?:xmlns|width|height|viewBox|shape-rendering|role|aria-label)' +
+  '="[^"<>&]*")*>(?:<rect(?: (?:x|y|width|height|fill)="[#0-9a-fA-F.]*")*/>)*</svg>$');
+function qrHTML(svg){
+  return typeof svg === "string" && QR_SVG.test(svg) ? '<div class="qr-holder">' + svg + "</div>" : "";
 }
 
 // ---- media from the node being driven ---------------------------------------

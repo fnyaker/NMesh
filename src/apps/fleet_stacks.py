@@ -38,6 +38,7 @@ import os
 import re
 import time
 
+from ..process_launcher import inherited_env
 from . import fleet_docker as docker
 from . import fleet_ssh
 from .fleet_docker import DockerError
@@ -133,6 +134,7 @@ async def run(argv: list[str], *, cwd: str | None = None,
     try:
         proc = await asyncio.create_subprocess_exec(
             *argv, cwd=cwd or None,
+            env=inherited_env(),
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
             stdin=asyncio.subprocess.DEVNULL)
     except (OSError, ValueError) as exc:

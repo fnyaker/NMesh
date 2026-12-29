@@ -108,6 +108,20 @@ REMOTE_IDLE = 3600.0          # a remote session forgotten after an hour idle
 REMOTE_REISSUE_EVERY = 5.0
 
 
+def _login_refusal(data: dict) -> str:
+    """Why a remote console refused a sign-in, for a person. Its two code words
+    (`webconsole._handle_login`) are for that console's own page."""
+    error = data.get("error")
+    if error == "locked":
+        wait = data.get("retry_after")
+        return ("too many attempts on that console"
+                + (f", try again in {wait} s" if type(wait) is int and wait > 0
+                   else ", try again later"))
+    if error == "busy":
+        return "that console is busy, try again in a moment"
+    return str(error or "that password was refused")[:200]
+
+
 class FleetBridge:
     """Loop-thread-safe fleet state + actions for the console front-end."""
 
@@ -959,7 +973,7 @@ class FleetBridge:
             data = _load(body)
             token = data.get("token")
             if status != 200 or not isinstance(token, str):
-                return False, str(data.get("error") or "that password was refused")
+                return False, _login_refusal(data)
         with self._lock:
             self._prune_remote()
             if len(self._remote) >= MAX_REMOTE_SESSIONS:

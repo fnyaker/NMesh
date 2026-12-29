@@ -22,9 +22,12 @@ may still be an adversary.
 - **93 — medium — A liboqs built before the lock, or left in a cache, is reused unproven** — open
 - **115 — medium — liboqs 0.16.0 carries two advisories, in code a node never calls** — fixed for new builds; open for libraries already built
 - **116 — low — The container runs as root** — open
+- **143 — high — No abuse report made by an app through the connector ever reaches the node** — open
+- **144 — medium — Fleet takes update output and installation progress from a node other than the one asked** — open
+- **145 — low — A chat receipt is believed whoever sent it** — open
 - **P20 — 128 MiB of DHT and 16 MiB of session store are large defaults** — partly fixed
 
-9 of 141 findings are open or partly open.
+12 of 157 findings are open or partly open.
 
 ## Open findings in full
 
@@ -424,6 +427,35 @@ updates. Trivy's rule DS-0002 is set aside in `.trivyignore` until it does.
 
 ---
 
+## 143 — high — No abuse report made by an app through the connector ever reaches the node
+
+`AppGuard._report` hands `ConnectorClient.report_abuse` a `NodeID`, and the
+client calls `bytes()` on it, which raises `TypeError` in a background task. So
+"every app judges, the node decides" has never worked for an app attached
+through the connector: the node hears nothing.
+
+Reproduce: two loopback nodes with chat on, send a 120 MB file from a 0.4.123
+sender; the receiver's allowance overflows, the traceback appears and the node
+records no report.
+
+Left open on purpose. The conversion is one line, but it switches on a sanction
+that has never run, against honest peers of 0.4.123 and before whose large files
+still overflow that allowance. It is to be decided with the rework of the
+sanctions, not slipped into a repair release.
+
+## 144 — medium — Fleet takes update output and installation progress from a node other than the one asked
+
+`FleetApp._on_update_output` and `_on_provision_progress` match the request id
+and not the sender. A managed node that learned another's request id could write
+into that output, or plant a provisioning record. Read in the code, not
+reproduced; the id is random and travels end-to-end encrypted.
+
+## 145 — low — A chat receipt is believed whoever sent it
+
+`ChatBridge._apply_receipt` looks the message up by id and does not compare the
+sender with the conversation. Whoever knows a message id can mark it delivered
+or read. Read in the code, not reproduced.
+
 ## P20 — 128 MiB of DHT and 16 MiB of session store are large defaults
 
 **Status — partly fixed.** The DHT default is 32 MiB and settable (`dht_max_mb`, 1–4096). The session store and the drawer ceilings are unchanged.
@@ -485,10 +517,14 @@ nobody knew was load-bearing.
 - **`config.py`.** Bounded in bytes, lines, value length and list length, with
   per-setting coercion and no way for a value to become a path outside what the
   setting means.
-- **The console's session handling.** `HttpOnly` + `SameSite=Strict` + `Secure`
-  removes the CSRF surface; tokens are 32 random bytes with a sliding idle TTL
-  under a lock; a password change revokes every other session but keeps the
-  caller's.
+- **The console's session handling.** Tokens are 32 random bytes with a sliding
+  idle TTL under a lock; a password change revokes every other session but keeps
+  the caller's. The cookie is `HttpOnly`, `SameSite=Strict`, named after the
+  node, and `Secure` with a `__Host-` name under TLS. `SameSite` alone did
+  **not** remove the CSRF surface, since it ignores the port (141): a `POST`
+  carried by the cookie, and the login, must now come from the console's own
+  origin. DNS rebinding is not blocked by a host list; a rebound page holds no
+  cookie and can only guess the password, throttled per address.
 - **HTML escaping in the pages.** `esc()` is a correct escaper and is applied
   consistently — `linkify` escapes *before* linkifying, and the URL pattern
   cannot re-introduce a raw delimiter. The one gap is **35**.
@@ -629,6 +665,22 @@ the order they were found in; severity is stated per entry as above.
 | 119 | low | The Docker and Logs panels did not load when opened | fixed |
 | 120 | low | A Portainer token could be configured over plain HTTP to any host, and compose was assumed from a `docker` binary | fixed |
 | 121 | high | Descriptors were given back late, and swallowed failures were written without limit | fixed |
+| 130 | high | An approval, or an installation, with no right ticked granted every right | fixed |
+| 131 | high | The connector's shared token opened any app's section, and was printed at every start | fixed (an id nobody has claimed is still open to it, by design) |
+| 132 | high | After a timeout, an app was given each answer to the previous question | fixed (in the client: an app carrying an old copy keeps it) |
+| 133 | high | `manage` alone could change what `govern` protects: publishing, quorum, console exposure | fixed |
+| 134 | high | A line separator inside a configuration value became a second setting, `launch` included | fixed |
+| 135 | high | A managed node could put markup in the Fleet page, or blank it with a malformed status | fixed |
+| 136 | high | Interrupted file transfers never ended, and eight of them blocked every later file of that person | fixed |
+| 137 | high | An app could flood the node's own alerts off the board | fixed |
+| 138 | high | Fleet dropped answers past 64 jobs, and its counters never came back | fixed |
+| 139 | medium | A revoked operator kept receiving the log and the links it followed | fixed |
+| 140 | medium | Five wrong passwords from anywhere locked the owner out | fixed (per address; behind a proxy that hides its clients they share one) |
+| 141 | medium | The console accepted a cookie-borne `POST` from another service on the same host | fixed |
+| 142 | medium | `NMESH_CONSOLE_PASSWORD` was inherited by every program the node started | fixed, except the update preflight in `updater.py` |
+| 143 | high | No abuse report made by an app through the connector ever reaches the node | open |
+| 144 | medium | Fleet takes update output and installation progress from a node other than the one asked | open |
+| 145 | low | A chat receipt is believed whoever sent it | open |
 | P1 | perf | The packet dispatch table is rebuilt for every packet | fixed |
 | P2 | perf | `NodeID.distance` is a Python loop over 20 bytes | fixed |
 | P3 | perf | `get_closest` materialises and sorts the whole routing table | fixed |

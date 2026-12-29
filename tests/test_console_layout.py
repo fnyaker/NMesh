@@ -18,14 +18,12 @@ decides what is shown and never what the node does.
 """
 import re
 import pathlib
-import shutil
-import subprocess
 
 import pytest
 
 from src import webassets
+from tests.tools.js import needs_node, run_node
 
-NODE = shutil.which("node")
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 
@@ -95,15 +93,13 @@ process.exit(fails ? 1 : 0);
 """
 
 
-@pytest.mark.skipif(NODE is None, reason="node is needed to run the JS")
+@needs_node
 def test_the_throughput_axis_is_round_numbers_in_one_unit(tmp_path):
     body = webassets.console.CONSOLE_PAGE_JS
     source = body.split("const RATE_UNITS", 1)[1].split("function drawChart(){", 1)[0]
     (tmp_path / "scale.js").write_text("const RATE_UNITS" + source, encoding="utf-8")
     (tmp_path / "suite.js").write_text(GRAPH_SUITE, encoding="utf-8")
-    result = subprocess.run([NODE, str(tmp_path / "suite.js"), str(tmp_path / "scale.js")],
-                            capture_output=True, text=True, timeout=60)
-    assert result.returncode == 0, result.stdout + result.stderr
+    run_node(tmp_path / "suite.js", tmp_path / "scale.js")
 
 
 def test_the_chart_labels_its_lines():

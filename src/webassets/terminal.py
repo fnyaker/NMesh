@@ -2545,18 +2545,11 @@ $("login-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   setMessage("err", "");
   await withBusy(event.submitter || $("login-form").querySelector("button"), async () => {
-    try{
-      const response = await fetch("/api/login", {method:"POST",
-        headers:{"Content-Type":"application/json"},
-        body:JSON.stringify({password:$("password").value})});
-      if(!response.ok){
-        const data = await response.json().catch(() => ({}));
-        setMessage("err", data.error || "Login failed", true);
-        return;
-      }
-      $("password").value = "";
-      await enter((await response.json()).token);
-    }catch(_){ setMessage("err", t("console.console_is_not_reachable"), true); }
+    const {token, error} = await signIn($("password").value);
+    if(!token){ setMessage("err", error, true); return; }
+    $("password").value = "";
+    try{ await enter(token); }
+    catch(_){ setMessage("err", t("login.unreachable"), true); }
   });
 });
 

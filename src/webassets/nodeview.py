@@ -1190,7 +1190,7 @@ const NODEVIEW = {
             '</code></div>' +
             (result.ticket ? '<div class="copyable"><code class="mono">' +
               esc(result.ticket) + "</code></div>" : "") +
-            (result.qr_svg ? '<div class="qr-holder">' + result.qr_svg + "</div>" : ""),
+            qrHTML(result.qr_svg),
         });
       }catch(error){ this.say(element, String(error.message || error), true); }
     });

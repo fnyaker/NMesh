@@ -14,7 +14,8 @@ import struct
 
 import pytest
 
-from src.node import MeshNode, PUNCH_RELAY, _decode_punch_relay
+from src.node import (MeshNode, PUNCH_RELAY, PUNCH_REQUEST,
+                      _decode_punch_relay, _encode_punch_request)
 from src.node_id import NodeID
 from src.crypto import SessionKey
 from src.packet import Packet
@@ -192,7 +193,7 @@ class TestNatRelay:
         # Relay sent PUNCH_RELAY to the target (with requester's UDP addr)...
         tgt_relays = [p for p in tgt_t.sent if p.type == PUNCH_RELAY]
         assert len(tgt_relays) == 1
-        peer_id, peer_addr, observed = _decode_punch_relay(tgt_relays[0].payload)
+        peer_id, peer_addr, _ = _decode_punch_relay(tgt_relays[0].payload)
         assert peer_id == req_id.raw
         assert peer_addr == "198.51.100.9:40001"
         # ...and to the requester (with the target's punchable UDP addr)
@@ -201,3 +202,63 @@ class TestNatRelay:
         pid2, addr2, _ = _decode_punch_relay(req_relays[0].payload)
         assert pid2 == tgt_id.raw
         assert addr2 == "udp://203.0.113.7:40000"  # directly punchable
+        # The third field is judged by what each end does with it, not here:
+        # see `TestWhoseAddressARelayedPunchTeaches`.
+
+
+class TestWhoseAddressARelayedPunchTeaches:
+    """A punch is coordinated by a real relay between two real nodes, and each
+    end is asked which addresses it now believes are its own. A node advertises
+    those, so one that learns the other end's sends whoever it invites next to
+    the wrong machine."""
+
+    REQUESTER_IP, TARGET_IP = "198.51.100.9", "203.0.113.7"
+
+    async def _coordinate(self):
+        relay = MeshNode(transport_manager=make_manager())
+        ends = []
+        for ip in (self.REQUESTER_IP, self.TARGET_IP):
+            node, _fake = await make_node()
+            node._udp_server = FakeUDPServer()
+            node._peers[0].authenticated_id = relay.id
+            node._peers[0].session = SessionKey(b"\x00" * 32)
+            seen_by_relay = FakeTransport()
+            seen_by_relay.remote_ip = lambda ip=ip: ip
+            peer = await relay._inject_peer(seen_by_relay)
+            peer.authenticated_id = node.id
+            peer.session = SessionKey(b"\x00" * 32)
+            peer.remote_addr = f"udp://{ip}:40000"
+            ends.append((node, peer))
+        (requester, at_relay), (target, _peer) = ends
+        # Each knows the other, or it could not check a probe and would give up.
+        for node, other in ((requester, target), (target, requester)):
+            node._routing.add(other.id, [], other._identity.dsa_public_key)
+        await relay._handle_packet(at_relay, Packet.create(
+            PUNCH_REQUEST, requester.id.raw, relay.id.raw,
+            _encode_punch_request(target.id.raw, 40001)))
+        for node, peer in ends:
+            relayed = [p for p in peer.transport.sent if p.type == PUNCH_RELAY]
+            assert len(relayed) == 1
+            await node._handle_packet(node._peers[0], relayed[0])
+        await relay.stop()
+        return requester, target
+
+    async def test_both_ends_start_punching(self):
+        requester, target = await self._coordinate()
+        assert list(requester._punch_pending) == [target.id]
+        assert list(target._punch_pending) == [requester.id]
+        await requester.stop()
+        await target.stop()
+
+    @pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
+        "T11: PUNCH_RELAY makes a node record the other end's address as its "
+        "own"))
+    @pytest.mark.parametrize("end", ["requester", "target"])
+    async def test_neither_end_takes_the_other_s_address_for_its_own(self, end):
+        requester, target = await self._coordinate()
+        node, theirs = {"requester": (requester, self.TARGET_IP),
+                        "target": (target, self.REQUESTER_IP)}[end]
+        believed = list(node._extra_addrs)
+        await requester.stop()
+        await target.stop()
+        assert theirs not in believed

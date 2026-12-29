@@ -18,14 +18,17 @@ import asyncio
 import os
 import random
 import struct
+from collections import Counter
 
 import pytest
 
 from src.crypto import CryptoIdentity
 from src.pseudo import is_canonical as _is_canonical, fold as _fold
 from src.pseudo_dir import parse_claim as _parse_claim, CLAIM_VERSION
+from src import node as node_module
 from src.node import (
     MeshNode,
+    _Peer,
     _decode_chain,
     _decode_addresses,
     _decode_entries,
@@ -180,14 +183,52 @@ def _auth_peer(node: MeshNode):
     return _auth_peer_at(node._peers[0])
 
 
+#: Read on a link that has not authenticated, and dropped unread on one that
+#: has: each needs the half-open state its handler asks for first.
+_HALF_OPEN_TYPES = {HANDSHAKE, HANDSHAKE_ACK, CHALLENGE, INVITE, INVITE_ACK}
+
+
+def _fresh_peer(node: MeshNode, ptype: int, rng: random.Random) -> _Peer:
+    """A link nobody has misbehaved on, in the state ``ptype`` is read in.
+
+    One per packet. A single peer is held as hostile after some 150 pieces of
+    garbage and everything it sends from then on is dropped at the door, so a
+    loop over one link stops testing the handlers almost at once."""
+    peer = _Peer(FakeTransport(), is_client_side=ptype == CHALLENGE)
+    node._peers[:] = [peer]
+    if ptype in _HALF_OPEN_TYPES:
+        peer.pending_challenge = rng.randbytes(32)
+        peer.received_challenge = rng.randbytes(32)
+        peer.pending_kem_secret = rng.randbytes(2400)
+        peer.invite_sent = True
+    else:
+        peer.authenticated_id = NodeID(rng.randbytes(20))
+        peer.session = SessionKey(rng.randbytes(32))
+        peer.dsa_pub = rng.randbytes(64)
+    return peer
+
+
 class TestNodeHandlerFuzz:
-    async def test_handle_packet_never_raises(self):
+    async def test_handle_packet_never_raises(self, monkeypatch):
         node, _ = await make_node()
-        peer = _auth_peer(node)
         rng = random.Random(0xABCDEF)
-        src = peer.authenticated_id.raw
+        sent, reached = Counter(), Counter()
+
+        def _counted(ptype, handler):
+            async def _handler(*args):
+                reached[ptype] += 1
+                return await handler(*args)
+            return _handler
+        for ptype in _ALL_TYPES:
+            monkeypatch.setitem(node_module._HANDLERS, ptype, _counted(
+                ptype, node_module._HANDLERS[ptype]))
+
         for _ in range(4000):
             ptype = rng.choice(_ALL_TYPES)
+            peer = _fresh_peer(node, ptype, rng)
+            src = (peer.authenticated_id.raw if peer.authenticated_id
+                   else rng.randbytes(20))
+            sent[ptype] += 1
             payload = _random_bytes(rng, 512)
             # Keep dst local/broadcast so routable garbage is handled here and
             # doesn't kick off slow on-demand forwarding — the forward path is
@@ -197,6 +238,9 @@ class TestNodeHandlerFuzz:
             # Must not raise, whatever the garbage.
             await node._handle_packet(peer, pkt)
         await node.stop()
+        # …and the handler is what survived it, not the door in front of it.
+        assert reached == sent
+        assert set(sent) == set(_ALL_TYPES)
 
     async def test_node_alive_after_flood(self):
         # A burst of garbage must not wedge the node — but it must cost the

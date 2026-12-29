@@ -122,5 +122,25 @@ same('an older console', loginRefusal(429, {error: 'too many attempts, locked ou
 same('no body at all', loginRefusal(429, null), 'login.locked');
 same('a wrong password', loginRefusal(401, {error: 'invalid password'}), 'invalid password');
 same('nothing said', loginRefusal(500, {}), 'login.failed');
+same('no room to check it', loginRefusal(503, {error: 'busy', retry_after: 1}), 'login.busy');
+same('another 503', loginRefusal(503, {error: 'stopping'}), 'stopping');
+
+// ---- applied, and written down ---------------------------------------------
+const told = [];
+global.toast = (...said) => told.push(said);
+eval(piece(consoleSource, 'function warnUnsaved(') + ';globalThis.warnUnsaved = warnUnsaved;');
+for(const quiet of [undefined, null, {}, {persisted: true}]) warnUnsaved(quiet);
+same('saved, or nothing said about it', told, []);
+warnUnsaved({persisted: false, note: 'no file'});
+same('not saved', told, [['console.applied_not_saved', 'warn', 'no file']]);
+
+// ---- a drawing handed over by another node ----------------------------------
+eval(uiSource.slice(uiSource.indexOf('const QR_SVG'), uiSource.indexOf('function qrHTML(')) +
+     piece(uiSource, 'function qrHTML(') + ';globalThis.qrHTML = qrHTML;');
+const DRAWN = '<svg xmlns="http://www.w3.org/2000/svg" width="9"><rect x="1" fill="#000"/></svg>';
+same('squares', qrHTML(DRAWN), '<div class="qr-holder">' + DRAWN + '</div>');
+for(const other of [undefined, 7, '<img src=x>', DRAWN + '<a href="//x">',
+                    '<svg onload="x"></svg>', '<svg><a href="//x"></a></svg>'])
+  same('not squares: ' + other, qrHTML(other), '');
 
 process.exit(fails ? 1 : 0);

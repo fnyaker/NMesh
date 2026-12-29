@@ -2597,14 +2597,6 @@ function inviteDialog(id){
   }));
 }
 
-// The one drawing this page is handed ready-made — by another node's console when
-// this page follows one. Squares are all a QR is, so a picture made of anything
-// else is not drawn; the code above it still works.
-const QR_SVG = new RegExp('^<svg(?: (?:xmlns|width|height|viewBox|shape-rendering|role|aria-label)' +
-  '="[^"<>&]*")*>(?:<rect(?: (?:x|y|width|height|fill)="[#0-9a-fA-F.]*")*/>)*</svg>$');
-function qrHTML(svg){
-  return typeof svg === "string" && QR_SVG.test(svg) ? '<div class="qr-holder">' + svg + "</div>" : "";
-}
 function inviteHTML(invite){
   const uris = (invite.uris || []).map((uri) =>
     '<div class="mono tiny truncate">' + esc(uri) + "</div>").join("");
@@ -2815,18 +2807,11 @@ $("login-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   setMessage("err", "");
   await withBusy(event.submitter || $("login-form").querySelector("button"), async () => {
-    try{
-      const response = await fetch("/api/login", {method:"POST",
-        headers:{"Content-Type":"application/json"},
-        body:JSON.stringify({password:$("password").value})});
-      if(!response.ok){
-        const data = await response.json().catch(() => ({}));
-        setMessage("err", data.error || "Login failed", true);
-        return;
-      }
-      $("password").value = "";
-      await enter((await response.json()).token);
-    }catch(_){ setMessage("err", t("console.console_is_not_reachable"), true); }
+    const {token, error} = await signIn($("password").value);
+    if(!token){ setMessage("err", error, true); return; }
+    $("password").value = "";
+    try{ await enter(token); }
+    catch(_){ setMessage("err", t("login.unreachable"), true); }
   });
 });
 (function boot(){

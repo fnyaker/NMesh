@@ -3144,10 +3144,17 @@ async function post(path, body, message){
 }
 // The same, over the control channel — an operation instead of a path, and the
 // node's own sentence when it refuses instead of "control action failed".
+// Applied and written down are two claims. The node says when the second is
+// false, and nothing else on the page would: the change works until a restart.
+function warnUnsaved(data){
+  if(data && data.persisted === false)
+    toast(t("console.applied_not_saved"), "warn", data.note || "");
+}
 async function run(op, params, message, failure){
   try{
-    await CHANNEL.call(op, params || {});
+    const data = await CHANNEL.call(op, params || {});
     toast(message);
+    warnUnsaved(data);
     tick();
     return true;
   }catch(error){
@@ -3333,8 +3340,10 @@ $("transport-blocks").addEventListener("click", async (event) => {
     const uri = input.value.trim();
     if(!uri){ toast(t("console.enter_a_listener_uri"), "warn"); return; }
     await withBusy(event.target, async () => {
-      const {ok, error} = await CHANNEL.ask("network.listen", {uri});
-      if(ok){ input.value = ""; toast(t("console.listener_added")); tick(); }
+      const {ok, error, data} = await CHANNEL.ask("network.listen", {uri});
+      if(ok){
+        input.value = ""; toast(t("console.listener_added")); warnUnsaved(data); tick();
+      }
       else toast(error || "Listener failed", "danger");
     });
     return;
@@ -4896,7 +4905,7 @@ $("tk-make").addEventListener("click", (event) => withBusy(event.target, async (
     $("tk-text").textContent = text;
     $("tk-out").hidden = !text;
     // The SVG comes from the node, built from the string it just minted.
-    $("tk-qr").innerHTML = data.qr_svg || "";
+    $("tk-qr").innerHTML = qrHTML(data.qr_svg);
     $("tk-routes").textContent = data.ticket ? ticketRoutes(data)
       : ((data.uris || []).length
          ? "A code for " + (data.uris || []).join(", ") + "."
@@ -5040,8 +5049,8 @@ $("pw-save").addEventListener("click", (event) => withBusy(event.target, async (
     const {ok, status, data} = await apiJson("/api/password", "POST", {current, new:fresh});
     if(!ok){
       // The same throttle as the sign-in, so the same sentence.
-      setMessage("pw-status", status === 429 ? loginRefusal(status, data)
-        : data.error || t("console.could_not_change_the_password"), true);
+      setMessage("pw-status", status === 429 || status === 503
+        ? loginRefusal(status, data) : data.error || t("console.could_not_change_the_password"), true);
       return;
     }
     setMessage("pw-status", t("console.password_changed") +

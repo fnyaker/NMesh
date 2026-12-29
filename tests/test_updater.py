@@ -192,6 +192,22 @@ class TestFollowingABranch:
         assert updater.update_branch(str(path)) == ""
 
 
+# What makes an installation *this* node, and the interpreter it runs under.
+# The releases below carry files of the same names: that an update leaves these
+# alone means nothing when the update never mentions them.
+_KEPT = {"data/node.key": "IDENTITY", ".venv/marker": "venv"}
+_SHIPPED_STATE = {"data/node.key": "SOMEBODY ELSE'S", "data/extra": "planted",
+                  ".venv/marker": "theirs", ".venv/bin/python": "theirs"}
+
+
+def _state_is_untouched(root: Path) -> None:
+    for name, content in _KEPT.items():
+        assert (root / name).read_text() == content, name
+    present = {str(path.relative_to(root)) for top in ("data", ".venv")
+               for path in (root / top).rglob("*") if path.is_file()}
+    assert present == set(_KEPT)
+
+
 def _make_release_tarball(entries: dict, top: str = "NMesh-1.0") -> bytes:
     buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
@@ -231,12 +247,13 @@ class TestApply:
 
     def test_never_touches_state_or_the_virtualenv(self, tmp_path, monkeypatch):
         """The node's identity is what makes it *this* node on the mesh. An
-        update must never touch it."""
+        update must never touch it — not even one that ships its own."""
         root = self._install(tmp_path)
-        archive = _make_release_tarball({"src/node.py": "new\n", "start.sh": "x\n"})
+        archive = _make_release_tarball({"src/node.py": "new\n", "start.sh": "x\n",
+                                         **_SHIPPED_STATE})
         self._apply(monkeypatch, root, archive)
-        assert (root / "data" / "node.key").read_text() == "IDENTITY"
-        assert (root / ".venv" / "marker").read_text() == "venv"
+        assert (root / "src" / "node.py").read_text() == "new\n"
+        _state_is_untouched(root)
 
     def test_the_previous_tree_is_kept(self, tmp_path, monkeypatch):
         root = self._install(tmp_path)
@@ -365,10 +382,11 @@ class TestApplyingVerifiedFiles:
 
     def test_state_and_the_virtualenv_are_untouched(self, tmp_path, monkeypatch):
         root = self._install(tmp_path)
-        self._apply(monkeypatch, root, {"src/node.py": b"x\n",
-                                        "start.sh": b"#!/bin/sh\n"})
-        assert (root / "data" / "node.key").read_text() == "IDENTITY"
-        assert (root / ".venv" / "marker").read_text() == "venv"
+        self._apply(monkeypatch, root, {
+            "src/node.py": b"x\n", "start.sh": b"#!/bin/sh\n",
+            **{name: text.encode() for name, text in _SHIPPED_STATE.items()}})
+        assert (root / "src" / "node.py").read_text() == "x\n"
+        _state_is_untouched(root)
 
     @pytest.mark.parametrize("path", [
         "/etc/passwd", "../escaped.py", "src/../../escaped.py",

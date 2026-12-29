@@ -12,7 +12,9 @@ import asyncio
 import base64
 import json
 import os
+import pty
 import random
+import struct
 
 import pytest
 
@@ -92,11 +94,15 @@ def agent():
 
 
 async def enrol(operator: Peer, agent: Peer, caps=("status",), grant=None):
-    """Drive a full enrolment and return the capabilities actually granted."""
+    """Drive a full enrolment and return the capabilities actually granted.
+
+    ``grant`` is what the human ticked: ``None`` says nothing about it, an empty
+    list says "nothing", and the two reach the app as the different answers they
+    are."""
     await operator.app.request_enrolment(agent.id, caps=list(caps), label="lab")
     await deliver(operator, agent)
     await agent.app.approve_enrolment(operator.id.raw.hex(),
-                                      None if grant is None else list(grant))
+                                      list(grant) if grant is not None else None)
     await deliver(agent, operator)
     return agent.app.state.operator(operator.id.raw.hex())
 
@@ -150,15 +156,14 @@ class TestEnrolment:
         # The request was not answered, so it is still there to be.
         assert len(agent.app.state.pending_in()) == 1
 
-    async def test_no_selection_at_all_grants_what_was_asked(self, operator, agent):
-        entry = await enrol(operator, agent, caps=["status", "logs"], grant=None)
-        assert set(entry["caps"]) == {"status", "logs"}
+    async def test_saying_nothing_grants_what_was_asked(self, operator, agent):
+        entry = await enrol(operator, agent, caps=["status", "shell"], grant=None)
+        assert set(entry["caps"]) == {"status", "shell"}
 
-    async def test_an_empty_selection_through_the_helper_is_not_no_selection(
-            self, operator, agent):
-        """The helper above turned `[]` into `None`, so no test in this file
-        could say "nothing ticked" — which is how that went unseen."""
-        assert await enrol(operator, agent, caps=["full"], grant=[]) is None
+    async def test_nothing_ticked_grants_nothing(self, operator, agent):
+        entry = await enrol(operator, agent, caps=["status", "shell"], grant=[])
+        assert entry is None
+        assert agent.app.state.allows(operator.id.raw.hex(), "shell") is False
 
     async def test_denial_leaves_nothing_behind(self, operator, agent):
         await operator.app.request_enrolment(agent.id, caps=["shell"])
@@ -1311,13 +1316,24 @@ class TestDockerPlane:
 
     async def test_a_docker_signature_does_not_open_a_shell(self, operator, agent):
         """Gate 3, on this plane as on every other: the purpose names the
-        capability, so a signature obtained for one act is useless for another."""
+        capability, so a signature obtained for one act is useless for another.
+
+        The shell is opened by a task, so an empty table right after the frame
+        proves nothing. The same frame signed for a shell is sent *after* it:
+        once that one has opened, the first has had its turn."""
         await enrol(operator, agent, caps=list(CAPABILITIES))
-        frame = operator.app._signed_frame(
-            fleet.SHELL_OPEN, agent.id, fleet.PURPOSE_BY_CAP["docker"],
-            {"rid": "aa" * 8, "cols": 80, "rows": 24})
-        agent.app._dispatch(operator.id, frame)
-        assert agent.app._shells == {}
+        opened = []
+
+        async def spawn_shell(src, rid, cols, rows):
+            opened.append((src, rid))
+
+        agent.app._spawn_shell = spawn_shell
+        for cap, rid in (("docker", "aa" * 8), ("shell", "bb" * 8)):
+            agent.app._dispatch(operator.id, operator.app._signed_frame(
+                fleet.SHELL_OPEN, agent.id, fleet.PURPOSE_BY_CAP[cap],
+                {"rid": rid, "cols": 80, "rows": 24}))
+        await settle()
+        assert opened == [(operator.id, "bb" * 8)]
 
     async def test_a_reply_answers_a_request_once(self, operator, agent):
         """Which is why nothing streams progress on this plane: `_on_docker_reply`
@@ -1706,13 +1722,21 @@ class TestShellBinding:
         assert agent.take_sent() == []
 
     async def test_resize_from_another_node_is_dropped(self, operator, agent):
-        sid, _read_fd = self._shell(agent, operator.id)
-        mallory = Peer()
-        # Nothing to assert on the fd itself; what matters is that no exception
-        # escapes and the session stays owned by its operator.
-        agent.app._dispatch(mallory.id, bytes([fleet.SHELL_RESIZE]) + sid
-                            + b"\x00\x50\x00\x18")
-        assert agent.app._shells[sid].owner == operator.id
+        """On a real terminal: the size is read back from it, which is the only
+        thing a resize changes."""
+        master_fd, slave_fd = pty.openpty()
+        try:
+            sid = os.urandom(fleet.SID_LEN)
+            agent.app._shells[sid] = fleet._Shell(sid, operator.id, _DummyProc(),
+                                                  master_fd)
+            resize = bytes([fleet.SHELL_RESIZE]) + sid
+            agent.app._dispatch(operator.id, resize + struct.pack("!HH", 100, 40))
+            assert os.get_terminal_size(slave_fd) == (100, 40)
+            agent.app._dispatch(Peer().id, resize + struct.pack("!HH", 80, 24))
+            assert os.get_terminal_size(slave_fd) == (100, 40)
+        finally:
+            os.close(master_fd)
+            os.close(slave_fd)
 
     async def test_output_keeps_the_order_the_pty_produced_it_in(self, operator, agent):
         """A terminal stream delivered out of order is not slow output, it is

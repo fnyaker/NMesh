@@ -39,6 +39,7 @@ import socket
 import shutil
 import tempfile
 
+from ..process_launcher import inherited_env
 from ..ip_utils import bounded_getaddrinfo, local_networks, split_host_port
 
 SSH_PORT = 22
@@ -656,6 +657,7 @@ async def _keyscan(ip: str, port: int, timeout: float) -> str:
     try:
         proc = await asyncio.create_subprocess_exec(
             "ssh-keyscan", "-T", str(int(timeout)), "-p", str(port), ip,
+            env=inherited_env(),
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
     except OSError:
         return ""
@@ -675,6 +677,7 @@ async def _fingerprint(known_hosts_line: str) -> str | None:
     try:
         proc = await asyncio.create_subprocess_exec(
             "ssh-keygen", "-l", "-f", "-",
+            env=inherited_env(),
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL)
         async with asyncio.timeout(5):
@@ -829,6 +832,7 @@ async def _spawn_with_pty(argv: list[str], creds: SshCredentials,
         _silence_echo(parent_fd)
         proc = await asyncio.create_subprocess_exec(
             *argv,
+            env=inherited_env(),
             stdin=child_fd if tty_stdio else asyncio.subprocess.PIPE,
             stdout=child_fd if tty_stdio else asyncio.subprocess.PIPE,
             stderr=child_fd,          # prompts and diagnostics go to the tty
