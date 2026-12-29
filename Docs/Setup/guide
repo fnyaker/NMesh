@@ -930,8 +930,7 @@ is twofold — every node running a version is somewhere the next node can get i
 instead of the publisher alone, and a second party saying "this code is what I
 am executing" is the one thing in a supply chain an attacker cannot obtain by
 minting identities. It does say which version this node runs; set
-`recommend_version = false` to keep that to yourself. See
-[`../Updates/guide`](../Updates/guide#serving-what-it-runs).
+`recommend_version = false` to keep that to yourself.
 
 One report is worth at most 4, so it always takes several to reach either
 threshold. What the numbers mean, and why an accusation from a stranger counts

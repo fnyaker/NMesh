@@ -311,8 +311,6 @@ def updatable() -> tuple[bool, str]:
     root = install_root()
     if not os.path.isdir(os.path.join(root, "src")):
         return False, "the running tree has no src/ directory"
-    if not os.access(root, os.W_OK):
-        return False, f"{root} is not writable by this process"
     if installed_prefix():
         # A version's directory is never modified: another one goes beside it.
         return False, "this installation takes signed packages: nmeshctl update"
@@ -320,6 +318,8 @@ def updatable() -> tuple[bool, str]:
             os.path.join(root, ".git")):
         return False, ("this node runs from a container image — update it by "
                        "pulling a newer image, not from here")
+    if not os.access(root, os.W_OK):
+        return False, f"{root} is not writable by this process"
     return True, ""
 
 

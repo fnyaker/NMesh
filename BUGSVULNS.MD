@@ -414,26 +414,10 @@ audit will then report both exceptions as stale.
 
 ## 116 — low — The container runs as root
 
-> **Status — open.**
-
-**Where** — `docker/Dockerfile`, `docker/entrypoint.sh`.
-
-**What happens** — no `USER` is set, so the node, and any shell the fleet app
-opens, run as root inside the container. That is not root on the host under
-Docker's defaults, but it is one kernel bug or one careless mount (the Docker
-socket, which the fleet app can use) away from it, where an unprivileged user
-would also need a privilege escalation. A host install already runs as its own
-account (`install.sh`).
-
-**Why it is not one line** — three things a deployment relies on assume root:
-the `/data` volume of every existing node is owned by root; the documented key
-mount is `/root/.ssh`, and a key kept `0600` by the host's user cannot be read
-by another account in the container; and the fleet app's Docker management talks to a
-mounted socket owned by the host's `docker` group. Dropping privileges in the
-entrypoint (take ownership of `/data`, then `setpriv` to an `nmesh` account
-with the socket's group) has to move all three without breaking a node that
-updates. Trivy's rule DS-0002 is set aside in `.trivyignore` until it does.
-
+> **Status — fixed.** `docker/entrypoint.sh` hands the volume over, then becomes
+> `nmesh` (uid 9000) with no way back to root. A key mounted for root only, or a
+> Docker socket, is reached through `docker/entrypoint.sh`'s own rules; an image
+> has not been built and started with every one of those mounts yet.
 
 ---
 

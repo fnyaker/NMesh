@@ -2651,6 +2651,12 @@ running X.
   after an update to be restarted — by nothing. Every unit written now has a
   supervisor behind that variable, and a test per unit says which.
 
+- **An orderly stop is not a stop on purpose.** A version that dies on an
+  exception goes through the same `Shutdown` as `systemctl stop`, and that stop
+  took its start off the trial's count: a release that raised at every start was
+  started for ever and never undone. Only a signal or a restart says "clean"
+  (`Shutdown.asked`). The tests had only ever killed the process.
+
 ## Running out of descriptors
 
 A node that had run for days failed to start a command with `Too many open
