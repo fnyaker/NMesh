@@ -35,8 +35,11 @@ const SCENARIOS = {
     await wait(1500);
     pictures.length = reads.length = 0;
     const before = await page.locator('#log .ch-m').count();
-    await wait(4000);
-    check('messages arrived', await page.locator('#log .ch-m').count() >= before + 3);
+    // One arrives every second; how many fit in four is the machine's business.
+    const deadline = Date.now() + 20000;
+    const count = () => page.locator('#log .ch-m').count();
+    while((await count() < before + 3 || reads.length < 2) && Date.now() < deadline) await wait(100);
+    check('messages arrived', await count() >= before + 3);
     check('the open conversation has no unread badge',
           await row(page).locator('.badge').count() === 0);
     check('it is said to be read', reads.length >= 2, reads.length);

@@ -2108,12 +2108,30 @@ const ROUTER = {
     this.reveal(panel);
   },
   // Not on every visit: only when the address asks for a part of the screen.
+  // What stands above it fills in as the node answers and would push it away, so
+  // it is put back until the person moves, or for as long as an answer may take.
+  HOLD: 8000,
+  release(){},
   reveal(panel){
+    this.release();
     if(!panel || !this.part) return;
     const part = $$("[data-part]", panel).find((el) => el.dataset.part === this.part);
     if(!part) return;
     if(part.tagName === "DETAILS") part.open = true;
-    if(part.scrollIntoView) part.scrollIntoView({block: "start"});
+    const show = () => part.scrollIntoView({block: "start", behavior: "instant"});
+    show();
+    const moves = ["wheel", "touchstart", "pointerdown", "keydown"];
+    const grown = new ResizeObserver(show);
+    const late = setTimeout(() => this.release(), this.HOLD);
+    this.release = () => {
+      this.release = () => {};
+      clearTimeout(late);
+      grown.disconnect();
+      moves.forEach((name) => window.removeEventListener(name, this.letGo, true));
+    };
+    this.letGo = () => this.release();
+    moves.forEach((name) => window.addEventListener(name, this.letGo, {capture: true, passive: true}));
+    grown.observe(panel);
   },
   title(){
     const button = $$("[data-tab]").find((b) => b.dataset.tab === this.section);

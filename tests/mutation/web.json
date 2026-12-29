@@ -803,5 +803,15 @@
     "tests": [
       "tests/test_console_browser.py::test_driving_another_machine[standing]"
     ]
+  },
+  {
+    "id": "asked-part-pushed-away",
+    "what": "The part of a screen an address asks for is pushed away by what fills in above it.",
+    "file": "src/webassets/ui.py",
+    "old": "    grown.observe(panel);\n",
+    "new": "",
+    "tests": [
+      "tests/test_console_browser.py::test_in_a_browser[moved]"
+    ]
   }
 ]

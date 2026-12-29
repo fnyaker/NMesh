@@ -115,17 +115,36 @@ const SCENARIOS = {
       await at(page, '#' + old);
       check('#' + old + ' is the right half', await page.locator('#' + half).isVisible());
     }
-    // One long page: the part that was asked for is brought into view.
+    // One long page: the part that was asked for is brought into view, and stays
+    // there while the cards above it, hidden until the node answers, appear.
+    const top = (part) => page.evaluate((name) => Math.round(document.querySelector(
+      '[data-panel="settings"] [data-part="' + name + '"]').getBoundingClientRect().top), part);
+    const above = (hidden) => page.evaluate((off) => ['language-card', 'power-card'].forEach(
+      (id) => { document.getElementById(id).hidden = off; }), hidden);
     for(const [old, part] of [['settings/updates', 'update'], ['settings/security', 'password']]){
       await at(page, '#home');
+      let answer;
+      const answered = new Promise((resolve) => { answer = resolve; });
+      await page.route('**/api/**', async (route) => { await answered; await route.continue().catch(() => {}); });
+      await above(true);
       await at(page, '#' + old);
-      await page.waitForTimeout(400);
-      check('#' + old + ' shows its part', await page.evaluate((name) => {
-        const box = document.querySelector('[data-panel="settings"] [data-part="' + name + '"]')
-          .getBoundingClientRect();
-        return box.top >= 0 && box.top < innerHeight;
-      }, part));
+      const early = await top(part);
+      check('#' + old + ' shows its part', early >= 0 && early < 1000, early);
+      answer();
+      await page.waitForFunction(() => !document.getElementById('power-card').hidden);
+      await page.waitForTimeout(100);
+      const later = await top(part);
+      check('#' + old + ' keeps it there', later >= 0 && later <= Math.max(early, 200) + 2, [early, later]);
+      await page.unroute('**/api/**');
     }
+    // A person who scrolls is not brought back.
+    await page.mouse.move(700, 500);
+    await page.mouse.wheel(0, -3000);
+    await page.waitForFunction(() => scrollY === 0);
+    await above(true);
+    await above(false);
+    await page.waitForTimeout(100);
+    check('and lets go of a person who scrolls', await page.evaluate(() => scrollY) === 0);
     // The simple view does not list Advanced, and an address to it still works.
     await page.evaluate(() => EXPERT.set(false));
     await at(page, '#home');
