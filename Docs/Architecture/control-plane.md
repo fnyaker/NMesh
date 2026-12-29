@@ -103,6 +103,19 @@ reply     {"v": 1, "id": "7f3a", "ok": true,  "result": {…}}
   `faults.note`. Never its text, which describes this machine, and never its
   class name. A module raises its own sentences through `Context.run(…,
   mistakes=…, elsewhere=…)`; it does not spell an exception.
+* **What the node says is also named** (`src/control/said.py`). The sentence
+  stays English, for `nmeshctl`, for MCP and for the log; beside it goes what it
+  is, `{"cause": id, "with": {name: value}}`, and a page says `cause.<id>` in
+  the reader's language. A refusal carries the pair in its `detail` (added by
+  `Reply.refusal` and by the HTTP door, never over a cause already given);
+  `rejected_said` and `problems_said` name a list line for line, with the
+  `setting` concerned. A row of an answer — an alert, a line of the feed, a
+  connection turned away, an address that failed — carries `said: {field: …}`.
+  A value may be such a pair itself (`why`), three deep at most. Sentences are
+  recognised whole, as the answer leaves: a peer's or an app's words match
+  nothing and stay as they came, and so does everything to a page that does not
+  know the id. `tests/test_said.py` reads the source and fails on a sentence
+  that is neither in the table nor on its short list of those left in English.
 * Decoding is hostile-input first: a size cap **on the bytes** before parsing, a
   type check on every field, a bound on every string, and no recursion of our
   own — the *parser* recurses, so a frame of nothing but brackets is refused by

@@ -22,6 +22,7 @@ import time
 from ... import updater
 from ...pseudo import PseudoError
 from .. import listing
+from .. import said as sentences
 from ..context import on_loop
 from ..errors import ControlError
 from ..params import param
@@ -79,6 +80,24 @@ def _loopback_only(uri: str) -> bool:
     host = uri.partition("://")[2].rpartition(":")[0].strip("[]")
     return uri.startswith(_IP_SCHEMES) and (
         host.startswith("127.") or host in ("::1", "localhost"))
+
+
+def _said(snapshot: dict) -> dict:
+    """The snapshot's sentences, each beside its identifier: a page says them in
+    its reader's language (:mod:`src.control.said`)."""
+    def table(name: str, key: str, *fields: str) -> None:
+        held = snapshot.get(name)
+        if isinstance(held, dict) and isinstance(held.get(key), list):
+            snapshot[name] = dict(held, **{key: sentences.rows(held[key], *fields)})
+
+    snapshot["recent"] = sentences.rows(snapshot.get("recent"), "text")
+    snapshot["handshake_refusals"] = sentences.rows(
+        snapshot.get("handshake_refusals"), "reason")
+    table("alerts", "alerts", "summary", "detail")
+    table("abuse", "nodes", "reason")
+    table("behaviour", "rules", "summary")
+    table("behaviour", "notices", "summary")
+    return sentences.beside(snapshot, "restart_blocked")
 
 
 class NodeModule:
@@ -163,7 +182,7 @@ class NodeModule:
         # reload of the page does not make them look in force.
         snapshot["restart_needed"] = self._context.in_force.waiting()
         snapshot["reachable"] = reachable(snapshot)
-        return snapshot
+        return _said(snapshot)
 
     def op_list(self, scope: str, query: str, limit: int, offset: int) -> dict:
         """One page of the table, sorted, filtered and counted here.
@@ -193,6 +212,12 @@ class NodeModule:
             page, total = listing.page_by_node(matched, offset, limit)
         else:
             page, total = matched[offset:offset + limit], len(matched)
+        # What each address answered: the only sentences in the table, and only
+        # on the page of it that leaves.
+        page = [dict(row, address_status=sentences.rows(
+                    row["address_status"], "detail"))
+                if isinstance(row, dict) and row.get("address_status") else row
+                for row in page]
         return {"items": page, "total": total, "limit": limit, "offset": offset}
 
     def op_rootcert(self) -> dict:
@@ -256,4 +281,6 @@ class NodeModule:
             # sentence — the operator needs to read which of the three it was.
             raise ControlError("bad_request", str(result.get("error") or
                                                   "nothing to dial")[:200])
-        return result if isinstance(result, dict) else {"ok": True}
+        if not isinstance(result, dict):
+            return {"ok": True}
+        return dict(result, results=sentences.rows(result.get("results"), "detail"))

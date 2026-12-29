@@ -34,6 +34,7 @@ from ... import updater
 from ...transports.contract import OptionError
 from ...transports.manager import TransportError
 from .. import revision as revisions
+from .. import said
 from ..causes import cause_of, explain, phrase
 from ..context import on_loop
 from ..errors import ControlError
@@ -394,7 +395,8 @@ class ConfigModule:
             row["editable"] = (row["editable"] and not row["fixed_by_launch"]
                                and self._may_write(origin, row["name"]))
         waiting = force.waiting()
-        return {"available": True,
+        return said.lists({
+                "available": True,
                 "path": path,
                 "settings": shown,
                 "revision": revisions.of(merged),
@@ -404,7 +406,7 @@ class ConfigModule:
                 "profiles": power.describe(),
                 "restart_needed": waiting,
                 "restart_required": bool(waiting),
-                "can_restart": updater.restart_possible()[0]}
+                "can_restart": updater.restart_possible()[0]})
 
     def op_save(self, settings: dict, origin: str, revision: str = "") -> dict:
         """Every field validated before anything is applied or written.
@@ -515,9 +517,10 @@ class ConfigModule:
             merged = node_config.defaults()
             merged.update(values)
             _adjusted, problems, _refused = self._apply(merged, values)
-            return {"saved": False, "profile": int(step), "applied": sorted(values),
-                    "problems": problems,
-                    "note": "not stored — this node has no configuration file"}
+            return said.lists(said.beside({
+                "saved": False, "profile": int(step), "applied": sorted(values),
+                "problems": problems,
+                "note": "not stored — this node has no configuration file"}, "note"))
         with self._saving:
             before, _problems = load_merged(path)
             self._replaced.see(before)
@@ -530,7 +533,7 @@ class ConfigModule:
         answer["problems"] += [f"{name}: {FIXED}" for name in held]
         answer["profile"] = power.match(
             {**merged, **{name: force.value(name) for name in force.fixed}})
-        return answer
+        return said.lists(answer)
 
     def _tell_apps(self, code: str) -> None:
         """Hand the apps the language just chosen; they hear it as the file now
@@ -580,13 +583,14 @@ class ConfigModule:
         force.took({name: remember[name] for name in live if name in remember})
         self._replaced.see(load_merged(path)[0])
         waiting = force.waiting()
-        return {"saved": True, "path": path,
+        return said.lists({
+                "saved": True, "path": path,
                 "applied": live,
                 "pending": [name for name in waiting if name in changed],
                 "problems": problems[:16],
                 "restart_needed": waiting,
                 "restart_required": bool(waiting),
-                "can_restart": updater.restart_possible()[0]}
+                "can_restart": updater.restart_possible()[0]})
 
 
 class TransportsModule:
@@ -635,10 +639,11 @@ class TransportsModule:
             on_loop(self._manager.configure, scheme[:32], values), _CONFIGURE,
             "transport settings", mistakes=(TransportError, OptionError))
         saved, note = self._store()
-        return {"ok": not result["rejected"],
-                "applied": dict(result["applied"]),
-                "rejected": result["rejected"],
-                "persisted": saved, "note": note}
+        return said.lists(said.beside(
+            {"ok": not result["rejected"],
+             "applied": dict(result["applied"]),
+             "rejected": result["rejected"],
+             "persisted": saved, "note": note}, "note"))
 
     def _store(self):
         """Write what is not at its default into the configuration file."""

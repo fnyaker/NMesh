@@ -30,6 +30,7 @@ import base64
 
 from ... import join_ticket
 from ... import qr
+from .. import said
 from ..context import on_loop
 from ..errors import ControlError
 from ..params import param
@@ -141,7 +142,9 @@ class JoinModule:
                     base64.b64encode(block).decode("ascii")), _JOIN)}
 
     def op_status(self) -> dict:
-        return self._ask(on_loop(self._node.join_status), _READ)
+        status = said.beside(self._ask(on_loop(self._node.join_status), _READ),
+                             "reason", "detail")
+        return dict(status, tried=said.rows(status.get("tried"), "error"))
 
     # -- letting somebody in ----------------------------------------------
 

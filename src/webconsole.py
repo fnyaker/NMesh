@@ -55,6 +55,7 @@ from .app_package import AppPackageError
 from .core_release import ReleaseError
 from .version import __version__
 from .control import causes
+from .control import said
 from .control.in_force import InForce
 from .webassets import (NODE_HTML, NODE_JS, NODE_CSS,
                         PKG_HTML, PKG_JS, PKG_CSS,
@@ -1304,6 +1305,14 @@ def _make_handler(console: WebConsole):
                 # An empty sentence is a page showing that nothing went wrong.
                 obj = dict(obj, error=control.ControlError(
                     _CODE_BY_STATUS.get(code, "failed")).message)
+            if code >= 400 and isinstance(obj, dict):
+                # A sentence of ours leaves with its identifier, whichever door
+                # it takes: the page says it in its reader's language.
+                known = said.of(obj.get("error"))
+                if known is not None:
+                    obj = dict(obj, **{**known, **(
+                        {"cause": obj["cause"]} if obj.get("cause")
+                        and known["cause"].startswith("code_") else {})})
             self._send(code, "application/json; charset=utf-8",
                        json.dumps(obj).encode("utf-8"), extra_headers)
 
@@ -1651,8 +1660,10 @@ def _make_handler(console: WebConsole):
                       503 if cause == "too_slow" else 500)
             if not mistake and isinstance(exc, control.ControlError):
                 status = _STATUS_BY_CODE.get(exc.code, 500)
-            self._json(status, {"ok": False, "cause": cause,
-                                "error": causes.phrase(exc, self._place())})
+            told = {"ok": False, "error": causes.phrase(exc, self._place())}
+            if cause != causes.UNEXPECTED or told["error"] == causes.explain(exc):
+                told["cause"] = cause       # else the sentence says more than it
+            self._json(status, told)
 
         def _place(self) -> str:
             """This route, for the log. Two steps of it: the rest is what the

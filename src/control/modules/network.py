@@ -27,6 +27,7 @@ already reachable.
 from __future__ import annotations
 
 from ... import config as node_config
+from .. import said
 from ..context import on_loop
 from ..errors import ControlError
 from ..params import param
@@ -109,7 +110,7 @@ class NetworkModule:
         """Write what was just applied. Best effort, and never the reason a
         change fails — but the answer carries what came of it."""
         saved, note = remember(self._context, updates)
-        return {"persisted": saved, "note": note}
+        return said.beside({"persisted": saved, "note": note}, "note")
 
     def _apply(self, call, *args, timeout: float = _SET):
         return self._context.run(on_loop(call, *args), timeout, "network")
@@ -248,14 +249,16 @@ class NetworkModule:
         others = str(merged["also_listen"] or "").split()
         if not wanted and uri not in others:
             # Nothing to take out: whoever asked for it was the command line.
-            return {"persisted": False, "note": "not in the configuration file "
-                    "— a restart may listen on it again"}
+            return said.beside({
+                "persisted": False, "note": "not in the configuration file "
+                "— a restart may listen on it again"}, "note")
         others = [entry for entry in others if entry != uri]
         try:
             return self._remember(also_listen=node_config.validate(
                 "also_listen", " ".join(others + [uri] if wanted else others)))
         except node_config.ConfigError as exc:
-            return {"persisted": False, "note": f"not stored — {exc}"}
+            return said.beside({"persisted": False,
+                                "note": f"not stored — {exc}"}, "note")
 
     def _run(self, coro):
         """A coroutine of the node's, with its refusals phrased for a caller."""

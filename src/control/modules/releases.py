@@ -30,6 +30,7 @@ from __future__ import annotations
 
 from ... import faults, updater
 from ...core_release import ReleaseError
+from .. import said
 from ..causes import cause_of, explain
 from ..context import on_loop
 from ..errors import ControlError
@@ -114,7 +115,8 @@ class ReleasesModule:
     # -- reading -----------------------------------------------------------
 
     def op_overview(self) -> dict:
-        return self._on_loop(self._node.release_overview)
+        return said.beside(self._on_loop(self._node.release_overview),
+                           "reason", "restart_blocked")
 
     def op_check(self) -> dict:
         """What GitHub offers, and whether this install may take it.
@@ -126,7 +128,8 @@ class ReleasesModule:
         try:
             result = self._context.ask(updater.check(branch=branch), _CHECK)
         except updater.UpdateError as exc:
-            return {"error": str(exc)[:256], "current": updater.__version__}
+            return said.beside({"error": str(exc)[:256],
+                                "current": updater.__version__}, "error")
         except ControlError:
             raise
         except Exception as exc:
@@ -136,7 +139,7 @@ class ReleasesModule:
         can, reason = updater.updatable()
         result["can_apply"] = can
         result["blocked"] = reason
-        return result
+        return said.beside(result, "blocked")
 
     # -- acting ------------------------------------------------------------
 

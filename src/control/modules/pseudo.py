@@ -21,6 +21,7 @@ relay carries there and back.
 from __future__ import annotations
 
 from ...pseudo import MAX_PSEUDO, PseudoError
+from .. import said
 from ..context import on_loop
 from ..params import param
 from ..plane import operation
@@ -86,5 +87,5 @@ class PseudoModule:
             saved, problem = remember(self._context, {"pseudo": adopted})
         else:
             saved = False   # nothing declares a name here; the store keeps it
-        return {"ok": True, "pseudo": adopted, "saved": saved,
-                "error": problem or None}
+        return said.beside({"ok": True, "pseudo": adopted, "saved": saved,
+                            "error": problem or None}, "error")

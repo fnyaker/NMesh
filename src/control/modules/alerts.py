@@ -23,6 +23,7 @@ operator is not sitting in front of.
 """
 from __future__ import annotations
 
+from .. import said
 from ..params import param
 from ..plane import operation
 
@@ -56,7 +57,8 @@ class AlertsModule:
 
     def op_list(self, unread: bool) -> dict:
         book = self._book
-        return dict(book.status(), alerts=book.alerts(unacknowledged=unread))
+        return dict(book.status(), alerts=said.rows(
+            book.alerts(unacknowledged=unread), "summary", "detail"))
 
     def op_ack(self, key: str) -> dict:
         return {"ok": self._book.acknowledge(key), **self._book.status()}
