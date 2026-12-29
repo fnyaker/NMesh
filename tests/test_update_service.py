@@ -683,6 +683,8 @@ class TestComingBack:
         for name in ("NMESH_WATCHED", "NMESH_SERVICE_MANAGED", "NMESH_VENV"):
             monkeypatch.delenv(name, raising=False)
 
+        monkeypatch.setattr(updater, "in_container", lambda: False)
+
         def at(prefix, tree, *args):
             write_tree(tree, {"scripts/nmesh_node.py": "", "src/a": ""})
             write_tree(prefix, {"start.sh": ""})
@@ -709,6 +711,13 @@ class TestComingBack:
         layout(tmp_path, tmp_path, "--data", "/d", "--fleet")
         assert updater.restart_plan()[1][1] == [str(tmp_path / "start.sh"), "--fleet"]
         assert updater.updatable()[0] is True
+
+    def test_a_container_is_told_so_even_where_it_cannot_write(self, tmp_path, layout,
+                                                                monkeypatch):
+        layout(tmp_path, tmp_path)
+        monkeypatch.setattr(updater, "in_container", lambda: True)
+        monkeypatch.setattr(updater.os, "access", lambda *_: False)
+        assert "container" in updater.updatable()[1]
 
     def test_what_no_start_sh_started_is_started_as_it_was(self, tmp_path, layout):
         write_tree(tmp_path, {".venv/x": ""})

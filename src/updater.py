@@ -314,7 +314,7 @@ def updatable() -> tuple[bool, str]:
     if installed_prefix():
         # A version's directory is never modified: another one goes beside it.
         return False, "this installation takes signed packages: nmeshctl update"
-    if os.path.exists("/.dockerenv") and not os.path.exists(
+    if in_container() and not os.path.exists(
             os.path.join(root, ".git")):
         return False, ("this node runs from a container image — update it by "
                        "pulling a newer image, not from here")

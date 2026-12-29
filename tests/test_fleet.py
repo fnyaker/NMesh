@@ -980,6 +980,10 @@ class TestFiles:
         await agent.app.set_operator_capabilities(operator.id.raw.hex(),
                                                   ["status"])
         assert agent.app._uploads == {}
+        for _ in range(500):            # a thread of its own removes the file
+            if not list(tmp_path.iterdir()):
+                break
+            await asyncio.sleep(0.01)
         assert list(tmp_path.iterdir()) == []
 
     async def test_the_agent_bounds_operations_in_flight(self, operator, agent,
