@@ -19,7 +19,7 @@ import struct
 import time
 import zlib
 
-from src import (accusation, app_auth, app_package, app_perms, console_feed,
+from src import (accusation, app_auth, app_package, app_perms, boot, console_feed,
                  core_release, features, invite, join_ticket, key_share, lan_discovery,
                  own_addresses, pkg_dir, pseudo_dir, revocation, stop_relay, stun)
 from src.apps import (call, chat, fleet, fleet_host, fleet_provision,
@@ -201,6 +201,33 @@ def _core_release_seeds():
     return [lambda: core_release.build_release(
         core_release.build_package({"src/version.py": b'__version__ = "9.9.9"\n'}),
         "9.9.9", _pub(), _sign)]
+
+
+def _boot_state_seeds():
+    one, two = "0.5.0-" + "a" * 12, "0.4.120-legacy"
+    trial = {"id": one, "from": two, "boots": 1, "needs_link": True, "at": 5}
+    last = {"action": "install", "version": "0.5.0", "outcome": "trial",
+            "reason": "", "at": 5}
+    return [lambda doc=doc: json.dumps({"format": 1, "refused": [], **doc}).encode()
+            for doc in ({}, {"trial": trial, "last": last,
+                             "refused": [{"id": one, "reason": "x", "at": 5}],
+                             "switch": {"current": one, "previous": two}})]
+
+
+def _boot_request(data: bytes):
+    """What a node's account leaves for the step, which may be root."""
+    for parse in (boot.parse_request, boot.parse_note):
+        try:
+            parse(data)
+        except boot.StateError:
+            pass
+
+
+def _boot_request_seeds():
+    return [lambda doc=doc: json.dumps({"format": 1, **doc}).encode() for doc in (
+        {"action": "install", "version": "0.5.0", "person": True, "unsigned": False,
+         "needs_link": True}, {"action": "rollback"},
+        {"id": "0.5.0-" + "a" * 12, "reason": "it never got back on the mesh"})]
 
 
 def _app_release_seeds():
@@ -446,6 +473,8 @@ TARGETS = [
     Target("pkg_record", _pkg_record, (), _seeds(_pkg_record_seeds)),
     Target("core_release", _core_release, (core_release.ReleaseError,),
            _seeds(_core_release_seeds), max_len=16384),
+    Target("boot_state", boot.parse_state, (boot.StateError,), _seeds(_boot_state_seeds)),
+    Target("boot_request", _boot_request, (), _seeds(_boot_request_seeds)),
     Target("app_release", _app_release, (app_package.AppPackageError,),
            _seeds(_app_release_seeds), max_len=16384),
     Target("app_manifest", _app_manifest, (app_package.AppPackageError,),

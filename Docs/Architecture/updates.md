@@ -80,13 +80,16 @@ operation, and only ever to `previous`.
 <data>/update/               what the node may say: request.json, package/, confirmed, stopped, gave_up
 ```
 
-An environment is named by the digest of `requirements.lock`, `scripts/liboqs.lock`,
-the Python minor and the machine. A version whose dependencies did not move costs
+An environment is named by the digest of `scripts/requirements.lock` (of
+`requirements.txt` in a tree without one), `scripts/liboqs.lock`, the Python minor
+and the machine. The tree's own `start.sh` builds it, in place, because a
+virtualenv cannot be moved. `.env` in a version directory is the link to its
+environment. A version whose dependencies did not move costs
 no installation; one that adds a dependency gets its own environment.
 
 A version directory is complete once it holds `.ready`, written last. Anything in
 `versions/` or `envs/` without it is a leftover, removed by the next step. Kept:
-`current`, `previous`, and nothing else.
+`current`, `previous`, and nothing else. `.ready` is also the first thing removed.
 
 ### Who owns what
 
@@ -97,7 +100,9 @@ A version directory is complete once it holds `.ready`, written last. Anything i
 
 Same code in both. In a system install the node can only leave a request; root
 reads it as hostile input (no links followed, regular files, bounded) and checks
-the signatures itself against keys the node cannot write.
+the signatures itself against keys the node cannot write. It copies the package
+under `<prefix>` first and checks the copy, and tries a version as the node's
+account.
 
 ## The step: `boot.py step --prefix P --data D`
 
@@ -111,11 +116,18 @@ whatever goes wrong is printed and the current version starts. In order, under
 2. **Go back**, when decided: `current` → what `previous` names, the failed
    version into `refused` with the reason, trial closed.
 3. **Serve a request**, if there is one: `install` or `rollback`. The request is
-   consumed first (renamed), so a request that kills the step is not retried.
+   removed first, so a request that kills the step is not retried; `last` says
+   "it was interrupted" until there is something better to say.
    `install` = verify, unpack, environment, try, switch, open a trial. A request
    that fails leaves a readable reason in `state.json` and changes nothing.
 4. **Count** this start, if a trial is open.
-5. **Clean** leftovers.
+5. **Repair** the environment if `cryptography` no longer loads in it: a
+   distribution upgrade took its Python away. The old one is kept until the new
+   one is there.
+6. **Clean** leftovers.
+
+It exits with 0, 10 (a trial is open) or 11 (it just went back). A stage that
+fails is said and does not stop the next.
 
 `state.json` is the only record of a decision, and it is written before the
 links move:
@@ -128,13 +140,25 @@ links move:
  "switch": null | {"current": "<id>", "previous": "<id>|null"}}
 ```
 
-**The switch.** `switch` names where both links must point. It is written, then
-each link is replaced by a rename, then it is cleared with the trial opened in the
-same write. A step that finds `switch` set finishes it. So a power cut at any
+**The switch.** `switch` names where both links must point. It is written together
+with everything the decision changes (`trial`, `refused`, `last`), then each link is
+replaced by a rename, then `switch` is cleared. A step that finds `switch` set finishes it. So a power cut at any
 instant leaves the old version or the new one on trial, never a half.
 
 **Trying** a version (`preflight`): its own environment runs its own
 `scripts/nmesh_node.py --help`, as the node's account when the step is root.
+
+**During a trial** a person may install another version. `previous` stays the last
+proven one, and the version abandoned goes into `refused`. Whoever goes back, on
+purpose or not, has no `previous` left until the next version is proven; a first
+installation has nothing to go back to and opens no trial. A package that verified
+and then failed to install (its environment, the try) is refused too.
+
+**The files between them**, in `<data>/update/`, are JSON with `"format": 1`:
+`request.json` holds `action`, `version`, `person`, `unsigned`, `needs_link`;
+`package/` holds `envelope.json` and `artifact.nmpkg`; `confirmed`, `stopped` and
+`gave_up` name the `id` of the version that speaks, and `gave_up` a `reason`. A
+note naming another version than the one on trial counts for nothing.
 
 **The node's part.** It confirms after `HEALTHY_AFTER` (120 s) up, and, when
 `needs_link` is set, once it holds an authenticated link; after `LINK_WITHIN`
@@ -148,7 +172,10 @@ changed.
 
 **With nothing to restart it** (a terminal), `start.sh` stays as the parent while
 a trial is open and starts the node again when it dies, so three failures end in a
-rollback there too.
+rollback there too. It sets `NMESH_WATCHED=1`: such a node exits with 85 to be
+started again; without it or a service manager, a node replaces itself with
+`<prefix>/start.sh`. `start.sh` is `scripts/entry.sh`; it and `boot.py` are brought to
+the current version's once that version is proven, never before.
 
 ### From the layout before
 
@@ -159,6 +186,14 @@ A tree installed by an older version has its files directly in `<prefix>` and
 becomes the stable one. An old service unit calls `<prefix>/start.sh` and needs no
 change. Keys pinned for this node's own program become `keys.json`.
 `sudo ./install.sh` then turns an old system install into a root-owned one.
+
+In a system install the old tree was the node's to write, so root runs nothing of
+it: it is started and gone back to as the node's account, but a package cannot be
+checked from it, and only `install.sh` leaves it. For the same reason the pinned
+keys are listed there and not carried over: a person adds them again. A `.git` in
+`<prefix>` means a person's checkout: the step does not adopt it, and never deletes
+its files. When the last legacy version goes, the old files, `.venv` and `_oqs`
+of any other prefix go with it.
 
 ## The commands
 
