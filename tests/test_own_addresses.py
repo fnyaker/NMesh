@@ -22,8 +22,15 @@ from src import config, join_ticket
 from src.net_monitor import NetMonitor
 from src.node import (CHALLENGE, OBSERVED_ADDR, PUNCH_RELAY, REACH_PROBE,
                       REACH_PROBE_ACK, MeshNode, NodeID, _Peer)
+from src.own_addresses import (HTTP, PEER, STUN, OwnAddresses,
+                               decode_reach_answer, encode_reach_answer,
+                               family_of, network_of, on_our_site,
+                               parse_configured, plain_ip)
 from src.packet import Packet
 from src.mesh.codecs import _encode_punch_relay
+from src.mesh.constants import (_CONFIGURED_ADDRS_MAX, _MAX_EXTRA_ADDRS,
+                                _OWN_ADDR_NEWS_GAP, _OWN_ADDR_TTL, _PROOF_TTL,
+                                _PROOFS_MAX)
 from src.transports.manager import TransportManager
 from src.transports.tcp import TCPServer, TCPTransport
 from src.transports.udp import UDPServer, UDPTransport
@@ -101,7 +108,7 @@ async def _observed(node, peer, ip) -> None:
 
 
 def _tail(port, ip) -> bytes:
-    return struct.pack("!H", port) + ip.encode()
+    return struct.pack("!H", port) + ip.encode("latin-1")
 
 
 class TestNoiseDoesNotEraseTheProof:
@@ -498,7 +505,6 @@ class TestTheOperatorsWord:
             config.validate("public_address", raw)
 
     def test_the_two_bounds_agree(self):
-        from src.mesh.constants import _CONFIGURED_ADDRS_MAX
         assert config.MAX_PUBLIC_ADDRESSES == _CONFIGURED_ADDRS_MAX
 
     def test_docker_publishes_udp_and_passes_the_address_on(self):
@@ -650,7 +656,6 @@ class TestTheUdpProof:
 
 class TestTheAnswerOnTheWire:
     def test_both_forms_are_read(self):
-        from src.own_addresses import decode_reach_answer, encode_reach_answer
         assert decode_reach_answer(b"\x03\x01tcp") == ("tcp", True, 0, "")
         raw = encode_reach_answer("tcp", True, 9000, OURS)
         assert decode_reach_answer(raw) == ("tcp", True, 9000, OURS)
@@ -660,13 +665,10 @@ class TestTheAnswerOnTheWire:
     @pytest.mark.parametrize("raw", [b"", b"\x03", b"\x03\x01", b"\x09\x01tcp",
                                      b"\x00\x01", b"\x03\x01\xff\xfe\xfd"])
     def test_nonsense_is_nothing(self, raw):
-        from src.own_addresses import decode_reach_answer
         assert decode_reach_answer(raw) is None
 
 
 def test_every_table_is_bounded():
-    from src.mesh.constants import _MAX_EXTRA_ADDRS, _PROOFS_MAX
-    from src.own_addresses import HTTP, PEER, OwnAddresses
     own = OwnAddresses()
     own.learn(OURS, HTTP)
     for n in range(200):
@@ -675,3 +677,367 @@ def test_every_table_is_bounded():
     assert len(own.external()) <= _MAX_EXTRA_ADDRS + 1
     assert own.external()[0] == OURS
     assert len(own._proofs) == _PROOFS_MAX
+
+
+# -- the table itself, on a clock of its own --------------------------------
+
+ELSEWHERE = "93.184.216.99"
+THIRD = "93.184.216.77"
+OTHER_V6 = "2606:4700:10::1"
+A, B = b"\xaa" * 20, b"\xbb" * 20
+TCP4 = ("tcp", 9000, 4)
+
+
+class _Clock:
+    now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+@pytest.fixture
+def clock():
+    return _Clock()
+
+
+@pytest.fixture
+def own(clock):
+    return OwnAddresses(clock)
+
+
+def _held(own) -> list:
+    """``(scheme, port, address)`` of every proof, oldest first."""
+    return [(k[0], k[1], k[3]) for k in own._proofs]
+
+
+@pytest.mark.parametrize("text, ip, family, network", [
+    (OURS, OURS, 4, "93.184.216.0/24"),
+    ("::ffff:" + OURS, OURS, 4, "93.184.216.0/24"),
+    (f"[{V6}]", V6, 6, "2606:2800:220::/48"),
+    ("192.168.1.20", "192.168.1.20", 4, "local"),
+    ("fe80::1%eth0", "fe80::1", 6, "local"),
+    (OURS + "%" + "z" * (63 - len(OURS)), OURS, 4, "93.184.216.0/24"),   # 64 long
+    (OURS + "%" + "z" * (64 - len(OURS)), "", 0, "local"),               # 65
+    ("nobody", "", 0, "local"), ("", "", 0, "local"), (None, "", 0, "local"),
+])
+def test_reading_one_address(text, ip, family, network):
+    assert plain_ip(text) == ip
+    assert family_of(ip) == family
+    assert network_of(text) == network
+
+
+@pytest.mark.parametrize("ip, local, external, ours", [
+    (OURS, [], [OURS], True),
+    (OURS, [OURS], [], True),
+    (OURS, ["192.168.1.20"], [ELSEWHERE], False),
+    (V6_NEIGHBOUR, ["not an address", "192.168.1.20", V6], [], True),
+    (V6_NEIGHBOUR, ["not an address", "192.168.1.20", OTHER_V6], [], False),
+])
+def test_what_is_on_our_site(ip, local, external, ours):
+    assert on_our_site(ip, local, external) is ours
+
+
+@pytest.mark.parametrize("raw, answer", [
+    (b"\x01\x01t", ("t", True, 0, "")),                     # the shortest there is
+    (b"\x03\x02tcp", ("tcp", False, 0, "")),                # only 1 is a yes
+    (b"\x00\x01tcp", None),
+    (b"\x10\x01" + b"s" * 16, ("s" * 16, True, 0, "")),
+    (b"\x11\x01" + b"s" * 17, None),
+    (b"\x03\x01tcp\x23", ("tcp", True, 0, "")),
+    (b"\x03\x01tcp" + _tail(9000, ""), ("tcp", True, 0, "")),
+    (b"\x03\x01tcp" + _tail(9000, "x"), ("tcp", True, 0, "")),
+    (b"\x03\x01tcp" + _tail(9000, "1::"), ("tcp", True, 9000, "1::")),
+    (b"\x03\x01tcp" + _tail(9000, "nobody"), ("tcp", True, 0, "")),
+    (b"\x03\x01tcp" + _tail(9000, "::ffff:" + OURS), ("tcp", True, 9000, OURS)),
+    (b"\x03\x01tcp" + _tail(9000, "\xff"), None),
+    (b"\x03\x01tcp" + _tail(9000, OURS + "%" + "z" * (44 - len(OURS))),
+     ("tcp", True, 9000, OURS)),                            # 45 of text: the most
+    (b"\x03\x01tcp" + _tail(9000, OURS + "%" + "z" * (45 - len(OURS))),
+     ("tcp", True, 0, "")),
+])
+def test_what_a_peers_answer_says(raw, answer):
+    assert decode_reach_answer(raw) == answer
+
+
+@pytest.mark.parametrize("text, entries", [
+    (None, []), ("", []), (" , ,", []), (":9000", []),
+    ("::FFFF:203.0.113.5", [("203.0.113.5", None)]),
+    ("2001:DB8:0::1", [("2001:db8::1", None)]),
+    ("[2001:DB8:0::1]:9000", [("2001:db8::1", 9000)]),
+    ("[2001:DB8:0::1]", [("2001:db8::1", None)]),
+    ("node.example.org", [("node.example.org", None)]),
+    ("node.example.org:65535,node.example.org:1",
+     [("node.example.org", 65535), ("node.example.org", 1)]),
+    ("203.0.113.5,203.0.113.5,203.0.113.5:80",
+     [("203.0.113.5", None), ("203.0.113.5", 80)]),
+    # A port that is not one drops its entry, never the others.
+    *((f"203.0.113.5:{port},203.0.113.6", [("203.0.113.6", None)])
+      for port in ("0", "65536", "", "x", "-1", "\u00b2", "\u0661", "9" * 5000)),
+    (",".join(f"203.0.113.{n}" for n in range(20)),
+     [(f"203.0.113.{n}", None) for n in range(_CONFIGURED_ADDRS_MAX)]),
+])
+def test_the_setting_is_read_entry_by_entry(text, entries):
+    assert parse_configured(text) == entries
+
+
+class TestWhatIsNews:
+    """`learn` says when an address deserves a check, and moves the revision
+    when an answer may have changed, not otherwise."""
+
+    @pytest.mark.parametrize("steps", [
+        # (seconds later, address, source, by, news)
+        [(0, "192.168.1.20", HTTP, b"", False), (0, "nobody", PEER, A, False)],
+        [(0, OURS, HTTP, b"", True), (1, ELSEWHERE, HTTP, b"", True)],
+        [(0, OURS, PEER, A, True), (1, OURS, PEER, B, False)],
+        # One peer is heard once per gap, counted from what was news.
+        [(0, OURS, PEER, A, True), (_OWN_ADDR_NEWS_GAP - 1, ELSEWHERE, PEER, A, False),
+         (1, THIRD, PEER, A, True), (1, OURS, PEER, A, False)],
+        # What expired is news again.
+        [(0, OURS, HTTP, b"", True), (_OWN_ADDR_TTL, OURS, HTTP, b"", True)],
+    ])
+    def test_news(self, own, clock, steps):
+        for later, ip, source, by, news in steps:
+            clock.now += later
+            assert own.learn(ip, source, by=by) is news
+
+    @pytest.mark.parametrize("ip, network, moves", [
+        (OURS, "one", False), (OURS, "two", True), (ELSEWHERE, "one", True)])
+    def test_the_revision(self, own, ip, network, moves):
+        own.learn(OURS, PEER, by=A, network="one")
+        before = own.revision
+        own.learn(ip, PEER, by=A, network=network)
+        assert (own.revision != before) is moves
+
+    def test_a_witness_that_moved_network_counts_from_where_it_is(self, own):
+        own.learn(OURS, PEER, by=A, network="one")
+        own.learn(OURS, PEER, by=B, network="one")
+        assert not own.vouched(OURS)
+        own.learn(OURS, PEER, by=B, network="two")
+        assert own.vouched(OURS)
+
+    def test_our_own_probes_come_first_and_each_address_once(self, own):
+        own.learn(ELSEWHERE, PEER, by=A)
+        own.learn(OURS, HTTP)
+        own.learn(OURS, STUN)
+        assert own.external() == [OURS, ELSEWHERE]
+        assert own.seen_by(A) == ELSEWHERE and own.seen_by(B) == ""
+
+
+class TestAMove:
+    def _settled(self, own):
+        """Proofs about the old address, another one, and IPv6 unbound."""
+        own.prove("tcp", 9000, 6)
+        own.learn(OURS, HTTP, network="one")
+        own.learn(OURS, STUN)
+        own.learn(OURS, PEER, by=A)
+        own.learn(THIRD, PEER, by=B)
+        own.prove(*TCP4, ip=OURS)
+        own.prove(*TCP4, ip=THIRD)
+
+    @pytest.mark.parametrize("ip, source, by, external, proofs", [
+        (ELSEWHERE, HTTP, b"", [ELSEWHERE, THIRD], ["", THIRD]),
+        # A peer changing its mind is no move of ours; nor is one address
+        # repeated by a probe that came another way.
+        (ELSEWHERE, PEER, A, [OURS, THIRD, ELSEWHERE], ["", OURS, THIRD]),
+        (OURS, HTTP, b"", [OURS, THIRD], ["", OURS, THIRD]),
+    ])
+    def test_what_a_move_takes_with_it(self, own, ip, source, by, external, proofs):
+        self._settled(own)
+        own.learn(ip, source, by=by, network="two")
+        assert own.external() == external
+        assert [address for _s, _p, address in _held(own)] == proofs
+
+    @pytest.mark.parametrize("before, after, fell", [
+        (["192.168.1.20"], [], True),              # where the path ended
+        ([OURS], [], True),                        # the address proved
+        (["172.18.0.1"], [], False), ([], ["172.18.0.1"], False),
+        ([V6], [], False), ([""], [], False),
+    ])
+    def test_an_interface_gone(self, own, before, after, fell):
+        own.learn(OURS, HTTP)
+        own.learn(OURS, PEER, by=A)
+        own.prove(*TCP4, ip=OURS, local_ips=[V6, "192.168.1.20"])
+        own.prove("tcp", 9001, 4, ip=ELSEWHERE)    # rests on nothing we hold
+        revision = own.revision
+        assert own.interfaces_changed(before, after) is fell
+        assert (own.revision != revision) is fell
+        assert own.external() == [OURS]            # our probe's word stays
+        assert own.seen_by(A) == ("" if fell else OURS)
+        assert (("tcp", 9000, OURS) in _held(own)) is not fell
+        assert ("tcp", 9001, ELSEWHERE) in _held(own)
+
+
+class TestWhatAProofIsAbout:
+    @pytest.mark.parametrize("configured, seen, local, bound", [
+        ([], [], [], ""),
+        ([], [(OURS, HTTP, b"")], [], OURS),
+        ([], [(OURS, PEER, A)], [], ""),                      # one peer's word
+        ([], [(V6, HTTP, b""), (OURS, HTTP, b"")], [], OURS),
+        ([], [(OURS, HTTP, b"")], [V6, "192.168.1.20", ELSEWHERE], ELSEWHERE),
+        ([(V6, None), ("192.168.1.20", None), (THIRD, 80)],
+         [(OURS, HTTP, b"")], [ELSEWHERE], THIRD),
+        ([(V6, None), ("192.168.1.20", None)], [(OURS, HTTP, b"")], [], OURS),
+    ])
+    def test_unsaid_it_is_the_address_a_stranger_would_dial(
+            self, own, configured, seen, local, bound):
+        own.configure(configured)
+        for ip, source, by in seen:
+            own.learn(ip, source, by=by)
+        own.prove(*TCP4, local_ips=local)
+        assert _held(own) == [("tcp", 9000, bound)]
+
+    def test_one_that_came_first_takes_the_address_of_its_family(self, own):
+        own.prove(*TCP4)
+        own.prove("tcp", 9000, 6)
+        own.learn(OURS, HTTP)
+        assert sorted(_held(own)) == [("tcp", 9000, ""), ("tcp", 9000, OURS)]
+        assert own.is_proved("tcp", 9000, OURS)
+        own.learn(V6, HTTP)
+        assert not own.is_proved("udp", 9000, V6)
+        assert _held(own) == [("tcp", 9000, OURS), ("tcp", 9000, V6)]
+
+    def test_only_the_address_it_names_is_proved(self, own):
+        own.configure([(OURS, None), (ELSEWHERE, None), ("", None)])
+        own.prove(*TCP4, ip=ELSEWHERE)
+        assert own.is_proved("tcp", 9000, ELSEWHERE)
+        assert not own.is_proved("tcp", 9000, OURS)
+        assert own.is_proved("tcp", 9000, "nobody") is False
+        assert not own.is_proved("tcp", 9001, ELSEWHERE)
+
+    def test_naming_none_it_covers_the_best_alone(self, own):
+        own.prove(*TCP4)
+        own.configure([(OURS, None), (ELSEWHERE, None), ("", None)])
+        assert own.is_proved("tcp", 9000, OURS)
+        assert not own.is_proved("tcp", 9000, ELSEWHERE)
+        assert own.is_proved("tcp", 9000, "nobody") is False
+
+    def test_its_age_counts_for_its_own_listener_when_vouched_for(self, own, clock):
+        own.prove(*TCP4, ip=OURS)
+        clock.now += 5
+        assert own.proof_age(*TCP4) is None
+        assert own.proof_age(*TCP4, local_ips=[OURS]) == 5
+        own.learn(OURS, HTTP)
+        assert own.proof_age(*TCP4) == 5
+        for other in (("udp", 9000, 4), ("tcp", 9001, 4), ("tcp", 9000, 6)):
+            assert own.proof_age(*other) is None
+
+    @pytest.mark.parametrize("asked, ip, falls", [
+        (TCP4, OURS, True), (TCP4, "", True), (TCP4, ELSEWHERE, False),
+        (("tcp", 9001, 4), OURS, False), (("udp", 9000, 4), "", False),
+        (("tcp", 9000, 6), "", False),
+    ])
+    def test_a_refusal_is_about_what_was_tried(self, own, asked, ip, falls):
+        own.prove(*TCP4, ip=OURS)
+        revision = own.revision
+        assert own.deny(*asked, ip=ip, network="one") is False
+        assert own.deny(*asked, ip=ip, network="two") is falls
+        assert _held(own) == ([] if falls else [("tcp", 9000, OURS)])
+        assert (own.revision != revision) is falls
+
+    def test_a_refusal_naming_an_address_reaches_a_proof_naming_none(self, own):
+        own.prove(*TCP4)
+        assert [own.deny(*TCP4, ip=OURS, network=n) for n in "ab"] == [False, True]
+
+    def test_proving_again_renews_it(self, own):
+        for port in range(_PROOFS_MAX):
+            assert own.prove("tcp", port, 4, ip=OURS) is True
+        own.deny("tcp", 1, 4, network="one")
+        assert own.prove("tcp", 1, 4, ip=OURS) is False
+        assert len(_held(own)) == _PROOFS_MAX           # pushed nobody out
+        assert own.deny("tcp", 1, 4, network="two") is False
+        own.prove("tcp", _PROOFS_MAX, 4, ip=OURS)
+        assert [port for _s, port, _ip in _held(own)] == [
+            *range(2, _PROOFS_MAX), 1, _PROOFS_MAX]     # the oldest goes first
+
+    @pytest.mark.parametrize("wanted, kept", [
+        ([("tcp", 9000), ("udp", 1)], True), ([("tcp", 9001)], False)])
+    def test_a_listener_that_is_gone(self, own, wanted, kept):
+        own.prove(*TCP4, ip=OURS)
+        revision = own.revision
+        own.keep_only(wanted)
+        assert bool(_held(own)) is kept
+        assert (own.revision == revision) is kept
+
+
+class TestWhatExpires:
+    """Every reader lets go at the very moment, whoever asks first."""
+
+    @pytest.mark.parametrize("read, during, after", [
+        (lambda own: own.external(), [ELSEWHERE], []),
+        (lambda own: own.seen_by(A), ELSEWHERE, ""),
+        (lambda own: own.knows(ELSEWHERE), True, False),
+        (lambda own: len(own.describe()), 2, 1),
+    ])
+    def test_an_address(self, own, clock, read, during, after):
+        own.configure([(OURS, None)])
+        own.learn(ELSEWHERE, PEER, by=A)
+        clock.now += _OWN_ADDR_TTL - 1
+        assert read(own) == during
+        clock.now += 1
+        assert read(own) == after
+        assert own.knows(OURS)
+
+    @pytest.mark.parametrize("read, during, after", [
+        (lambda own: own.is_proved("tcp", 9000, OURS), True, False),
+        (lambda own: own.proof_age(*TCP4), _PROOF_TTL - 1, None),
+        (lambda own: len(own.describe()[0]["proofs"]), 1, 0),
+    ])
+    def test_a_proof(self, own, clock, read, during, after):
+        own.configure([(OURS, None)])
+        own.prove(*TCP4, ip=OURS)
+        clock.now += _PROOF_TTL - 1
+        assert read(own) == during
+        clock.now += 1
+        assert read(own) == after
+
+    @pytest.mark.parametrize("act, live, expired", [
+        (lambda own: own.prove(*TCP4, ip=OURS), False, True),
+        (lambda own: own.deny(*TCP4, network="two"), True, False),
+    ])
+    @pytest.mark.parametrize("late", [False, True])
+    def test_acting_on_one(self, own, clock, act, live, expired, late):
+        own.prove(*TCP4, ip=OURS)
+        own.deny(*TCP4, network="one")
+        clock.now += _PROOF_TTL if late else 1
+        assert act(own) is (expired if late else live)
+
+    @pytest.mark.parametrize("renew, ttl", [
+        (lambda own: own.learn(OURS, HTTP), _OWN_ADDR_TTL),
+        (lambda own: own.prove(*TCP4, ip=OURS), _PROOF_TTL),
+    ])
+    def test_renewed_nothing_changes_until_its_new_term(self, own, clock, renew, ttl):
+        renew(own)
+        revision = own.revision
+        clock.now += ttl / 2
+        renew(own)
+        clock.now += ttl / 2
+        assert own.revision == own.revision == revision
+        clock.now += ttl / 2
+        assert own.revision != revision
+
+
+def test_what_the_operator_wrote_is_spelt_for_each_listener(own):
+    revision = own.revision
+    own.configure([(OURS, None), (V6, 19000)])
+    assert own.revision != revision
+    assert own.configured_uris("tcp", 9000) == [OUR_URI, f"tcp://[{V6}]:19000"]
+    assert own.configured_uris("udp", 9001) == [f"udp://{OURS}:9001"]
+    assert own.configured_port("tcp") == 19000
+    assert own.configured_port("udp") is None
+    own.configure([(OURS, None)])
+    assert own.configured_port("tcp") is None
+
+
+def test_the_table_a_person_reads(own, clock):
+    own.configure([(ELSEWHERE, 19000)])
+    own.learn(OURS, HTTP)
+    own.learn(THIRD, PEER, by=A)
+    own.prove(*TCP4, ip=OURS, by=B)
+    clock.now += 7
+    proof = {"scheme": "tcp", "port": 9000, "age": 7.0, "by": B.hex()}
+    keys = ("address", "port", "source", "by", "vouched", "proofs")
+    assert [tuple(row[k] for k in keys) for row in own.describe()] == [
+        (ELSEWHERE, 19000, "configured", "", True, []),
+        (OURS, None, "http", "", True, [proof]),
+        (THIRD, None, "peer", A.hex(), False, []),
+    ]

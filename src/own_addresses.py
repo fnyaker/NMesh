@@ -68,7 +68,7 @@ def network_of(ip) -> str:
     """The network a witness speaks from, coarse on purpose: two identities on
     one machine, or in one rented block, are one witness."""
     text = plain_ip(ip)
-    if not text or not is_global_ip(text):
+    if not is_global_ip(text):
         return "local"
     prefix = 24 if family_of(text) == 4 else 48
     return str(ipaddress.ip_network(f"{text}/{prefix}", strict=False))
@@ -115,12 +115,12 @@ def decode_reach_answer(payload: bytes):
     try:
         scheme = payload[2:2 + size].decode("ascii")
         rest = payload[2 + size:]
-        if len(rest) < 3 or len(rest) > 2 + _MAX_IP_TEXT:
+        if len(rest) > 2 + _MAX_IP_TEXT:
             return scheme, ok, 0, ""
         dialled = plain_ip(rest[2:].decode("ascii"))
     except UnicodeDecodeError:
         return None
-    if not dialled:
+    if not dialled:             # not said, or not an address
         return scheme, ok, 0, ""
     return scheme, ok, struct.unpack("!H", rest[:2])[0], dialled
 
@@ -164,11 +164,10 @@ class OwnAddresses:
 
         One slot per source. What it said before is replaced, never added to."""
         ip = plain_ip(ip)
-        if not ip or not is_global_ip(ip):
+        if not is_global_ip(ip):
             return False            # says nothing about the internet
-        self._purge()
+        known = self.knows(ip)      # and drops what has expired
         now = self._clock()
-        known = self.knows(ip)
         key = (source, by if source == PEER else family_of(ip))
         before = self._seen.pop(key, None)
         if source == PEER:
@@ -300,6 +299,7 @@ class OwnAddresses:
     # -- reading ------------------------------------------------------------
 
     def knows(self, ip: str) -> bool:
+        self._purge()
         return any(s.ip == ip for s in self._seen.values()) or any(
             host == ip for host, _port in self._configured)
 
@@ -327,6 +327,7 @@ class OwnAddresses:
 
     def seen_by(self, by: bytes) -> str:
         """The address this peer says it sees us at, or ``""``."""
+        self._purge()
         seen = self._seen.get((PEER, by))
         return seen.ip if seen is not None else ""
 
@@ -420,15 +421,14 @@ def parse_configured(text: str) -> list[tuple[str, int | None]]:
     out: list[tuple[str, int | None]] = []
     for item in (text or "").split(","):
         item = item.strip()
-        if not item:
-            continue
         if plain_ip(item):
             entry = (plain_ip(item), None)
         else:
             pair = split_host_port(item)
             if pair is None:
                 entry = (item, None)
-            elif pair[1].isascii() and pair[1].isdigit() and 0 < int(pair[1]) < 65536:
+            elif (len(pair[1]) <= 5 and pair[1].isascii() and pair[1].isdigit()
+                  and 0 < int(pair[1]) < 65536):
                 entry = (plain_ip(pair[0]) or pair[0], int(pair[1]))
             else:
                 continue
