@@ -827,6 +827,13 @@ descriptor Python opens is close-on-exec (PEP 446), so the listening sockets are
 gone by the time the new image binds them; the node is stopped first anyway,
 because a peer deserves a closed link rather than a reset one.
 
+"The node is stopped first" means **everything** is: the apps and the programs
+started with `--launch` too, by the same bounded stop a signal runs
+(`Shutdown` in `scripts/nmesh_node.py`, handed to the console by
+`WebConsole.set_shutdown`). Stopping the node alone left those programs running
+beside the ones the new image started. A signal that arrives during a restart
+wins: the process ends and does not come back.
+
 `install.sh` writes `Restart=always` into the systemd unit, `KeepAlive` into the
 launchd plist, and `NMESH_SERVICE_MANAGED=1` into **every** unit it writes — the
 runit service under Termux included, which is where it was missing: `runsv`
@@ -893,7 +900,10 @@ exits.
 So the attempt is written to `<data>/autoinstall.json` (0600) **before** the node
 leaves, and read back when it returns:
 
-- the entry names the version the running one now **is** → it worked, forget it;
+- the entry names the version the running one now **is** → it is forgotten, but
+  only once that tree has finished its trial (below). Running is not yet having
+  worked: forgetting at the start is how one crashing release was installed,
+  rolled back and installed again for ever;
 - it names a version this node is **not** running → say so in the release log
   ("did not take"), and count it;
 - `MAX_AUTO_ATTEMPTS` (2) attempts without ever taking → **abandoned**, and the
@@ -911,7 +921,14 @@ before any restart (below) and recorded `refused`: it counts towards
 it as an install that "did not take", because nothing restarted. And a release
 the boot guard **rolled back** is abandoned at once (`AutoInstallJournal.abandon`):
 it was started several times and never stayed up, so it has used its chances in
-one go.
+one go — also when a person had installed it, and whoever packages that version
+again. An installation that was merely **cut short** (power, disk) costs one
+attempt: it says nothing about the release.
+
+**One update at a time.** While a tree is on trial nothing else is installed
+without a person: `updater.pending_version()` names the version that has not
+proved itself, and every unattended path stops there. A person pressing Install
+is never held up by it.
 
 ## When the new version does not start
 
@@ -924,13 +941,31 @@ mesh until somebody walks up to it. Every route that replaces the tree — the
 mesh, GitHub, an operator's press — goes through one swap (`updater._swap_tree`),
 and the swap now ends in two checks.
 
-**Before the restart: does it import?** (`updater.preflight`). The launcher the
-service runs, `scripts/nmesh_node.py`, is run from the new tree with `--help`:
+**One installation at a time** (`.nmesh-update.lock`). The process that moves the
+files holds a kernel lock until it has really finished, whether or not its
+caller is still waiting; a second installation is refused, and a start that
+happens meanwhile leaves the tree alone.
+
+**Before anything moves: does it import?** (`updater._prepare`,
+`updater.preflight`). The new tree is unpacked beside the running one,
+precompiled, checked and written through to the disk there. The launcher the
+service runs, `scripts/nmesh_node.py`, is run from it with `--help`:
 every module the node is built from is imported, the argument parser is built,
 and it exits before anything is bound or written. A failure — or no answer
-within `PREFLIGHT_TIMEOUT` — takes the new tree straight out again, including
-anything it added that the old tree never had, and the install fails with what
-Python said (`PreflightError`). The node never left the version it runs.
+within `PREFLIGHT_TIMEOUT` — fails the install with what Python said
+(`PreflightError`). Nothing installed has moved at that point, so the node never
+left the version it runs.
+
+**The move itself is written down first.** `boot_guard.start_swap` records state
+`swapping` before the first file moves, then the swap is renames only. A power
+cut at any instant leaves either the old tree, the new one on trial, or a
+recorded half-way that the next start undoes. What moves includes the guard, so
+a copy stays at `.nmesh-boot-guard.py`, outside `src/`, and `start.sh` uses it
+when `src/` is not there. `tests/test_update_interrupted.py` kills the installer
+at every disk operation, and the rollback too.
+
+**The backup is the last version that proved itself.** Installing over a tree
+still on trial throws away the tree on trial, never the good one behind it.
 
 **After the restart: does it stay up?** (`src/boot_guard.py`). The swap puts
 the new tree **on trial** (`.nmesh-trial.json` beside it). Every start counts
@@ -944,13 +979,24 @@ know why, and `start.sh` starts again on the restored tree. The node says so
 once it is up — in the release log and on the notice board — and gives that
 release up.
 
+Two refinements decide what counts as a failure:
+
+- **A stop somebody asked for is not a crash.** A node that leaves on a signal
+  takes its count back (`clean_stop`), so three restarts by hand are not a loop.
+- **A node that updated itself has to get back on the mesh.** Installed with
+  nobody watching, on a node that had a link at the time, the trial is marked
+  `needs_link`: staying up is not enough, and with no authenticated link within
+  `LINK_WITHIN` (30 min) the previous version is put back. An installation by a
+  person never asks for this.
+
 Three properties keep the guard from becoming the problem:
 
 - **standard library only, loaded by path** — it runs exactly when the new code
   cannot be trusted to import, and importing it through the package would import
   the node first;
 - **resumable** — a rollback cut short (power, disk) leaves the trial in place
-  and the next start finishes it;
+  (state `rolling_back`) and the next start finishes it, whichever version's
+  guard that start runs;
 - **never the reason a node did not start** — a file it cannot read is no trial,
   a rollback with nothing to go back to stops counting and says so, and any
   error lets the start go on.
@@ -1019,6 +1065,10 @@ describes — so the page never re-derives a rule that lives in Python.
 | `PREFLIGHT_TIMEOUT` | 120 s | for the new tree to import before the swap is undone |
 | `boot_guard.MAX_TRIAL_BOOTS` | 3 | starts a new tree gets to stay up before the previous one is put back |
 | `boot_guard.HEALTHY_AFTER` | 120 s | up this long and the new tree is the tree |
+| `boot_guard.LINK_WITHIN` | 1800 s | for a node that updated itself to be linked again before it goes back |
+| `_RELEASE_FETCH_TIMEOUT` | 3600 s | one whole download, every source included |
+| `updater.INSTALL_TIMEOUT` | 900 s | how long a caller waits for the installation; the lock outlasts the wait |
+| `core_release.MAX_PER_PUBLISHER` | 8 | releases kept per signing key, newest first, so a long history cannot keep the next version out |
 | `MAX_AUTO_ATTEMPTS` | 2 | automatic installs of a release that never takes |
 | `MAX_AUTO_JOURNAL` | 8 | releases the restart guard remembers attempting |
 | `pkg_dir._MAX_ENTRIES` | 512 | package records this node remembers at all |
@@ -1078,6 +1128,15 @@ describes — so the page never re-derives a rule that lives in Python.
   paths that reach outside, a failed swap restoring the previous tree, state and
   virtualenv untouched; a tree that will not import (or hangs importing, or has
   no launcher) taken straight out again, and one that imports put on trial.
+- [`tests/test_update_interrupted.py`](../../tests/test_update_interrupted.py) — a
+  power cut at every disk operation of an installation and of a rollback, two
+  installations at once or before a restart, and what counts as a failed start.
+- [`tests/test_update_unattended.py`](../../tests/test_update_unattended.py) — what a
+  node does with nobody watching: the journal over five crash cycles, one update
+  at a time, the agreement asked for whichever way the release came, a stranger
+  who cannot block an update, downloads that end, and getting back on the mesh.
+- [`tests/mutation/updates.json`](../../tests/mutation/updates.json) — those
+  mechanisms taken out one by one.
 - [`tests/test_boot_guard.py`](../../tests/test_boot_guard.py) — the trial:
   every start counted, a tree that never stays up put back (what it added
   removed, the failed tree kept aside, state untouched), a tree that stays up

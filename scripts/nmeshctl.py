@@ -515,7 +515,11 @@ def cmd_login(args) -> int:
          "label": args.label or f"nmeshctl@{socket.gethostname()}"[:64]},
         here=True)
     if status == 429:
-        raise CtlError("too many attempts — wait a minute")
+        wait = answer.get("retry_after")
+        raise CtlError("too many wrong passwords from this machine — try again "
+                       + (f"in {wait} s" if isinstance(wait, int) else "in a minute"))
+    if status == 503 and answer.get("error") == "busy":
+        raise CtlError("the console is checking other passwords — try again")
     if status != 200 or not answer.get("token"):
         raise CtlError(answer.get("error") or "the console refused the password")
     save_config({"url": url, "token": answer["token"],
@@ -738,6 +742,10 @@ def cmd_fleet(args, console: Console) -> int:
     caps = _caps(args.caps)
     if caps:
         _check_caps(state, caps)
+    elif action == "approve" and (args.caps or args.caps_opt is not None):
+        # "No list" is everything that was asked; an empty one is nothing.
+        raise CtlError("that list names no capability — to refuse: "
+                       "nmeshctl fleet deny", EXIT_USAGE)
     if action == "approve":
         node = _node_arg(state, args.target, "pending_in")
         pending = next((row for row in state.get("pending_in") or []
@@ -751,7 +759,7 @@ def cmd_fleet(args, console: Console) -> int:
             raise CtlError(f"{node} did not ask for {', '.join(wider)} — an "
                            f"approval can only narrow (asked: {', '.join(asked)})",
                            EXIT_USAGE)
-        _fleet_post(console, "approve", {"node": node, "caps": caps or asked})
+        _fleet_post(console, "approve", {"node": node, "caps": caps or asked or None})
         print(f"ok  {node} may now: {', '.join(caps or asked)}")
     elif action == "deny":
         node = _node_arg(state, args.target, "pending_in")

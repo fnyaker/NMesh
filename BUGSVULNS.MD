@@ -18,13 +18,24 @@ may still be an adversary.
 - **9 — high — `RELEASE_FETCH` blocks the receive loop and reflects 48 KB to an unverified id** — partly fixed
 - **52 — medium — Receive loops still await their sends (open)** — open
 - **53 — low — Every new link costs a ~360 kB catch-up burst each way (open)** — open
-- **81 — low — `test_spool_transport::test_bidirectional_over_directory` lost one message, once** — open
+- **81 — low — `test_spool_transport::test_bidirectional_over_directory` lost one message, once** — believed fixed, not proven
 - **93 — medium — A liboqs built before the lock, or left in a cache, is reused unproven** — open
-- **115 — medium — liboqs 0.16.0 carries two advisories, in code a node never calls** — fixed for new builds; open for libraries already built
+- **115 — medium — liboqs 0.16.0 carries four advisories, in code a node never calls** — fixed for new builds; open for libraries already built
 - **116 — low — The container runs as root** — open
+- **143 — high — No abuse report made by an app through the connector ever reaches the node** — open
+- **144 — medium — Fleet takes update output and installation progress from a node other than the one asked** — open
+- **145 — low — A chat receipt is believed whoever sent it** — open
+- **160 — high — An end-to-end answer can be replayed as a link handshake answer** — open
+- **161 — high — An invitation can be relayed by a machine in the middle** — open
+- **162 — medium — A far end that vanishes is noticed after about 80 seconds** — open
+- **163 — low — An expired member that has issued certificates reads as a root** — open
+- **164 — low — Fleet hides why an invitation could not be made** — open
+- **165 — low — Reading the networks through `ip` or `ifconfig` blocks the loop** — open
+- **166 — low — A manual connect block does not list the public UDP address STUN found** — open
+- **167 — low — A shared-directory peer known before the update is not dialled again** — open
 - **P20 — 128 MiB of DHT and 16 MiB of session store are large defaults** — partly fixed
 
-9 of 141 findings are open or partly open.
+20 of 176 findings are open or partly open.
 
 ## Open findings in full
 
@@ -322,25 +333,22 @@ have been load-bearing.
 
 ## 81 — low — `test_spool_transport::test_bidirectional_over_directory` lost one message, once
 
-> **Status — open.** Seen twice in CI: run 37657786505 (PR #111), on a commit
-> that touched only the MCP bridge, and run 38392590031 (PR #127), on one that
-> touched only the fuzzer, a release parser and the punch codec. Both times
-> the same direction was lost, the second message of the pair, after 25 s.
+> **Status — believed fixed, not proven.** Seen three times: CI runs 37657786505
+> and 38392590031, and once in a hundred or so local runs before the change
+> below.
 
 **What happens** — after both sessions came up, `host` received `g2h` and
 `guest` never received `h2g` within 25 s.
 
-**Tried, without reproducing it** — 8 serial runs; 12 runs beside 14 busy CPU
-loops; 96 runs, 24 at a time; the whole integration suite under `-n auto` ten
-times; 45 runs of the scenario with every spool write delayed by a random
-0–150 ms. All passed.
+**A mechanism that has exactly this effect** — `SpoolTransport.send` wrote each
+record from its own thread, so two sends in flight could reach the file in either
+order. A message that overtakes the end-to-end answer unlocking it finds no
+session and is dropped, and nobody sends it again. Writes are now one at a time
+and in order
+(`test_spool.py::TestSpoolTransport::test_a_slow_write_is_not_overtaken_by_the_next`).
 
-**Noticed on the way, not shown to matter** — `SpoolTransport.send` writes each
-record from its own `asyncio.to_thread` call, so two sends in flight on one link
-can reach the file in either order. A link is expected to keep order (TCP and
-the UDP layer do). The delayed-write runs above reorder records and still lost
-nothing — the E2E retry recovers — so this is not offered as the cause.
-
+**What is missing** — nobody caught that reordering in a failing run. Close this
+if CI stays quiet; if it comes back, the cause is elsewhere.
 
 ---
 
@@ -366,7 +374,7 @@ happens is a decision.
 
 ---
 
-## 115 — medium — liboqs 0.16.0 carries two advisories, in code a node never calls
+## 115 — medium — liboqs 0.16.0 carries four advisories, in code a node never calls
 
 > **Status — fixed for new builds; open for libraries already built.** Tests:
 > `tests/test_liboqs_lock.py` (`TestWhatIsCompiled`),
@@ -390,6 +398,11 @@ ML-KEM-768 and ML-DSA-65 (`OQS_MINIMAL_BUILD`), with LMS, XMSS and the hazardous
 signing off by name: 26 MB of library becomes 600 KB, and the unit suite passes
 on it. `audit.yml` now reads liboqs's advisories against the lock every week;
 these two are listed in `scripts/liboqs.accepted` with that reason.
+
+**Two more since** (2026-12) — GHSA-4v62-6gqr-8xw7 (SLH-DSA verification) and
+GHSA-454p-339c-wp9p (CROSS verification), both out-of-bounds reads. Neither
+algorithm is compiled any more, so they are listed with the same reason. A
+library built before that change still holds them, unreachable like the rest.
 
 **Still open** — a library a host built before this change (`start.sh` reuses
 one whose stamp matches the lock) keeps its LMS code until the lock moves; it
@@ -421,6 +434,138 @@ entrypoint (take ownership of `/data`, then `setpriv` to an `nmesh` account
 with the socket's group) has to move all three without breaking a node that
 updates. Trivy's rule DS-0002 is set aside in `.trivyignore` until it does.
 
+
+---
+
+## 143 — high — No abuse report made by an app through the connector ever reaches the node
+
+`AppGuard._report` hands `ConnectorClient.report_abuse` a `NodeID`, and the
+client calls `bytes()` on it, which raises `TypeError` in a background task. So
+"every app judges, the node decides" has never worked for an app attached
+through the connector: the node hears nothing.
+
+Reproduce: two loopback nodes with chat on, send a 120 MB file from a 0.4.123
+sender; the receiver's allowance overflows, the traceback appears and the node
+records no report.
+
+Left open on purpose. The conversion is one line, but it switches on a sanction
+that has never run, against honest peers of 0.4.123 and before whose large files
+still overflow that allowance. It is to be decided with the rework of the
+sanctions, not slipped into a repair release.
+
+## 144 — medium — Fleet takes update output and installation progress from a node other than the one asked
+
+`FleetApp._on_update_output` and `_on_provision_progress` match the request id
+and not the sender. A managed node that learned another's request id could write
+into that output, or plant a provisioning record. Read in the code, not
+reproduced; the id is random and travels end-to-end encrypted.
+
+## 145 — low — A chat receipt is believed whoever sent it
+
+`ChatBridge._apply_receipt` looks the message up by id and does not compare the
+sender with the conversation. Whoever knows a message id can mark it delivered
+or read. Read in the code, not reproduced.
+
+---
+
+## 160 — high — An end-to-end answer can be replayed as a link handshake answer
+
+> **Status — open.**
+
+**Where** — `src/node.py`, `_handle_e2e_handshake` and `_handle_handshake_ack`.
+
+**What happens** — both answers sign `nonce ‖ ciphertext ‖ DSA key`, with no word
+in the signature saying which exchange it belongs to, and the nonce is chosen by
+whoever asks. A member in the middle of a link can present the link's challenge
+as the nonce of an end-to-end handshake with the node being impersonated, and put
+the signed answer on the link.
+
+**Limit** — the ciphertext is encapsulated to the key the asker sent, so this
+takes an attacker already in the network and on the path.
+
+**Fixing it** — a domain in every signature. That changes the wire format; it is
+in the specification of version 2 of the protocol and cannot be done beside
+0.4.x nodes.
+
+---
+
+## 161 — high — An invitation can be relayed by a machine in the middle
+
+> **Status — open.**
+
+**Where** — `src/invite.py`, the `INVITE` / `HANDSHAKE` exchange.
+
+**What happens** — `HMAC(code, challenge)` names neither end, and the inviter
+never proves it knows the code. A machine on the path of a **typed** invitation
+passes the proof on, becomes the member, and hands the joiner a root of its own.
+A ticket with a relay names its inviter, and is refused; one with only an address
+does not.
+
+**Fixing it** — a password-authenticated exchange bound to both identities,
+version 2 of the protocol. Until then, invite over a network you trust.
+
+---
+
+## 162 — medium — A far end that vanishes is noticed after about 80 seconds
+
+> **Status — open.**
+
+**What happens** — a machine that crashes, or a NAT that moves its port, sends
+nothing. The link is held until its keepalive gives up, and data sent on it
+meanwhile is lost unless another path is known. A change on **this** side is
+noticed within seconds and probed at once.
+
+**Fixing it** — faster probing on a link that has traffic waiting, which the
+keepalive accord has to allow. Step 2.4 of the plan.
+
+---
+
+## 163 — low — An expired member that has issued certificates reads as a root
+
+> **Status — open.**
+
+**Where** — `trust_status` in `src/node.py`. A node whose own membership ran
+out but which invited others is reported as a root, so it is not told that it has
+expired and `_require_membership` lets it go on inviting.
+
+---
+
+## 164 — low — Fleet hides why an invitation could not be made
+
+> **Status — open.**
+
+**Where** — `_issue_invitation` in `src/apps/fleet.py` drops the reason the node
+gives, so the page shows a general failure.
+
+---
+
+## 165 — low — Reading the networks through `ip` or `ifconfig` blocks the loop
+
+> **Status — open.**
+
+**Where** — `_networks_from_command` in `src/ip_utils.py`: up to five seconds for
+each of two commands, on the systems where neither `/proc` nor the ioctl
+answers (macOS, BSD). Linux never gets there.
+
+---
+
+## 166 — low — A manual connect block does not list the public UDP address STUN found
+
+> **Status — open.**
+
+**What happens** — the block carries what is announced. An address only STUN
+vouches for is not announced until somebody has reached it, so a node behind a
+box offers no UDP address in the two-step exchange, though a punch could use it.
+
+---
+
+## 167 — low — A shared-directory peer known before the update is not dialled again
+
+> **Status — open.**
+
+**What happens** — `spool://` addresses are dialled only when this node itself
+joined through them, which older state files did not record. After an update such
+a link comes back when the other end dials, or after one manual join.
 
 ---
 
@@ -485,10 +630,14 @@ nobody knew was load-bearing.
 - **`config.py`.** Bounded in bytes, lines, value length and list length, with
   per-setting coercion and no way for a value to become a path outside what the
   setting means.
-- **The console's session handling.** `HttpOnly` + `SameSite=Strict` + `Secure`
-  removes the CSRF surface; tokens are 32 random bytes with a sliding idle TTL
-  under a lock; a password change revokes every other session but keeps the
-  caller's.
+- **The console's session handling.** Tokens are 32 random bytes with a sliding
+  idle TTL under a lock; a password change revokes every other session but keeps
+  the caller's. The cookie is `HttpOnly`, `SameSite=Strict`, named after the
+  node, and `Secure` with a `__Host-` name under TLS. `SameSite` alone did
+  **not** remove the CSRF surface, since it ignores the port (141): a `POST`
+  carried by the cookie, and the login, must now come from the console's own
+  origin. DNS rebinding is not blocked by a host list; a rebound page holds no
+  cookie and can only guess the password, throttled per address.
 - **HTML escaping in the pages.** `esc()` is a correct escaper and is applied
   consistently — `linkify` escapes *before* linkifying, and the URL pattern
   cannot re-introduce a raw delimiter. The one gap is **35**.
@@ -503,6 +652,37 @@ the order they were found in; severity is stated per entry as above.
 
 
 ---
+
+# Found by the test bench (2026-12-29)
+
+Open, held by a strict expected failure that the fix must unmark. The others are
+fixed: 151, 156 and 157 in the index.
+
+- **high — Approving a Fleet request with only an unknown right grants all of
+  it.** The bridge reduces the list to `[]`, which the app reads as "nothing
+  said". `tests/test_refusals_apps.py::TestApprovingFromTheConsole`.
+
+# Found while repairing installation and updates (2026-12-29)
+
+Open. None of them costs a node its identity or its membership.
+
+- **medium — A stale console tab puts old settings back.** The settings page
+  sends every field, not the ones that changed. Open it in two tabs, save a
+  change in one, then save the other: the first change is undone.
+- **medium — Fleet can stop the node's own container.** Updating or removing its
+  own stack is refused, but the single-container action (`fleet_docker.act`)
+  does not make that check: press Stop on the container the node runs in and
+  the machine leaves the mesh.
+- **low — A write of `node.certs` or of the pseudonym book that fails is not
+  tried again** until something else changes, and nothing says so. Fill the
+  disk, join, free the disk, stop the node with `SIGKILL`.
+- **low — The console listens on IPv4 only.** `console_host = ::1` is reported
+  and retried, never opened.
+- **low — Enrolling a machine already in the ledger resets its log policy**, and
+  a full ledger drops the approved request without showing why
+  (`fleet_state.add_managed`, `approve_enrolment`).
+- **low — A mount point with a space in its name is missing from Fleet's disk
+  status.**
 
 ## Index of every finding
 
@@ -588,7 +768,7 @@ the order they were found in; severity is stated per entry as above.
 | 78 | medium | A node with many interfaces announced no UDP address | fixed |
 | 79 | low | The map said "measuring" for links it had refused to bundle | fixed |
 | 80 | low | Every GET page route failed through MCP | fixed |
-| 81 | low | `test_spool_transport::test_bidirectional_over_directory` lost one message, once | open |
+| 81 | low | `test_spool_transport::test_bidirectional_over_directory` lost one message, once | believed fixed, not proven |
 | 82 | low | A needless fast retransmit was counted as a spurious timeout | fixed |
 | 83 | high | A mesh grown by invitations stopped working after a few generations | fixed (chain compaction) |
 | 84 | high | Compaction made every compacted member depend on the root | fixed before any node ran it (introduced by the fix for 83 in |
@@ -622,13 +802,48 @@ the order they were found in; severity is stated per entry as above.
 | 112 | medium | The image scanner held the Docker socket on a runner about to push | fixed |
 | 113 | medium | A release published an image no test and no scan had seen | fixed |
 | 114 | low | The base image every test ran in was never traced to a build | fixed |
-| 115 | medium | liboqs 0.16.0 carries two advisories, in code a node never calls | fixed for new builds; open for libraries already built |
+| 115 | medium | liboqs 0.16.0 carries four advisories, in code a node never calls | fixed for new builds; open for libraries already built |
 | 116 | low | The container runs as root | open |
 | 117 | high | Fleet never recognised a Portainer stack, and updating one through Portainer erased its environment | fixed |
 | 118 | medium | A stack update was reported failed after 25 seconds while it went on running | fixed |
 | 119 | low | The Docker and Logs panels did not load when opened | fixed |
 | 120 | low | A Portainer token could be configured over plain HTTP to any host, and compose was assumed from a `docker` binary | fixed |
 | 121 | high | Descriptors were given back late, and swallowed failures were written without limit | fixed |
+| 130 | high | An approval, or an installation, with no right ticked granted every right | fixed |
+| 131 | high | The connector's shared token opened any app's section, and was printed at every start | fixed (an id nobody has claimed is still open to it, by design) |
+| 132 | high | After a timeout, an app was given each answer to the previous question | fixed (in the client: an app carrying an old copy keeps it) |
+| 133 | high | `manage` alone could change what `govern` protects: publishing, quorum, console exposure | fixed |
+| 134 | high | A line separator inside a configuration value became a second setting, `launch` included | fixed |
+| 135 | high | A managed node could put markup in the Fleet page, or blank it with a malformed status | fixed |
+| 136 | high | Interrupted file transfers never ended, and eight of them blocked every later file of that person | fixed |
+| 137 | high | An app could flood the node's own alerts off the board | fixed |
+| 138 | high | Fleet dropped answers past 64 jobs, and its counters never came back | fixed |
+| 139 | medium | A revoked operator kept receiving the log and the links it followed | fixed |
+| 140 | medium | Five wrong passwords from anywhere locked the owner out | fixed (per address; behind a proxy that hides its clients they share one) |
+| 141 | medium | The console accepted a cookie-borne `POST` from another service on the same host | fixed |
+| 142 | medium | `NMESH_CONSOLE_PASSWORD` was inherited by every program the node started | fixed, except the update preflight in `updater.py` |
+| 143 | high | No abuse report made by an app through the connector ever reaches the node | open |
+| 144 | medium | Fleet takes update output and installation progress from a node other than the one asked | open |
+| 145 | low | A chat receipt is believed whoever sent it | open |
+| 150 | critical | A chain was accepted from anybody who had seen it, on all four handshakes | fixed: `verify_chain_of` (`tests/test_refusals_handshake.py`) |
+| 151 | critical | A host could plant another network's root in the node it invited | fixed: `_chain_holds` (`tests/test_refusals_handshake.py`) |
+| 152 | high | Any member could cut any node off with a revocation of its own | fixed: `reaches` / `known` (`tests/test_node_breaches.py`) |
+| 153 | high | Three wrong codes a minute from anybody shut every invitation | fixed: limits on whoever presents (`tests/test_refusals_handshake.py`) |
+| 154 | high | A code was spent before the join completed | fixed: reserved, then spent on the first packet |
+| 155 | high | A hole punch taught a node its neighbour's address as its own, and one peer could fill the whole list | fixed: `own_addresses.py` |
+| 156 | high | The first message to a node reachable only through a relay could be lost for good | fixed: a path nobody answered on is not ranked (`tests/test_unproven_path.py`) |
+| 157 | high | A membership was lost by stopping the node within two seconds of joining | fixed: `_keep_membership` (`tests/test_membership_on_disk.py`, and the lab) |
+| 158 | medium | liboqs-python pads short inputs, so two different ciphertexts could be one | fixed: exact lengths in `crypto.py` |
+| 159 | low | A shared-directory link could close its file under a write in progress | fixed: `_close_out` |
+| 160 | high | An end-to-end answer can be replayed as a link handshake answer | open |
+| 161 | high | An invitation can be relayed by a machine in the middle | open |
+| 162 | medium | A far end that vanishes is noticed after about 80 seconds | open |
+| 163 | low | An expired member that has issued certificates reads as a root | open |
+| 164 | low | Fleet hides why an invitation could not be made | open |
+| 165 | low | Reading the networks through `ip` or `ifconfig` blocks the loop | open |
+| 166 | low | A manual connect block does not list the public UDP address STUN found | open |
+| 167 | low | A shared-directory peer known before the update is not dialled again | open |
+| 168 | medium | A write the disk refused, or a table that changed under it, was taken for done | fixed: said, and tried again after a minute (`tests/test_membership_on_disk.py`) |
 | P1 | perf | The packet dispatch table is rebuilt for every packet | fixed |
 | P2 | perf | `NodeID.distance` is a Python loop over 20 bytes | fixed |
 | P3 | perf | `get_closest` materialises and sorts the whole routing table | fixed |

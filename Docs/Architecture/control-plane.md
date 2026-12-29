@@ -91,7 +91,9 @@ reply     {"v": 1, "id": "7f3a", "ok": true,  "result": {…}}
   holds the translation to HTTP, once, at the door.
 * `detail` is the refusal that has a shape as well as a sentence. The settings
   form is the case that matters: "some settings were refused" is not actionable,
-  `{"rejected": ["console_port: …"]}` is.
+  `{"rejected": ["console_port: …"]}` is. `config.save` also refuses there an
+  address it just failed to open (`settings.address_problems`): it blocks, so it
+  runs in the caller's thread, never on the loop.
 * Decoding is hostile-input first: a size cap **on the bytes** before parsing, a
   type check on every field, a bound on every string, and no recursion of our
   own — the *parser* recurses, so a frame of nothing but brackets is refused by
@@ -173,9 +175,11 @@ refused the 8 kB signing key `releases.publish` takes. So its shape is checked
 is handed on untouched for the target operation's own `bind` to judge. One
 authority per argument, and it is the operation that declared it.
 
-A `document`'s leaves may not contain a newline, and that is not a nicety.
-These values are written into a configuration file, one `name = value` per
-line, so a newline in a value makes a **second setting** rather than a longer
+A `document`'s leaves (and a `line`) may not contain a line break, and that is
+not a nicety — nor is it only `\n`: the vertical tab, the form feed, `\x1c` to
+`\x1e`, `\x85` and the Unicode separators U+2028 and U+2029 each end a line for
+somebody. These values are written into a configuration file, one `name = value`
+per line, so a break in a value makes a **second setting** rather than a longer
 one — which is how a value for `spool`, editable here, wrote a `launch` line,
 which deliberately is not (`gotchas.md`, "a value with a newline in it is not
 one value"). The file layer refuses it too: a check in one layer is a check
@@ -354,6 +358,30 @@ What each of them covers:
 | `packages.trust` `subscribe` `install` | the same decision, reached through a record |
 | `keys.*` (bar the overview) | private keys this node holds, and the passphrases over them |
 | `join.invite` `ticket` `block` | who is let into its network — a credential, not a setting |
+| `trust.*` | which roots it accepts, whose memberships and grudges it drops, whose word it counts |
+| `apps.permit` `grant` `forget` | what an app may do here (`grant` is `permit` under its older name) |
+| some settings of `config.save` | the same decisions under a setting's name, below |
+
+**A setting is classified like an operation.** `config.save` is one operation
+over the whole file, and while it asked for `manage` alone, `release_quorum`,
+`release_auto_publish` and `update_branch` were the first two rows of this table
+through another door. So `MANAGED` (`src/control/modules/settings.py`) names the
+settings `manage` may write; every other one — those three, `no_abuse_gossip`,
+and what opens or moves the door the node is managed through (`console_host`,
+`console_port`, `no_tls`, `connector_port`) — needs `govern`, and so does one
+added tomorrow until somebody classifies it. What counts is what *changes*: a
+form sends every field back, and leaving a value alone takes no right. A refused
+save applies nothing, names the settings in `detail.rejected`, and `config.get`
+answers `editable: false` for them to a console that may not write them. An app
+is asked for the permission that names the decision instead: `control.updates`
+for the first three, `control.trust` for the gossip. `launch` and the other
+file-only settings are nobody's to write from here, whatever they hold.
+
+**The older routes outside the plane ask for the same.** `/api/relay/invite` and
+`/api/connect/accept` hand out a way into the network, `/api/app/publish` and
+`/api/store/publish` sign in the node's name; the relay reaches them by path, so
+the console holds a replayed call to `govern` there itself
+(`webconsole._GOVERN_ROUTES`).
 
 `store` stays on `manage`, and the distinction is worth stating: installing a
 **node release** replaces the code this process is running, while installing an
@@ -431,7 +459,7 @@ keeps working, with one implementation behind it.
 | Module | Operations | Older route |
 |---|---|---|
 | `node` | `state` `list` `ping` `ping_node` `speedtest`~ `forget` `rootcert` `restart` `retry`~ | `/api/state`, `/api/nodes`, `/api/ping`, `/api/ping/node`, `/api/nodes/forget`, `/api/rootcert`, `/api/restart`, `/api/peers/retry` |
-| `trust` | `add` `untrust` `revoke` `forgive` `accept_change` `witness` | `/api/trust`, `/api/trust/*` |
+| `trust` | `add`\* `untrust`\* `revoke`\* `forgive`\* `accept_change`\* `witness`\* | `/api/trust`, `/api/trust/*` |
 | `network` | `probe` `recheck` `dynamic` `balance` `mlo` `punch` `punch_keepalive` `punch_open` `discovery` `udp` `listen` `unlisten` | `/api/reachability/probe`, `/api/net/recheck`, `/api/addressing/*`, `/api/mlo`, `/api/punch*`, `/api/lan/discovery`, `/api/udp`, `/api/listen`, `/api/unlisten` |
 | `config` | `get` `save` `profile` | `/api/config` |
 | `transports` | `options` `save` | `/api/transports` |
@@ -441,14 +469,18 @@ keeps working, with one implementation behind it.
 | `pseudo` | `get` `search` `save` `lookup`~ | `/api/pseudo` (`?q=`, `?wide=1`) |
 | `control` | `catalogue` `changes` | — |
 | `jobs` | `start` `poll` `list` `forget` | — (new) |
-| `apps` | `catalogue` `call` `list` `set` `grant` `permissions` `permit`\* `forget`\* `token`° `api` | `/api/app-api`, `/api/app-call`, `/api/apps/*` |
+| `apps` | `catalogue` `call` `list` `set` `grant`\* `permissions` `permit`\* `forget`\* `token`° `api` | `/api/app-api`, `/api/app-call`, `/api/apps/*` |
 | `releases` | `overview` `check`~ `apply`\*~ `publish`\*~ `install`\*~ `trust`\* `untrust`\* `auto`\* `endorse`\* | `/api/releases`, `/api/releases/*`, `/api/update/check`, `/api/update/apply` |
 | `packages` | `search` `held` `entry` `lookup`~ `describe`~ `install`\*~ `trust`\* `subscribe`\* | `/api/packages`, `/api/packages/<id>`, `/api/packages/*` |
 | `keys` | `overview` `create`\*~ `adopt`\*~ `offer`\*~ `accept`\*~ `refuse`\* `forget`\* | `/api/keys`, `/api/keys/*` |
 | `store` | `overview` `list` `install` `update` `uninstall` | `/api/store`, `/api/store/catalog`, `/api/store/installed`, `/api/store/install|update|uninstall` |
 | `transfer` | `kinds` `fetch`~ `take` `offer` `put` `commit`~ `drop` | `/api/packages/<id>/download`, `/api/app/publish`, `/api/store/publish` |
-| `join` | `network` `invite`\* `ticket`\* `block`\* `use_block` | `/api/join`, `/api/invite`, `/api/ticket`, `/api/invite/block`, `/api/join/block` |
+| `join` | `network` `invite`\* `ticket`\* `block`\* `use_block` `status` | `/api/join`, `/api/invite`, `/api/ticket`, `/api/invite/block`, `/api/join/block` |
 | `web` | `routes` `request`° | — (new) |
+
+`join.network` and `join.use_block` may answer `{"pending": true}`: the join is
+still running and `join.status` says how it ends. That is neither a success nor
+a failure, and a page must not report either one.
 
 `\*` needs the fleet's `govern` capability as well as `manage`. `~` travels as a
 **job** — `jobs.start` hands back a ticket, `jobs.poll` answers what became of

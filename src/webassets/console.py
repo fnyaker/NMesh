@@ -405,7 +405,6 @@ INDEX_HTML = """<!doctype html>
                     <option value="300" data-i18n="node.5_minutes">5 minutes</option>
                     <option value="600" selected data-i18n="console.10_minutes">10 minutes</option>
                     <option value="3600" data-i18n="node.1_hour">1 hour</option>
-                    <option value="21600" data-i18n="console.6_hours_maximum">6 hours (maximum)</option>
                   </select></label>
                 <button id="tk-make" class="primary" data-i18n="console.create_invitation">Create invitation</button>
                 <div id="tk-qr" class="qr-holder"></div>
@@ -1359,7 +1358,7 @@ CONSOLE_PAGE_CSS = """
   flex-direction:column;gap:2px;padding:2px;background:var(--surface);
   border:1px solid var(--border);border-radius:var(--r-md);box-shadow:var(--shadow-1)}
 .map-zoom button{width:30px;min-height:30px}
-#transport-blocks [data-panel]{display:flex;flex-direction:column;gap:var(--s-4)}
+#transport-blocks [data-view-panel]{display:flex;flex-direction:column;gap:var(--s-4)}
 #transport-blocks [data-facts]:empty{display:none}
 #transport-blocks h3{margin-bottom:calc(-1 * var(--s-2))}
 .map-hint{position:absolute;left:var(--s-3);bottom:var(--s-3);pointer-events:none}
@@ -1512,16 +1511,11 @@ $("login-form").addEventListener("submit", async (event) => {
   setMessage("login-error", "");
   const button = event.submitter || $("login-form").querySelector("button");
   await withBusy(button, async () => {
-    try{
-      const response = await fetch("/api/login", {method:"POST",
-        headers:{"Content-Type":"application/json"},
-        body: JSON.stringify({password: $("password").value})});
-      const data = await response.json().catch(() => ({}));
-      if(!response.ok){ setMessage("login-error", data.error || "Login failed", true); return; }
-      SESSION.set(data.token);
-      $("password").value = "";
-      enterConsole();
-    }catch(_){ setMessage("login-error", t("console.console_is_not_reachable"), true); }
+    const {token, error} = await signIn($("password").value);
+    if(!token){ setMessage("login-error", error, true); return; }
+    SESSION.set(token);
+    $("password").value = "";
+    enterConsole();
   });
 });
 $("logout").addEventListener("click", async () => {
@@ -1540,7 +1534,7 @@ function onRoute(section, sub){
   if(section !== "network" || sub !== "join") stopScan();
   // Who else can let somebody in. Read on entry rather than on a timer: the
   // grants behind it change when a human accepts one, not second by second.
-  if(section === "network" && sub === "join") loadIssuers();
+  if(section === "network" && sub === "join"){ loadIssuers(); followJoin("tk-scan-status", true); }
   if(section === "network" && sub === "peers") refreshPeers();
   if(section === "network" && sub === "reach") loadTransportOptions();
   if(section === "settings" && sub === "appearance") paintPrefs();
@@ -3149,16 +3143,25 @@ async function post(path, body, message){
 }
 // The same, over the control channel — an operation instead of a path, and the
 // node's own sentence when it refuses instead of "control action failed".
-async function run(op, params, message){
+// Applied and written down are two claims. The node says when the second is
+// false, and nothing else on the page would: the change works until a restart.
+function warnUnsaved(data){
+  if(data && data.persisted === false)
+    toast(t("console.applied_not_saved"), "warn", data.note || "");
+}
+async function run(op, params, message, failure){
   try{
-    await CHANNEL.call(op, params || {});
+    const data = await CHANNEL.call(op, params || {});
     toast(message);
+    warnUnsaved(data);
     tick();
     return true;
   }catch(error){
     if(isStale(error)) return false;
-    toast(t("console.control_action_failed"), "danger",
+    toast(failure || t("console.control_action_failed"), "danger",
           isRefused(error) ? error.message : "");
+    // Refused because the page was behind the node, more often than not.
+    tick();
     return false;
   }
 }
@@ -3290,6 +3293,28 @@ $("reach-probe").addEventListener("click", (event) => withBusy(event.target, asy
                     : "No connected node can probe us", data.sent ? "" : "warn");
   }catch(_){ toast(t("console.probe_failed"), "danger"); }
 }));
+// The port the punching listener of a medium is bound to, or null when it is
+// not up. A node answers `hole_punch` for every medium that *can* punch, up or
+// not; only the port in it says that something is bound.
+function punchPort(state, scheme){
+  const info = ((state && state.transport_details) || [])
+    .find((item) => item.scheme === scheme);
+  const port = info && info.hole_punch ? info.hole_punch.udp_port : null;
+  return port == null ? null : port;
+}
+// What removing a listener asks of the node, and whether it is the last one of
+// its medium. The punching listener is not one of the transport manager's: the
+// node answers "does not listen on that" to `unlisten`, and stops it by name.
+function listenerRemoval(state, uri){
+  const scheme = uri.split("://")[0];
+  const port = punchPort(state, scheme);
+  const others = ((state && state.listening) || []).filter((other) =>
+    other !== uri && other.split("://")[0] === scheme);
+  return {scheme, last: !others.length,
+    ...(port !== null && uri.endsWith(":" + port)
+      ? {op:"network.udp", params:{action:"stop"}}
+      : {op:"network.unlisten", params:{uri}})};
+}
 $("transport-blocks").addEventListener("click", async (event) => {
   const block = event.target.closest("[data-scheme]");
   if(!block) return;
@@ -3297,10 +3322,16 @@ $("transport-blocks").addEventListener("click", async (event) => {
 
   const remove = event.target.closest("[data-remove-listener]");
   if(remove){
-    await CHANNEL.call("network.unlisten",
-                       {uri:remove.dataset.removeListener}).catch(() => {});
-    toast(t("console.listener_removed"));
-    tick();
+    const uri = remove.dataset.removeListener, at = CONTEXT.epoch;
+    const {op, params, last} = listenerRemoval(STATE, uri);
+    if(last && !(await confirmAction({danger:true,
+        title: t("console.last_listener_title", {scheme}),
+        body: "<p>" + esc(t("console.last_listener_body", {uri, scheme})) + "</p>",
+        confirmLabel: t("common.remove")}))) return;
+    // The question was about the node on screen when it was asked.
+    if(CONTEXT.epoch !== at) return;
+    await withBusy(remove, () => run(op, params, t("console.listener_removed"),
+                                     t("console.listener_not_removed")));
     return;
   }
   if(event.target.closest("[data-listen-add]")){
@@ -3308,19 +3339,22 @@ $("transport-blocks").addEventListener("click", async (event) => {
     const uri = input.value.trim();
     if(!uri){ toast(t("console.enter_a_listener_uri"), "warn"); return; }
     await withBusy(event.target, async () => {
-      const {ok, error} = await CHANNEL.ask("network.listen", {uri});
-      if(ok){ input.value = ""; toast(t("console.listener_added")); tick(); }
+      const {ok, error, data} = await CHANNEL.ask("network.listen", {uri});
+      if(ok){
+        input.value = ""; toast(t("console.listener_added")); warnUnsaved(data); tick();
+      }
       else toast(error || "Listener failed", "danger");
     });
     return;
   }
   if(event.target.closest("[data-udp-toggle]")){
     if(!STATE) return;
-    const on = (STATE.transport_details || []).some((item) => item.hole_punch);
+    const on = punchPort(STATE, scheme) !== null;
     const port = parseInt(block.querySelector("[data-udp-port]").value, 10);
     if(!on && !(port > 0 && port < 65536)){ toast(t("console.enter_a_valid_udp_port"), "warn"); return; }
-    run("network.udp", on ? {action:"stop"} : {action:"start", port},
-         on ? "UDP stopped" : "UDP started");
+    await withBusy(event.target, () =>
+      run("network.udp", on ? {action:"stop"} : {action:"start", port},
+          on ? t("console.udp_stopped") : t("console.udp_started")));
     return;
   }
   const view = event.target.closest("[data-view]");
@@ -3328,8 +3362,8 @@ $("transport-blocks").addEventListener("click", async (event) => {
     const wanted = view.dataset.view;
     $$("[data-view]", block).forEach((button) =>
       button.setAttribute("aria-selected", button.dataset.view === wanted ? "true" : "false"));
-    $$("[data-panel]", block).forEach((panel) => {
-      panel.hidden = panel.dataset.panel !== wanted;
+    $$("[data-view-panel]", block).forEach((panel) => {
+      panel.hidden = panel.dataset.viewPanel !== wanted;
     });
     return;
   }
@@ -3441,7 +3475,7 @@ function transportBlockHTML(scheme, options, open, view){
     '<button role="tab" data-view="settings" aria-selected="' + (settings ? "true" : "false") +
     '">Settings</button></div>' +
 
-    '<div data-panel="status"' + (settings ? " hidden" : "") + ">" +
+    '<div data-view-panel="status"' + (settings ? " hidden" : "") + ">" +
     '<div class="stats" data-stats></div>' +
     '<dl class="kv" data-facts></dl>' +
     "<h3>Listeners</h3>" +
@@ -3452,7 +3486,7 @@ function transportBlockHTML(scheme, options, open, view){
     "<button data-listen-add>Add listener</button></div>" +
     (extras ? extras() : "") + "</div>" +
 
-    '<div data-panel="settings"' + (settings ? "" : " hidden") + ">" +
+    '<div data-view-panel="settings"' + (settings ? "" : " hidden") + ">" +
     (options.length
       ? '<div class="form-grid">' +
         options.map((field) => optionHTML(scheme, field)).join("") +
@@ -3533,11 +3567,12 @@ function paintTransportLive(state){
     const rtt = live.rtt.length
       ? Math.round(live.rtt.reduce((a, b) => a + b, 0) / live.rtt.length * 10) / 10 : null;
     const mine = listening.filter((uri) => uri.split("://")[0] === scheme);
+    const bound = punchPort(state, scheme);
     const links = info.links || 0;
     setHTML(block.querySelector("[data-summary]"),
       badge(plural(links, "link"), links ? "accent" : "") + " " +
       badge(plural(mine.length, "listener"), "") +
-      (info.hole_punch ? " " + badge("hole punching", "ok") : ""));
+      (bound !== null && state.punch_enabled ? " " + badge("hole punching", "ok") : ""));
     setHTML(block.querySelector("[data-stats]"), [
       ["Links", links],
       ["Latency", rtt == null ? "—" : rtt + " ms"],
@@ -3567,12 +3602,15 @@ function paintTransportLive(state){
     // …and only in a block that carries the controls. Every block runs this,
     // and the tcp one has no port field: reading through it threw, and the
     // throw ended the loop before the blocks after it were painted.
-    const punchable = details.filter((item) => item.hole_punch);
     const port = block.querySelector("[data-udp-port]");
-    if(!punchable.length || !port) return;
-    const on = punchable.length > 0;
-    block.querySelector("[data-udp-toggle]").textContent = on ? "Stop UDP" : "Start UDP";
+    if(!info.hole_punch || !port) return;
+    const on = bound !== null;
+    block.querySelector("[data-udp-toggle]").textContent =
+      on ? t("console.stop_udp") : t("console.start_udp");
     port.disabled = on;
+    // The port that is bound while there is one; a field to fill in otherwise,
+    // and then it is the operator's.
+    if(on) port.value = bound;
     const labels = {punch:["Hole punching", state.punch_enabled],
                     keepalive:["NAT keepalive", state.punch_keepalive],
                     lan:["LAN discovery", state.lan_discovery]};
@@ -4570,6 +4608,22 @@ $("publish-go").addEventListener("click", (event) => withBusy(event.target, asyn
 let CONFIG_FIELDS = [];
 const configFieldId = (name) => "cfg-" + name.replace(/_/g, "-");
 
+const configInputValue = (setting, input) =>
+  setting.kind === "bool" ? input.checked : input.value;
+// Only what the person changed. Sending the whole form made every save answer
+// for every field: one value the node would not take back as it had shown it
+// refused the language and the name with it, and a form left open overwrote what
+// had been changed elsewhere since.
+function changedSettings(fields, read){
+  const changed = {};
+  for(const setting of fields){
+    if(!setting.editable) continue;
+    const value = read(setting);
+    if(value !== undefined && value !== setting.shown) changed[setting.name] = value;
+  }
+  return changed;
+}
+
 function paintConfig(data){
   const pill = $("config-pill"), problems = $("config-problems");
   $("config-fields").innerHTML = ""; $("config-fields-restart").innerHTML = "";
@@ -4644,6 +4698,9 @@ function paintConfig(data){
       label.appendChild(input);
     }
     input.id = id;
+    // What the form showed before anybody touched it, read back through the
+    // control itself: a browser may hold a value in another shape than it came.
+    setting.shown = configInputValue(setting, input);
     // Not editable here means not editable here: `launch` chooses what the node
     // executes, and `data` is the installer's business.
     if(!setting.editable) input.disabled = true;
@@ -4677,12 +4734,12 @@ function savedSentence(data){
   return parts.join(" ") || "Saved — nothing had changed.";
 }
 $("config-save").addEventListener("click", (event) => withBusy(event.target, async () => {
-  const settings = {};
-  for(const setting of CONFIG_FIELDS){
-    if(!setting.editable) continue;
+  const settings = changedSettings(CONFIG_FIELDS, (setting) => {
     const input = $(configFieldId(setting.name));
-    if(!input) continue;
-    settings[setting.name] = setting.kind === "bool" ? input.checked : input.value;
+    return input ? configInputValue(setting, input) : undefined;
+  });
+  if(!Object.keys(settings).length){
+    setMessage("config-status", savedSentence({})); return;
   }
   setMessage("config-status", t("console.saving"));
   try{
@@ -4819,7 +4876,9 @@ function ticketRoutes(data){
     ? " Nobody has connected to this node yet, so the address is untried: if the "
       + "other machine cannot reach it, check that its port is open here."
     : "";
-  return "It works " + routes.join(", and ") + "." + untried;
+  const unheld = data.relay_uri && data.relay_confirmed === false
+    ? " " + t("console.relay_not_confirmed") : "";
+  return "It works " + routes.join(", and ") + "." + untried + unheld;
 }
 
 $("tk-make").addEventListener("click", (event) => withBusy(event.target, async () => {
@@ -4847,7 +4906,7 @@ $("tk-make").addEventListener("click", (event) => withBusy(event.target, async (
     $("tk-text").textContent = text;
     $("tk-out").hidden = !text;
     // The SVG comes from the node, built from the string it just minted.
-    $("tk-qr").innerHTML = data.qr_svg || "";
+    $("tk-qr").innerHTML = qrHTML(data.qr_svg);
     $("tk-routes").textContent = data.ticket ? ticketRoutes(data)
       : ((data.uris || []).length
          ? "A code for " + (data.uris || []).join(", ") + "."
@@ -4863,8 +4922,6 @@ $("tk-copy").addEventListener("click", () => copyText($("tk-text").textContent))
 // to be refused. The node names which one it was (see `console_join`); this
 // adds the only thing it cannot know, which is what the person does next.
 const JOIN_NEXT = {
-  "the invitation was refused":
-    "Ask for a new ticket: each one works once, and expires.",
   "that address could not be reached":
     "Check the other node is running, and reachable from this network.",
   "the other node closed the link":
@@ -4880,7 +4937,48 @@ function joinFailure(answer){
   const parts = [reason.charAt(0).toUpperCase() + reason.slice(1) + "."];
   if(detail) parts.push("(" + detail + ")");
   if(JOIN_NEXT[reason]) parts.push(JOIN_NEXT[reason]);
+  if(reason === "the relay in that invitation did not answer")
+    parts.push(t("console.join_next_relay"));
+  if(reason === "the relay could not reach the node that invited you")
+    parts.push(t("console.join_next_inviter"));
   return parts.join(" ");
+}
+// A join that outlasts its request goes on in the node, which keeps the outcome.
+// Nothing here says "joined" before the node does. `quiet` is a look on arrival:
+// it picks up a join still running and repeats a failure, and says nothing else.
+let JOIN_FOLLOW = 0;
+async function followJoin(where, quiet){
+  const turn = ++JOIN_FOLLOW;
+  for(let missed = 0; missed < 10;){
+    let answer = null;
+    try{ answer = await CHANNEL.ask("join.status"); }catch(_){}
+    if(turn !== JOIN_FOLLOW) return;
+    if(answer && answer.ok){
+      const join = answer.data || {};
+      if(!join.running){ showJoinResult(where, join, quiet); return; }
+      missed = 0; quiet = false;
+      setMessage(where, join.current ? t("console.join_trying", {address: join.current})
+        : t("console.joining_the_handshake_is_post"));
+    }else missed += 1;
+    await new Promise((done) => setTimeout(done, 1000));
+    if(turn !== JOIN_FOLLOW) return;
+  }
+  if(!quiet) setMessage(where, t("console.join_result_unknown"), true);
+}
+function showJoinResult(where, join, quiet){
+  if(join.connected){
+    if(quiet) return;
+    if(where === "tk-scan-status") $("tk-in").value = "";
+    setMessage(where, join.node ? t("console.joined_node", {node: shortId(join.node)})
+      : t("console.joined_the_network"));
+    toast(t("console.joined_the_network"));
+    tick(false);
+    return;
+  }
+  if(!join.reason) return;
+  const tried = (join.tried || []).slice(0, 4).map((row) => row.uri + " — " + row.error);
+  setMessage(where, joinFailure({error: join.reason, detail: {detail: join.detail}}) +
+    (tried.length > 1 ? " " + t("console.join_tried", {list: tried.join("; ")}) : ""), true);
 }
 // One field, and the page works out what was pasted into it. An invitation is
 // base32 and short; a block is base64 and long. Making somebody choose between
@@ -4895,7 +4993,7 @@ $("tk-join").addEventListener("click", (event) => withBusy(event.target, async (
   try{
     const answer = looksLikeTicket(text)
       ? await CHANNEL.ask("join.network", {ticket:text})
-      : await CHANNEL.ask("join.use_block", {block:text});
+      : await CHANNEL.ask("join.use_block", {block:text.replace(/\s+/g, "")});
     const {ok, data} = answer;
     if(!ok){
       // A block this node does not recognise as one of ours may still be a
@@ -4904,6 +5002,8 @@ $("tk-join").addEventListener("click", (event) => withBusy(event.target, async (
       setMessage("tk-scan-status", joinFailure(answer), true);
       return;
     }
+    if(data.pending || data.candidates != null){ followJoin("tk-scan-status"); return; }
+    JOIN_FOLLOW += 1;
     $("tk-in").value = "";
     setMessage("tk-scan-status", data.through === "relay"
       ? t("console.joined_through_a_relay")
@@ -4918,9 +5018,9 @@ async function joinThroughRelay(block){
   try{
     const {ok} = await apiJson("/api/relay/join", "POST", {block});
     if(!ok) return false;
-    $("tk-in").value = "";
     setMessage("tk-scan-status",
       t("console.looking_for_a_relay_that_can_reach"));
+    followJoin("tk-scan-status");
     return true;
   }catch(_){ return false; }
 }
@@ -4988,8 +5088,13 @@ $("pw-save").addEventListener("click", (event) => withBusy(event.target, async (
   if(fresh !== repeat){ setMessage("pw-status", t("console.the_two_new_passwords_do_not_match"), true); return; }
   setMessage("pw-status", t("console.changing"));
   try{
-    const {ok, data} = await apiJson("/api/password", "POST", {current, new:fresh});
-    if(!ok){ setMessage("pw-status", data.error || "Could not change the password", true); return; }
+    const {ok, status, data} = await apiJson("/api/password", "POST", {current, new:fresh});
+    if(!ok){
+      // The same throttle as the sign-in, so the same sentence.
+      setMessage("pw-status", status === 429 || status === 503
+        ? loginRefusal(status, data) : data.error || t("console.could_not_change_the_password"), true);
+      return;
+    }
     setMessage("pw-status", t("console.password_changed") +
       (data.sessions_revoked ? " " + t("console.other_sessions_signed_out", {count: data.sessions_revoked}) : ""));
     toast(t("console.console_password_changed"), "ok");
@@ -5402,8 +5507,8 @@ $("cx-complete").addEventListener("click", (event) => withBusy(event.target, asy
   if(!block){ setMessage("connect-status", t("console.paste_the_reply_first"), true); return; }
   try{
     const {ok, data} = await apiJson("/api/connect/complete", "POST", {block});
-    setMessage("connect-status", ok ? "Trying " + data.candidates + " candidate address(es)…"
-      : (data.error || "Connect failed"), !ok);
+    if(ok) followJoin("connect-status");
+    else setMessage("connect-status", data.error || "Connect failed", true);
   }catch(_){ setMessage("connect-status", t("console.connect_failed"), true); }
 }));
 $("gen-invite").addEventListener("click", (event) => withBusy(event.target, async () => {

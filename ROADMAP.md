@@ -22,13 +22,16 @@ It is the only place to read it.
 
 ### Security and robustness
 
-The audit register tracks nine findings open or partly open
+The audit register lists what is still open or partly open
 ([`BUGSVULNS.MD`](BUGSVULNS.MD)):
 
 - Receive loops still await their sends (52) — the one that needs a per-link
   outbound queue rather than a spawn or a shorter bound.
 - Every new link costs a ~360 kB catch-up burst each way (53).
-- `test_spool_transport` lost one message, once, in CI (81).
+- `test_spool_transport` lost one message in CI: a likely cause is fixed, not
+  proven to be the one (81).
+- The link and invitation exchanges keep two weaknesses that only a new wire
+  format closes: version 2 of the protocol (160, 161).
 - A liboqs built before the lock, or left in a cache, is reused unproven (93).
 - liboqs 0.16.0 carries two advisories in code a node never calls; fixed for
   new builds, open for libraries already built (115).

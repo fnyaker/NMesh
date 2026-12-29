@@ -197,7 +197,16 @@ class TestAutoNAT:
         node._transport_manager.register("tcp", TCPTransport, TCPServer)
         peer = node._peers[0]
         peer.authenticated_id = NodeID(b"\x02" * 20)
+        # We did ask, so the failure flag is all there is to refuse it on.
+        node._note_reach_probe(peer.authenticated_id, "tcp")
         ack = Packet.create(REACH_PROBE_ACK, b"\x02" * 20, node.id.raw,
                             struct.pack("!BB", 3, 0) + b"tcp")
         await node._handle_reach_probe_ack(peer, ack)
         assert "tcp" not in node._inbound_schemes
+        # The same answer saying yes to the same question is believed.
+        node._note_reach_probe(peer.authenticated_id, "tcp")
+        await node._handle_reach_probe_ack(peer, Packet.create(
+            REACH_PROBE_ACK, b"\x02" * 20, node.id.raw,
+            struct.pack("!BB", 3, 1) + b"tcp"))
+        assert "tcp" in node._inbound_schemes
+        await node.stop()

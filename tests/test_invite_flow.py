@@ -1,4 +1,5 @@
 import asyncio
+import os
 import pytest
 from src.node import (MeshNode, CHALLENGE, INVITE, INVITE_ACK,
                       HANDSHAKE, _ACK_ACCEPTED, _ACK_REJECTED)
@@ -104,10 +105,12 @@ class TestHandleInvite:
         ack = next(p for p in fake.sent if p.type == INVITE_ACK)
         assert ack.payload[0] == _ACK_REJECTED
 
-    async def test_valid_invite_consumes_code(self):
+    async def test_valid_invite_is_accepted_and_not_yet_spent(self):
+        """Spent when the join completes, not when the code is proved: a link cut
+        in between used to burn it (`test_invitation_lifecycle.py`)."""
         node, fake = await make_node()
         code = node.generate_invite()
-        node.generate_invite()  # second code — only the matching one is consumed
+        other = node.generate_invite()
         challenge = node._invite.generate_challenge()
         node._peers[0].pending_challenge = challenge
         response = compute_response(code, challenge)
@@ -115,8 +118,31 @@ class TestHandleInvite:
         fake.inject(pkt)
         await asyncio.sleep(0.05)
         await node.stop()
-        # one code consumed, one remains
-        assert node._invite.has_code()
+        assert next(p for p in fake.sent if p.type == INVITE_ACK
+                    ).payload[0] == _ACK_ACCEPTED
+        assert sorted(node._invite.live_codes()) == sorted([code, other])
+
+    async def test_a_code_admits_one_node_and_not_a_second(self):
+        """The same code, answered correctly on a second link, once the first
+        node has proved its key with it."""
+        node, first = await make_node()
+        code = node.generate_invite()
+        second = FakeTransport()
+        await node._on_new_transport(second)
+        links = [(node._peers[0], first), (node._peers[1], second)]
+        answers = []
+        for peer, wire in links:
+            challenge = node._invite.generate_challenge()
+            peer.pending_challenge = challenge
+            await node._handle_invite(peer, Packet.create(
+                INVITE, NodeID.generate().raw, node.id.raw,
+                compute_response(code, challenge)))
+            answers += [p.payload[0] for p in wire.sent if p.type == INVITE_ACK]
+            if peer.invite_accepted:
+                node._invite.reserve(code, os.urandom(20))
+        await node.stop()
+        assert answers == [_ACK_ACCEPTED, _ACK_REJECTED]
+        assert [peer.invite_accepted for peer, _ in links] == [True, False]
 
     async def test_invalid_invite_records_failure(self):
         node, fake = await make_node()

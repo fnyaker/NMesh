@@ -123,6 +123,7 @@ class TestTicketThroughARelay:
             ticket = await A.issue_join_ticket(600)
             assert ticket["uri"] == ""
             assert ticket["relay_uri"] == f"tcp://127.0.0.1:{base}"
+            assert ticket["relay_confirmed"] is True
 
             from src import join_ticket
             parsed = join_ticket.decode(ticket["ticket"])
@@ -132,7 +133,7 @@ class TestTicketThroughARelay:
             # QR code.
             from src.node import _h_code
             async with asyncio.timeout(10):
-                while _h_code(parsed["code"]) not in R._offers:
+                while (A.id.raw, _h_code(parsed["code"])) not in R._offers:
                     await asyncio.sleep(0.02)
 
             outcome = await B.console_use_ticket(ticket["ticket"])

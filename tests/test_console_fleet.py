@@ -441,6 +441,77 @@ class TestFleetRoutes:
             await host.stop_all()
             await node.stop()
 
+    async def test_nothing_ticked_grants_nothing_through_the_route(self):
+        """The dialog says "what you leave ticked is exactly what it holds". An
+        empty list came back as everything the stranger had asked for."""
+        node, console, host, built = await _make(enabled=True)
+        try:
+            _status, token = await _login(console)
+            app, peer = built["app"], "cc" * 20
+            for ticked in ([], ["statsu"], "full"):
+                app.state.add_pending_in(peer, b"\x01" * 32, caps=["full"],
+                                         label="x", proof=b"")
+                status, _, _, answer = await _post(
+                    console, "/api/fleet/approve", token,
+                    {"node": peer, "caps": ticked})
+                assert status == 400 and answer["ok"] is False and answer["error"]
+                assert app.state.operator(peer) is None, ticked
+                assert await asyncio.to_thread(
+                    console._fleet.approve, peer, ticked) is False
+                assert app.state.operator(peer) is None, ticked
+            status, _, _, answer = await _post(
+                console, "/api/fleet/approve", token, {"node": peer, "caps": ["full"]})
+            assert status == 200 and answer["ok"] is True and "error" not in answer
+            assert app.state.operator(peer)["caps"] == ["full"]
+            # And a rights change with no list in it is not "no rights".
+            status, _, _, answer = await _post(
+                console, "/api/fleet/caps-set", token, {"node": peer})
+            assert status == 400 and answer["error"]
+            assert app.state.operator(peer)["caps"] == ["full"]
+        finally:
+            console.stop()
+            await host.stop_all()
+            await node.stop()
+
+    async def test_a_refused_action_says_so_in_one_shape(self):
+        """``ok`` false and a sentence, whatever the route: a page reading
+        neither announced success on the actions that had been refused."""
+        node, console, host, built = await _make(enabled=True)
+        try:
+            _status, token = await _login(console)
+            built["app"]._repo_root = "/nowhere"
+            stranger, target = "dd" * 20, [{"ip": "192.0.2.5"}]
+            deploy = {"targets": target, "username": "bob", "password": "x"}
+            for route, body in (
+                    ("enrol", {"node": stranger, "caps": []}),
+                    ("approve", {"node": stranger, "caps": ["status"]}),
+                    ("deny", {"node": stranger}),
+                    ("revoke", {"node": stranger}),
+                    ("caps-request", {"node": stranger, "caps": ["shell"]}),
+                    ("caps-drop", {"node": stranger, "caps": ["shell"]}),
+                    ("caps-set", {"node": stranger, "caps": ["shell"]}),
+                    ("scan", {"node": "nothex"}),
+                    ("provision", {"targets": []}),
+                    ("provision", dict(deploy, caps=[])),
+                    ("provision", dict(deploy, caps=["statut"])),
+                    ("provision", dict(deploy, node=stranger, caps=[])),
+                    ("input", {"node": stranger, "sid": "zz", "data": ""}),
+                    ("docker", {"node": stranger, "op": "stacks"}),
+                    ("groups", {"op": "remove", "group": "none"}),
+                    ("no-such-action", {"node": stranger})):
+                status, _, _, answer = await _post(console, "/api/fleet/" + route,
+                                                   token, body)
+                assert status in (400, 404, 502), (route, body, answer)
+                assert answer["ok"] is False, (route, answer)
+                assert answer["error"].strip(), (route, answer)
+            status, _, _, answer = await _post(console, "/api/fleet/status", token,
+                                               {"node": stranger})
+            assert status == 200 and answer["ok"] is True and answer["rid"]
+        finally:
+            console.stop()
+            await host.stop_all()
+            await node.stop()
+
     async def test_caps_routes_refuse_junk(self):
         node, console, host, built = await _make(enabled=True)
         try:

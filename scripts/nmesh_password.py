@@ -15,6 +15,10 @@ it in ``ps``.
 
 The node reads its credential at startup, so a change takes effect when it
 restarts.
+
+Run as root on a node that has an account of its own, it becomes that account
+first: a file root wrote there is one the node cannot read, and the directory is
+that account's to fill with links.
 """
 import importlib.util
 import os
@@ -35,6 +39,18 @@ console_sessions = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(console_sessions)
 
 
+def become_owner(state_dir: str) -> None:
+    """Leave root for the account the state belongs to, if that is another."""
+    if not hasattr(os, "geteuid") or os.geteuid() != 0:
+        return
+    owner = os.stat(state_dir)
+    if owner.st_uid == 0:
+        return
+    os.setgroups([])
+    os.setgid(owner.st_gid)
+    os.setuid(owner.st_uid)
+
+
 def main(argv) -> int:
     args = list(argv)
     from_stdin = "--stdin" in args
@@ -48,6 +64,7 @@ def main(argv) -> int:
     if not os.path.isdir(state_dir):
         print(f"no such state directory: {state_dir}", file=sys.stderr)
         return 1
+    become_owner(state_dir)
 
     if from_stdin:
         password = sys.stdin.readline().rstrip("\n")

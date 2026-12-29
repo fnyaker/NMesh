@@ -53,6 +53,7 @@ import threading
 import time
 
 from . import faults
+from .state_file import StateFile
 
 NORMAL = "normal"
 SENSITIVE = "sensitive"
@@ -68,6 +69,7 @@ MAX_WHY = 200                 # characters of the reason given for one
 MAX_TITLE = 60
 MAX_DESCRIPTION = 400
 MAX_API = 32                  # operations an app may declare it exposes
+MAX_PROVED = 256              # app ids remembered as having used their own token
 _FILENAME = "app_perms.json"
 _FILE_MAX = 512 * 1024
 
@@ -391,9 +393,14 @@ class PermissionBook:
     granted, never a crash and never a grant nobody made."""
 
     def __init__(self, state_dir: str | None = None) -> None:
-        self._path = os.path.join(state_dir, _FILENAME) if state_dir else None
+        self._file = (StateFile(os.path.join(state_dir, _FILENAME), _FILE_MAX)
+                      if state_dir else None)
         self._lock = threading.RLock()
         self._apps: dict[str, dict] = {}
+        # Ids that ever connected with their own token, oldest first. Apart
+        # from the manifests, because an app may prove itself without one and
+        # must not appear on the Apps page, or lose what it had, for doing so.
+        self._proved: dict[str, bool] = {}
         # Built-in apps are declared on every start rather than read back: what
         # chat asks for is in this build's source, not in a file.
         self._fixed: set[str] = set()
@@ -402,17 +409,15 @@ class PermissionBook:
     # -- persistence ------------------------------------------------------
 
     def _load(self) -> None:
-        if not self._path:
-            return
-        try:
-            if os.path.getsize(self._path) > _FILE_MAX:
-                return
-            with open(self._path, encoding="utf-8") as handle:
-                document = json.load(handle)
-        except (OSError, ValueError):
-            return
-        apps = document.get("apps") if isinstance(document, dict) else None
+        document = self._file.read_json() if self._file is not None else None
+        proved = document.get("own") if document is not None else None
+        if isinstance(proved, list):
+            self._proved = {app_hex: True for app_hex in proved[:MAX_PROVED]
+                            if isinstance(app_hex, str) and _HEX_RE.match(app_hex)}
+        apps = document.get("apps") if document is not None else None
         if not isinstance(apps, dict):
+            if document is not None:
+                self._file.set_aside("no table of apps in it")
             return
         for app_hex, stored in list(apps.items())[:MAX_APPS]:
             if not isinstance(app_hex, str) or not _HEX_RE.match(app_hex):
@@ -436,20 +441,29 @@ class PermissionBook:
                         if isinstance(stored.get("seen"), (int, float)) else 0.0,
             }
 
+    def _render(self) -> bytes:
+        """The book, within what `_load` will read back. What an app says about
+        itself goes first — it says it again when it next connects — and what a
+        human granted never does."""
+        apps = self._apps
+        for less in (lambda manifest: manifest,
+                     lambda manifest: {**manifest, "api": []},
+                     lambda manifest: None):
+            blob = json.dumps(
+                {"apps": {app: {**entry, "manifest": entry["manifest"]
+                                and less(entry["manifest"])}
+                          for app, entry in apps.items()},
+                 "own": list(self._proved)},
+                separators=(",", ":")).encode("utf-8")
+            if len(blob) <= _FILE_MAX:
+                break
+        return blob
+
     def _save(self) -> None:
-        if not self._path:
+        if self._file is None:
             return
         try:
-            blob = json.dumps({"apps": self._apps},
-                              separators=(",", ":")).encode("utf-8")
-            tmp = f"{self._path}.tmp.{os.getpid()}"
-            descriptor = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-            try:
-                os.write(descriptor, blob)
-                os.fsync(descriptor)
-            finally:
-                os.close(descriptor)
-            os.replace(tmp, self._path)
+            self._file.write(self._render())
         except OSError as exc:
             faults.note("app permissions save", exc)
 
@@ -504,11 +518,37 @@ class PermissionBook:
 
     def forget(self, app_hex: str) -> bool:
         with self._lock:
-            if app_hex in self._fixed or app_hex not in self._apps:
+            if app_hex in self._fixed or not (app_hex in self._apps
+                                              or app_hex in self._proved):
                 return False
-            del self._apps[app_hex]
+            self._apps.pop(app_hex, None)
+            self._proved.pop(app_hex, None)
             self._save()
             return True
+
+    # -- whose an id is ---------------------------------------------------
+
+    def prove(self, app_hex: str) -> None:
+        """A client connected with this app's own token: the id is its own from
+        now on, and the shared token does not open it again."""
+        with self._lock:
+            if app_hex in self._proved or not _HEX_RE.match(app_hex):
+                return
+            while len(self._proved) >= MAX_PROVED:
+                del self._proved[next(iter(self._proved))]
+            self._proved[app_hex] = True
+            self._save()
+
+    def owned(self, app_hex: str) -> bool:
+        """Is this id some app's in particular? A built-in, one that proved
+        itself, or one a person granted something — the last also covers the
+        apps that had their own token before that was written down. A manifest
+        alone is not ownership: anybody attached may declare one."""
+        with self._lock:
+            if app_hex in self._fixed or app_hex in self._proved:
+                return True
+            entry = self._apps.get(app_hex)
+            return entry is not None and any(entry["grants"].values())
 
     # -- granting ---------------------------------------------------------
 

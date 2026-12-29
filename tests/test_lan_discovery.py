@@ -130,9 +130,9 @@ class TestRoundTrip:
 class TestNodeIntegration:
     async def test_answerer_offers_reachable_addresses(self):
         node = MeshNode(transport_manager=_ip_mgr())
-        await node.start(["tcp://127.0.0.1:0"])
+        await node.start(["tcp://0.0.0.0:0"])
         node._local_ips = ["192.168.1.5"]
-        node._extra_addrs = ["1.1.1.1"]
+        node._own.learn("1.1.1.1", "http")
         try:
             addrs = node._lan_relay_addrs()
             assert any("1.1.1.1" in a for a in addrs)   # our reachable world addr

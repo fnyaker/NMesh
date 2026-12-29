@@ -27,6 +27,7 @@ import shutil
 
 from .app_package import parse_release, content_key, AppPackageError
 from .app_channel import APP_ID_LEN
+from .state_file import StateFile
 
 MAX_APPS = 1024          # catalog entries (distinct app ids)
 MAX_INSTALLED = 256      # locally installed apps
@@ -151,26 +152,23 @@ class AppCatalog:
         return len(self._apps)
 
 
+_MAX_FILE = 16 * 1024 * 1024
+
+
 class InstalledApps:
     """Local record of installed apps, persisted as plain JSON (metadata only —
     no secrets). Any corruption yields an empty registry, never a crash."""
 
     def __init__(self, path: str | None, apps_dir: str | None = None,
                  max_installed: int = MAX_INSTALLED) -> None:
-        self._path = path
+        self._file = StateFile(path, _MAX_FILE) if path else None
         self._apps_dir = apps_dir
         self._max = max_installed
         self._apps: dict[str, dict] = self._load()
 
     def _load(self) -> dict[str, dict]:
-        if not self._path:
-            return {}
-        try:
-            with open(self._path) as f:
-                doc = json.load(f)
-        except (FileNotFoundError, OSError, ValueError):
-            return {}
-        if not isinstance(doc, dict):
+        doc = self._file.read_json() if self._file is not None else None
+        if doc is None:
             return {}
         out: dict[str, dict] = {}
         for k, v in doc.items():
@@ -180,12 +178,8 @@ class InstalledApps:
         return out
 
     def _save(self) -> None:
-        if not self._path:
-            return
-        tmp = f"{self._path}.tmp.{os.getpid()}"
-        with open(tmp, "w") as f:
-            json.dump(self._apps, f)
-        os.replace(tmp, self._path)
+        if self._file is not None:
+            self._file.write(json.dumps(self._apps))
 
     def app_dir(self, app_id_hex: str) -> str | None:
         if not self._apps_dir:

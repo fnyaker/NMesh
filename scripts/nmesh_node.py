@@ -11,9 +11,12 @@ can verify it in your browser. The console binds to loopback by default; pass
 """
 import argparse
 import asyncio
+import json
 import os
 import shlex
+import signal
 import sys
+import threading
 import time
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -63,6 +66,7 @@ if __name__ == "__main__":
     _count_this_start()
 
 from src import MeshNode
+from src.crypto import CryptoError
 from src.transports.manager import TransportManager
 from src.transports.registry import register_all
 from src.reputation import DEFAULT_HALFLIFE, DEFAULT_HOSTILE, DEFAULT_SUSPECT
@@ -86,7 +90,7 @@ from src.apps.fleet_state import FleetState
 from src.apps.fleet_web import FleetBridge
 from src.apps.mcp import McpApp, McpBridge
 from src.apps import fleet_provision
-from src import config, fd_limit
+from src import alerts, config, fd_limit, safe_file
 
 
 def _chat_factory(node, connector, host=None, perms=None):
@@ -205,6 +209,20 @@ def _connector_secret(data_dir) -> bytes | None:
     return secret
 
 
+def _connector_token_note(connector, data_dir, *, terminal: bool) -> str:
+    """How the operator gets the connector's shared token.
+
+    A file only this user reads, never this banner: off a terminal the banner
+    is a service log, kept for as long as the log is and read by whoever may
+    read it."""
+    path = connector.write_token(data_dir)
+    if path:
+        return f"shared token in {path}"
+    if terminal:
+        return f"token={connector.token}"
+    return "shared token not shown: start the node with --data to read it from a file"
+
+
 def _release_publishers(node) -> list:
     """Whose signed releases this node accepts, plus this node itself.
 
@@ -226,8 +244,9 @@ def _release_publishers(node) -> list:
 # A provisioned machine redeems its invitation only after installing its
 # dependencies, which on a small box can take far longer than the 5 minutes a
 # hand-typed code lives. This one is single-use, delivered over an authenticated
-# SSH channel to one machine, and deleted after use — so a longer window is the
-# right trade, and it is bounded by `invite._MAX_TTL`.
+# SSH channel to one machine, and deleted once used or expired — so a longer
+# window is the right trade, and it is bounded by `_INVITE_MAX_TTL`. It never
+# leaves with a relay, which would hold it for an hour at most.
 PROVISION_INVITE_TTL = 3 * 3600
 
 
@@ -256,20 +275,36 @@ async def _mesh_invitation(node, ttl=None, ticket=False) -> dict:
             "ticket": "", "expires_at": time.time() + window, "ttl": window}
 
 
+# The first attempts come quickly — a cable, a router still starting — and then
+# one every quarter of an hour until the invitation runs out.
+ADOPT_RETRY_FIRST = 15.0
+ADOPT_RETRY_MAX = 900.0
+
+
 async def _join_mesh(node, preauth) -> bool:
     """Redeem the invitation left by the provisioner, and wait for the session.
 
-    ``join`` returning is not proof of anything: the handshake that issues our
-    certificate completes afterwards. We wait for a live session before saying
-    we joined, and we try each advertised address in turn — the provisioner may
-    advertise several and only the LAN one is reachable from here."""
-    for uri in preauth.get("join_uris") or []:
+    Opening the link is not proof of anything: the handshake that issues our
+    certificate completes afterwards, and `console_join` answers once it has. We
+    try each advertised address in turn — the provisioner may advertise several
+    and only the LAN one is reachable from here.
+
+    A machine that is already a member got its certificate on an earlier try, so
+    what it needs is a link and not the code, which that try used up."""
+    if node.trust_status()["standing"] == "member":
         try:
-            await node.join(uri, preauth.get("join_code") or "")
             await node.wait_for_session(timeout=30.0)
             return True
         except Exception:
-            continue          # unreachable address, or a code already redeemed
+            pass              # nobody it knows answers: try the invitation
+    for uri in preauth.get("join_uris") or []:
+        try:
+            outcome = await node.console_join(uri, preauth.get("join_code") or "",
+                                              timeout=30.0)
+            if outcome.get("ok"):
+                return True
+        except Exception:
+            continue          # an address this build cannot even dial
     return False
 
 
@@ -292,39 +327,75 @@ def _pin_publishers(node, preauth) -> int:
     return pinned
 
 
-async def _adopt_operator(node, host, preauth, path,
-                          console_password: str | None = None) -> None:
-    """First start after provisioning: accept the operator's publishers, join
-    the mesh they named, adopt them as an operator, prove which provisioning run
-    we came from — handing them the console password generated on this start,
-    if there is one — and delete the pre-authorisation.
+def _preauth_expired(preauth, path, started: float) -> bool:
+    """Has the invitation in this file run out?
 
-    The file is removed whatever happens. It is single-use by construction — the
-    operator only honours the token once — so keeping it around after the
-    attempt would leave a stale secret on disk for no benefit."""
+    Two clocks, because a small box may have none that is right: how long this
+    process has been trying, and how old the file says it is."""
+    if time.monotonic() - started > PROVISION_INVITE_TTL:
+        return True
+    issued = preauth.get("issued_at") or 0
+    if not issued:
+        try:
+            issued = os.path.getmtime(path)
+        except OSError:
+            return True       # no file left to keep
+    return time.time() - issued > PROVISION_INVITE_TTL
+
+
+def _delete_preauth(path) -> None:
     try:
-        pinned = _pin_publishers(node, preauth)
-        if pinned:
-            print(f"  Updates       : accepting releases from {pinned} "
-                  f"publisher(s) named by the operator")
-        joined = await _join_mesh(node, preauth)
-        if not joined:
-            # Claiming would go nowhere with no route to anyone. Say so plainly
-            # rather than leaving a machine that looks provisioned and is not.
-            print("  Fleet         : could not join the mesh — not adopted")
-            return
+        os.unlink(path)
+    except OSError:
+        pass
+
+
+async def _adopt_operator(node, host, preauth, path,
+                          console_password: str | None = None) -> bool:
+    """One attempt at the first start after provisioning: join the mesh the
+    operator named, adopt them, and prove which provisioning run we came from —
+    handing them the console password generated on this start, if there is one.
+
+    Returns whether it is over. The pre-authorisation is deleted then and not
+    before: it holds the only invitation this machine will ever be given, and a
+    first attempt fails for reasons as small as a cable."""
+    try:
+        if not await _join_mesh(node, preauth):
+            # Claiming would go nowhere with no route to anyone.
+            print("  Fleet         : could not join the mesh yet — not adopted")
+            return False
         app = host.app("fleet")
-        if app is not None:
-            await app.claim_preauth(preauth, console_password)
-            print(f"  Fleet         : joined the mesh and adopted operator "
-                  f"{preauth['operator_id'].hex()[:16]}…")
+        if app is None:
+            print("  Fleet         : joined the mesh, but the fleet app is not "
+                  "running — not adopted yet")
+            return False
+        adopted = await app.claim_preauth(preauth, console_password)
     except Exception as exc:
         print(f"  Fleet         : pre-authorisation failed ({type(exc).__name__})")
-    finally:
-        try:
-            os.unlink(path)
-        except OSError:
-            pass
+        return False
+    _delete_preauth(path)
+    print(f"  Fleet         : joined the mesh and adopted operator "
+          f"{preauth['operator_id'].hex()[:16]}…" if adopted else
+          "  Fleet         : joined the mesh, but the pre-authorisation grants "
+          "nothing — not adopted")
+    return True
+
+
+async def _keep_adopting(node, host, preauth, path,
+                         console_password: str | None, started: float) -> None:
+    """Try again, less and less often, until it works or the invitation is dead.
+
+    At least one attempt has been made by the time this runs, so a clock that is
+    wrong costs the retries and never the first try."""
+    wait = ADOPT_RETRY_FIRST
+    while not _preauth_expired(preauth, path, started):
+        await asyncio.sleep(wait)
+        wait = min(wait * 2, ADOPT_RETRY_MAX)
+        if await _adopt_operator(node, host, preauth, path, console_password):
+            return
+    _delete_preauth(path)
+    print("  Fleet         : the invitation expired before this machine could "
+          "join — install it again, or invite it by hand", flush=True)
 
 
 def _apply_transport_settings(manager, values: dict) -> list:
@@ -393,14 +464,478 @@ def _settle_the_trial(node) -> None:
     if note is not None:
         node.note_rollback(note)
 
+    loop = asyncio.get_running_loop()
+    waited_since = loop.time()
+
     def healthy() -> None:
         try:
+            current = guard.trial(ROOT)
+            if current is None:
+                return
+            if current["needs_link"] and not node.linked():
+                # Up, and alone: a version that cannot talk to the others would
+                # pass for a good one, on every machine that takes it.
+                if loop.time() - waited_since < guard.LINK_WITHIN:
+                    loop.call_later(guard.LINK_AGAIN, healthy)
+                    return
+                if guard.give_up(ROOT, "it never got back on the mesh"):
+                    node.leave_for_the_previous_version()
+                return
             if guard.confirm(ROOT):
                 node.note_trial_passed()
         except Exception:
             pass
 
-    asyncio.get_running_loop().call_later(guard.HEALTHY_AFTER, healthy)
+    loop.call_later(guard.HEALTHY_AFTER, healthy)
+
+
+# ---------------------------------------------------------------------------
+# One identity, one node
+# ---------------------------------------------------------------------------
+
+# Its own exit code (`EX_TEMPFAIL`): a script can tell "already running" from
+# "failed to start" (1) and "bad command line" (2).
+EXIT_ALREADY_RUNNING = 75
+
+
+def _claim_identity(data_dir):
+    """Hold the state directory for as long as this process lives.
+
+    Taken before the identity is read: two nodes on one identity overwrite each
+    other's state and answer for each other on the mesh. A node with no state
+    directory has an identity of its own every time, and nothing to hold."""
+    if not data_dir:
+        return None
+    try:
+        lock = safe_file.lock_instance(data_dir)
+        safe_file.clear_unfinished(data_dir)
+        return lock
+    except safe_file.AlreadyLocked:
+        _clean_stop()       # says nothing about the tree on trial
+        print(f"NMesh is already running on {os.path.abspath(data_dir)} — one "
+              f"identity runs once. Stop that node, or give this one another "
+              f"--data directory.", file=sys.stderr, flush=True)
+        raise SystemExit(EXIT_ALREADY_RUNNING) from None
+    except OSError as exc:
+        print(f"  NOTE          : no instance lock on {data_dir} "
+              f"({exc.strerror or 'error'})", flush=True)
+        return None
+
+
+def _clean_stop() -> None:
+    """Tell the boot guard this start ended on purpose, if it can be told."""
+    try:
+        told = getattr(_boot_guard(), "clean_stop", None)
+        if told is not None:
+            told(ROOT)
+    except Exception:
+        pass
+
+
+# ---------------------------------------------------------------------------
+# What the launcher remembers between starts
+# ---------------------------------------------------------------------------
+
+class LaunchMemory:
+    """The console address that last held, and the app switches last applied.
+
+    Convenience, never authority: a file that cannot be read is an empty one,
+    and every value is checked where it is used."""
+
+    FILENAME = "launch.state"
+    MAX_BYTES = 16 * 1024
+
+    def __init__(self, data_dir) -> None:
+        self._path = os.path.join(data_dir, self.FILENAME) if data_dir else None
+        self._doc = {}
+        if self._path:
+            try:
+                doc = json.loads(safe_file.read(self._path, self.MAX_BYTES) or b"{}")
+                self._doc = doc if isinstance(doc, dict) else {}
+            except (OSError, ValueError, RecursionError):
+                pass
+
+    def get(self, name: str) -> dict:
+        value = self._doc.get(name)
+        return value if isinstance(value, dict) else {}
+
+    def put(self, name: str, value: dict) -> None:
+        if self._doc.get(name) == value:
+            return
+        self._doc[name] = value
+        if self._path:
+            try:
+                safe_file.write_atomic(self._path, json.dumps(self._doc))
+            except OSError:
+                pass        # remembered for this run only
+
+
+def _apply_app_switches(registry, args, memory) -> None:
+    """Apply `fleet` and `no_chat` when the *setting* moved since last start.
+
+    Applied at every start they overrode what somebody chose on the Apps page,
+    and applied only when true they could never switch anything back. A node
+    that has nothing remembered applies what is switched on, and nothing else:
+    "fleet = false" is also what a file says that never mentioned it."""
+    before = memory.get("switches")
+    now = {"fleet": bool(args.fleet), "no_chat": bool(args.no_chat)}
+    for setting, app, enabled in (("fleet", "fleet", now["fleet"]),
+                                  ("no_chat", "chat", not now["no_chat"])):
+        last = before.get(setting)
+        moved = last != now[setting] if isinstance(last, bool) else now[setting]
+        if not moved:
+            continue
+        if app == "fleet" and enabled:
+            registry.set_installed(app, True)
+        registry.set_enabled(app, enabled)
+    memory.put("switches", now)
+
+
+def _forbid_stun(node) -> None:
+    """`stun = false`: no packet to a STUN server, whoever asks — the network
+    monitor's probe and the keepalive of a punched mapping alike."""
+    async def nothing(*_args, **_kwargs):
+        return None
+    node.discover_public_udp_addr = nothing
+    node._send_nat_keepalive = nothing
+
+
+# ---------------------------------------------------------------------------
+# Stopping
+# ---------------------------------------------------------------------------
+
+async def _off_loop(call, timeout: float):
+    """A blocking call, awaited for a bounded time.
+
+    In a daemon thread nobody joins: asyncio joins its default executor on the
+    way out, and a name lookup that hangs would wedge the exit."""
+    loop = asyncio.get_running_loop()
+    done = loop.create_future()
+
+    def settle(result, error) -> None:
+        if done.done():
+            return
+        if error is not None:
+            done.set_exception(error)
+        else:
+            done.set_result(result)
+
+    def work() -> None:
+        result = error = None
+        try:
+            result = call()
+        except Exception as exc:                # noqa: BLE001 — handed back
+            error = exc
+        try:
+            loop.call_soon_threadsafe(settle, result, error)
+        except RuntimeError:
+            pass                                # the loop has gone
+    threading.Thread(target=work, name="nmesh-launch", daemon=True).start()
+    return await asyncio.wait_for(done, timeout)
+
+
+class Shutdown:
+    """The one way this node stops: a signal, a restart, a failed start.
+
+    In order, each step bounded and the whole bounded too: a service manager
+    kills what takes too long, and killed is what loses the last writes. What
+    has been started is put on this object as it starts, so a stop half way
+    through a start stops exactly that half."""
+
+    TOTAL = 8.0             # under docker's 10 s, with room for the exit itself
+    WATCHDOG = TOTAL + 1.0  # for a loop that no longer turns, or an exit that hangs
+    CONSOLE, APPS, PROGRAMS, CONNECTOR, FLUSH = 1.5, 1.5, 1.5, 0.5, 0.5
+    PROGRAM_GRACE = 1.0     # before a launched program that ignores us is killed
+
+    def __init__(self, launch_password=None) -> None:
+        self.console = self.host = self.launcher = None
+        self.connector = self.node = None
+        self.background: set = set()        # tasks still trying to open something
+        self.requested = asyncio.Event()
+        self.started = False
+        self.signal = None
+        self._launch_password = launch_password
+        self._loop = asyncio.get_running_loop()
+        self._main = asyncio.current_task()
+        self._work = None
+        self._finished = False
+        self._watchdog = None
+
+    # -- being asked ------------------------------------------------------
+
+    def watch_signals(self) -> None:
+        """`signal.signal` rather than the loop's own handlers: it exists on
+        every platform, and a second signal is heard when the loop is stuck."""
+        for name in ("SIGTERM", "SIGINT", "SIGBREAK"):
+            number = getattr(signal, name, None)
+            if number is None:
+                continue
+            if name == "SIGINT" and signal.getsignal(number) == signal.SIG_IGN:
+                continue    # started in the background: Ctrl-C is not for us
+            try:
+                signal.signal(number, self._on_signal)
+            except (ValueError, OSError):
+                pass        # not the main thread, or not here
+
+    def _on_signal(self, number, _frame) -> None:
+        if self.signal is not None:
+            self.abandon()
+            os._exit(128 + number)
+        self.signal = number
+        self.arm()
+        try:
+            self._loop.call_soon_threadsafe(self._begin)
+        except RuntimeError:
+            os._exit(0)     # the loop is closed: everything has stopped already
+
+    def _begin(self) -> None:
+        self.requested.set()
+        if not self.started:
+            self._main.cancel()
+
+    def arm(self) -> None:
+        """From now on this process ends, whatever hangs."""
+        if self._watchdog is None:
+            self._watchdog = threading.Timer(self.WATCHDOG, self._give_up)
+            self._watchdog.daemon = True
+            self._watchdog.start()
+
+    def _give_up(self) -> None:
+        self.abandon()
+        os._exit(0 if self._finished else 1)
+
+    def abandon(self) -> None:
+        """Last resort, callable from anywhere: no launched program is left
+        behind to be started a second time beside itself."""
+        try:
+            if self.launcher is not None:
+                self.launcher.kill_now()
+        except Exception:
+            pass
+
+    # -- doing it ---------------------------------------------------------
+
+    async def run(self) -> None:
+        """Stop everything, once: whoever comes second waits for the first."""
+        if self._work is None:
+            self._work = asyncio.ensure_future(self._stop_in_order())
+        await asyncio.shield(self._work)
+
+    async def for_restart(self) -> bool:
+        """The same stop, then: may this process come back? Not when somebody
+        asked it to end in the meantime."""
+        await self.run()
+        if self.signal is not None:
+            return False
+        if self._launch_password:
+            # Taken out of the environment on the way up; the next image of
+            # this process reads it from there, and nothing else is running.
+            os.environ["NMESH_CONSOLE_PASSWORD"] = self._launch_password
+        return True
+
+    async def _stop_in_order(self) -> None:
+        deadline = self._loop.time() + self.TOTAL
+        for task in list(self.background):
+            task.cancel()
+        if self.console is not None:
+            await self._step("console", self.CONSOLE,
+                             _off_loop(self.console.stop, self.CONSOLE))
+        if self.host is not None:
+            await self._step("apps", self.APPS, self.host.stop_all())
+        if self.launcher is not None:
+            await self._step("launched programs", self.PROGRAMS,
+                             self.launcher.stop_all(grace=self.PROGRAM_GRACE))
+            self.abandon()
+        if self.connector is not None:
+            await self._step("data connector", self.CONNECTOR,
+                             self.connector.stop())
+        if self.node is not None:
+            left = deadline - self._loop.time() - self.FLUSH
+            if not await self._step("node", left, self.node.stop()):
+                # Links may be left half closed; what the node knows may not.
+                await self._step("state", self.FLUSH,
+                                 self.node._stop_state_writer())
+        _clean_stop()
+        self._finished = True
+
+    async def _step(self, name: str, budget: float, work) -> bool:
+        """One step, never more than its budget — not even for a coroutine that
+        swallows its cancellation, which `wait_for` would wait on for ever."""
+        task = asyncio.ensure_future(work)
+        done, _ = await asyncio.wait({task}, timeout=max(0.05, budget))
+        if not done:
+            task.cancel()
+            print(f"  Stopping      : {name} did not stop in time", flush=True)
+            return False
+        if task.cancelled() or task.exception() is not None:
+            why = "cancelled" if task.cancelled() else type(task.exception()).__name__
+            print(f"  Stopping      : {name} — {why}", flush=True)
+            return False
+        return True
+
+
+# ---------------------------------------------------------------------------
+# Opening what may not open
+# ---------------------------------------------------------------------------
+
+RETRY_FIRST = 5.0           # then twice as long each time…
+RETRY_MAX = 300.0           # …up to this, for as long as the node runs
+OPEN_TIMEOUT = 10.0         # a console host whose name takes for ever to resolve
+
+
+def _why(exc: BaseException) -> str:
+    return (getattr(exc, "strerror", None) or str(exc) or type(exc).__name__)[:200]
+
+
+def _warn_operator(node, key: str, summary: str, detail: str = "") -> None:
+    """The banner's stream, the log, and the notice board an operator reads."""
+    print(f"  WARNING       : {summary}" + (f" — {detail}" if detail else ""),
+          flush=True)
+    node.log(f"{summary}: {detail}" if detail else summary, source="launcher",
+             level="error")
+    node.alerts.raise_alert(key, summary, level=alerts.ERROR, source="launcher",
+                            detail=detail)
+
+
+async def _keep_trying(attempt) -> None:
+    """Call ``attempt`` until it answers true, further and further apart."""
+    delay = RETRY_FIRST
+    while True:
+        await asyncio.sleep(delay)
+        try:
+            if await attempt():
+                return
+        except Exception:
+            pass
+        delay = min(delay * 2, RETRY_MAX)
+
+
+async def _open_or_retry(node, shutdown, key, what, opened) -> bool:
+    """Open one of the node's own listeners now, or keep trying behind it."""
+    try:
+        await opened()
+        return True
+    except Exception as exc:
+        _warn_operator(node, key, f"{what} could not be opened",
+                       f"{_why(exc)}; the node runs without it and keeps trying")
+
+    async def again() -> bool:
+        await opened()
+        node.alerts.drop(key)
+        print(f"  Opened        : {what}", flush=True)
+        return True
+
+    shutdown.background.add(asyncio.ensure_future(_keep_trying(again)))
+    return False
+
+
+_LOOPBACK = ("127.0.0.1", "localhost", "::1")
+_ANYWHERE = ("", "0.0.0.0", "::")
+
+
+def _reach(host: str) -> int:
+    """How much of the world an address answers: this machine, one address of
+    it, all of them."""
+    return 0 if host in _LOOPBACK else 2 if host in _ANYWHERE else 1
+
+
+class ConsoleKeeper:
+    """Gets the console up and keeps trying, without the node ever waiting.
+
+    The console is a window onto the node, not a part of it: a port somebody
+    else holds, an address this machine does not have (yet), a damaged file —
+    each costs the window, never the mesh."""
+
+    def __init__(self, node, build, wanted, memory) -> None:
+        self.node = node
+        self.console = None
+        self.wanted = wanted
+        self._build = build
+        self._memory = memory
+        self._said = None
+
+    def fallbacks(self) -> list:
+        """Where to answer instead, best first: the address that last held, the
+        same port on loopback, any port on loopback. Never an address that
+        reaches further than the one configured — a console narrowed to this
+        machine must not reopen to the network because its port was busy."""
+        host, port = self.wanted
+        found = []
+        held = self._memory.get("console")
+        old_host, old_port = held.get("host"), held.get("port")
+        if (isinstance(old_host, str) and type(old_port) is int
+                and 0 < old_port < 65536):
+            narrow = _reach(old_host) <= _reach(host)
+            found.append((old_host if narrow else "127.0.0.1", old_port))
+        found += [("127.0.0.1", port), ("127.0.0.1", 0)]
+        return [address for address in dict.fromkeys(found)
+                if address != self.wanted]
+
+    async def open(self) -> bool:
+        """Whether the console answers where it was told to."""
+        if self.console is None:
+            try:
+                self.console = self._build()
+            except Exception as exc:
+                self._say("The web console could not start",
+                          f"{_why(exc)}; the node runs without it and keeps trying")
+                return False
+        console = self.console
+        if console.bound != self.wanted:
+            try:
+                await _off_loop(lambda: console.bind(*self.wanted), OPEN_TIMEOUT)
+            except Exception as exc:
+                await self._fall_back(exc)
+                return False
+        if self.wanted[1]:
+            self._memory.put("console", {"host": self.wanted[0],
+                                         "port": self.wanted[1]})
+        if self._said is not None:
+            self.node.alerts.drop("launcher.console")
+            print(f"  Web console   : {console.url}", flush=True)
+        return True
+
+    async def _fall_back(self, reason) -> None:
+        console = self.console
+        for address in ([] if console.bound else self.fallbacks()):
+            try:
+                await _off_loop(lambda: console.bind(*address), OPEN_TIMEOUT)
+                break
+            except Exception:
+                continue
+        host, port = self.wanted
+        self._say(f"The web console cannot open {host}:{port}",
+                  f"{_why(reason)}; "
+                  + (f"it answers at {console.url} meanwhile" if console.bound
+                     else "it is closed") + ", and keeps trying")
+
+    def _say(self, summary: str, detail: str) -> None:
+        if self._said != (summary, detail):     # once per state, not per attempt
+            self._said = (summary, detail)
+            _warn_operator(self.node, "launcher.console", summary, detail)
+
+
+def _listener_lines(node) -> list:
+    """What the node listens on, as it answers itself — never what it was asked
+    to. A port that was taken left this banner saying "listening" over a machine
+    nobody could reach."""
+    lines = [f"  Listening     : {uri}" for uri in node.listening_uris()]
+    if not lines:
+        lines.append("  Listening     : nothing — this node can call others, "
+                     "nobody can call it")
+    for row in node.listen_failures():
+        again = "will try again" if row["retrying"] else "will not try again"
+        lines.append(f"  NOT LISTENING : {row['uri']} — {row['reason']} ({again})")
+    return lines
+
+
+async def _start_udp(node, port: int) -> None:
+    """A UDP port somebody else holds is a missing listener, not a node that
+    does not start. The node keeps the reason and goes on trying."""
+    try:
+        await node.start_udp(port, keep_trying=True)
+    except Exception:           # noqa: BLE001 — recorded by the node, see above
+        pass
 
 
 async def main() -> None:
@@ -412,10 +947,20 @@ async def main() -> None:
                     help=f"configuration file (default: {config.FILENAME} next "
                          "to the install, or $NMESH_CONFIG)")
     ap.add_argument("--listen", default=None, help="node TCP listen addr")
+    ap.add_argument("--public-address", default=None, metavar="HOST[:PORT]",
+                    help="address other nodes reach this one at, when it cannot "
+                         "see it itself (Docker, port forwarding); several "
+                         "separated by commas")
     ap.add_argument("--udp", default=None, type=int,
                     help="UDP listen port for hole punching (default 9001)")
     ap.add_argument("--no-udp", action="store_true", default=None,
                     help="disable the UDP listener (punching stays controllable from the console)")
+    ap.add_argument("--no-listen", action="store_true", default=None,
+                    help="do not open the TCP address --listen names")
+    ap.add_argument("--also-listen", default=None, metavar="URIS",
+                    help="more addresses to listen on, separated by spaces")
+    ap.add_argument("--no-punch", action="store_true", default=None,
+                    help="never open a path through a NAT by hole punching")
     ap.add_argument("--stun", action="store_true", default=None,
                     help="use STUN to discover public UDP address (fallback)")
     ap.add_argument("--punch-keepalive", action="store_true", default=None,
@@ -478,15 +1023,46 @@ async def main() -> None:
     ap.add_argument("--data", default=None, help="state dir (persists identity + console creds)")
     # Read from the environment so a password never lands in the process args
     # (visible in `ps`); a CLI flag still overrides it when given explicitly.
+    # Taken *out* of it: everything this node starts inherits what is left.
     ap.add_argument("--console-password",
-                    default=os.environ.get("NMESH_CONSOLE_PASSWORD") or None,
-                    help="console password (default: $NMESH_CONSOLE_PASSWORD, "
-                         "else a strong one is generated and printed once)")
+                    default=os.environ.pop("NMESH_CONSOLE_PASSWORD", None) or None,
+                    help="console password for the first start (default: "
+                         "$NMESH_CONSOLE_PASSWORD, else a strong one is "
+                         "generated); once one is stored, only the console or "
+                         "scripts/nmesh_password.py changes it")
     args = ap.parse_args()
-    config_path, config_problems, config_overridden, transport_values = _settle(args)
+    settled = _settle(args)
 
     if args.data:
         os.makedirs(args.data, exist_ok=True)
+    lock = _claim_identity(args.data)
+    shutdown = Shutdown(args.console_password)
+    shutdown.watch_signals()
+    try:
+        await _run(args, settled, shutdown)
+        shutdown.started = True
+        await shutdown.requested.wait()
+    except CryptoError as exc:
+        # The identity is there and cannot be used. Never replaced on its own: a
+        # new one is a stranger to every node that knew this one.
+        print(f"NMesh cannot use its identity: {exc}\nNothing was changed. "
+              f"Put back a copy of node.key, or move it away to start as a new "
+              f"node.", file=sys.stderr, flush=True)
+        raise SystemExit(1) from None
+    except asyncio.CancelledError:
+        if shutdown.signal is None:
+            raise
+    finally:
+        shutdown.arm()
+        await shutdown.run()
+        if lock is not None:
+            lock.release()
+
+
+async def _run(args, settled, shutdown) -> None:
+    """Start everything ``args`` asks for, leaving each piece on ``shutdown``."""
+    config_path, config_problems, config_overridden, transport_values = settled
+    memory = LaunchMemory(args.data)
 
     # Which transports exist is declared in one place (`transports/registry.py`),
     # not here: the node's own answer to "what can I speak?" should not depend on
@@ -527,8 +1103,15 @@ async def main() -> None:
     # other address in this project uses, so it gets typed here too. Accept it
     # rather than building "tcp://tcp://…", which binds but prints an address
     # nobody can connect to.
+    if args.public_address:
+        # A flag has not been through the file's parser.
+        try:
+            node.set_public_addresses(
+                config.validate("public_address", args.public_address))
+        except config.ConfigError as exc:
+            config_problems.append(f"public_address — {exc} — ignored")
     listen_addr = args.listen.removeprefix("tcp://")
-    listen_uris = [f"tcp://{listen_addr}"]
+    listen_uris = [] if args.no_listen else [f"tcp://{listen_addr}"]
     if args.spool:
         listen_uris.append(f"spool://{args.spool}")
     if args.veil:
@@ -536,13 +1119,23 @@ async def main() -> None:
             listen_uris.append(f"veil://{args.veil.removeprefix('veil://')}")
         else:
             print("  Veil          : not listening — set veil.key (12 characters or more) in the config file")
+    listen_uris += [uri for uri in str(args.also_listen or "").split()
+                    if uri not in listen_uris]
+    shutdown.node = node
+    if not args.stun:
+        _forbid_stun(node)
+    if args.no_punch:
+        node.console_set_punch_enabled(False)
     await node.start(listen_uris)
+    # What it could not listen on, it keeps the reason of and tries again.
     # Discover public IP before printing so advertised URIs include it
     pub_ip = await node.discover_public_ip()
     if args.udp is not None and not args.no_udp:
-        await node.start_udp(args.udp)
-        if args.punch_keepalive:
-            node.console_set_punch_keepalive(True)
+        await _start_udp(node, args.udp)
+    # Outside the test above: with UDP off it is kept, and holds from the moment
+    # somebody starts the listener.
+    if args.punch_keepalive:
+        node.console_set_punch_keepalive(True)
     if args.transport_balance is not None:
         try:
             node.set_transport_balance(args.transport_balance)
@@ -565,21 +1158,14 @@ async def main() -> None:
                               slow_min_ms=args.keepalive_slow_min_ms,
                               slow_max_ms=args.keepalive_slow_max_ms)
     if args.lan_discovery:
-        await node.start_lan_discovery()
-        if args.stun:
-            pub = await node.discover_public_udp_addr()
-            if pub:
-                print(f"  STUN          : public UDP addr {pub[0]}:{pub[1]}")
+        await _open_or_retry(node, shutdown, "launcher.lan", "LAN discovery",
+                             node.start_lan_discovery)
 
     # A data connector backs every built-in app and any --launch'd apps. When
     # only the built-ins need it, bind an ephemeral loopback port;
     # --connector-port exposes a fixed one for external apps.
     registry = AppRegistry(args.data)
-    if args.no_chat:
-        registry.set_enabled("chat", False)
-    if args.fleet:
-        registry.set_installed("fleet", True)
-        registry.set_enabled("fleet", True)
+    _apply_app_switches(registry, args, memory)
 
     # A machine provisioned by an operator carries a pre-authorisation: it names
     # who to trust and proves which provisioning run this node came from. Its
@@ -605,10 +1191,26 @@ async def main() -> None:
             node, host="127.0.0.1", port=args.connector_port or 0,
             perms=registry.perms, app_secret=_connector_secret(args.data),
             reserved_names=tuple(app["name"] for app in BUILTIN_APPS))
-        await connector.start()
-        launcher = ProcessLauncher(connector, node_id=node.id)
+        try:
+            await connector.start()
+        except OSError as exc:
+            if not args.connector_port:
+                raise
+            # The built-in apps are told the port they get; only an app outside
+            # this process needs the fixed one.
+            _warn_operator(node, "launcher.connector",
+                           f"The data connector cannot open port {args.connector_port}",
+                           f"{_why(exc)}; it uses another port until the next start")
+            connector.port = 0
+            await connector.start()
+        shutdown.connector = connector
+        launcher = shutdown.launcher = ProcessLauncher(connector, node_id=node.id)
         for cmd in args.launch:
-            await launcher.launch(shlex.split(cmd))
+            try:
+                await launcher.launch(shlex.split(cmd))
+            except Exception as exc:
+                _warn_operator(node, f"launcher.launch:{cmd}",
+                               f"Could not launch {cmd[:80]}", _why(exc))
     elif args.launch:
         print("  NOTE          : --launch ignored (requires --connector-port or an app)")
 
@@ -618,8 +1220,9 @@ async def main() -> None:
     local_console = fleet_console.LocalConsole()
 
     if connector is not None:
-        host = AppHost(registry, app_storage=node.app_storage,
-                       language=lambda: config.language(config_path))
+        host = shutdown.host = AppHost(
+            registry, app_storage=node.app_storage,
+            language=lambda: config.language(config_path))
         host.register("contacts", _contacts_factory(node, connector))
         host.register("chat", _chat_factory(node, connector, host=host,
                                             perms=registry.perms))
@@ -628,29 +1231,53 @@ async def main() -> None:
         host.register("mcp", _mcp_factory(node, connector))
         await host.apply()
 
-    console = WebConsole(node, host=args.console_host, port=args.console_port,
-                         state_dir=args.data, use_tls=not args.no_tls,
-                         password=args.console_password, app_host=host,
-                         config_path=config_path)
-    console.start(loop=asyncio.get_running_loop())
-    local_console.bind(console)
-    if connector is not None:
-        # Apps reach the node's own operations through the connector — the
-        # internal API — as far as each one was granted.
-        console.bind_connector(connector, registry.perms)
-    # An automatic install writes a new tree; only a restart runs it. The
-    # console owns that route (stop the node properly, exit, let the service
-    # manager bring it back), so the node borrows it rather than growing a
-    # second way to end the process.
-    node.set_restart_hook(console.restart)
+    def build_console():
+        console = WebConsole(node, host=args.console_host, port=args.console_port,
+                             state_dir=args.data, use_tls=not args.no_tls,
+                             password=args.console_password, app_host=host,
+                             config_path=config_path)
+        for problem in console.problems:
+            _warn_operator(node, *problem)
+        console.attach(asyncio.get_running_loop())
+        # Everything that stops this node stops it the same way.
+        console.set_shutdown(shutdown.for_restart, shutdown.abandon)
+        shutdown.console = console
+        local_console.bind(console)
+        if connector is not None:
+            # Apps reach the node's own operations through the connector — the
+            # internal API — as far as each one was granted.
+            console.bind_connector(connector, registry.perms)
+        # An automatic install writes a new tree; only a restart runs it. The
+        # console owns that route (stop the node properly, exit, let the service
+        # manager bring it back), so the node borrows it rather than growing a
+        # second way to end the process.
+        node.set_restart_hook(console.restart)
+        return console
+
+    keeper = ConsoleKeeper(node, build_console,
+                           (args.console_host, args.console_port), memory)
+    if not await keeper.open():
+        shutdown.background.add(asyncio.ensure_future(_keep_trying(keeper.open)))
+    console = keeper.console
     _settle_the_trial(node)
 
     if preauth is not None and host is not None:
-        await _adopt_operator(node, host, preauth, preauth_path,
-                              console.generated_password)
+        started = time.monotonic()
+        password = console.generated_password if console else None
+        # The publishers first, and once, whatever the mesh does next.
+        pinned = _pin_publishers(node, preauth)
+        if pinned:
+            print(f"  Updates       : accepting releases from {pinned} "
+                  f"publisher(s) named by the operator")
+        if not await _adopt_operator(node, host, preauth, preauth_path,
+                                     password):
+            shutdown.background.add(asyncio.ensure_future(_keep_adopting(
+                node, host, preauth, preauth_path, password, started)))
 
     print("=" * 60)
-    print(f"  NMesh node    : {node.id.raw.hex()[:16]}…  listening tcp://{listen_addr}")
+    print(f"  NMesh node    : {node.id.raw.hex()[:16]}…")
+    for line in _listener_lines(node):
+        print(line)
     print(f"  Config        : {config_path}")
     # An ignored configuration file is how a node ends up running settings
     # nobody chose. Say it here, where the operator is already looking, not in a
@@ -664,52 +1291,43 @@ async def main() -> None:
         print(f"  Public IP     : {pub_ip}   (self-discovered)")
     for uri in node.advertised_uris():
         print(f"  Advertised    : {uri}")
-    if args.veil and f"veil://{args.veil.removeprefix('veil://')}" in listen_uris:
-        print(f"  Veil link     : veil://{args.veil.removeprefix('veil://')}   (no fixed bytes on the wire)")
-    if args.spool:
-        print(f"  Spool link    : spool://{args.spool}   (store-and-forward)")
-    if args.udp is not None and not args.no_udp:
-        print(f"  UDP listener  : udp://0.0.0.0:{args.udp}   (NAT hole punching)")
-    print(f"  Web console   : {console.url}")
+    if console is not None:
+        _print_console(args, console, host)
+    if connector is not None:
+        print(f"  Data connector: 127.0.0.1:{connector.port}   "
+              f"{_connector_token_note(connector, args.data, terminal=sys.stdout.isatty())}")
+    if launcher is not None and launcher.processes:
+        print(f"  Launched apps : {', '.join(p.name for p in launcher.processes)}")
+    if console is not None and console.bound and _reach(console.host):
+        print("  WARNING       : console is reachable off-host — protect the network path.")
+    print("=" * 60, flush=True)
+
+
+def _print_console(args, console, host) -> None:
+    """The banner's lines about the console: where, which apps, which password."""
+    print(f"  Web console   : {console.url if console.bound else 'closed for now'}")
     for app in (host.overview() if host is not None else []):
         if app["running"]:
             print(f"  App           : {app['name']:<6} {console.url.rstrip('/')}"
                   f"{app['path']}")
     waiting = console.first_password_path
-    if console.generated_password and (sys.stdout.isatty() or not waiting):
+    if console.locked:
+        print("  Password      : (none — the console is locked, see above)")
+    elif console.generated_password and (sys.stdout.isatty() or not waiting):
         print(f"  Password      : {console.generated_password}   (shown once — save it)")
     elif waiting:
         # Not on a terminal, so this line ends in a log that outlives it.
         print(f"  Password      : generated — read it from {waiting}; the file "
               f"is deleted at the first login")
+    elif console.launch_password_ignored:
+        print("  Password      : (existing — the one given at launch is a "
+              "different one and only serves a first start)")
     elif args.console_password:
         print("  Password      : (the one you set via NMESH_CONSOLE_PASSWORD)")
     else:
         print("  Password      : (existing — from console.cred)")
     if not args.no_tls:
         print(f"  TLS SHA-256   : {console.cert_fingerprint}")
-    if connector is not None:
-        print(f"  Data connector: 127.0.0.1:{connector.port}   token={connector.token}")
-    if launcher is not None and launcher.processes:
-        print(f"  Launched apps : {', '.join(p.name for p in launcher.processes)}")
-    if args.console_host not in ("127.0.0.1", "localhost", "::1"):
-        print("  WARNING       : console is reachable off-host — protect the network path.")
-    print("=" * 60, flush=True)
-
-    try:
-        while True:
-            await asyncio.sleep(3600)
-    except (KeyboardInterrupt, asyncio.CancelledError):
-        pass
-    finally:
-        console.stop()
-        if host is not None:
-            await host.stop_all()   # stops each app + its console bridge
-        if launcher is not None:
-            await launcher.stop_all()
-        if connector is not None:
-            await connector.stop()
-        await node.stop()  # also stops UDP listener + cleans up punch state
 
 
 if __name__ == "__main__":

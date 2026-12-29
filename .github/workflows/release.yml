@@ -1,13 +1,16 @@
 name: Release
 
-# Builds distributable artifacts on a version tag (e.g. v0.1.0), once the suite
-# has passed on that very commit:
+# Builds distributable artifacts on a version tag — `0.4.120`, or `v0.4.120` —
+# once the tag is the version the tree declares and the suite has passed on that
+# very commit:
 #   - nmesh.pyz         attached to the GitHub release
 #   - Docker image      pushed to GHCR as ghcr.io/<owner>/nmesh:<tag>
 # `:latest` belongs to ci.yml alone (one publisher, one order: BUGSVULNS 111).
 on:
   push:
-    tags: [ "v*" ]
+    tags:
+      - "[0-9]+.[0-9]+.[0-9]+*"
+      - "v[0-9]+.[0-9]+.[0-9]+*"
 
 permissions: {}
 
@@ -22,6 +25,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: The tag is the version
+        run: .github/scripts/check-tag.sh "$GITHUB_REF_NAME"
       - uses: $/.github/actions/suite
         with:
           token: ${{ secrets.GITHUB_TOKEN }}

@@ -13,6 +13,7 @@ remotely-reachable operation's ceiling against the budget — because a bound at
 one layer is not a bound (`Docs/Architecture/gotchas.md`).
 """
 import asyncio
+import base64
 import json
 import os
 import tempfile
@@ -24,6 +25,7 @@ import pytest
 
 from src import app_api
 from src import control
+from src import join_ticket
 from src.apps import fleet as fleet_app
 from src.apps import fleet_console
 from src.control import frame as frame_mod
@@ -930,6 +932,13 @@ class TestStoreAndJoining:
         def console_invite_block(self):
             return "a-block"
 
+        def console_join_block(self, block):
+            self.did.append(("block", block))
+            return {"candidates": 3}
+
+        def join_status(self):
+            return {"running": True, "connected": None}
+
         async def issue_join_ticket(self, ttl):
             # Minting leaves a rendezvous with a relay before it hands the
             # string over, so it is a round trip rather than a local read.
@@ -990,7 +999,8 @@ class TestStoreAndJoining:
         # A code this node issues lets somebody into *its* network, and the
         # fleet has a capability for asking a node you manage to mint one.
         # Pointing a machine you manage at a network is provisioning it.
-        assert remote == {"network", "use_block"}
+        # `status` is the answer to the other two.
+        assert remote == {"network", "use_block", "status"}
 
     async def test_a_ticket_carries_both_or_you_send_both(self):
         channel = self._channel(self._Node())
@@ -1022,6 +1032,53 @@ class TestStoreAndJoining:
         # Not a ticket — refused before anything is dialled.
         assert reply.ok is False and reply.code == "bad_request"
         assert node.did == []
+
+    async def test_a_block_with_a_few_addresses_goes_through_whole(self):
+        """8192 characters were announced and 200 accepted: a real block, with
+        three addresses in it, was refused as too long."""
+        block = base64.b64encode(json.dumps({"v": 1, "code": "a" * 10, "uris": [
+            f"tcp://192.0.2.{n}:9000" for n in range(16)]}).encode()).decode()
+        assert len(block) > 400
+        node = self._Node()
+        reply = await asyncio.to_thread(self._channel(node).call,
+                                        "join.use_block", {"block": block})
+        assert reply.ok is True
+        assert node.did == [("block", block)]
+        # Started, not joined.
+        assert reply.result["pending"] is True
+        for bad in ("A" * 8196, "not base64!", ""):
+            reply = await asyncio.to_thread(self._channel(node).call,
+                                            "join.use_block", {"block": bad})
+            assert reply.ok is False and reply.code == "bad_request"
+
+    async def test_a_join_still_running_is_neither_joined_nor_failed(self):
+        node = self._Node()
+
+        async def slow(text):
+            return {"ok": False, "pending": True, "reason": "still running"}
+
+        node.console_use_ticket = slow
+        ticket = join_ticket.encode("192.0.2.1", 9000, b"s" * 8,
+                                    time.time() + 600)
+        reply = await asyncio.to_thread(self._channel(node).call,
+                                        "join.network", {"ticket": ticket})
+        assert reply.ok is True
+        assert reply.result["pending"] is True and not reply.result["node"]
+        reply = await asyncio.to_thread(self._channel(node).call,
+                                        "join.status", {})
+        assert reply.result["running"] is True
+
+    async def test_a_node_that_cannot_invite_says_why(self):
+        node = self._Node()
+
+        def lapsed():
+            raise ValueError("this node's own membership has expired")
+
+        node.generate_invite = node.console_invite_block = lapsed
+        for name in ("join.invite", "join.block"):
+            reply = await asyncio.to_thread(self._channel(node).call, name, {})
+            assert reply.ok is False and reply.code == "conflict"
+            assert "membership has expired" in reply.error
 
     async def test_a_silly_ticket_lifetime_is_clamped_by_the_ticket(self):
         from src import join_ticket
@@ -1501,7 +1558,11 @@ class TestTrustAndNetwork:
         plane = control.build(control.Context(node=self._Node()))
         remote = {module["module"]: {row["name"] for row in module["operations"]}
                   for module in plane.catalogue(Origin.REMOTE)}
-        assert remote["trust"] == {"add", "untrust", "revoke", "forgive",
+        govern = {module["module"]: {row["name"] for row in module["operations"]}
+                  for module in plane.catalogue(Origin.GOVERN)}
+        # What it trusts is a second grant, not part of driving it.
+        assert "trust" not in remote
+        assert govern["trust"] == {"add", "untrust", "revoke", "forgive",
                                    "accept_change", "witness"}
         assert "punch_open" in remote["network"] and "mlo" in remote["network"]
         assert "restart" in remote["node"]

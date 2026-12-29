@@ -12,7 +12,10 @@ Implementation: [`src/app_storage.py`](../../src/app_storage.py).
 - A drawer is named by its **`app_id`** — the same 8 section bytes the connector
   already binds to each client at `AUTH`. **An app never names its own drawer**:
   the node supplies the id from the authenticated session. An app therefore
-  cannot reach another's drawer.
+  cannot reach the drawer of another that has its own token — a built-in, an
+  installed package, any app that ever used its own. The drawer of an app that
+  only ever used the connector's shared token is open to every program holding it
+  ([`../DataConnector/guide`](../DataConnector/guide#two-tokens-a-local-process-and-this-app)).
 - **One file per drawer** (`<app_id_hex>.drawer`), so the blast radius of a
   corruption is a single app.
 - Each drawer is encrypted under **its own key**, derived from the node's
@@ -39,12 +42,19 @@ neither saturate memory nor fill the disk through us.
 The load path treats **every file as hostile**: corruption, truncation,
 tampering (a GCM authentication failure), the wrong key, or a malformed field
 all yield an **empty drawer** and a clean start — never a crash, never another
-app's data.
+app's data. The damaged file is kept beside it as `<name>.damaged-<time>`.
+
+**A drawer that cannot be read right now is not an empty one.** While the disk
+does not answer, `get` and `list` raise `OSError` (an external app is
+disconnected), and `put` and `delete` return `False`. Do not catch that as
+"nothing stored": a key whose `get` failed will not be written until it has been
+asked for again and answered. Details in
+[`state-on-disk.md`](../Architecture/state-on-disk.md#an-apps-drawer).
 
 ## Node API (built-in apps)
 
 ```python
-node.app_store_put(app_id, "key", b"value")   # -> bool (False if a bound is broken)
+node.app_store_put(app_id, "key", b"value")   # -> bool (False: a bound, or the disk)
 node.app_store_get(app_id, "key")              # -> bytes | None
 node.app_store_delete(app_id, "key")           # -> bool
 node.app_store_list(app_id)                     # -> [keys...] sorted

@@ -248,6 +248,21 @@ class TestFleetRights:
         _fleet(console, "approve", "abab")
         assert console.posts[0][1]["caps"] == ["status", "manage"]
 
+    @pytest.mark.parametrize("words", [("--caps", ""), ("--caps", ","), (",",)])
+    def test_an_empty_list_is_not_no_list(self, words):
+        console = _Fake(self._asking())
+        with pytest.raises(ctl.CtlError):
+            _fleet(console, "approve", "laptop", *words)
+        assert console.posts == []
+
+    def test_no_list_is_never_sent_as_an_empty_one(self):
+        """An empty list is a refusal on the node; "what was asked" is None."""
+        asking = self._asking()
+        asking["pending_in"][0]["caps"] = []
+        console = _Fake(asking)
+        _fleet(console, "approve", "laptop")
+        assert console.posts[0][1]["caps"] is None
+
     def test_an_unknown_capability_is_refused_not_dropped(self):
         console = _Fake(self._asking())
         with pytest.raises(ctl.CtlError) as refused:

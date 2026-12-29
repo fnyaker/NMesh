@@ -14,7 +14,7 @@ import pytest
 
 from src.apps import fleet_host
 from src.apps.fleet_state import (
-    CAPABILITIES, MAX_GROUPS, MAX_OPERATORS, MAX_PENDING,
+    CAPABILITIES, MAX_GROUPS, MAX_MANAGED, MAX_OPERATORS, MAX_PENDING_IN,
     MAX_PROVISION_RECORDS, MAX_SSH_KEYS,
     FleetState, clean_caps, clean_group, clean_label, clean_stack_names,
 )
@@ -39,6 +39,9 @@ class MemoryStore:
 
     def delete(self, key):
         return self.data.pop(key, None) is not None
+
+    def list_keys(self):
+        return sorted(self.data)
 
 
 class TestCapabilities:
@@ -140,10 +143,10 @@ class TestPending:
 
     def test_pending_queue_is_bounded(self):
         state = FleetState()
-        for i in range(MAX_PENDING + 50):
+        for i in range(MAX_PENDING_IN + 50):
             state.add_pending_in(f"{i:040x}", PUB, caps=["status"], label="",
                                  proof=b"")
-        assert len(state.pending_in()) <= MAX_PENDING
+        assert len(state.pending_in()) <= MAX_PENDING_IN
 
     def test_repeat_request_refreshes_rather_than_stacks(self):
         state = FleetState()
@@ -218,14 +221,335 @@ class TestPersistence:
         state.add_operator(A, PUB, caps=["status"])
         assert state.version > before
 
-    def test_a_full_drawer_does_not_break_a_session(self):
-        class FullStore(MemoryStore):
-            def put(self, key, value):
-                return False
+    def test_a_full_drawer_refuses_a_new_relation_and_keeps_the_others(self):
+        """Granting something the next restart forgets is worse than saying
+        no: whoever accepted it believes it is done."""
+        class FillingStore(MemoryStore):
+            full = False
 
-        state = FleetState(FullStore())
+            def put(self, key, value):
+                return False if self.full else super().put(key, value)
+
+        store = FillingStore()
+        state = FleetState(store)
         assert state.add_operator(A, PUB, caps=["status"]) is not None
-        assert state.allows(A, "status") is True     # in memory regardless
+        store.full = True
+        assert state.add_operator(B, PUB, caps=["status"]) is None
+        assert "full" in state.refusal
+        assert state.add_managed(B, caps=["status"]) is None
+        assert state.allows(B, "status") is False
+        assert state.allows(A, "status") is True
+        # Taking a right away never waits for room.
+        assert state.set_operator_caps(A, []) == []
+        assert FleetState(store).operators() == []
+
+
+# ---------------------------------------------------------------------------
+# One entry per relation, and older versions on either side of it
+# ---------------------------------------------------------------------------
+
+PROOF = b"\x22" * 5300            # what a signed enrolment weighs
+
+
+def _old_document(operators=0, managed=0, pending=0) -> dict:
+    """The one document versions before this one kept, in their order."""
+    import base64
+    proof = base64.b64encode(PROOF).decode()
+    now = time.time()
+    return {
+        "operators": {f"{i:040x}": {"pub": PUB.hex(), "caps": ["status"],
+                                    "label": f"op{i}", "enrolled_at": now + i,
+                                    "proof": proof} for i in range(operators)},
+        "managed": {f"{i:040x}": {"caps": ["shell"], "label": f"node{i}",
+                                  "enrolled_at": now + i, "grant": proof,
+                                  "status": {"uptime": i}, "last_seen": now,
+                                  "update_stacks": []} for i in range(managed)},
+        "pending_in": {f"{i + 5000:040x}": {"pub": PUB.hex(), "caps": ["full"],
+                                            "have": [], "label": "", "at": now + i,
+                                            "proof": proof} for i in range(pending)},
+        "pending_out": {}, "provisioned": {}, "ssh_keys": {},
+        "groups": {}, "log_defaults": {"policy": "always", "megabytes": 4},
+    }
+
+
+def _old_save(document) -> bytes:
+    """What an older version writes, its cut included."""
+    return json.dumps(document, separators=(",", ":")).encode()[:200 * 1024]
+
+
+@pytest.fixture
+def drawer(tmp_path):
+    """The real drawer, with its real limits, reopened from disk each time."""
+    from src.app_storage import AppStorage
+    from src.apps.chat_state import DrawerStore
+    from src.apps.fleet import FLEET_APP_ID
+    from src.crypto import CryptoIdentity
+    identity = CryptoIdentity()
+    return lambda: DrawerStore(AppStorage(str(tmp_path), identity), FLEET_APP_ID)
+
+
+class TestTheLedgerSurvivesItsSize:
+    def test_a_real_fleet_is_still_there_after_a_restart(self, drawer):
+        """The 28th managed node used to erase the whole ledger."""
+        state = FleetState(drawer())
+        state.add_operator(A, PUB, caps=["status"], proof=PROOF)
+        for i in range(60):
+            assert state.add_managed(f"{i:040x}", caps=["shell"], grant=PROOF)
+        again = FleetState(drawer())
+        assert again.allows(A, "status") is True
+        assert len(again.managed()) == 60
+        assert again.grant_proof(f"{7:040x}") == PROOF
+        assert [row["id"] for row in again.managed()] == [
+            f"{i:040x}" for i in range(60)]
+
+    def test_strangers_requests_cannot_erase_a_grant(self, drawer):
+        """Eighteen requests nobody accepted used to be enough."""
+        state = FleetState(drawer())
+        state.add_operator(A, PUB, caps=["shell"], proof=PROOF)
+        for i in range(200):
+            state.add_pending_in(f"{i:040x}", b"\x33" * 1952, caps=["full"],
+                                 label="x" * 128, proof=PROOF)
+        again = FleetState(drawer())
+        assert again.allows(A, "shell") is True
+        assert len(again.pending_in()) == MAX_PENDING_IN
+
+    def test_strangers_requests_give_way_to_an_accepted_relation(self):
+        class Tight(MemoryStore):
+            def put(self, key, value):
+                held = sum(len(v) for k, v in self.data.items() if k != key)
+                if held + len(value) > 60_000:
+                    return False
+                return super().put(key, value)
+
+        store = Tight()
+        state = FleetState(store)
+        for i in range(MAX_PENDING_IN):
+            state.add_pending_in(f"{i:040x}", PUB, caps=["full"], label="", proof=PROOF)
+        assert state.add_operator(A, PUB, caps=["status"], proof=PROOF) is not None
+        assert FleetState(store).allows(A, "status") is True
+
+    def test_a_queue_full_of_strangers_still_takes_an_operators_request(self):
+        state = FleetState()
+        state.add_operator(A, PUB, caps=["status"])
+        for i in range(MAX_PENDING_IN):
+            state.add_pending_in(f"{i:040x}", PUB, caps=["full"], label="", proof=b"")
+        assert state.add_pending_in(B, PUB, caps=["full"], label="", proof=b"") is None
+        assert state.add_pending_in(A, PUB, caps=["shell"], label="", proof=b"")
+        assert len(state.pending_in()) == MAX_PENDING_IN
+
+    def test_a_request_repeated_is_not_a_disk_write_each_time(self):
+        writes = []
+
+        class Counting(MemoryStore):
+            def put(self, key, value):
+                writes.append(key)
+                return super().put(key, value)
+
+        state = FleetState(Counting())
+        state.add_pending_in(A, PUB, caps=["shell"], label="", proof=b"1")
+        writes.clear()
+        for turn in range(20):
+            state.add_pending_in(A, PUB, caps=["shell"], label="", proof=b"%d" % turn)
+        assert writes == []
+
+    def test_a_status_report_is_not_a_disk_write_each_time(self):
+        writes = []
+
+        class Counting(MemoryStore):
+            def put(self, key, value):
+                writes.append(key)
+                return super().put(key, value)
+
+        store = Counting()
+        state = FleetState(store)
+        state.add_managed(A, caps=["status"])
+        writes.clear()
+        for turn in range(50):
+            state.record_status(A, {"uptime": turn})
+        assert writes == ["fleet-status"]
+        assert state.managed_one(A)["status"]["uptime"] == 49
+        assert FleetState(store).managed_one(A)["status"]["uptime"] == 0
+
+    def test_a_full_ledger_refuses_and_every_accepted_node_survives(self, drawer):
+        """The drawer's own ceiling, met for real."""
+        from src import app_storage
+        state = FleetState(drawer())
+        accepted = 0
+        real_store = app_storage.AppStorage._store
+        try:                      # the disk is not what is measured here
+            app_storage.AppStorage._store = lambda self, app_id, drawer: (
+                self._drawers.__setitem__(app_id, drawer) or True)
+            for i in range(MAX_MANAGED):
+                if state.add_managed(f"{i:040x}", caps=["shell"],
+                                     grant=b"\x22" * 60_000) is None:
+                    break
+                accepted += 1
+        finally:
+            app_storage.AppStorage._store = real_store
+        assert 50 < accepted < MAX_MANAGED and "full" in state.refusal
+        assert state.set_update_stacks(f"{0:040x}", ["web"]) == ["web"]
+        again = FleetState(drawer())
+        assert len(again.managed()) == accepted
+        assert again.update_stacks(f"{0:040x}") == ["web"]
+
+    def test_a_damaged_entry_costs_itself_and_is_reported(self):
+        store = MemoryStore()
+        state = FleetState(store)
+        state.add_operator(A, PUB, caps=["status"])
+        state.add_operator(B, PUB, caps=["shell"])
+        state.add_managed(B, caps=["shell"])
+        store.data["operator:" + A] = store.data["operator:" + A][:40]
+        again = FleetState(store)
+        assert again.operator(A) is None
+        assert again.allows(B, "shell") is True and again.managed_one(B)
+        assert any(A in problem for problem in again.problems())
+        # Set back by accepting it again, not stuck behind the damage.
+        assert again.add_operator(A, PUB, caps=["status"])
+        assert FleetState(store).allows(A, "status") is True
+
+    def test_a_damaged_document_does_not_cost_the_relations(self):
+        store = MemoryStore()
+        FleetState(store).add_operator(A, PUB, caps=["status"])
+        store.data["fleet-state"] = b"\x00garbage"
+        again = FleetState(store)
+        assert again.allows(A, "status") is True and again.problems()
+        assert store.data["fleet-state-damaged"] == b"\x00garbage"
+
+    def test_every_change_in_place_survives_a_restart(self):
+        store = MemoryStore()
+        state = FleetState(store)
+        state.add_operator(A, PUB, caps=["status", "shell"])
+        state.add_managed(A, caps=["status"])
+        state.add_managed(B, caps=["status"])
+        state.set_group("prod", [A, B])
+        state.add_pending_in(A, PUB, caps=["status"], label="", proof=b"")
+        state.set_operator_caps(A, ["status"])
+        state.set_update_stacks(A, ["web"])
+        state.set_log_policy(A, policy="always")
+        state.set_node_groups(A, ["prod", "eu"])
+        state.add_pending_in(A, PUB, caps=["shell"], label="", proof=b"")
+        state.remove_managed(B)
+        state.set_log_defaults(policy="always", megabytes=8)
+        again = FleetState(store)
+        assert again.allows(A, "shell") is False
+        assert again.update_stacks(A) == ["web"]
+        assert again.log_policy(A)["own"] == ["policy"]
+        assert again.groups() == state.groups()
+        assert again.pending_in()[0]["caps"] == ["shell"]
+        assert again.managed_one(B) is None
+        assert again.log_defaults()["megabytes"] == 8
+
+    def test_a_drawer_that_cannot_be_read_grants_nothing_and_is_not_written(self):
+        class Broken(MemoryStore):
+            def list_keys(self):
+                raise OSError("no")
+
+            def put(self, key, value):
+                raise AssertionError("nothing may be written over it")
+
+        state = FleetState(Broken())
+        assert state.operators() == [] and state.problems()
+
+
+class TestComingFromAnOlderVersion:
+    def test_the_single_document_is_split_on_the_first_start(self):
+        store = MemoryStore({"fleet-state": _old_save(_old_document(2, 3, 1))})
+        state = FleetState(store)
+        assert len(state.operators()) == 2 and len(state.managed()) == 3
+        assert state.log_defaults() == {"policy": "always", "megabytes": 4}
+        assert "operator:" + f"{0:040x}" in store.data
+        assert "managed:" + f"{2:040x}" in store.data
+        again = FleetState(store)
+        assert len(again.operators()) == 2 and len(again.pending_in()) == 1
+        assert again.grant_proof(f"{1:040x}") == PROOF
+
+    def test_a_document_already_cut_gives_back_what_came_before_the_cut(self):
+        """A node running the old version with a cut file loses everything at
+        its next restart — and updating it is one."""
+        blob = _old_save(_old_document(2, 60))
+        with pytest.raises(ValueError):
+            json.loads(blob)
+        state = FleetState(MemoryStore({"fleet-state": blob}))
+        assert len(state.operators()) == 2
+        assert 20 <= len(state.managed()) < 60
+        assert state.problems()
+
+    def test_migration_keeps_the_newest_requests_within_the_new_cap(self):
+        old = _old_document(1)
+        old["pending_in"] = {f"{i:040x}": {"pub": "", "caps": ["status"],
+                                           "at": time.time() - 1000 + i}
+                             for i in range(100)}
+        state = FleetState(MemoryStore({"fleet-state": _old_save(old)}))
+        kept = [row["id"] for row in state.pending_in()]
+        assert len(kept) == MAX_PENDING_IN and f"{99:040x}" in kept
+        assert len(state.operators()) == 1
+
+
+class TestGoingBackToAnOlderVersionAndForthAgain:
+    def _fleet(self, managed=3):
+        store = MemoryStore()
+        state = FleetState(store)
+        state.add_operator(A, PUB, caps=["status"], proof=PROOF)
+        state.add_operator(B, PUB, caps=["shell"], proof=PROOF)
+        for i in range(managed):
+            state.add_managed(f"{i:040x}", caps=["shell"], label="x" * 128,
+                              grant=PROOF)
+        state.set_group("prod", [f"{0:040x}"])
+        return store
+
+    def _older(self, store, change):
+        """An older version loads the document, changes it, writes it back."""
+        document = json.loads(store.data["fleet-state"])
+        document.pop("format")
+        change(document)
+        store.data["fleet-state"] = _old_save(document)
+
+    def test_the_older_version_reads_a_whole_document_well_under_its_cut(self):
+        store = self._fleet(managed=2000)
+        blob = store.data["fleet-state"]
+        assert len(blob) < 130 * 1024
+        document = json.loads(blob)
+        assert set(document["operators"]) == {A, B}
+        assert document["operators"][A]["pub"] == PUB.hex()
+        assert document["operators"][A]["caps"] == ["status"]
+        assert 200 < len(document["managed"]) < 2000
+
+    def test_a_small_ledger_is_copied_whole(self):
+        document = json.loads(self._fleet().data["fleet-state"])
+        assert len(document["managed"]) == 3
+        assert document["groups"]["prod"]["nodes"] == [f"{0:040x}"]
+
+    def test_a_right_revoked_by_the_older_version_stays_revoked(self):
+        store = self._fleet()
+
+        def change(document):
+            del document["operators"][A]
+            document["operators"][B]["caps"] = ["status"]
+        self._older(store, change)
+        state = FleetState(store)
+        assert state.operator(A) is None
+        assert state.allows(B, "shell") is False and state.allows(B, "status")
+        assert "operator:" + A not in store.data
+        # The proof the copy did not carry is still in the ledger.
+        assert state.operator(B)["proof"]
+
+    def test_what_the_older_version_never_saw_is_not_read_as_removed(self):
+        store = self._fleet(managed=2000)
+        self._older(store, lambda document: document["managed"].pop(f"{0:040x}"))
+        state = FleetState(store)
+        assert len(state.managed()) == 1999
+        assert state.managed_one(f"{0:040x}") is None
+
+    def test_an_older_version_that_cut_its_document_costs_no_managed_node(self):
+        store = self._fleet(managed=30)
+
+        def change(document):
+            document["managed"] = dict(list(document["managed"].items())[:5])
+            document["operators"].update(_old_document(40)["operators"])
+        self._older(store, change)
+        state = FleetState(store)
+        assert state.allows(A, "status") is True
+        assert len(state.managed()) == 30
 
 
 # ---------------------------------------------------------------------------
@@ -248,6 +572,22 @@ class TestHostFacts:
 
     def test_disks_are_bounded(self):
         assert len(fleet_host.collect_status()["disks"]) <= fleet_host._MAX_DISKS
+
+    def test_network_mounts_are_never_asked(self, tmp_path, monkeypatch):
+        """`statvfs` on a server that went away does not come back."""
+        mounts = tmp_path / "mounts"
+        mounts.write_text("".join(f"src {point} {kind} rw 0 0\n" for point, kind in (
+            ("/", "ext4"), ("/nfs", "nfs4"), ("/nfs3", "nfs"), ("/win", "cifs"),
+            ("/smb", "smb3"), ("/ssh", "fuse.sshfs"), ("/vm", "9p"),
+            ("/ceph", "ceph"), ("/gluster", "fuse.glusterfs"), ("/usb", "fuseblk"),
+            ("/nfs/local", "ext4"), ("/nfsdata", "xfs"), ("/proc", "proc"))))
+        monkeypatch.setattr(fleet_host, "_MOUNTS", str(mounts))
+        asked = []
+        real = os.statvfs
+        monkeypatch.setattr(fleet_host.os, "statvfs",
+                            lambda point: asked.append(point) or real("/"))
+        fleet_host._disks()
+        assert asked == ["/", "/usb", "/nfsdata"]
 
     def test_os_release_parsing_is_bounded(self, tmp_path):
         path = tmp_path / "os-release"

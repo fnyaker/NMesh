@@ -1,4 +1,10 @@
 import asyncio
+import errno
+import ipaddress
+import os
+import re
+import socket
+import sys
 import time
 
 import pytest
@@ -152,6 +158,9 @@ class ConnectableFakeTransportManager:
     def is_supported(self, scheme: str) -> bool:
         return True
 
+    def dialable_from_gossip(self, uri: str) -> bool:
+        return True
+
     async def connect(self, uri: str) -> BaseTransport:
         self.connect_calls += 1
         if uri not in self._targets:
@@ -167,6 +176,203 @@ class ConnectableFakeTransportManager:
 
     async def listen(self, uri: str) -> None: ...
     async def close_all(self) -> None: ...
+
+
+# ---------------------------------------------------------------------------
+# No test ever contacts a real machine
+# ---------------------------------------------------------------------------
+#
+# The suite once ran a real `ssh` to a private address, with a password, and a
+# broad `except` hid it: on a network where that machine answered, running the
+# tests would have installed software on it. Refusing the call is not enough,
+# since the code under test is built to survive a refused connection. So the
+# attempt is refused *and recorded*, and the test that made it fails when it is
+# torn down, whatever was swallowed in between.
+#
+# It is an interpreter audit hook, not a patched `socket` module: it sees every
+# socket and every process this interpreter starts, whichever library opened
+# them and under whatever name it was imported, before anything leaves. It sees
+# this process only. A Python started by a test is not covered; a remote shell
+# started directly by a test is.
+
+class RealMachineContact(OSError):
+    """Raised in place of a connection, a datagram, a lookup or a remote shell."""
+
+    def __init__(self, what: str) -> None:
+        super().__init__(errno.ENETUNREACH,
+                         f"tests must not contact a real machine: {what}")
+
+
+# The one way past it: a test marked `real_network`, in a run whose operator set
+# NMESH_NETWORK_TESTS=1. Neither is enough alone.
+_guard_lifted = False
+
+
+def pytest_configure(config):
+    config.addinivalue_line(
+        "markers", "real_network: reaches a public server on purpose; runs only "
+                   "with NMESH_NETWORK_TESTS=1")
+
+
+def pytest_runtest_setup(item):
+    global _guard_lifted
+    _guard_lifted = (item.get_closest_marker("real_network") is not None
+                     and os.environ.get("NMESH_NETWORK_TESTS") == "1")
+
+
+# What was refused since the last test was torn down.
+_contact_attempts: list[str] = []
+
+_REMOTE_SHELLS = frozenset({"ssh", "scp", "sftp", "ssh-keyscan", "ssh-copy-id"})
+_REMOTE_SHELL_WORD = re.compile(
+    r"(?:^|[\s;&|(`])(?:\S*/)?(ssh|scp|sftp|ssh-keyscan|ssh-copy-id)(?=\s|$)")
+_SHELLS = frozenset({"sh", "bash", "dash", "zsh", "ksh", "busybox"})
+_WRAPPERS = frozenset({"sudo", "env", "setsid", "nohup", "timeout", "sshpass",
+                       "doas", "su"})
+
+
+# The two addresses `local_ip_addresses` points an unconnected datagram socket
+# at, to read back which of our own addresses the default route leaves from.
+# Connecting a datagram socket sends nothing. Allowed for that alone.
+_ROUTE_PROBES = frozenset({("8.8.8.8", 80), ("2001:4860:4860::8888", 80)})
+
+
+def _is_own_address(ip) -> bool:
+    """Whether `ip` belongs to this machine: the kernel only binds to its own."""
+    family = socket.AF_INET6 if ip.version == 6 else socket.AF_INET
+    with socket.socket(family, socket.SOCK_DGRAM) as probe:
+        try:
+            probe.bind((str(ip), 0))
+        except OSError:
+            return False
+    return True
+
+
+def _stays_here(host) -> bool:
+    """Whether traffic to `host` stays on this machine, or is the multicast or
+    broadcast the LAN discovery tests need. A name is never resolved to find
+    out: the lookup would itself be the contact."""
+    if host is None or host in ("", b"", "localhost", b"localhost"):
+        return True
+    if isinstance(host, bytes):
+        host = host.decode("ascii", "replace")
+    try:
+        ip = ipaddress.ip_address(str(host).split("%", 1)[0])
+    except ValueError:
+        return host == "<broadcast>"
+    if ip.version == 6 and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return (ip.is_loopback or ip.is_unspecified or ip.is_multicast
+            or str(ip) == "255.255.255.255" or _is_own_address(ip))
+
+
+def _is_address(host) -> bool:
+    try:
+        ipaddress.ip_address(str(host).split("%", 1)[0])
+    except ValueError:
+        return False
+    return True
+
+
+def _remote_shell_in(argv) -> str | None:
+    """The remote shell `argv` would run, directly, behind a wrapper such as
+    `sudo`, or inside a `sh -c` line."""
+    if isinstance(argv, (str, bytes, os.PathLike)):
+        argv = [argv]
+    words = [os.fsdecode(word) for word in argv or ()]
+    if not words:
+        return None
+    program = os.path.basename(words[0])
+    # It reads public keys and signs in nowhere; its last word is its target.
+    if program == "ssh-keyscan" and _is_address(words[-1]) and _stays_here(words[-1]):
+        return None
+    if program in _REMOTE_SHELLS:
+        return program
+    if program in _WRAPPERS:
+        return next((os.path.basename(word) for word in words[1:]
+                     if os.path.basename(word) in _REMOTE_SHELLS), None)
+    if program in _SHELLS and "-c" in words[1:-1]:
+        found = _REMOTE_SHELL_WORD.search(words[words.index("-c") + 1])
+        return found.group(1) if found else None
+    return None
+
+
+def _contact_in(event: str, args: tuple) -> str | None:
+    """What real machine this audited event would reach, or None."""
+    if event in ("socket.connect", "socket.sendto", "socket.sendmsg"):
+        sock, address = args[0], args[1]
+        if address is None or sock.family == socket.AF_UNIX:
+            return None
+        if sock.family in (socket.AF_INET, socket.AF_INET6):
+            if _stays_here(address[0]):
+                return None
+            if (event == "socket.connect" and sock.type == socket.SOCK_DGRAM
+                    and address[:2] in _ROUTE_PROBES):
+                return None
+            return f"{event} to {address[0]} port {address[1]}"
+        if sock.family == getattr(socket, "AF_NETLINK", None):
+            return None
+        return f"{event} on family {sock.family!r} to {address!r}"
+    if event in ("socket.getaddrinfo", "socket.gethostbyname"):
+        host = args[0]
+        if _is_address(host) or _stays_here(host) or host == socket.gethostname():
+            return None
+        return f"name lookup of {host!r}"
+    # The command line is not quoted: it may carry an account and an address.
+    if event == "subprocess.Popen":
+        # The program really run is args[0]; argv may call it something else.
+        argv = args[1] if isinstance(args[1], (list, tuple)) else [args[1]]
+        shell = (_remote_shell_in(args[1])
+                 or _remote_shell_in([args[0] or "", *argv[1:]]))
+        return f"subprocess {shell}" if shell else None
+    if event in ("os.exec", "os.posix_spawn"):
+        shell = _remote_shell_in(args[1])
+        return f"subprocess {shell}" if shell else None
+    if event == "os.system":
+        found = _REMOTE_SHELL_WORD.search(os.fsdecode(args[0]))
+        return f"subprocess {found.group(1)}" if found else None
+    return None
+
+
+_AUDITED = frozenset({
+    "socket.connect", "socket.sendto", "socket.sendmsg", "socket.getaddrinfo",
+    "socket.gethostbyname", "subprocess.Popen", "os.exec", "os.posix_spawn",
+    "os.system"})
+
+
+def _refuse_real_machines(event: str, args: tuple) -> None:
+    if event not in _AUDITED or _guard_lifted:
+        return
+    contact = _contact_in(event, args)
+    if contact is not None:
+        _contact_attempts.append(contact)
+        raise RealMachineContact(contact)
+
+
+sys.addaudithook(_refuse_real_machines)
+
+
+@pytest.fixture
+def contact_attempts() -> list[str]:
+    """The refusals recorded so far, for the tests of the guard itself: one that
+    provokes a refusal on purpose clears this list, or fails like any other."""
+    return _contact_attempts
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_teardown(item):
+    """Fail the test that tried, once every fixture (the event loop included) is
+    gone: a task cancelled at shutdown can still be the one that sends."""
+    global _guard_lifted
+    try:
+        return (yield)
+    finally:
+        _guard_lifted = False
+        if _contact_attempts:
+            attempts = "\n  ".join(dict.fromkeys(_contact_attempts))
+            _contact_attempts.clear()
+            pytest.fail("this test tried to contact a real machine; use a fake, "
+                        f"or a loopback address:\n  {attempts}", pytrace=False)
 
 
 # ---------------------------------------------------------------------------

@@ -39,7 +39,6 @@ Three things this file is not
 from __future__ import annotations
 
 import json
-import os
 import re
 import time
 
@@ -47,9 +46,11 @@ import hashlib
 
 from .pkg_dir import KINDS, MAX_NAME, MAX_VERSION
 from .pseudo import canonical, fold
+from .state_file import StateFile
 
 MAX_SUBSCRIPTIONS = 64
 MAX_QUORUM = 8
+_MAX_FILE = 1024 * 1024
 _HEX_ID = re.compile(r"[0-9a-f]{40}")
 
 
@@ -78,21 +79,15 @@ class Subscriptions:
 
     def __init__(self, path: str | None = None,
                  max_entries: int = MAX_SUBSCRIPTIONS) -> None:
-        self._path = path
+        self._file = StateFile(path, _MAX_FILE) if path else None
         self._max = max_entries
         self._entries: dict[str, dict] = self._load()
 
     # -- persistence ------------------------------------------------------
 
     def _load(self) -> dict[str, dict]:
-        if not self._path:
-            return {}
-        try:
-            with open(self._path) as handle:
-                doc = json.load(handle)
-        except (FileNotFoundError, OSError, ValueError):
-            return {}
-        if not isinstance(doc, dict):
+        doc = self._file.read_json() if self._file is not None else None
+        if doc is None:
             return {}
         out: dict[str, dict] = {}
         for key, value in doc.items():
@@ -135,20 +130,8 @@ class Subscriptions:
         }
 
     def _save(self) -> None:
-        if not self._path:
-            return
-        tmp = f"{self._path}.tmp.{os.getpid()}"
-        handle = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        try:
-            with os.fdopen(handle, "w") as stream:
-                json.dump(self._entries, stream)
-        except BaseException:
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
-            raise
-        os.replace(tmp, self._path)
+        if self._file is not None:
+            self._file.write(json.dumps(self._entries))
 
     # -- mutation ---------------------------------------------------------
 

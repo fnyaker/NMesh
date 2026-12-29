@@ -1,0 +1,314 @@
+[
+  {
+    "id": "TF14",
+    "what": "A user install is held to the root requirement of a system install, so it never reaches the machine.",
+    "file": "src/apps/fleet.py",
+    "old": "        if mode == \"system\" and not creds.has_elevation:\n            raise fleet_provision",
+    "new": "        if not creds.has_elevation:\n            raise fleet_provision",
+    "tests": [
+      "tests/test_fleet_deploy.py::TestRefusals::test_a_user_install_needs_no_route_to_root"
+    ]
+  },
+  {
+    "id": "system-install-needs-root",
+    "what": "A system install with no route to root is no longer refused before the SSH session opens.",
+    "file": "src/apps/fleet.py",
+    "old": "        if mode == \"system\" and not creds.has_elevation:\n            raise fleet_provision",
+    "new": "        if False:\n            raise fleet_provision",
+    "tests": [
+      "tests/test_fleet_deploy.py::TestRefusals::test_the_app_refuses_a_system_install_with_no_route_to_root"
+    ]
+  },
+  {
+    "id": "fleet-approval-narrows",
+    "what": "An approval ignores the list of ticked rights and grants everything asked for.",
+    "file": "src/apps/fleet.py",
+    "old": "granted = asked if chosen is None else [c for c in chosen if c in asked]",
+    "new": "granted = asked",
+    "tests": [
+      "tests/test_refusals_apps.py::TestApprovingFromTheConsole::test_what_is_ticked_is_what_is_granted"
+    ]
+  },
+  {
+    "id": "TB11-share-route",
+    "what": "The console route lets a member of a shared book share it.",
+    "file": "src/apps/contacts_web.py",
+    "old": "        if meta is None or meta[\"role\"] != cs.OWNER:\n            return self._fail(\"not_owner\")\n        if not cs.is_node(node) or role",
+    "new": "        if meta is None:\n            return self._fail(\"not_owner\")\n        if not cs.is_node(node) or role",
+    "tests": [
+      "tests/test_console_contacts.py::TestHostileCalls::test_only_the_owner_can_share"
+    ]
+  },
+  {
+    "id": "TB11-share",
+    "what": "The contact store lets a member share a book it does not own.",
+    "file": "src/apps/contacts_state.py",
+    "old": "            if (meta is None or meta[\"role\"] != OWNER or role not in ROLES\n                    or not is_node(node) or node == self.me):",
+    "new": "            if (meta is None or role not in ROLES\n                    or not is_node(node) or node == self.me):",
+    "tests": [
+      "tests/test_console_contacts.py::TestHostileCalls::test_the_store_itself_refuses_a_mirror"
+    ]
+  },
+  {
+    "id": "TB11-unshare",
+    "what": "The contact store lets a member remove somebody from a book it does not own.",
+    "file": "src/apps/contacts_state.py",
+    "old": "            if meta is None or meta[\"role\"] != OWNER or node not in meta[\"members\"]:\n                return False\n            del",
+    "new": "            if meta is None or node not in meta[\"members\"]:\n                return False\n            del",
+    "tests": [
+      "tests/test_console_contacts.py::TestHostileCalls::test_the_store_itself_refuses_a_mirror"
+    ]
+  },
+  {
+    "id": "TC7",
+    "what": "A signed fleet command is accepted whatever purpose it was signed for.",
+    "file": "src/apps/fleet.py",
+    "old": "            assertion, purpose=purpose,\n            ctx=ctx_hash(b\"fleet\", bytes([kind]), raw))",
+    "new": "            assertion, purpose=None,\n            ctx=ctx_hash(b\"fleet\", bytes([kind]), raw))",
+    "tests": [
+      "tests/test_fleet.py::TestDockerPlane::test_a_docker_signature_does_not_open_a_shell"
+    ]
+  },
+  {
+    "id": "TC8",
+    "what": "A terminal is resized by a node it was not opened for.",
+    "file": "src/apps/fleet.py",
+    "old": "if shell is None or shell.owner != src or len(rest) != _WINSIZE.size:",
+    "new": "if shell is None or len(rest) != _WINSIZE.size:",
+    "tests": [
+      "tests/test_fleet.py::TestShellBinding::test_resize_from_another_node_is_dropped"
+    ]
+  },
+  {
+    "id": "TD6-name",
+    "what": "The signature of a package record no longer covers its name.",
+    "file": "src/pkg_dir.py",
+    "old": "            + name.encode(\"utf-8\") + b\"\\x00\" + version",
+    "new": "            + b\"\\x00\" + version",
+    "tests": [
+      "tests/test_pkg_dir.py::TestTheRecordSaysOnlyWhatWasSigned::test_every_field_is_covered_by_the_signature[name]"
+    ]
+  },
+  {
+    "id": "TD6-version",
+    "what": "The signature of a package record no longer covers its version.",
+    "file": "src/pkg_dir.py",
+    "old": "b\"\\x00\" + version.encode(\"utf-8\") + b\"\\x00\"\n",
+    "new": "b\"\\x00\" + b\"\\x00\"\n",
+    "tests": [
+      "tests/test_pkg_dir.py::TestTheRecordSaysOnlyWhatWasSigned::test_every_field_is_covered_by_the_signature[version]"
+    ]
+  },
+  {
+    "id": "TD6-notes",
+    "what": "The signature of a package record no longer covers its notes.",
+    "file": "src/pkg_dir.py",
+    "old": "            + notes.encode(\"utf-8\") + b\"\\x00\" + release + src)",
+    "new": "            + b\"\\x00\" + release + src)",
+    "tests": [
+      "tests/test_pkg_dir.py::TestTheRecordSaysOnlyWhatWasSigned::test_every_field_is_covered_by_the_signature[notes]"
+    ]
+  },
+  {
+    "id": "TD6-release",
+    "what": "The signature of a package record no longer covers its release reference.",
+    "file": "src/pkg_dir.py",
+    "old": "notes.encode(\"utf-8\") + b\"\\x00\" + release + src)",
+    "new": "notes.encode(\"utf-8\") + b\"\\x00\" + src)",
+    "tests": [
+      "tests/test_pkg_dir.py::TestTheRecordSaysOnlyWhatWasSigned::test_every_field_is_covered_by_the_signature[release]"
+    ]
+  },
+  {
+    "id": "TD6-src",
+    "what": "The signature of a package record no longer covers its source digest.",
+    "file": "src/pkg_dir.py",
+    "old": "notes.encode(\"utf-8\") + b\"\\x00\" + release + src)",
+    "new": "notes.encode(\"utf-8\") + b\"\\x00\" + release)",
+    "tests": [
+      "tests/test_pkg_dir.py::TestTheRecordSaysOnlyWhatWasSigned::test_every_field_is_covered_by_the_signature[src]"
+    ]
+  },
+  {
+    "id": "TD6-ts",
+    "what": "The signature of a package record no longer covers its timestamp.",
+    "file": "src/pkg_dir.py",
+    "old": "            + struct.pack(\"!Q\", ts)\n",
+    "new": "",
+    "tests": [
+      "tests/test_pkg_dir.py::TestTheRecordSaysOnlyWhatWasSigned::test_every_field_is_covered_by_the_signature[ts]"
+    ]
+  },
+  {
+    "id": "TD6-kind",
+    "what": "The signature of a package record no longer covers its kind.",
+    "file": "src/pkg_dir.py",
+    "old": "b\":hold:\" + node_id + bytes([kind, flags])",
+    "new": "b\":hold:\" + node_id + bytes([flags])",
+    "tests": [
+      "tests/test_pkg_dir.py::TestTheRecordSaysOnlyWhatWasSigned::test_the_kind_is_covered_by_the_signature"
+    ]
+  },
+  {
+    "id": "TD7",
+    "what": "The subscription pass installs nothing at all.",
+    "file": "src/node.py",
+    "old": "        for subscription in self._subscriptions.list():\n            if not subscription[\"auto\"]:\n                continue\n",
+    "new": "        for subscription in ():\n            if not subscription[\"auto\"]:\n                continue\n",
+    "tests": [
+      "tests/test_refusals_apps.py::TestAWatchedAppInstallsItself::test_it_installs_once_everybody_asked_for_agrees",
+      "tests/test_refusals_apps.py::TestWatchedNodeSoftwareInstallsItself::test_it_installs_what_a_key_pinned_for_it_signed"
+    ]
+  },
+  {
+    "id": "TD7-auto",
+    "what": "A watched package installs itself although nobody asked for that.",
+    "file": "src/node.py",
+    "old": "            if not subscription[\"auto\"]:\n                continue\n",
+    "new": "",
+    "tests": [
+      "tests/test_refusals_apps.py::TestAWatchedAppInstallsItself::test_it_does_not_with_one_condition_missing[not asked to]"
+    ]
+  },
+  {
+    "id": "TD7-quorum",
+    "what": "A watched package installs itself before enough chosen keys agree.",
+    "file": "src/node.py",
+    "old": "            if agreeing < needed:\n",
+    "new": "            if False:\n",
+    "tests": [
+      "tests/test_refusals_apps.py::TestAWatchedAppInstallsItself::test_it_does_not_with_one_condition_missing[a key nobody chose]",
+      "tests/test_refusals_apps.py::TestAWatchedAppInstallsItself::test_it_does_not_with_one_condition_missing[one party short]"
+    ]
+  },
+  {
+    "id": "TD7-pin",
+    "what": "Watched node software installs itself under a key pinned for manual installs only.",
+    "file": "src/node.py",
+    "old": "            if not allowed or not self._may_try(release[\"release_id\"]):\n                continue\n            if self._auto_journal.exhausted(release[\"release_id\"].hex(),\n                                            release[\"version\"]):\n                continue      # the release pass says so, once\n            await",
+    "new": "            if not self._may_try(release[\"release_id\"]):\n                continue\n            if self._auto_journal.exhausted(release[\"release_id\"].hex(),\n                                            release[\"version\"]):\n                continue      # the release pass says so, once\n            await",
+    "tests": [
+      "tests/test_refusals_apps.py::TestWatchedNodeSoftwareInstallsItself::test_it_does_not_with_one_condition_missing[pinned for a person to press]"
+    ]
+  },
+  {
+    "id": "TD8",
+    "what": "The certificate of a pinned Portainer is no longer compared with the pin.",
+    "file": "src/apps/fleet_portainer.py",
+    "old": "                self._check_pin(writer)\n",
+    "new": "                pass\n",
+    "tests": [
+      "tests/test_refusals_apps.py::TestAPinnedPortainer::test_the_pinned_certificate_is_the_only_one_that_gets_the_token"
+    ]
+  },
+  {
+    "id": "portainer-chain",
+    "what": "Without a pin, a Portainer certificate from an unknown issuer is accepted.",
+    "file": "src/apps/fleet_portainer.py",
+    "old": "        if self.fingerprint:\n            # A pin",
+    "new": "        if True:\n            # A pin",
+    "tests": [
+      "tests/test_refusals_apps.py::TestAPinnedPortainer::test_without_a_pin_an_unknown_issuer_is_refused"
+    ]
+  },
+  {
+    "id": "TD10-complete",
+    "what": "The initiator of an app login accepts a proof signed by another node.",
+    "file": "src/app_auth.py",
+    "old": "        if principal is None or principal.node_id != peer:\n            return None\n        self._pending.pop(nonce_a, None)",
+    "new": "        if principal is None:\n            return None\n        self._pending.pop(nonce_a, None)",
+    "tests": [
+      "tests/test_app_auth.py::TestMutualLogin::test_third_party_cannot_answer"
+    ]
+  },
+  {
+    "id": "TD10-accept",
+    "what": "The responder of an app login accepts a proof signed by another node.",
+    "file": "src/app_auth.py",
+    "old": "        if principal is None or principal.node_id != peer:\n            return None\n        self._pending.pop(nonce_b, None)",
+    "new": "        if principal is None:\n            return None\n        self._pending.pop(nonce_b, None)",
+    "tests": [
+      "tests/test_app_auth.py::TestMutualLogin::test_third_party_cannot_finish_a_login"
+    ]
+  },
+  {
+    "id": "B1-nothing-ticked",
+    "what": "An approval with nothing ticked is read as \"as asked\" and grants everything.",
+    "file": "src/apps/fleet.py",
+    "old": "chosen = None if caps is None else exact_caps(caps)\n        if caps is not None and not chosen:",
+    "new": "chosen = exact_caps(caps) if caps else None\n        if caps and not chosen:",
+    "tests": [
+      "tests/test_refusals_apps.py::TestApprovingFromTheConsole::test_nothing_ticked_grants_nothing"
+    ]
+  },
+  {
+    "id": "TF3-provision-nothing",
+    "what": "A machine installed with no right ticked grants everything.",
+    "file": "src/apps/fleet.py",
+    "old": "    if caps is None:\n        return list(PROVISION_CAPS)",
+    "new": "    if not caps:\n        return list(PROVISION_CAPS)",
+    "tests": [
+      "tests/test_fleet.py::TestWhatAnInstalledMachineGrants"
+    ]
+  },
+  {
+    "id": "TB1-log-follow",
+    "what": "A revoked operator keeps receiving the log it was following.",
+    "file": "src/apps/fleet.py",
+    "old": "if entry[\"until\"] <= now or not self.state.allows(node_hex, \"logs\"):",
+    "new": "if entry[\"until\"] <= now:",
+    "tests": [
+      "tests/test_fleet_logs.py::TestTheRightEndsTheFollow"
+    ]
+  },
+  {
+    "id": "S11-shared-token",
+    "what": "The shared token opens any app's section, built-in ones included.",
+    "file": "src/data_connector.py",
+    "old": "if not own and self._needs_own_token(app_id, connecting=True):",
+    "new": "if False:",
+    "tests": [
+      "tests/test_connector_identity.py"
+    ]
+  },
+  {
+    "id": "S11-lapsed-claim",
+    "what": "A client on a section that became somebody's keeps it.",
+    "file": "src/data_connector.py",
+    "old": "return (app_id is not None and writer not in self._identified\n",
+    "new": "return (False and app_id is not None and writer not in self._identified\n",
+    "tests": [
+      "tests/test_connector_identity.py"
+    ]
+  },
+  {
+    "id": "E7-late-answer",
+    "what": "A late answer is given to the next question.",
+    "file": "src/data_connector.py",
+    "old": "        await self._answer_to(self._fence, timeout)\n",
+    "new": "",
+    "tests": [
+      "tests/test_connector_order.py"
+    ]
+  },
+  {
+    "id": "S69-child-env",
+    "what": "A launched program inherits the console password.",
+    "file": "src/process_launcher.py",
+    "old": "if not name.upper().startswith(_OWN_PREFIX) or name in _INHERITED",
+    "new": "if True",
+    "tests": [
+      "tests/test_child_environment.py"
+    ]
+  },
+  {
+    "id": "TC2-alert-quota",
+    "what": "An app floods the node's own alerts off the board.",
+    "file": "src/alerts.py",
+    "old": "rows = [entry for entry in rows if entry[\"source\"] == source]",
+    "new": "rows = list(rows)",
+    "tests": [
+      "tests/test_alerts.py::TestAnAppFillsOnlyItsOwnPlaces"
+    ]
+  }
+]

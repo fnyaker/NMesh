@@ -158,6 +158,10 @@ class Packet:
         version, type_, ttl, src_id, dst_id, msg_id, nonce, gcm_tag = struct.unpack(
             HEADER_FORMAT, data[:HEADER_SIZE]
         )
+        if version != 1:
+            # Another protocol's frame, which happens to be long enough. Read
+            # as this one, every field below would be a guess.
+            raise PacketError("unsupported version")
         payload = data[HEADER_SIZE:]
         return cls(version, type_, ttl, src_id, dst_id, msg_id, nonce, gcm_tag, payload)
 

@@ -180,15 +180,15 @@ class TestNodeIntegration:
     async def test_network_change_updates_advertised_addrs(self):
         node = MeshNode(transport_manager=make_manager())
         node._local_ips = ["10.0.0.2"]
-        node._extra_addrs = ["203.0.113.7"]
+        node._own.learn("93.184.216.7", "http")
         node._on_network_change(
             {"local_ips": ["192.168.1.5"]},
             {"local_ips": (["10.0.0.2"], ["192.168.1.5"]),
-             "public_ip": ("203.0.113.7", "198.51.100.9")},
+             "public_ip": ("93.184.216.7", "93.184.216.9")},
         )
         assert node._local_ips == ["192.168.1.5"]
-        assert "203.0.113.7" not in node._extra_addrs  # stale public IP dropped
-        assert "198.51.100.9" in node._extra_addrs
+        assert "93.184.216.7" not in node._own.external()  # stale public IP dropped
+        assert "93.184.216.9" in node._own.external()
 
     async def test_snapshot_has_network_and_transport_details(self):
         node = MeshNode(transport_manager=make_manager())

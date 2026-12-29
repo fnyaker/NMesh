@@ -1,7 +1,7 @@
 from collections.abc import Callable, Awaitable
 from . import medium
 from .contract import BaseTransport, BaseServer
-from ..uri import _validate_uri, _SCHEME_RE
+from ..uri import _validate_uri, uri_scheme, _SCHEME_RE
 
 
 class TransportError(Exception):
@@ -35,6 +35,17 @@ class TransportManager:
 
     def is_supported(self, scheme: str) -> bool:
         return scheme in self._registry
+
+    def dialable_from_gossip(self, uri: str) -> bool:
+        """May this address be dialled when a peer, not our configuration, named
+        it? (`BaseTransport.DIAL_FROM_GOSSIP`)
+
+        No for anything that is not a URI of a registered scheme, and for a
+        medium that answers with something other than True."""
+        scheme = uri_scheme(uri) if isinstance(uri, str) else None
+        entry = self._registry.get(scheme) if scheme is not None else None
+        return entry is not None and getattr(
+            entry[0], "DIAL_FROM_GOSSIP", True) is True
 
     # -- settings ---------------------------------------------------------
     # Pure pass-through: the manager knows which class answers for a scheme and
@@ -108,6 +119,11 @@ class TransportManager:
         except Exception as exc:
             await transport.close()
             raise TransportError(f"connect failed: {exc}") from exc
+        except BaseException:
+            # A dial given up on is cancelled, and nobody else holds what it
+            # had already opened.
+            await transport.close()
+            raise
         return transport
 
     async def listen(self, uri: str) -> None:

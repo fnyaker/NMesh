@@ -18,6 +18,12 @@ into a scrolling wall an attacker chose the contents of.
 oldest of the least severe goes first. A book that evicted by age alone would
 let a chatty warning push out the one error on the page.
 
+**An app fills only its own places.** Severity is the caller's word, so "the
+worst survives" is no protection from an app: errors under fresh keys emptied
+the board of the node's own. An app holds `MAX_PER_APP` lines, all apps together
+leave `RESERVED_FOR_NODE` to the node, and room for an app's line is made by
+dropping one of *that app's* — or by refusing it.
+
 **Never a reason to act on its own.** An alert is a sentence for a human, so
 nothing here cuts a peer off, changes a setting or writes to disk. What acts on
 a peer is the reputation book, which is fed by what *we saw*
@@ -37,6 +43,14 @@ import time
 # Entries held at once. Small on purpose: this is a notice board, and one nobody
 # can read to the bottom of is one nobody reads.
 MAX_ALERTS = 64
+
+# Of those, what one app may hold, and what no number of apps may take. The
+# second bounds the apps *together* because a local process may claim many ids.
+MAX_PER_APP = 8
+RESERVED_FOR_NODE = 32
+# How the connector names an app as the source of a notice. Everything else is
+# this node speaking for itself.
+APP_SOURCE = "app:"
 
 # One entry, bounded on every axis a caller supplies.
 MAX_SUMMARY = 160
@@ -100,19 +114,30 @@ class AlertBook:
                 # A problem that has come back is news again, whatever somebody
                 # decided about it last time.
                 entry["acknowledged"] = False
-                self._evict()
-                return dict(entry)
+                self._evict(entry["source"])
+                return dict(entry) if name in self._alerts else None
         except Exception:               # noqa: BLE001 — never the reason
             return None
 
-    def _evict(self) -> None:
-        """Under the lock. The least severe, oldest entry goes first — never
-        simply the oldest, or one chatty warning empties the board of errors."""
-        while len(self._alerts) > MAX_ALERTS:
-            victim = min(self._alerts.values(),
-                         key=lambda entry: (_RANK.get(entry["level"], 0),
-                                            not entry["acknowledged"],
-                                            entry["at"]))
+    def _evict(self, source: str) -> None:
+        """Under the lock, after ``source`` raised a line. The least severe,
+        oldest entry goes first — never simply the oldest, or one chatty warning
+        empties the board of errors. An app only ever makes room out of its own
+        lines, the new one included: with none to give up, it is refused."""
+        while True:
+            rows = list(self._alerts.values())
+            over = len(rows) > MAX_ALERTS
+            if source.startswith(APP_SOURCE):
+                apps = sum(1 for entry in rows
+                           if entry["source"].startswith(APP_SOURCE))
+                rows = [entry for entry in rows if entry["source"] == source]
+                over = (over or len(rows) > MAX_PER_APP
+                        or apps > MAX_ALERTS - RESERVED_FOR_NODE)
+            if not over or not rows:
+                return
+            victim = min(rows, key=lambda entry: (_RANK.get(entry["level"], 0),
+                                                  not entry["acknowledged"],
+                                                  entry["at"]))
             self._alerts.pop(victim["key"], None)
 
     def acknowledge(self, key: str) -> bool:

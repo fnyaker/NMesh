@@ -24,20 +24,29 @@ grant really asked for it, with these capabilities, at that time. A record whose
 proof no longer verifies is a record that should never have been there.
 
 Persistence rides the node's encrypted per-app drawer, so the ledger is
-encrypted at rest under the node identity, like every other app's state. Every
-list is bounded, and a corrupt or tampered blob yields an **empty** ledger
-(fail closed: forget who you trusted rather than trust a forged list).
+encrypted at rest under the node identity, like every other app's state. **One
+drawer entry per relation**: a relation that will not fit is refused when it is
+made, never cut out of a document afterwards, and a damaged entry costs that
+relation and no other. Requests waiting for a human have entries of their own
+and are the first thing given up for room. ``fleet-state``, which used to hold
+the whole ledger, is now a compact copy a node put back on an older version can
+still read (`Docs/Apps/fleet`, "How the ledger is stored"). What cannot be read
+grants nothing: forget who you trusted rather than trust a forged list.
 """
 from __future__ import annotations
 
 import base64
 import hashlib
 import json
+import logging
 import re
 import threading
 import time
 
 from . import fleet_logs
+from .fleet_report import clean_status
+
+_log = logging.getLogger(__name__)
 
 # What an operator may be granted. Ordered from harmless to total.
 CAPABILITIES = ("status", "logs", "links", "invite", "update", "scan",
@@ -114,7 +123,8 @@ CAP_DESCRIPTIONS = {
 
 MAX_OPERATORS = 64
 MAX_MANAGED = 4096
-MAX_PENDING = 256
+MAX_PENDING = 256                 # our own requests awaiting an answer
+MAX_PENDING_IN = 32               # strangers' requests awaiting a human here
 MAX_PROVISION_RECORDS = 512
 MAX_LABEL = 128
 MAX_UPDATE_STACKS = 32            # stacks one node's Update may also bring up
@@ -127,8 +137,32 @@ MAX_SSH_KEY_BYTES = 64 * 1024
 _KEY_PREFIX = "sshkey:"           # drawer key holding one uploaded private key
 _SECRET_PREFIX = "secret:"        # drawer key holding one credential we hold
 MAX_SECRET_BYTES = 4096
-_STATE_KEY = "fleet-state"
-_STATE_BUDGET = 200 * 1024        # serialised ledger ceiling (under the drawer cap)
+_STATE_KEY = "fleet-state"        # the settings, and the copy older versions read
+_STATE_FORMAT = 2                 # its mark: an older version writes it without
+_COPY_BUDGET = 120 * 1024         # well under the 200 KiB older versions cut at
+_LEFT_OUT_KEY = "fleet-left-out"  # what that copy had no room for
+_STATUS_KEY = "fleet-status"      # last reports: rebuildable, so kept apart
+_STATUS_BUDGET = 200 * 1024
+_STATUS_ENTRY_MAX = 8 * 1024
+_STATUS_SAVE_EVERY = 60.0         # seconds; a report must not cost a disk write
+_MAX_PROBLEMS = 64
+# Table -> (drawer key prefix, how many it may hold). One drawer entry per row.
+_TABLES = {
+    "operators": ("operator:", MAX_OPERATORS),
+    "managed": ("managed:", MAX_MANAGED),
+    "pending_in": ("pending:", MAX_PENDING_IN),
+    "pending_out": ("asked:", MAX_PENDING),
+    "provisioned": ("provisioned:", MAX_PROVISION_RECORDS),
+    "ssh_keys": ("sshkey-info:", MAX_SSH_KEYS),
+    "groups": ("group:", MAX_GROUPS),
+}
+# What the copy takes first when it cannot take everything: losing an operator
+# locks somebody out, losing a managed node costs a re-enrolment.
+_COPY_ORDER = ("ssh_keys", "operators", "managed", "groups", "pending_out",
+               "provisioned")
+# Bulky and only for audit or display: left out of the copy, and put back from
+# the relation's own entry when an older version hands the copy back.
+_PROOFS = ("proof", "grant", "status")
 PENDING_TTL = 7 * 86400           # an unanswered request expires after a week
 
 
@@ -147,7 +181,23 @@ def clean_caps(caps) -> list[str]:
     understand must never sit in the ledger looking like a grant."""
     if not isinstance(caps, (list, tuple, set)):
         return []
-    return [cap for cap in CAPABILITIES if cap in set(caps)]
+    named = {cap for cap in caps if isinstance(cap, str)}
+    return [cap for cap in CAPABILITIES if cap in named]
+
+
+def exact_caps(caps) -> list[str] | None:
+    """A capability list somebody *decided* on, or ``None`` when it is not one.
+
+    :func:`clean_caps` drops what it does not know, which is right for a list
+    that is only read. A list that is about to become a grant is different: a
+    typo dropped in silence grants something else than what was ticked, so one
+    unknown name refuses the whole list. An empty list comes back empty — it is
+    a real answer ("nothing"), and never means "no answer"."""
+    if not isinstance(caps, (list, tuple, set)):
+        return None
+    if any(not isinstance(cap, str) or cap not in CAPABILITIES for cap in caps):
+        return None
+    return clean_caps(caps)
 
 
 def clean_group(name) -> str:
@@ -215,6 +265,12 @@ class FleetState:
         # grants; what is *collected* is memory only (`fleet_logs.LogArchive`).
         self._log_defaults: dict = _clean_log_entry({})
         self._version = 0
+        self._written: dict[str, bytes] = {}     # drawer key -> digest stored
+        self._unsaved: set[str] = set()          # rows changed and not yet stored
+        self._copy: dict[str, bytes] = {}        # the copy's two entries, as stored
+        self._status_saved: float | None = None
+        self._refusal = ""
+        self._problems: list[str] = []
         self._load()
 
     # -- lifecycle --------------------------------------------------------
@@ -225,65 +281,264 @@ class FleetState:
         with self._lock:
             return self._version
 
+    @property
+    def refusal(self) -> str:
+        """Why the last relation offered was not recorded, or ``""``."""
+        with self._lock:
+            return self._refusal
+
+    def problems(self) -> list[str]:
+        """What could not be read or kept, in words for an operator."""
+        with self._lock:
+            return list(self._problems)
+
+    def _report(self, message: str) -> None:
+        if message not in self._problems:
+            self._problems.append(message)
+            del self._problems[:-_MAX_PROBLEMS]
+            _log.warning("fleet ledger: %s", message)
+
+    def _table(self, name: str) -> dict:
+        return getattr(self, "_" + name)
+
+    def _read_json(self, key: str):
+        """``(found, value)``; a value that is not a JSON object is ``None``."""
+        try:
+            blob = self._store.get(key)
+            if not blob:
+                return False, None
+            value = json.loads(blob.decode("utf-8"))
+        except Exception:
+            return True, None
+        return True, value if isinstance(value, dict) else None
+
     def _load(self) -> None:
         if self._store is None:
             return
         try:
+            keys = sorted(self._store.list_keys())
             blob = self._store.get(_STATE_KEY)
-            document = json.loads(blob.decode("utf-8")) if blob else None
         except Exception:
-            return          # unreadable / tampered → empty ledger, never a crash
-        if not isinstance(document, dict):
-            return
-        self._operators = _load_map(document.get("operators"), MAX_OPERATORS)
-        self._managed = _load_map(document.get("managed"), MAX_MANAGED)
-        self._pending_in = _load_map(document.get("pending_in"), MAX_PENDING)
-        self._pending_out = _load_map(document.get("pending_out"), MAX_PENDING)
-        self._provisioned = _load_map(document.get("provisioned"),
-                                      MAX_PROVISION_RECORDS)
-        self._ssh_keys = _load_map(document.get("ssh_keys"), MAX_SSH_KEYS)
+            self._report("the app's drawer could not be read; nothing is trusted")
+            return          # grants nothing, and writes nothing over it
+        held: dict[str, dict] = {name: {} for name in _TABLES}
+        for key in keys:
+            for name, (prefix, _limit) in _TABLES.items():
+                if not key.startswith(prefix):
+                    continue
+                _found, entry = self._read_json(key)
+                if entry is None:
+                    self._report(f"the entry {key[:72]!r} is damaged and was ignored")
+                    break
+                held[name][key[len(prefix):]] = entry
+                self._written[key] = _digest(name, entry)
+                break
+        document, whole = _read_document(blob)
+        if blob and document is None:
+            self._report("the ledger's shared document is damaged; only what "
+                         "has an entry of its own was kept")
+            self._put(_STATE_KEY + "-damaged", blob)
+        if document is not None and document.get("format") != _STATE_FORMAT:
+            if len(whole) < len(_TABLES) + 1:
+                self._report("the ledger had been cut by an older version; "
+                             "what came before the cut was recovered")
+            held = self._adopt(document, whole, held)
+        document = document or {}
+        for name, (_prefix, limit) in _TABLES.items():
+            setattr(self, "_" + name, _load_map(_by_age(name, held[name]), limit))
         self._groups = {
-            name: {"nodes": [node for node in (entry.get("nodes") or [])
+            name: {"nodes": [node for node in _nodes(entry)
                              if _is_node_hex(node)][:MAX_GROUP_NODES],
                    "at": entry.get("at") or time.time()}
-            for name, entry in _load_map(document.get("groups"), MAX_GROUPS).items()
-            if clean_group(name)
+            for name, entry in self._groups.items() if clean_group(name)
         }
         defaults = document.get("log_defaults")
         self._log_defaults = _clean_log_entry(
             defaults if isinstance(defaults, dict) else {})
+        _found, seen = self._read_json(_STATUS_KEY)
+        for node, entry in (seen or {}).items():
+            if node in self._managed and isinstance(entry, dict):
+                self._managed[node].update(
+                    {key: entry[key] for key in ("status", "last_seen")
+                     if key in entry})
+        for entry in self._managed.values():
+            # What an earlier version saved is what that machine sent, as sent.
+            entry["status"] = clean_status(entry.get("status"))
         self._expire_pending()
+        for key in (_STATE_KEY, _LEFT_OUT_KEY):
+            try:
+                self._copy[key] = self._store.get(key) or b""
+            except Exception:
+                self._copy[key] = b""
+        # A first start on this version, or one after an older version wrote
+        # the document: put every relation in its own entry now, before
+        # anything can depend on the document again.
+        if keys:
+            self._save(*((name, key) for name in _TABLES for key in self._table(name)))
 
-    def _save(self) -> None:
+    def _adopt(self, document: dict, whole: set, held: dict) -> dict:
+        """The ledger an **older version** left, merged with our own entries.
+
+        That version knows only the document, so what it no longer lists it
+        took away — a revocation made there has to hold here. Two exceptions:
+        what the copy had no room for (it never saw those), and whatever came
+        after the point where it cut its own document. For an operator that
+        second doubt is settled against the grant."""
+        _found, left = self._read_json(_LEFT_OUT_KEY)
+        left = left or {}
+        merged: dict[str, dict] = {}
+        for name in _TABLES:
+            theirs = document.get(name)
+            theirs = theirs if isinstance(theirs, dict) else {}
+            unseen = left.get(name)
+            unseen = set(key for key in unseen if isinstance(key, str)) \
+                if isinstance(unseen, list) else set()
+            doubt = name not in whole and name != "operators"
+            out = {key: entry for key, entry in held[name].items()
+                   if key not in theirs
+                   and (key in unseen or doubt or name == "pending_in")}
+            for key, entry in theirs.items():
+                if not isinstance(entry, dict):
+                    continue
+                ours = held[name].get(key) or {}
+                out[key] = dict(entry, **{field: ours[field] for field in _PROOFS
+                                          if ours.get(field) and not entry.get(field)})
+            merged[name] = out
+        return merged
+
+    # -- writing ----------------------------------------------------------
+
+    def _put(self, key: str, blob: bytes) -> bool:
+        """Write one entry; when the drawer is full, strangers' requests make
+        room for anything else. ``False`` leaves the reason in ``_refusal``."""
+        try:
+            if self._store.put(key, blob):
+                return True
+            if (not key.startswith(_TABLES["pending_in"][0]) and self._make_room()
+                    and self._store.put(key, blob)):
+                return True
+            self._refusal = ("this node's fleet ledger is full: remove a "
+                             "relation it no longer needs, then try again")
+        except Exception as exc:
+            self._refusal = ("this node could not write its fleet ledger "
+                             f"({type(exc).__name__})")
+        return False
+
+    def _erase(self, key: str) -> None:
+        try:
+            self._store.delete(key)
+        except Exception as exc:
+            self._report(f"{key[:72]!r} could not be erased ({type(exc).__name__})")
+            return
+        self._written.pop(key, None)
+
+    def _make_room(self) -> bool:
+        """Give up the stored copies of strangers' requests. They stay on
+        screen until a restart; an accepted relation matters more."""
+        prefix = _TABLES["pending_in"][0]
+        stored = [key for key in self._written if key.startswith(prefix)]
+        for key in stored:
+            self._erase(key)
+        return bool(stored)
+
+    def _admit(self, name: str, key: str, entry: dict) -> bool:
+        """Store one row before it counts. ``False`` leaves the ledger as it
+        was and says why in :attr:`refusal`."""
+        self._refusal = ""
+        if self._store is None:
+            return True
+        full = _TABLES[name][0] + key
+        if not self._put(full, _encode(name, entry)):
+            if full not in self._written:
+                self._erase(full)     # a write that failed half way must not return
+            return False
+        self._written[full] = _digest(name, entry)
+        return True
+
+    def _save(self, *changed: tuple[str, str]) -> None:
+        """Bring the drawer in step, writing only the entries that moved.
+
+        Rows added or removed are found by their key; a row changed **in
+        place** has to be named, as ``(table, key)`` — comparing every row's
+        content on every change is work that grows with the fleet."""
         self._version += 1
         if self._store is None:
             return
-        document = {
-            "operators": self._operators,
-            "managed": self._managed,
-            "pending_in": self._pending_in,
-            "pending_out": self._pending_out,
-            "provisioned": self._provisioned,
-            "ssh_keys": self._ssh_keys,
-            "groups": self._groups,
-            "log_defaults": self._log_defaults,
-        }
-        try:
-            blob = json.dumps(document, separators=(",", ":")).encode("utf-8")
-        except (TypeError, ValueError):
+        wanted = {prefix + key: (name, entry)
+                  for name, (prefix, _limit) in _TABLES.items()
+                  for key, entry in self._table(name).items()}
+        self._unsaved.update(_TABLES[name][0] + key for name, key in changed)
+        # What was taken away first: a revocation waits for nothing, and it is
+        # what makes room for the rest.
+        for key in [key for key in self._written if key not in wanted]:
+            self._erase(key)
+        for key, (name, entry) in wanted.items():
+            if key in self._written and key not in self._unsaved:
+                continue
+            digest = _digest(name, entry)
+            if self._written.get(key) == digest or self._put(key, _encode(name, entry)):
+                self._written[key] = digest
+                self._unsaved.discard(key)
+            elif name != "pending_in":
+                self._unsaved.add(key)          # tried again at the next change
+                self._report(f"{key[:72]!r} is not saved: {self._refusal}")
+        self._unsaved.intersection_update(wanted)
+        if not changed or any(name != "pending_in" for name, _key in changed):
+            self._save_copy()                   # which holds no request
+
+    def _save_copy(self) -> None:
+        """The settings, and the ledger as an older version reads it. Always a
+        whole document: what does not fit is left out by name, never cut."""
+        for budget in (_COPY_BUDGET, 0):
+            document: dict = {name: {} for name in _TABLES}
+            document["log_defaults"] = self._log_defaults
+            document["format"] = _STATE_FORMAT
+            left: dict[str, list] = {}
+            room = budget
+            for name in _COPY_ORDER:
+                for key, entry in self._table(name).items():
+                    if room < 64:             # smaller than any row
+                        left.setdefault(name, []).append(key)
+                        continue
+                    slim = {field: value for field, value in entry.items()
+                            if field not in _PROOFS and field != "last_seen"}
+                    size = len(json.dumps(slim)) + len(json.dumps(key)) + 2
+                    if size > room:
+                        left.setdefault(name, []).append(key)
+                        continue
+                    room -= size
+                    document[name][key] = slim
+            # The names first: a copy without them would read, to the version
+            # after next, as relations somebody took away.
+            if self._put_copy(_LEFT_OUT_KEY, _dumps(left)) \
+                    and self._put_copy(_STATE_KEY, _dumps(document)):
+                return
+        self._report(f"the shared settings are not saved: {self._refusal}")
+
+    def _put_copy(self, key: str, blob: bytes) -> bool:
+        if self._copy.get(key) == blob or self._put(key, blob):
+            self._copy[key] = blob
+            return True
+        return False
+
+    def _save_status(self) -> None:
+        now = time.monotonic()
+        if self._store is None or (self._status_saved is not None and
+                                   now - self._status_saved < _STATUS_SAVE_EVERY):
             return
-        # Grants are what matter; if we are over budget, drop cached status
-        # payloads (rebuildable) before dropping anything that carries trust.
-        if len(blob) > _STATE_BUDGET:
-            trimmed = dict(document)
-            trimmed["managed"] = {
-                key: {k: v for k, v in entry.items() if k != "status"}
-                for key, entry in self._managed.items()}
-            blob = json.dumps(trimmed, separators=(",", ":")).encode("utf-8")
-        try:
-            self._store.put(_STATE_KEY, blob[:_STATE_BUDGET])
-        except Exception:
-            pass          # a full drawer must not break a live session
+        self._status_saved = now
+        seen, room = {}, _STATUS_BUDGET
+        for node, entry in sorted(self._managed.items(), reverse=True,
+                                  key=lambda item: _number(item[1].get("last_seen"))):
+            row = {"status": entry.get("status"), "last_seen": entry.get("last_seen")}
+            try:
+                size = len(json.dumps(row)) + 48
+            except (TypeError, ValueError):
+                continue
+            if size <= _STATUS_ENTRY_MAX and size <= room:
+                seen[node] = row
+                room -= size
+        self._put(_STATUS_KEY, _dumps(seen))
 
     # -- operators (who may manage us) ------------------------------------
 
@@ -313,13 +568,15 @@ class FleetState:
                      caps: list[str], label: str = "",
                      proof: bytes = b"") -> dict | None:
         """Record a standing grant. ``proof`` is the operator's signed enrolment
-        request, kept so the grant stays verifiable later."""
+        request, kept so the grant stays verifiable later. ``None`` when it was
+        not recorded; :attr:`refusal` says why, and nothing changed."""
         caps = clean_caps(caps)
         if not caps or not _is_node_hex(node_hex) or not public_key:
             return None
         with self._lock:
             if (node_hex not in self._operators
                     and len(self._operators) >= MAX_OPERATORS):
+                self._refusal = f"this node already obeys {MAX_OPERATORS} operators"
                 return None
             entry = {
                 "pub": public_key.hex(),
@@ -328,6 +585,8 @@ class FleetState:
                 "enrolled_at": time.time(),
                 "proof": _b64(proof),
             }
+            if not self._admit("operators", node_hex, entry):
+                return None
             self._operators[node_hex] = entry
             self._pending_in.pop(node_hex, None)
             self._save()
@@ -359,7 +618,7 @@ class FleetState:
                 return []
             entry["caps"] = caps
             entry["changed_at"] = time.time()
-            self._save()
+            self._save(("operators", node_hex))
             return list(caps)
 
     def remove_operator(self, node_hex: str) -> bool:
@@ -387,6 +646,7 @@ class FleetState:
             return None
         with self._lock:
             if node_hex not in self._managed and len(self._managed) >= MAX_MANAGED:
+                self._refusal = f"this node already manages {MAX_MANAGED} nodes"
                 return None
             existing = self._managed.get(node_hex, {})
             entry = {
@@ -401,6 +661,8 @@ class FleetState:
                 # which stacks an operator had chosen to update.
                 "update_stacks": existing.get("update_stacks") or [],
             }
+            if not self._admit("managed", node_hex, entry):
+                return None
             self._managed[node_hex] = entry
             self._pending_out.pop(node_hex, None)
             self._save()
@@ -418,7 +680,7 @@ class FleetState:
             if entry is None:
                 return []
             entry["update_stacks"] = clean
-            self._save()
+            self._save(("managed", node_hex))
             return list(clean)
 
     def update_stacks(self, node_hex: str) -> list[str]:
@@ -486,7 +748,7 @@ class FleetState:
                 if megabytes is not None:
                     own["megabytes"] = fleet_logs.clean_megabytes(megabytes)
                 entry["logs"] = own
-            self._save()
+            self._save(("managed", node_hex))
         return self.log_policy(node_hex)
 
     # -- groups (an operator's own names for sets of machines) -------------
@@ -524,8 +786,11 @@ class FleetState:
         with self._lock:
             if clean not in self._groups and len(self._groups) >= MAX_GROUPS:
                 return None
-            entry = self._groups.setdefault(clean, {"nodes": [], "at": time.time()})
-            entry["nodes"] = members
+            entry = {"nodes": members,
+                     "at": (self._groups.get(clean) or {}).get("at") or time.time()}
+            if not self._admit("groups", clean, entry):
+                return None
+            self._groups[clean] = entry
             self._save()
             return {"name": clean, "nodes": list(members), "at": entry["at"]}
 
@@ -562,7 +827,7 @@ class FleetState:
             for name, entry in self._groups.items():
                 if name not in wanted and node_hex in entry["nodes"]:
                     entry["nodes"].remove(node_hex)
-            self._save()
+            self._save(*(("groups", name) for name in self._groups))
             return [name for name, entry in sorted(self._groups.items())
                     if node_hex in entry["nodes"]]
 
@@ -586,7 +851,7 @@ class FleetState:
                 for entry in self._groups.values():
                     if node_hex in entry["nodes"]:
                         entry["nodes"].remove(node_hex)
-                self._save()
+                self._save(*(("groups", name) for name in self._groups))
             return gone
 
     def record_status(self, node_hex: str, status: dict) -> None:
@@ -594,9 +859,10 @@ class FleetState:
             entry = self._managed.get(node_hex)
             if entry is None:
                 return
-            entry["status"] = status
+            entry["status"] = clean_status(status)
             entry["last_seen"] = time.time()
-            self._save()
+            self._version += 1
+            self._save_status()
 
     def grant_proof(self, node_hex: str) -> bytes:
         with self._lock:
@@ -620,15 +886,20 @@ class FleetState:
         """Park an incoming enrolment request until a human decides.
 
         Re-requesting only refreshes the existing entry: a peer cannot fill the
-        queue by asking repeatedly, and the queue is capped besides."""
+        queue by asking repeatedly, and the queue is capped besides. An operator
+        we already trust is not kept waiting by strangers who filled it."""
         caps = clean_caps(caps)
         if not caps or not _is_node_hex(node_hex):
             return None
         with self._lock:
             self._expire_pending()
             if (node_hex not in self._pending_in
-                    and len(self._pending_in) >= MAX_PENDING):
-                return None
+                    and len(self._pending_in) >= MAX_PENDING_IN):
+                stranger = next((key for key in self._pending_in
+                                 if key not in self._operators), None)
+                if node_hex not in self._operators or stranger is None:
+                    return None
+                self._pending_in.pop(stranger)
             entry = {
                 "pub": public_key.hex(),
                 "caps": caps,
@@ -640,7 +911,7 @@ class FleetState:
                 "proof": _b64(proof),
             }
             self._pending_in[node_hex] = entry
-            self._save()
+            self._save(("pending_in", node_hex))
             return dict(entry, id=node_hex)
 
     def take_pending_in(self, node_hex: str) -> dict | None:
@@ -662,7 +933,7 @@ class FleetState:
                 return None
             entry = {"caps": caps, "label": clean_label(label), "at": time.time()}
             self._pending_out[node_hex] = entry
-            self._save()
+            self._save(("pending_out", node_hex))
             return dict(entry, id=node_hex)
 
     def drop_pending_out(self, node_hex: str) -> bool:
@@ -695,7 +966,7 @@ class FleetState:
                 "label": clean_label(label),
                 "at": time.time(),
             }
-            self._save()
+            self._save(("provisioned", str(digest)[:64]))
 
     def take_provisioned(self, digest: str) -> dict | None:
         """Consume a provisioning record. Single use: a token claimed twice is
@@ -738,6 +1009,9 @@ class FleetState:
                     return None
             else:
                 self._ram_keys[key_id] = material
+            if not self._admit("ssh_keys", key_id, entry):
+                self._erase(_KEY_PREFIX + key_id)
+                return None
             self._ssh_keys[key_id] = entry
             self._save()
             return dict(entry, id=key_id)
@@ -862,6 +1136,89 @@ def _clean_log_entry(raw) -> dict:
     entry = raw if isinstance(raw, dict) else {}
     return {"policy": fleet_logs.clean_policy(entry.get("policy")),
             "megabytes": fleet_logs.clean_megabytes(entry.get("megabytes"))}
+
+
+def _dumps(document) -> bytes:
+    return json.dumps(document, separators=(",", ":")).encode("utf-8")
+
+
+def _encode(name: str, entry: dict) -> bytes:
+    """One row as its drawer entry. A managed node's last report is not in it:
+    it changes every few seconds and has an entry of its own."""
+    if name == "managed":
+        entry = {key: value for key, value in entry.items()
+                 if key not in ("status", "last_seen")}
+    return _dumps(entry)
+
+
+def _digest(name: str, entry: dict) -> bytes:
+    """What a row has to differ by to be written again. A request repeated with
+    nothing new in it is not a reason to: whoever repeats it is a stranger."""
+    if name == "pending_in":
+        entry = {key: value for key, value in entry.items()
+                 if key not in ("proof", "at")}
+    return hashlib.sha256(_encode(name, entry)).digest()
+
+
+def _number(value) -> float:
+    return float(value) if isinstance(value, (int, float)) else 0.0
+
+
+def _nodes(entry: dict) -> list:
+    nodes = entry.get("nodes")
+    return nodes if isinstance(nodes, list) else []
+
+
+def _by_age(name: str, table: dict) -> dict:
+    """Oldest first, as they were made — the drawer lists them by name. Of
+    strangers' requests, only the newest are worth carrying over."""
+    rows = sorted(((key, entry) for key, entry in table.items()
+                   if isinstance(entry, dict)),
+                  key=lambda row: _number(row[1].get("enrolled_at")
+                                          or row[1].get("at")))
+    return dict(rows[-MAX_PENDING_IN:] if name == "pending_in" else rows)
+
+
+def _read_document(blob) -> tuple[dict | None, set]:
+    """The shared document, and which of its parts are complete.
+
+    Versions before this one cut it at 200 KiB, mid-row, and could not read
+    their own file back. Rows before the cut are whole, and operators and
+    managed nodes were written first, so they are read one at a time."""
+    if not blob:
+        return None, set()
+    text = bytes(blob).decode("utf-8", "ignore")
+    parts = set(_TABLES) | {"log_defaults"}
+    try:
+        document = json.loads(text)
+        return (document, parts) if isinstance(document, dict) else (None, set())
+    except (ValueError, RecursionError):
+        pass
+    decoder = json.JSONDecoder()
+    found: dict = {}
+    whole: set = set()
+
+    def take(at: int, wanted: str) -> int:
+        if text[at] not in wanted:
+            raise ValueError
+        return at + 1
+
+    try:
+        at = take(0, "{")
+        while True:
+            name, at = decoder.raw_decode(text, at)
+            at = take(take(at, ":"), "{")
+            rows = found.setdefault(name, {})
+            while text[at] != "}":
+                key, at = decoder.raw_decode(text, at)
+                rows[key], at = decoder.raw_decode(text, take(at, ":"))
+                if text[at] != "}":
+                    at = take(at, ",")
+            whole.add(name)
+            at = take(at + 1, ",")
+    except (ValueError, IndexError, TypeError, RecursionError):
+        pass
+    return (found, whole) if found else (None, set())
 
 
 def _load_map(raw, limit: int) -> dict[str, dict]:
