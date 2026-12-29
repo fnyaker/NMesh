@@ -96,7 +96,7 @@ class TestWhatIsLeftAlone:
 class TestTheTestThatTriedFails:
     """The refusal alone is not enough: the code under test survives it."""
 
-    def _run(self, tmp_path, body: str) -> str:
+    def _run(self, tmp_path, body: str, **env) -> str:
         (tmp_path / "conftest.py").write_text("from tests.conftest import *\n")
         (tmp_path / "test_inner.py").write_text(body)
         (tmp_path / "pytest.ini").write_text("[pytest]\nasyncio_mode = auto\n")
@@ -104,7 +104,7 @@ class TestTheTestThatTriedFails:
             [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-q",
              "-c", str(tmp_path / "pytest.ini"), str(tmp_path)],
             capture_output=True, text=True, timeout=100, cwd=tmp_path,
-            env={**os.environ, "PYTHONPATH": ROOT})
+            env={**os.environ, "PYTHONPATH": ROOT, **env})
         return done.stdout + done.stderr
 
     def test_even_when_the_error_was_swallowed(self, tmp_path):
@@ -126,3 +126,24 @@ class TestTheTestThatTriedFails:
         assert set(re.findall(r"^ERROR \S+::(\w+)", output, re.M)) == \
             {"test_connects", "test_runs_ssh"}, output
         assert "tried to contact a real machine" in output
+
+    @pytest.mark.parametrize("opted_in, refused", [
+        ("1", {"test_unmarked"}), ("0", {"test_marked", "test_unmarked"})])
+    def test_the_way_past_takes_a_mark_and_an_operator(self, tmp_path, opted_in,
+                                                       refused):
+        """A lookup the resolver answers without a network, so nothing leaves
+        even where the guard is lifted."""
+        body = ("import pytest, socket\n"
+                "def lookup():\n"
+                "    try:\n"
+                "        socket.getaddrinfo('no-such-name.invalid', 1,\n"
+                "                           flags=socket.AI_NUMERICHOST)\n"
+                "    except OSError:\n"
+                "        pass\n"
+                "@pytest.mark.real_network\n"
+                "def test_marked():\n"
+                "    lookup()\n"
+                "def test_unmarked():\n"
+                "    lookup()\n")
+        output = self._run(tmp_path, body, NMESH_NETWORK_TESTS=opted_in)
+        assert set(re.findall(r"^ERROR \S+::(\w+)", output, re.M)) == refused, output

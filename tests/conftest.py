@@ -200,6 +200,23 @@ class RealMachineContact(OSError):
                          f"tests must not contact a real machine: {what}")
 
 
+# The one way past it: a test marked `real_network`, in a run whose operator set
+# NMESH_NETWORK_TESTS=1. Neither is enough alone.
+_guard_lifted = False
+
+
+def pytest_configure(config):
+    config.addinivalue_line(
+        "markers", "real_network: reaches a public server on purpose; runs only "
+                   "with NMESH_NETWORK_TESTS=1")
+
+
+def pytest_runtest_setup(item):
+    global _guard_lifted
+    _guard_lifted = (item.get_closest_marker("real_network") is not None
+                     and os.environ.get("NMESH_NETWORK_TESTS") == "1")
+
+
 # What was refused since the last test was torn down.
 _contact_attempts: list[str] = []
 
@@ -315,7 +332,7 @@ _AUDITED = frozenset({
 
 
 def _refuse_real_machines(event: str, args: tuple) -> None:
-    if event not in _AUDITED:
+    if event not in _AUDITED or _guard_lifted:
         return
     contact = _contact_in(event, args)
     if contact is not None:
@@ -337,9 +354,11 @@ def contact_attempts() -> list[str]:
 def pytest_runtest_teardown(item):
     """Fail the test that tried, once every fixture (the event loop included) is
     gone: a task cancelled at shutdown can still be the one that sends."""
+    global _guard_lifted
     try:
         return (yield)
     finally:
+        _guard_lifted = False
         if _contact_attempts:
             attempts = "\n  ".join(dict.fromkeys(_contact_attempts))
             _contact_attempts.clear()
