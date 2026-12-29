@@ -472,6 +472,14 @@ echo service.
 than the shared one. Without `app_id` the child gets the shared token and the
 normal permissions.
 
+A child inherits the node's environment **without its `NMESH_*` variables**,
+which are the node's own and include `NMESH_CONSOLE_PASSWORD`; only
+`NMESH_APP_ID` and `NMESH_ATTENDED` pass, since they are how an app declares
+itself. A setting meant for the child is given to it: `launch(..., env={...})`,
+or `--launch "env NMESH_X=1 python app.py"`. This keeps the password out of the
+child's environment; it is not a sandbox — a program running as the same user
+can still read what that user can.
+
 An app that runs whether or not anybody is there is launched with
 `NMESH_ATTENDED=0` in its `env`: an attached app is one of the things that says
 somebody is using this node, and a daemon is not one.

@@ -11,7 +11,8 @@ bridge for the app, and the app never has to know how the mesh works.
 Security (see AGENTS.md): commands are operator-declared configuration, not
 network input; they are executed with ``exec`` (never a shell), so there is no
 command-injection surface. The token is passed only through the child's
-environment. The number of children is bounded, and all of them are terminated
+environment, and the node's own `NMESH_*` settings — its console password among
+them — are not. The number of children is bounded, and all of them are terminated
 when the node stops.
 """
 from __future__ import annotations
@@ -21,6 +22,20 @@ import os
 
 _MAX_PROCS = 64
 _TERM_GRACE = 5.0   # seconds to wait after SIGTERM before SIGKILL
+
+# What a child inherits of the node's own `NMESH_*` settings: how it declares
+# itself, and nothing else. The console password arrives in that namespace, and
+# with it a launched program drove the whole node whatever its permissions.
+# Kept as the exception rather than listing the secrets, so that the next one
+# added is not leaked by default.
+_OWN_PREFIX = "NMESH_"
+_INHERITED = frozenset({"NMESH_APP_ID", "NMESH_ATTENDED"})
+
+
+def inherited_env() -> dict[str, str]:
+    """The node's environment without what is the node's alone."""
+    return {name: value for name, value in os.environ.items()
+            if not name.upper().startswith(_OWN_PREFIX) or name in _INHERITED}
 
 
 class LaunchedProcess:
@@ -73,7 +88,7 @@ class ProcessLauncher:
             raise ValueError("command arguments must be strings")
         if len(self._procs) >= _MAX_PROCS:
             raise RuntimeError("process launcher at capacity")
-        child_env = dict(os.environ)
+        child_env = inherited_env()
         child_env.update(self.app_env(app_id) if app_id else self.connection_env())
         if env:
             child_env.update(env)
