@@ -170,17 +170,71 @@ def test_the_suite_runs_in_a_job_named_test(name):
     assert "runs-on:" in jobs["test"]
 
 
-def test_a_release_publishes_only_what_the_suite_passed():
-    jobs = _jobs((WORKFLOWS / "release.yml").read_text())
+@pytest.mark.parametrize("name", ["ci.yml", "release.yml"])
+def test_nothing_is_published_before_the_suite_passed(name):
+    """`ci.yml` publishes the `:latest` every container node pulls, so its
+    image waits for the suite as a release's does — and no job condition lets
+    it run past a red one."""
+    jobs = _jobs((WORKFLOWS / name).read_text())
     assert "$/.github/actions/suite" in jobs["test"]
-    for name, job in jobs.items():
-        if name != "test":
-            assert re.search(r"^    needs: test$", job, re.M), name
+    assert "continue-on-error" not in jobs["test"]
+    assert len(jobs) > 1
+    for job_name, job in jobs.items():
+        if job_name != "test":
+            assert re.search(r"^    needs: test$", job, re.M), job_name
+            assert not re.search(r"^    if:", job, re.M), job_name
 
 
-def test_a_release_scans_its_image_and_leaves_latest_to_ci():
+def _blocking_scan(job: str) -> int:
+    """Where the scan that can fail this job runs, or -1: one Trivy command
+    reading the saved image, looking for vulnerabilities and secrets, in a step
+    that always runs and whose exit status nothing swallows."""
+    joined = re.sub(r"\\\n\s*", lambda gap: " " * len(gap.group()), job)
+    for command in re.finditer(r"^ +docker run [^\n]*aquasec/trivy@[^\n]*$", joined, re.M):
+        text = command.group()
+        if ("--exit-code 1" in text and "--scanners vuln,secret" in text
+                and "--input " in text and not re.search(r"[|;&]", text)):
+            step = joined[:command.start()].rpartition("      - ")[2]
+            rest = joined[command.end():].partition("\n      - ")[0]
+            if not re.search(r"^        (continue-on-error|if):", step + rest, re.M):
+                return command.start()
+    return -1
+
+
+def test_the_scan_finder_knows_a_scan_that_blocks():
+    scan = ("      - name: Scan\n        run: |\n"
+            "          docker run --rm aquasec/trivy@sha256:ab \\\n"
+            "            image --input /i.tar --scanners vuln,secret \\\n"
+            "            --exit-code 1\n      - name: Next\n")
+    assert _blocking_scan(scan) > 0
+    assert _blocking_scan(scan.replace("--exit-code 1", "--exit-code 0")) == -1
+    assert _blocking_scan(scan.replace("--exit-code 1", "--exit-code 1 || true")) == -1
+    assert _blocking_scan(scan.replace("vuln,secret", "vuln")) == -1
+    for key in ("continue-on-error: true", "if: github.event_name == 'push'"):
+        assert _blocking_scan(scan.replace(
+            "        run:", f"        {key}\n        run:")) == -1
+        assert _blocking_scan(scan.replace(
+            "\n      - name: Next", f"\n        {key}\n      - name: Next")) == -1
+
+
+def test_every_job_that_pushes_an_image_scans_it_first():
+    """`base-image.yml` pushes through the build action and lists what it finds
+    without gating on it, on purpose: no node runs that image."""
+    pushing = []
+    for path in _workflows():
+        for name, job in _jobs(path.read_text()).items():
+            if "docker push" not in job:
+                continue
+            pushing.append(path.name)
+            scan = _blocking_scan(job)
+            assert scan > 0, f"{path.name}/{name}: no scan can fail this job"
+            assert scan < job.index("docker/login-action"), path.name
+            assert scan < job.index("docker push"), path.name
+    assert pushing == ["ci.yml", "release.yml"]
+
+
+def test_a_release_leaves_latest_to_ci():
     text = (WORKFLOWS / "release.yml").read_text()
-    assert "--exit-code 1" in text and "--scanners vuln,secret" in text
     tagged = re.findall(r"(?:-t|docker push) (\S+)", text)
     assert tagged and not [tag for tag in tagged if "latest" in tag], tagged
 
