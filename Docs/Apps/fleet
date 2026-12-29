@@ -442,6 +442,10 @@ fix, instead of relaying a `sudo` message about a kernel flag. The sudoers file
 is **validated by `visudo` before being installed**: a file that does not parse
 can break `sudo` for the whole machine.
 
+**Homebrew** is the exception: it refuses to run as root, so it is run as the
+node's own account, with no `sudo` and no grant. A node that is itself root says
+so instead (`update_blocked`).
+
 Without that right, `update` falls back on `sudo -n <manager>` — which, on a
 cleanly installed node (a service account with no sudo rule), fails. The console
 therefore shows `update_granted`: "the right is there" or "we are counting on a
@@ -1282,7 +1286,31 @@ is not available, and the interface says so.
    That is what lets `sudo` and `su` ask for their password *there*, on a
    terminal, and the local pty answer it — the same mechanism that answers
    OpenSSH. In other words: **the elevation secret never enters a script**,
-   exactly like the SSH password. That is the entire reason for the split.
+   exactly like the SSH password. That is the entire reason for the split. What
+   runs there is a file the first session delivered (`deploy.sh`, in the staging
+   directory): `ssh` joins its arguments and gives them to the far shell, so a
+   script passed on the command line is taken apart by it.
+
+**One elevation for the whole install.** The script runs itself again, once, as
+root, and that run writes the pre-authorisation and calls `install.sh`. `su` asks
+for its password every time it is called, and it is typed once. How root is
+reached:
+
+| Login account | What runs | Password asked |
+|---|---|---|
+| already root | the install, directly | none |
+| can `sudo` | `sudo` (`sudo -n` when it asks nothing) | the login account's |
+| cannot, and another account is named | `su` to it; if that account is not root, `sudo` from there (`sudo -S`, since Linux's `su -c` leaves no controlling terminal) | that account's, once for each |
+
+The script writes `::elevate::ask` just before a program that asks, and the run
+as root starts by writing `::elevate::done`. The administrator's password is
+typed **only between the two**: whatever looks like a prompt outside them is
+output, and typing there would put the password in the log, or in some other
+program. In a *user* install, `install.sh` may call `sudo` itself for the
+system's packages; that one prompt, `[sudo] password for`, is answered once.
+
+**A refused password ends the run at once**, with its reason. It used to wait at
+the second prompt until the 30 minutes were over.
 
 That second phase then **calls `./install.sh`** from the delivered tree, and
 installs nothing itself. Dependencies, the dedicated service account, file
@@ -1299,6 +1327,21 @@ Every step emits a `::step::` marker that the console turns into progress in the
 (bounded) also go into the log: "dependency setup failed" with nothing behind it
 leads nowhere for whoever has to fix it. A machine that refuses to be
 provisioned is a **result**, not an exception: the batch carries on.
+
+A machine's result is `{host, ok, steps, status, error, code, keys, pinned,
+output}`. `error` is a sentence, `code` the same reason for a page to act on:
+
+| `code` | What happened |
+|---|---|
+| `""` | installed |
+| `host_key_unconfirmed` | no confirmed host key came with the request; **nothing was sent**. `keys` lists what the machine presents (`{type, line, fingerprint}`): show the fingerprints, and ask again with the confirmed `line`s as `known_hosts` |
+| `host_key_changed` | the machine did not present a confirmed key; nothing was sent. Scan again |
+| `auth_failed` | the SSH login was refused |
+| `passphrase_refused`, `key_unusable` | the private key could not be opened; no connection was made |
+| `elevation_refused` | the administrator password is wrong, or that account may not become root |
+| `elevation_password_missing` | that account asks for a password and none was given |
+| `install_failed` | `install.sh`, or a step before it, failed: see `output` |
+| `timed_out`, `ssh_failed`, `ssh_client_missing` | too long; the connection failed; no `ssh` on the installing node |
 
 ### Phase 3 — taking over trust
 
@@ -1411,21 +1454,27 @@ This is the only place in NMesh that holds a **foreign** credential. One rule:
 - The mechanism: a **pseudo-terminal**. OpenSSH reads a password only from its
   controlling terminal; we give it one, write the secret into it at the prompt,
   and close it again.
-- Each kind of prompt is answered **once only**: a re-prompt means the secret
-  was wrong, and replaying it would only burn attempts against a lockout.
+- Each prompt is answered **once only**: a re-prompt means the secret was wrong,
+  and replaying it would only burn attempts against a lockout. The run stops there.
+- **A key's passphrase is typed on this machine only, before any connection.** An
+  agent of the run's own is started, `ssh-add` opens the key into it, and `ssh` is
+  given the agent and the *public* half. The terminal `ssh` runs on shows what the
+  far machine writes, and any machine can write "Enter passphrase for key"; there,
+  it is never typed. The agent is killed and its directory removed when the run ends.
 - `SshCredentials` has no `__dict__` (`__slots__`) and its `repr` is redacted: an
   accidental `print` or a traceback rendering its locals leaks nothing. `wipe()`
   drops the references as soon as the run ends (CPython `str` being immutable,
   the honest bound is "not kept", not "erased from RAM").
-- When **no** host key could be confirmed (no `ssh-keyscan` on the scanning
-  machine, or a silent target), the run falls back on `accept-new` — a real
-  weakening, therefore **announced**: a `warning: no host key to pin` step
-  appears in the log and the result carries `pinned: false`. Never silent.
+- **With no confirmed host key, there is no run**: the password would go to
+  whichever machine answered. It is refused before `ssh` is started
+  (`host_key_unconfirmed`), with the keys the machine presents for a person to
+  compare. `ssh` itself is always told `StrictHostKeyChecking=yes`, with an empty
+  list when there is none.
 - Host keys are **not** accepted blindly: the scan shows the fingerprints, the
   operator confirms, and the run pins exactly those in a throwaway `known_hosts`
   (0600, deleted afterwards) with `StrictHostKeyChecking=yes`. That is TOFU with
   a human in the loop, not an `accept-new` that signs for any interceptor.
-- `IdentityAgent=none` + `IdentitiesOnly=yes`: what authenticates is what the
+- `IdentitiesOnly=yes`, and no agent but the run's own: what authenticates is what the
   operator chose, not what the agent happens to contain.
 
 **When provisioning runs on a remote node**, the credential crosses the mesh
@@ -1774,6 +1823,10 @@ says about it arrives in `jobs` (see "Tracking operations").
   secret leaks nowhere, the bootstrap is not an injection surface, and the
   publishers a pre-authorisation carries are bounded, de-duplicated, and dropped
   when they are not keys.
+- [`tests/test_fleet_install.py`](../../tests/test_fleet_install.py) — an install
+  from end to end against an `ssh`, a `su` and a `sudo` that ask like the real
+  ones: one elevation, `set -eu` in force, a wrong password said at once, nothing
+  sent to a machine nobody confirmed, a passphrase typed only to `ssh-add`.
 - [`tests/test_fleet_docker.py`](../../tests/test_fleet_docker.py) — the Engine
   client against a socket that answers like a daemon (both framings, an error
   inside a 200, an oversized answer, an engine that dropped our API version, an

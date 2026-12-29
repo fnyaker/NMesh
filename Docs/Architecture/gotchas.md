@@ -2859,11 +2859,23 @@ a mount, goes through `fleet_host.HostWorker`. Two traps in doing so:
   output, which goes into the operator's log), and no piped data — with a remote
   terminal, stdin *is* the terminal.
 - A password prompt cannot be told apart by its wording: `sudo` writes "password
-  for", `su` a bare "password:", OpenSSH both. What separates them is the
-  **moment**: the first is the login, the following ones an escalation — and only
-  runs that asked for a remote terminal can face one. Elsewhere, a second prompt
-  is OpenSSH asking again, and answering it burns an attempt against the target's
-  lockout.
+  for", `su` a bare "password:", OpenSSH both, and all of them in the machine's
+  own language. What separates them is the **moment**. The first one, before the
+  far command has said anything, is the login. An escalation is announced by the
+  install script (`::elevate::ask`, then `::elevate::done` once root); between the
+  two its password is typed, once. A second prompt is a wrong password: answering
+  burns an attempt against the target's lockout, and *not* answering waits for
+  ever, so the run is stopped.
+- `ssh host sh -c "set -eu; …"` does not do that. `ssh` joins the words with
+  spaces and the far login shell splits them again: `sh -c set` ran alone, which
+  prints the machine's whole environment into the operator's log, and the rest ran
+  in the login shell without `-eu`. Quote each word (`shlex.quote`), or deliver the
+  script as a file.
+- `su` asks **every** time it is called, where `sudo` remembers. Escalate once,
+  around the whole job. And what util-linux's `su -c` starts is a new session with
+  no controlling terminal: a `sudo` in there finds no `/dev/tty` and needs `-S`.
+- In batch mode OpenSSH does not ask for a key's passphrase at all, so a protected
+  key without a login password never worked. An agent of the run's own does it.
 - `install.sh` never fails an installation because a service manager refused the
   service: under `set -euo pipefail`, a `systemctl` exiting with an error killed
   the whole script after the tree had been copied. It is a warning now, and the

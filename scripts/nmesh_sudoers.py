@@ -46,7 +46,7 @@ def _plan():
     """The detected package manager's refresh and upgrade argv, absolute."""
     for name, binary, plan in fleet_host._PACKAGE_MANAGERS:
         path = shutil.which(binary)
-        if not path:
+        if not path or name in fleet_host._NEVER_ROOT:
             continue
         steps = []
         for key in ("refresh", "upgrade"):
