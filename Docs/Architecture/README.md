@@ -35,22 +35,19 @@ safe to accept from strangers). The public map is [`Docs/README.md`](../README.m
 | `crypto.py` | `CryptoIdentity` (ML-DSA sign, ML-KEM), `SessionKey` (AES-256-GCM + HKDF). |
 | `cert.py` / `cert_store.py` | Version-1 certificates: chains, verification, roots, expiry, revocation. Used with nodes not upgraded, for as long as the network accepts them. |
 | `revocation.py` | A signed "I no longer vouch for this node", from its issuer and nobody else. Version 1; a version-2 network bans. |
-| `reputation.py` | What this node thinks of the nodes it talks to: a bounded, decaying score fed by the core and by the apps, plus `RateGate`. |
+| `conduct.py` | What a node may ask of us and what is held against one that misbehaves: one budget for every kind of message, one count of faults per identity with a reason and a time limit, plus `RateGate` for the apps. See [`security.md`](security.md#being-in-the-network-is-not-being-trusted-conductpy). |
 | `app_guard.py` | An app's per-kind allowances per sender, and the one place a breach is reported to the node. |
 | `features.py` | What two nodes agree they can say to each other: a set of names, not a version number. Silence means yes for every name older than the negotiation, and no for the ones added since (`SINCE_NEGOTIATION`) — the same sentence, "exactly what it received before", read in both directions. |
-| `behaviour.py` | Named rules over counters the links already keep, swept on the keepalive timer. Compares a peer to its transport class, never to a constant; a rule that fires on everyone disarms itself. |
 | `power.py` | **Energy and performance**: ten named steps, each a set of values for settings that already apply live (keepalive bounds, `mlo_always`, the update sweep). No mechanism of its own — the node does exactly what it would had an operator typed the values — and nothing stored: which step a node is on is read off its values, and a hand-tuned node is *custom*. Applied by `config.profile`. |
 | `routed.py` | **Routed paths**: reaching a node *through* another node, as something measured rather than assumed — a first hop is probed end to end, a run of silence gives up on it, and giving up is remembered so the next pass does not re-open it. What `mlo.py` bundles over links, this makes available over paths (MRLO), and over a mix of the two (HMLO): losing a direct link then costs a turn of the send order rather than a reconnect. Over identities and measurements only, so none of it needs a mesh to be tested. |
 | `mesh/traffic.py` | **Traffic profiles**: what an app says its traffic to one node needs — `realtime` or `bulk` — for a while. Bounded per app and in all, never evicting; the node turns it into link settings (`set_profile`) and stops striping realtime traffic. No links, no sockets. |
 | `mlo.py` | **Multi-link operation**: two links to one node carrying its traffic together, and the keepalive **accord** that makes measuring them possible. Which links are close enough to bundle, what that costs in reordering, and which one is losing enough to be benched — over opaque keys, so none of it needs a mesh to be tested. |
 | `publisher_key.py` | A release-signing key kept encrypted at rest under a passphrase, unlocked only to sign. Used by `scripts/nmesh_release.py`; no node reads one. |
-| `accusation.py` | A signed "I saw this node misbehave". Carries no authority on purpose — the receiver weighs it. |
 | `equivocation.py` | The one report that is **not** an opinion: two records signed by the same key that cannot both have been meant. Forging one needs the key it accuses, so the messenger's honesty is not in it. |
 | `proto2/` (`wire`, `documents`, `registry`, `exchange`, `sealed`, `sessions`, `cpace`, `codes`, `invitations`) | **Version 2 of the protocol**, without a socket or a clock: the signed documents and who is a member, the key exchange, sealed frames, end-to-end sessions that repair themselves, and the two forms of an invitation. See [`links-and-sessions.md`](links-and-sessions.md) and [`network.md`](network.md). |
 | `mesh/sealing.py`, `mesh/sessions.py`, `mesh/network.py`, `mesh/invites.py` | The same on a real node, four mixins of `MeshNode`: sealed links and the once-a-second pass; sessions, and falling back to version 1; spreading documents, designating, banning, creating a network; inviting, hosting and joining. |
 | `mesh/traversal.py`, `proto2/meeting.py` | A direct link between two nodes nobody can dial. The second is pure: what they tell each other inside a session, which addresses are worth trying, the small authenticated datagrams, every bound. The first has the socket and the clock: where we are seen from, the meeting, opening the link. |
 | `network_store.py` | What a node remembers of its network, in one encrypted file (`node.network`). |
-| `stop_relay.py` | A destination's signed "stop relaying that node to me": what lets a node that no longer serves another move the drop to where the traffic enters, hop by hop back along the path. Speaks only for the signer's own inbox, expires, `parse` never raises. See [`security.md`](security.md#refusing-a-node-all-the-way-back-stop_relaypy). |
 | `lineage.py` | Read from what earlier versions recorded: which issuers a member's chain ran through before a root signed it directly, so that revoking one of them still reaches it. Nothing adds to it any more. See [`security.md`](security.md#lineages-recorded-by-earlier-versions-lineagepy). |
 | `routing.py` | Kademlia routing table (k-buckets keyed by id so a refresh is a `move_to_end` rather than a scan under dataclass equality, `last_seen`, and a `touch` that refreshes recency without the merge `add` does — most probes now carry no addresses at all), plus the two things it needed to stop chasing ghosts: addresses that answered as somebody else are **remembered**, not merely dropped, and an id that has never once answered a lookup stops being asked after, dialled, or named to others. |
 | `dht.py` | Content-addressed DHT store (`key = sha256(value)[:20]`), and what it shares with the two directories because strangers fill all three: who makes room when it is full, how many records one link may bring, which ones answer a question (`SignedBook`), and asking several nodes without waiting for the mute one (`ask_all`, `Merge`). See [`routing.md`](routing.md). |
@@ -108,7 +105,7 @@ safe to accept from strangers). The public map is [`Docs/README.md`](../README.m
 1. **[protocol.md](protocol.md)** — packet, `msg_id`, AAD, message types, the
    dispatch validation gates, TTL, deduplication, forwarding.
 2. **[security.md](security.md)** — identity, post-quantum crypto, who is trusted
-   for what, reputation, and the version-1 certificates, handshake and sessions.
+   for what, budgets and faults, and the version-1 certificates, handshake and sessions.
 3. **[links-and-sessions.md](links-and-sessions.md)** — version 2 between two nodes:
    how a link proves who is at each end and seals its frames, and how end-to-end
    sessions are made, renewed and repaired.
@@ -137,11 +134,6 @@ safe to accept from strangers). The public map is [`Docs/README.md`](../README.m
    on this node: the permission tree, the manifest, who an app is (its own token),
    the internal API and modding. Read it with `control-plane.md` before touching
    the connector or the plane's gate.
-12. **[behaviour-rules.md](behaviour-rules.md)** — what a node measures to
-   notice one that is not playing the protocol. Partly implemented
-   (`behaviour.py`), mostly still a catalogue. Chain-of-trust genealogy, signature correlation, protocol
-   conformance, traffic shape, routing, gossip, the update chain — with the
-   anti-rules that must never become signals, and why.
 13. **[scale.md](scale.md)** — what grows with the mesh and what must not: the
    audit, point by point, of every cost a node pays more of as the mesh gets
    bigger, starting with what proves a membership.

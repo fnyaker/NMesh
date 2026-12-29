@@ -11,7 +11,7 @@ import os
 import pytest
 
 from src.crypto import CryptoIdentity
-from src.node import (MeshNode, PSEUDO_ANNOUNCE, _MAX_MALFORMED,
+from src.node import (MeshNode, _Peer, PSEUDO_ANNOUNCE, _MAX_MALFORMED,
                       _PSEUDO_RATE_MAX, _PSEUDO_SYNC_MAX, _DIRECT_TYPES)
 from src.mesh.constants import _CATCH_UP_BATCH
 from src.node_id import NodeID
@@ -28,19 +28,18 @@ def _claim(ident, pseudo="alice", ts=1000):
 class _FakePeer:
     def __init__(self):
         self.authenticated_id = NodeID(os.urandom(20))
-        self.session = object()
+        self.session = self.sealed = object()
         self.sent = []
         self._malformed = 0
         self.stopped = False
-        self.tarpit_until = 0.0    # served, like any peer nothing is held against
+        self.cut = False
+        self.on_abuse = None
         # Never announced anything, which means "the classic set" — an old
         # peer must keep receiving exactly what it received before.
         self.features = None
         self.agreed = None
 
-    def note_abuse(self) -> bool:
-        self._malformed += 1
-        return self._malformed > _MAX_MALFORMED
+    charge, note_abuse = _Peer.charge, _Peer.note_abuse
 
     async def send(self, pkt):
         self.sent.append(pkt)
@@ -248,7 +247,7 @@ class TestHostilePeers:
         node = await _node()
         try:
             peer = _FakePeer()
-            for junk in (b"", os.urandom(50), b"\x02" + b"\xff" * 40):
+            for junk in (b"", b"\x01" + os.urandom(50), b"\x02" + b"\xff" * 40):
                 await self._feed(node, peer, junk)
             assert peer._malformed == 3
             assert len(node._pseudo_book) == 0
@@ -285,34 +284,45 @@ class TestHostilePeers:
         finally:
             await node.stop()
 
-    async def test_a_persistent_liar_is_cut(self):
-        """Muted the moment it runs out, and let go later — never closed on the
-        spot, which is the one signal a detected peer can read."""
+    async def test_a_name_from_a_later_unicode_is_neither_kept_nor_charged(self):
+        """Two honest nodes on two Pythons disagree about a recent emoji. The
+        one that does not know it used to punish the neighbour that brought it."""
+        node = await _node()
+        try:
+            for character, charged in (("\u0378", 0), ("\u202e", 1)):
+                ident, name = CryptoIdentity(), "ali" + character
+                node_id = NodeID.from_public_key(ident.dsa_public_key).raw
+                encoded = name.encode("utf-8")
+                sig = ident.sign(_signing_input(node_id, name, 7))
+                peer = _FakePeer()
+                await self._feed(node, peer, (
+                    _HDR.pack(CLAIM_VERSION, 7, len(ident.dsa_public_key),
+                              len(encoded), len(sig))
+                    + ident.dsa_public_key + encoded + sig))
+                assert peer._malformed == charged
+                assert len(node._pseudo_book) == 0
+        finally:
+            await node.stop()
+
+    async def test_a_persistent_liar_is_cut_and_refused(self):
         import asyncio
-        import time
         node = await _node()
         try:
             peer = _FakePeer()
             peer.transport = _FakeTransport()
+            peer.on_abuse = node._charge_identity
             node._peers.append(peer)
             for _ in range(_MAX_MALFORMED + 2):
-                await self._feed(node, peer, os.urandom(50))
+                await self._feed(node, peer, b"\x02" + os.urandom(50))
             for _ in range(5):
                 await asyncio.sleep(0)
-            assert peer.tarpit_until > time.monotonic()
-            assert peer in node._peers and not peer.transport.closed
-            peer.tarpit_until = time.monotonic() - 1
-            node._reap_expired_tarpits()
-            for _ in range(5):
-                await asyncio.sleep(0)
-            assert peer not in node._peers
-            assert peer.transport.closed
+            assert peer.cut and peer not in node._peers and peer.transport.closed
+            assert node._conduct.refused(peer.authenticated_id)
         finally:
             await node.stop()
 
     async def test_a_liar_with_no_identity_is_closed_at_once(self):
-        """Nothing to hide it from, and closing is what bounds the links a
-        stranger can hold open."""
+        """Closing is what bounds the links a stranger can hold open."""
         import asyncio
         node = await _node()
         try:

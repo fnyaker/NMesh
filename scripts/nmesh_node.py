@@ -71,7 +71,6 @@ from src import MeshNode
 from src.crypto import CryptoError
 from src.transports.manager import TransportManager
 from src.transports.registry import register_all
-from src.reputation import DEFAULT_HALFLIFE, DEFAULT_HOSTILE, DEFAULT_SUSPECT
 from src.webconsole import WebConsole
 from src.data_connector import DataConnector, ConnectorClient
 from src.process_launcher import ProcessLauncher
@@ -1057,13 +1056,6 @@ async def _run(args, settled, shutdown) -> None:
         release_dir=args.data if args.data else None,
         pseudo=getattr(args, "pseudo", "") or None,
         dht_max_bytes=getattr(args, "dht_max_mb", 0) * 1024 * 1024 or None,
-        # How quick this node is to stop serving a peer that misbehaves. The
-        # apps decide what misbehaving means and report it; these say what the
-        # reports add up to (see Docs/Architecture/security.md).
-        abuse_suspect=getattr(args, "abuse_suspect", None) or DEFAULT_SUSPECT,
-        abuse_hostile=getattr(args, "abuse_hostile", None) or DEFAULT_HOSTILE,
-        abuse_halflife=getattr(args, "abuse_halflife", None) or DEFAULT_HALFLIFE,
-        gossip_abuse=not getattr(args, "no_abuse_gossip", False),
         update_check_minutes=getattr(args, "update_check_minutes", 5),
         update_when_active=bool(getattr(args, "update_when_active", False)),
     )

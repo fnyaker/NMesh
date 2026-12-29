@@ -193,6 +193,7 @@ class TestTheNodeRaisesItsOwn:
     async def test_a_peer_this_node_stops_enduring_lands_on_the_board(self):
         """The condition an operator most wants to be told about without having
         started a recording first."""
+        from src.conduct import LIMIT, MALFORMED
         from src.node import MeshNode
         from src.node_id import NodeID
         from tests.conftest import make_manager
@@ -200,10 +201,10 @@ class TestTheNodeRaisesItsOwn:
         node = MeshNode(transport_manager=make_manager())
         try:
             peer = NodeID.generate()
-            for _ in range(50):
-                node.report_abuse(peer, 1.0, "protocol violations")
+            for _ in range(LIMIT + 1):
+                node._hold_against(peer, MALFORMED)
             board = node.alerts.alerts()
-            assert board, "a peer crossing a threshold said nothing"
+            assert board, "a peer refused here was not on it"
             assert board[0]["node"] == peer.raw.hex()
             assert board[0]["source"] == "peers"
         finally:
@@ -211,7 +212,7 @@ class TestTheNodeRaisesItsOwn:
 
     async def test_the_board_never_acts_on_anything(self):
         """An alert is a sentence for a human. What acts on a peer is the
-        reputation book, on what this node saw itself."""
+        count of its faults."""
         import ast
         import inspect
 
@@ -225,7 +226,7 @@ class TestTheNodeRaisesItsOwn:
                 target = node.func
                 called.add(getattr(target, "attr", None)
                            or getattr(target, "id", ""))
-        for forbidden in ("report_abuse", "_tarpit", "disconnect", "send",
+        for forbidden in ("report_abuse", "_hold_against", "disconnect", "send",
                           "open", "write"):
             assert forbidden not in called, (
                 f"the notice board does something ({forbidden}) — it is a "

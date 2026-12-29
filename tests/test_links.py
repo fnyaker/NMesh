@@ -20,7 +20,7 @@ from src.mesh.links import (LOST, MEDIUM, NEAR, RESCUE, RULES, SECOND, LinkBook,
                             Reason)
 from src.node import MeshNode, _Peer
 from src.node_id import NodeID
-from src.reputation import MAX_WEIGHT
+from src.conduct import LIMIT
 from tests.conftest import FakeTransport, dial_due, make_manager, owe
 
 ROOM = 100
@@ -287,8 +287,8 @@ class TestTheNode:
         elif why == "disowned":
             monkeypatch.setattr(node._cert_store, "is_disowned", lambda i: i == A)
         elif why == "judged":
-            for _ in range(3):
-                node._reputation.note(A, MAX_WEIGHT, "seen ourselves")
+            for _ in range(LIMIT + 1):
+                node._conduct.note(A)
         assert await dial_due(node) == 0
         now = time.monotonic()
         assert not any(node._link_book.want(target, r, now) for r in Reason)

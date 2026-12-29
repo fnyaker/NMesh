@@ -395,8 +395,8 @@ This is the one that covers a stock node, since the retries above are off on eve
 transport by default: an established link lost *involuntarily* enrols its
 identity and `_ensure_route_to` works down every address we hold for it and
 then tries a hole punch — hard for two minutes, patiently for as long as we
-want that node. A link **we** cut (tarpit, noise, a revocation enforced) never
-enrols: dialling it back undoes the cut and tells it what we noticed.
+want that node. A link **we** cut (a node refused, a revocation enforced) never
+enrols: dialling it back undoes the cut.
 
 **When a link stops working without dying** — `RESCUE`, below. Neither of
 the two above covers it: the link is up, so nothing died, and a node already
@@ -1427,8 +1427,7 @@ probe every hundred millisecond, and every other link must go on costing one
 wake-up every twenty seconds. So the loop is a **due-time** loop: each link
 carries its own `ka_due`, the loop sleeps until the soonest of them (never less
 than `_KA_TICK_FLOOR`, and woken early by `_keepalive_wakeup`), and the *sweep*
-— reaping the silent, expiring tarpits, re-forming the bundles, judging
-behaviour — stays on `_LINK_KEEPALIVE_INTERVAL`, because none of that is
+— reaping the silent, re-forming the bundles — stays on `_LINK_KEEPALIVE_INTERVAL`, because none of that is
 per-link work.
 
 At rest nothing changed: every link is due in twenty seconds, so the loop
@@ -1620,8 +1619,8 @@ follow from it.
 
 ### Asking a peer to slow down (`KA_REQUEST`)
 
-`request_keepalive(target, wanted_ms)` asks the far end to probe this link less
-often — "I am going to sleep". It is **deliberate, never automatic**, and that
+The message asks the far end to probe this link less often — "I am going to sleep".
+This version honours it and never sends it. It is **deliberate, never automatic**, and that
 is a decision rather than an omission: a node that asked automatically would
 meet a node that automatically takes the fast lane back, and the pair would
 spend the link arguing about how often to probe it.
@@ -1644,21 +1643,11 @@ this node up nor slow it past the idle cadence the two of them already agreed.
 Once the request has lapsed, the next probe carries the fast cadence again —
 which is the announcement that legitimately refuses it.
 
-The peer has two correct answers, and only two:
+Nothing is held against a peer that announces something else: it is noted in the log,
+and what this node does with an announcement is bounded by the accord whatever it says.
 
-| what it announces | what it means | finding |
-|---|---|---|
-| `next_ms ≥ what was asked` | honoured | none; the request is cleared |
-| `next_ms = the accord's floor` | "I want the fast lane back" | none; the request is cancelled |
-| anything else, after the grace | a third cadence | **K2** |
-
-The floor announcement is what keeps a refusal from looking like silence: the
-peer is entitled to want the fast lane, it is only not entitled to say nothing.
-
-A proposed window whose floor sits above its own ceiling is **K3** — a claim
-that cannot be true — and the proposal is dropped rather than adopted: believing
-a window we have just called impossible would be the accusation and the
-compliance in one breath. See `behaviour-rules.md`.
+A proposed window whose floor sits above its own ceiling cannot be true, and is
+dropped rather than adopted.
 
 ### What silence means, in both directions
 
@@ -1795,7 +1784,7 @@ Six tests, and each one is a way this could otherwise break a mesh.
 | the **node** is awake | `mlo_active()`: somebody is using it, or `mlo_always` |
 | the **peer announced** `mlo` **and** `keepalive` | one end missing is no MLO — which is the backward-compatibility story, and it is the negotiation's, not a special case |
 | the accord has a **fast mode** (`fast_ok`) | a cadence *both* call fast. Without one the pair would be measured at whatever the slower tolerates and called multi-link operation: fifty probes at twenty seconds is seventeen minutes of history. Either end declaring a fast range that does not reach the other's is how a node opts out, and that opt-out has to work |
-| the link is **direct** | not relayed, not `probation`, not tarpitted: a tunnelled link has no medium of its own to be a second one |
+| the link is **direct** | not relayed, not `probation`, not being cut: a tunnelled link has no medium of its own to be a second one |
 | there are **two of them** to one identity | one link is not a bundle and must not pay for one — and the node opens the second one itself, see [below](#where-the-second-link-comes-from) |
 
 A link that passes is a **candidate**, and candidacy is what buys the fast

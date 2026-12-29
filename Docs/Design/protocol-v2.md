@@ -742,9 +742,9 @@ one hour. The secrecy of the link rests on ML-KEM, never on X25519 alone.
 
 `REFUSE` codes: 1 busy, 2 not the node expected, 3 no such invitation (never
 existed, expired or withdrawn), 4 already used, 5 banned, 6 not a member, 7 too
-old. 1 to 3 may be sent unsealed and are only a hint for the display: anyone on
+old, 8 refused for a while because of its faults, which a receiver may treat as 6. 1 to 3 may be sent unsealed and are only a hint for the display: anyone on
 the path can forge them, so they never erase anything. On an ordered medium they end
-that attempt; on a datagram one they are ignored. 4 to 7
+that attempt; on a datagram one they are ignored. 4 to 8
 are sent only sealed, in place of `WELCOME`, to somebody who proved the code or
 an identity. A `box_s` that does not open is shown as: "this code does not match
 this node; check it, or ask for a new one".

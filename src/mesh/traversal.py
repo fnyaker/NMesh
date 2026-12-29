@@ -30,7 +30,7 @@ from ..own_addresses import family_of, plain_ip
 from ..proto2 import meeting as meet
 from ..proto2 import sessions as table
 from ..proto2 import wire
-from ..proto2.meeting import Address, Candidate, Kind, Role
+from ..proto2.meeting import Address, Candidate, Role
 from ..proto2.sessions import _Rate
 from ..proto2.wire import Refused
 from ..stun import (DEFAULT_STUN_SERVERS, _build_binding_request,

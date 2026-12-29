@@ -88,8 +88,6 @@ def _said(snapshot: dict) -> dict:
         snapshot.get("handshake_refusals"), "reason")
     table("alerts", "alerts", "summary", "detail")
     table("abuse", "nodes", "reason")
-    table("behaviour", "rules", "summary")
-    table("behaviour", "notices", "summary")
     return sentences.beside(snapshot, "restart_blocked")
 
 

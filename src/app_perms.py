@@ -123,7 +123,7 @@ PERMISSIONS = (
               _perm("readstate.config", "The configuration", SENSITIVE,
                     "Settings and transport options."),
               _perm("readstate.trust", "Trust and membership", SENSITIVE,
-                    "Trust anchors, witnesses, the network joined, signing keys "
+                    "Trust anchors, the network joined, signing keys "
                     "held (never the keys)."),
               _perm("readstate.updates", "Releases and packages", SENSITIVE,
                     "Releases, packages, the installed set and transfers."),

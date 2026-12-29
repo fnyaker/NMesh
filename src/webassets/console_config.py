@@ -42,7 +42,7 @@ const configFieldId = (name) => "cfg-" + String(name).replace(/_/g, "-");
 // A box ticked means it is on. The file spells some of these the other way
 // round, and "no chat: yes" is a sentence to read twice; the file keeps its
 // spelling, and the box is turned round in one place.
-const CONFIG_POSITIVE = new Set(["no_udp", "no_chat", "no_tls", "no_listen", "no_punch", "no_abuse_gossip"]);
+const CONFIG_POSITIVE = new Set(["no_udp", "no_chat", "no_tls", "no_listen", "no_punch"]);
 // The few that have their own control elsewhere: one setting, and this is where
 // a person usually meets it.
 const CONFIG_ELSEWHERE = {

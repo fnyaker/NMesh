@@ -15,7 +15,6 @@ may still be an adversary.
 ## Open findings
 
 - **115 — medium — liboqs 0.16.0 carries four advisories, in code a node never calls** — fixed for new builds; open for libraries already built
-- **143 — high — No abuse report made by an app through the connector ever reaches the node** — open
 - **160 — high — An end-to-end answer can be replayed as a link handshake answer** — open while version 1 is accepted
 - **162 — medium — A far end that vanishes is noticed after about 80 seconds** — open
 - **163 — low — An expired member that has issued certificates reads as a root** — fixed in a version-2 network
@@ -74,24 +73,6 @@ one whose stamp matches the lock) keeps its LMS code until the lock moves; it
 stays unreachable from a node. Moving the lock to 0.17.0 rebuilds it, and the
 audit will then report both exceptions as stale.
 
-
----
-
-## 143 — high — No abuse report made by an app through the connector ever reaches the node
-
-`AppGuard._report` hands `ConnectorClient.report_abuse` a `NodeID`, and the
-client calls `bytes()` on it, which raises `TypeError` in a background task. So
-"every app judges, the node decides" has never worked for an app attached
-through the connector: the node hears nothing.
-
-Reproduce: two loopback nodes with chat on, send a 120 MB file from a 0.4.123
-sender; the receiver's allowance overflows, the traceback appears and the node
-records no report.
-
-Left open on purpose. The conversion is one line, but it switches on a sanction
-that has never run, against honest peers of 0.4.123 and before whose large files
-still overflow that allowance. It is to be decided with the rework of the
-sanctions, not slipped into a repair release.
 
 ---
 
@@ -474,7 +455,7 @@ Open.
 | 140 | medium | Five wrong passwords from anywhere locked the owner out | fixed (per address; behind a proxy that hides its clients they share one) |
 | 141 | medium | The console accepted a cookie-borne `POST` from another service on the same host | fixed |
 | 142 | medium | `NMESH_CONSOLE_PASSWORD` was inherited by every program the node started | fixed: the update preflight that still did is gone (`tests/test_child_environment.py`) |
-| 143 | high | No abuse report made by an app through the connector ever reaches the node | open |
+| 143 | high | No abuse report made by an app through the connector ever reaches the node | fixed: a `NodeID` is accepted, and reports alone never refuse a node (`tests/test_conduct.py`) |
 | 144 | medium | Fleet takes update output and installation progress from a node other than the one asked | fixed |
 | 145 | low | A chat receipt is believed whoever sent it | fixed |
 | 150 | critical | A chain was accepted from anybody who had seen it, on all four handshakes | fixed: `verify_chain_of` (`tests/test_refusals_handshake.py`) |

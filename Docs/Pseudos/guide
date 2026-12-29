@@ -64,8 +64,8 @@ wrong.
 
 **These rules are checked on both sides.** A name **received** in any other form,
 extra spaces included, is not cleaned up: it is dropped and the sender counted as
-misbehaving. If it keeps happening that sender stops being served; its link is not
-cut. See
+at fault, unless the name only uses a character newer than this machine knows. If it
+keeps happening that sender is refused for a while. See
 [`Docs/Architecture/security.md`](../Architecture/security.md).
 
 ## Finding somebody

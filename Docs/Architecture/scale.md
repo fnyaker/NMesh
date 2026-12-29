@@ -18,7 +18,7 @@ test for anything that grows.
 |---|---|---|
 | 1 | Membership chains and the routing answers that carry them | **fixed** in version 2 (a membership is one document); lookup end fixed |
 | 2 | Links per node, and what probing them costs a relay | **fixed** (probe budget; links spread over distance and no link bought by a lookup, BUGSVULNS 108; every node linked to its nearest neighbours, BUGSVULNS 109) |
-| 3 | Gossip planes (addresses, revocations, abuse, releases) | open |
+| 3 | Gossip planes (addresses, revocations, releases) | open |
 | 4 | Distributed storage (DHT, names, package directory) | open |
 | 5 | Per-remote-node tables | partly reviewed (below) |
 | 6 | Relaying and routed paths | open |

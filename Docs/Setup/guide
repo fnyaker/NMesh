@@ -330,8 +330,6 @@ are also options of the command line, with dashes: `--console-port`.
 | `update_when_active` **L** | `false` | look only while somebody uses the node; for a phone, with `update_check_minutes = 60` |
 | `update_branch` **L** | | [follow a branch](#following-a-branch-instead-of-the-releases) |
 
-The `abuse_*` settings and `no_abuse_gossip` are [further down](#abuse_--how-quick-this-node-is-to-stop-serving-a-peer).
-
 `fleet` and `no_chat` act when **the setting itself changes**: what is chosen afterwards in
 *Apps* is kept across restarts until the setting moves again. Removing the first TCP address
 under **Advanced → Network** sets `no_listen`, and the other addresses go to `also_listen`. That
@@ -749,22 +747,3 @@ Left alone, the wrapper answers a missing library by compiling an unchecked one:
 `src/liboqs_guard.py` refuses to import it then. On macOS the official Homebrew formula is accepted after both required algorithms
 are checked. The liboqs traps in detail:
 [`../Architecture/gotchas.md`](../Architecture/gotchas.md).
-
-### `abuse_*` — how quick this node is to stop serving a peer
-
-Each application judges by its own thresholds — only chat knows what too many
-messages is — and reports the sender. These three say what those reports add up
-to, and like `dht_max_mb` they are a property of the deployment rather than of
-the protocol: a node on a hostile link and a node among machines its operator
-installed themselves want different numbers.
-
-| Setting | Default | What it does |
-|---|---|---|
-| `abuse_suspect` | 8 | Score at which a peer stops being served: its traffic is dropped, it is told nothing, and the link is let go a little later |
-| `abuse_hostile` | 20 | Score at which it is also refused a fresh connection |
-| `abuse_halflife` | 3600 | Seconds for a complaint to lose half its weight, so a node that misbehaved once and then behaved comes back on its own |
-| `no_abuse_gossip` | off | Neither send nor act on other nodes' reports — judge only what this node saw itself |
-
-One report is worth at most 4, so it always takes several to reach either
-threshold. What the numbers mean, and why an accusation from a stranger counts
-for nothing: [`../Architecture/security.md`](../Architecture/security.md).

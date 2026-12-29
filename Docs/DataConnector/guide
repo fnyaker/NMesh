@@ -303,22 +303,23 @@ its neighbours.
 
 ```python
 src, payload = await client.recv()
-await client.report_abuse(src.raw, weight=2, reason="too many requests")
+await client.report_abuse(src, weight=2, reason="too many requests")
 ```
 
-`node` is an id in hex or its 20 bytes: pass `src.raw`, not `src`.
+`node` is a `NodeID`, its 20 bytes, or an id in hex.
 
 The `ABUSE` frame is how an app says **a node is abusing it**:
-`report_abuse(node, weight=…, kind=…, reason=…)`. The threshold is the app's —
+`report_abuse(node, weight=…, reason=…)`. The threshold is the app's —
 only chat knows what too many messages is, only fleet knows what too many
 commands is — and what the reports add up to is the node's, because weighing one
-app's complaint against another's is not something one app can do. Past the
-node's threshold the peer stops being served, silently (see
-[`Docs/Architecture/security.md`](../Architecture/security.md)).
+app's complaint against another's is not something one app can do. Reports
+alone fill at most half of what gets a node refused, so an app that is wrong turns
+nobody away: drop the message yourself, then report (see
+[`Docs/Architecture/security.md`](../Architecture/security.md#an-app-reports-the-node-decides)).
 
 Two deliberate absences. It is **not answered**: a reply would tell the app
 whether its report moved the needle, and a compromised app that could read the
-standing back would have a probe for finding out exactly how much a peer can get
+count back would have a probe for finding out exactly how much a peer can get
 away with. And it is **not fatal** — a report that cannot be sent must never
 take down the app that noticed. The weight is clamped on the way in, so a bug in
 an app's own accounting cannot bring a peer down in one call, and a report

@@ -81,7 +81,8 @@ CATALOG = "catalog"        # app-store catalogue gossip
 REACH = "reach"            # reachability probes
 RENEW = "certren"          # membership renewal
 REVOKE = "revoke"          # membership revocation gossip
-ABUSE = "abuse"            # signed abuse reports
+# "abuse" carried signed accusations and "stoprelay" asked a relay to stop passing
+# a node on: never reused, and a node that still says them is never sent one.
 KEEPALIVE = "keepalive"    # the negotiated keepalive cadence (KA_PROPOSE/REQUEST)
 MLO = "mlo"                # multi-link operation: two links carrying one flow
 PACKAGES = "pkgdir"        # the package directory (PKG_STORE / FIND / FOUND / ANNOUNCE)
@@ -101,11 +102,6 @@ SPEEDTEST = "speed"
 # a packet sent in that gap must not be lost (`Packet.replay_key`).
 BLAKE2B_IDS = "msgid_b2b"
 
-# Asking the relays on a path to stop forwarding one node's traffic to us, and
-# passing such a request on (`stop_relay.py`). A node that never announced it is
-# never sent one — and never judged for not honouring one.
-STOP_RELAY = "stoprelay"
-
 # Telling the far end that a link is being closed on purpose, so that it does
 # not take it for a loss and chase it (`MeshNode._prune_idle_links`). A node that
 # never announced it is simply closed on, as before.
@@ -119,15 +115,15 @@ HAVE = "have"
 RELEASE2 = "release2"
 
 SPOKEN = frozenset({CORE, KADEMLIA, E2E, DIRECTORY, PSEUDO, CATALOG,
-                    REACH, RENEW, REVOKE, ABUSE, KEEPALIVE, MLO, PACKAGES, SPEEDTEST,
-                    BLAKE2B_IDS, STOP_RELAY, LINK_RELEASE, HAVE, RELEASE2})
+                    REACH, RENEW, REVOKE, KEEPALIVE, MLO, PACKAGES, SPEEDTEST,
+                    BLAKE2B_IDS, LINK_RELEASE, HAVE, RELEASE2})
 
 # Planes added *after* this negotiation existed. Silence about one of these is
 # not a node from before the name — it is a node that has never heard of it,
 # and sending it the new thing is exactly what rule 2 forbids. See
 # ``MeshNode.peer_announces``, which is the predicate these are asked through.
 SINCE_NEGOTIATION = frozenset({KEEPALIVE, MLO, PACKAGES,
-                               SPEEDTEST, BLAKE2B_IDS, STOP_RELAY, LINK_RELEASE,
+                               SPEEDTEST, BLAKE2B_IDS, LINK_RELEASE,
                                HAVE, RELEASE2})
 
 

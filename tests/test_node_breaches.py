@@ -542,7 +542,7 @@ async def test_an_address_the_network_named_is_dialled_if_its_medium_allows():
 async def test_only_what_a_link_answers_for_is_charged_to_it(world, ptype, charged):
     node, _fake = await world.node_behind_relay()
     counted = []
-    node._charge_abuse = counted.append
+    node._charge_abuse = lambda peer, reason: counted.append(peer)
     node._charge_author(node._peers[0], Packet.create(
         ptype, world.relay.id.raw, node.id.raw, b"x"))
     assert bool(counted) is charged

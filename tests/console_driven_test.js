@@ -139,9 +139,10 @@ function everything(op, result){
     trust: {standing: 'member', chain_length: 2, anchor: id(6), issuer: id(7),
             expires_at: 5, seconds_left: 50, renewing: true, roots: 1, root_ids: [id(8)],
             revoked: 1},
-    abuse: {gossip: true, witnesses: [], nodes: [{node: id(9), standing: 'suspect', score: 9,
-      accusers: 4, voices: 2, reason: 'flood'}, {node: id(5), standing: 'odd', score: 1,
-      accusers: 1, voices: 1, reason: ''}]},
+    abuse: {limit: 32, nodes: [{node: id(9), refused: true, seconds_left: 600, faults: 32,
+      limit: 32, reason: 'it sent frames that cannot be read', at: 4,
+      said: {reason: {cause: 'fault_unreadable', with: {}}}},
+      {node: id(5), refused: false, seconds_left: 0, faults: 1, limit: 32, reason: '', at: 4}]},
     alerts: {count: 2, unread: 1, worst: 'error', max: 64, alerts: [
       {key: 'k1', level: 'error', title: 'broken', detail: 'why', at: 1, first_at: 1, last_at: 2,
        count: 3, seen: false, text: 'broken', source: 'core', summary: 'broken',
@@ -149,9 +150,6 @@ function everything(op, result){
               detail: {cause: 'no_restart', with: {why: {cause: 'restart_no_script', with: {path: '/x'}}}}}},
       {key: 'k2', level: 'warning', title: 'odd', detail: 'why', at: 1, first_at: 1, last_at: 2,
        count: 1, seen: true, text: 'odd', source: 'core', summary: 'odd'}]},
-    behaviour: {rules: [{id: 'C1', summary: 'spoke', fired: 2, disarmed: false},
-                        {id: 'C2', summary: 'slept', fired: 0, disarmed: false}],
-                notices: [{node: id(3), at: 4, summary: 'changed', kind: 'x'}]},
     apps: [{id: 'chat', name: 'Chat', path: '/chat', description: 'd', app_id: 'aa',
             installed: true, enabled: true, running: true, grants: [], permissions: [],
             error: 'e'}],
@@ -582,7 +580,7 @@ const SCENARIOS = {
     far.edit = (op, result) => ['node.state', 'updates.keys', 'updates.status', 'members.status',
       'packages.publishers', 'packages.subscriptions'].includes(op)
       ? everything(op, result) : null;
-    ['trust.accept_change', 'trust.forgive', 'trust.untrust', 'trust.revoke',
+    ['trust.forgive', 'trust.untrust', 'trust.revoke',
      'updates.untrust', 'alerts.ack', 'alerts.drop', 'network.balance', 'node.restart',
      'packages.subscribe', 'packages.untrust', 'packages.endorse', 'pseudo.set', 'trace.set']
       .forEach((op) => { far.refuse[op] = 'garage says no to ' + op; });
@@ -604,7 +602,6 @@ const SCENARIOS = {
       check(name + ': its reason is said', JSON.stringify(said).includes('says no to ' + op), said);
       check(name + ': not a success', !said.toasts.some(([cls]) => /\bok\b/.test(cls)), said);
     };
-    await answered('that was me', 'advanced/trust', '[data-accepted]', 'trust.accept_change');
     await answered('clear a complaint', 'advanced/trust', '[data-forgive]', 'trust.forgive');
     await answered('stop trusting', 'advanced/trust', '#roots-list button, #root-list button', 'trust.untrust');
     await answered('a signing key', 'advanced/publishing', '[data-program-key]', 'updates.untrust');
@@ -714,15 +711,14 @@ const SCENARIOS = {
     // A17: what happened to an app is a sentence, not a verb with a letter on it.
     far.edit = (op, result) => op === 'node.state' ? Object.assign(result, {
       trust: {standing: 'root', root_ids: [id(8), id(9)], roots: 2},
-      abuse: {nodes: []}, behaviour: {notices: [], rules: [
-        {id: 'C1', summary: 'spoke out of turn', fired: 2, disarmed: false}]}}) : null;
-    // A11: what a rule noticed is said with nobody under suspicion.
+      abuse: {limit: 32, nodes: [{node: id(9), refused: true, seconds_left: 600, faults: 32,
+        limit: 32, reason: 'x', at: 4, said: {reason: {cause: 'fault_unreadable', with: {}}}}]}}) : null;
     await at(page, 'advanced/trust');
     await page.evaluate(() => tick(false));
     await page.waitForTimeout(400);
-    check('a rule that noticed something says so',
-          (await text(page, '#behaviour')).includes('2 machines: spoke out of turn'),
-          await text(page, '#behaviour'));
+    const held = await text(page, '#abuse-card');
+    check('a refused machine: for how long, and why', held.includes('refused for 10m more') &&
+          held.includes('cannot be read') && held.includes('At 32,'), held);
     // A21: the button under a finger survives the next reading.
     await page.evaluate(() => { window.KEPT = document.querySelector('[data-untrust]'); });
     await page.evaluate(() => tick(false));

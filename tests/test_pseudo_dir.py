@@ -16,7 +16,8 @@ from src.pseudo_dir import (
 from src.crypto import CryptoIdentity
 from src.metrics import LinkQuality
 from src.node_id import NodeID
-from src.node import MeshNode, PSEUDO_ANNOUNCE, DIR_STORE, DIR_FIND, DIR_FOUND, _QID_LEN
+from src.node import (MeshNode, _Peer, PSEUDO_ANNOUNCE, DIR_STORE, DIR_FIND,
+                      DIR_FOUND, _QID_LEN)
 from src.packet import Packet
 from tests.conftest import make_manager
 
@@ -273,10 +274,9 @@ class _FakePeer:
         self.last_rtt = None
         self.quality = LinkQuality()
 
-    def note_abuse(self) -> bool:
-        from src.node import _MAX_MALFORMED
-        self._malformed += 1
-        return self._malformed > _MAX_MALFORMED
+    cut = False
+    on_abuse = None
+    charge, note_abuse = _Peer.charge, _Peer.note_abuse
 
     async def send(self, pkt):
         self.sent.append(pkt)

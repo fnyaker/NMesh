@@ -194,18 +194,12 @@ until a transport allows it ([`../Setup/guide`](../Setup/guide#combined-links-an
 when nothing connects), the name of the network and how long a membership lasts (main
 machine), and the version 1 membership for as long as there is one.
 
-**Nodes under suspicion** is what the applications and the core have reported.
-Being in the network is not being trusted: each app sets its own idea of too
-much and reports the sender, and this node decides what the reports add up to
-(the thresholds are `abuse_suspect` / `abuse_hostile` / `abuse_halflife` in
-`nmesh.conf`). A node past the first threshold **stops being served, silently** —
-it is told nothing, so it learns as late as possible — and past the second it is
-refused a fresh link too. Complaints fade on their own, so a node that
-misbehaved once and then behaved comes back with nobody doing anything;
-`Clear` drops everything held against one, because every entry here is a
-judgement made under pressure by software and some of them will be wrong about
-somebody's node. The card is hidden while the table is empty, which is its
-normal state.
+**Machines at fault** lists what is held against a machine: how many faults (things a
+correct machine never does), the last one in words, and, past the limit, how long
+this node still refuses it. Faults fade one a minute, a refusal lasts 30 minutes, and
+`Clear` drops both at once: some of these will be wrong about somebody's
+machine. The other machine is told it is refused, and shows it. The card is hidden while
+there is nothing to show, which is its normal state.
 
 **Keys and publishing.** *Who may sign NMesh*: whoever holds one of these keys can replace the
 program of this machine, so compare a fingerprint with its owner before accepting. *What you

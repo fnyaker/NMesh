@@ -87,7 +87,7 @@ checked is the list of rights.
 | Terminal | `shell` | a shell as the node's account, **and its files**. **Full control in effect** |
 | Docker | `docker` | containers, images, stacks, Portainer. **Equivalent to root** |
 | Console | `manage` | that node's web console; **its console password is still required** |
-| Trust | `govern` | what that node trusts: signing keys, installed versions, invitations, network membership, roots and witnesses, permissions of its apps, where its console listens. Needs Console. **Full control in effect** |
+| Trust | `govern` | what that node trusts: signing keys, installed versions, invitations, network membership, roots, permissions of its apps, where its console listens. Needs Console. **Full control in effect** |
 | Console without password | `passwordless` | opening that console on the grant alone. Needs Console |
 | Apps | `apps` | that node's apps from its console, **its conversations included**. Needs Console |
 | — | `full` | everything above, what a console never lets travel, and the nodes that one manages |

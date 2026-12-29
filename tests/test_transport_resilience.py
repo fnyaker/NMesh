@@ -793,8 +793,11 @@ def _free_port() -> int:
 class TestADialGoesThroughTheAddresses:
     async def test_tcp_says_why_the_first_one_failed(self, names):
         names.answers = ["127.0.0.2", "127.0.0.1"]
-        with pytest.raises(ConnectionRefusedError, match="127.0.0.2"):
-            await TCPTransport().connect(f"{NAME}:{_free_port()}")
+        # Held and not listening: a port merely free is taken by another test.
+        with socket.socket() as held:
+            held.bind(("0.0.0.0", 0))
+            with pytest.raises(ConnectionRefusedError, match="127.0.0.2"):
+                await TCPTransport().connect(f"{NAME}:{held.getsockname()[1]}")
 
     async def test_udp_does_too_and_takes_the_first_that_opens(self, names, monkeypatch):
         names.answers = ["127.0.0.2", "127.0.0.3", "127.0.0.1"]

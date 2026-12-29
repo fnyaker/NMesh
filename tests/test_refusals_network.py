@@ -124,7 +124,7 @@ async def _linked(world):
     link_as(peer, world.member)
     peer.agreed = frozenset({features.RELEASE2})
     charged = []
-    node._charge_abuse = charged.append
+    node._charge_abuse = lambda link, *_reason: charged.append(link)
     return node, peer, charged
 
 

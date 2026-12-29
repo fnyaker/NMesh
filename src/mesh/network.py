@@ -13,14 +13,15 @@ import random
 import time
 
 from .. import alerts, faults
+from ..conduct import FALSE_RECORD
 from ..network_store import NetworkStore
 from ..node_id import NodeID
 from ..packet import Packet
 from ..proto2 import documents as docs
 from ..proto2.codes import network_mark
-from ..proto2.registry import (HAVE_ORDER, Alert, NotAllowed, Reason, Registry,
+from ..proto2.registry import (HAVE_ORDER, Alert, NotAllowed, Registry,
                                clean_name, may_adopt_first)
-from ..proto2.wire import Refused, key_hash
+from ..proto2.wire import Later, Refused, key_hash
 from .codecs import _decode_chain, _encode_chain
 from .constants import (V2_GOV_INTERVAL, V2_GOV_VERIFY_PER_SECOND,
                         V2_ORPHAN_SECONDS, _BROADCAST_ID)
@@ -352,8 +353,8 @@ class NetworkMixin:
         ``reply`` sends there what can only be said later."""
         try:
             message = docs.parse_gov(payload)
-        except Refused:
-            if peer is not None:
+        except Refused as exc:
+            if peer is not None and not isinstance(exc, Later):
                 self._charge_abuse(peer)
             return []
         if isinstance(message, docs.Have):
@@ -377,7 +378,7 @@ class NetworkMixin:
         budget[0] -= done.verified
         self._raise_alerts(done.alerts)
         if done.hostile and peer is not None:
-            self._charge_abuse(peer)
+            self._charge_abuse(peer, FALSE_RECORD)
         if done.offered is not None:
             self._consider_network(done.offered)
         if done.new:

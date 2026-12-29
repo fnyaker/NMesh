@@ -35,7 +35,7 @@ from src.node import (MeshNode, _Peer, _MAX_MALFORMED, _DEAD_LINK_PROBES,
                       _RECONNECT_WINDOW, _LINKS_IDLE_MAX, _SLEEP_ENDS_LINKS)
 from src import node as node_module
 from src.node_id import NodeID
-from src.reputation import MAX_WEIGHT, OK
+from src.conduct import LIMIT
 from tests.conftest import FakeTransport, dial_due, make_manager, owe
 
 
@@ -151,42 +151,21 @@ class TestWhatEnrols:
 
 
 class TestWhatWeCutWeDoNotChase:
-    """Dialling back a peer we just cut both undoes the cut and tells it what
-    we noticed. The feedback is the thing worth taking away."""
+    """Dialling back a peer we just cut undoes the cut."""
 
-    def test_a_tarpitted_link_is_never_dialled_back(self):
+    def test_a_link_this_node_cut_is_never_dialled_back(self):
         node = _node()
         peer = _link(node, TARGET)
-        node._tarpit(peer)
+        peer.cut = True
         _lose(node, peer)
         assert not _lost(node)
 
-    def test_a_link_cut_for_noise_is_never_dialled_back(self):
+    def test_nor_is_a_node_refused_here(self):
         node = _node()
-        peer = _link(node, TARGET)
-        for _ in range(_MAX_MALFORMED + 1):
-            peer.note_abuse()
-        _lose(node, peer)
-        assert not _lost(node)
-
-    def test_our_own_evidence_decides_not_the_crowd_s(self):
-        """A node *we* judged is not chased. What the crowd says is
-        deliberately not asked: if strangers' accusations could stop us
-        reconnecting, anybody able to speak could keep two nodes apart."""
-        node = _node()
-        for _ in range(3):
-            node._reputation.note(TARGET, MAX_WEIGHT, "seen ourselves")
-        assert node._reputation.standing(TARGET) != OK
+        for _ in range(LIMIT + 1):
+            node._conduct.note(TARGET)
         _lose(node, _link(node, TARGET))
         assert not _lost(node)
-
-        node = _node()
-        node._reputation.note(OTHER, MAX_WEIGHT, "seen ourselves")
-        for index in range(4):
-            node._reputation.note_accusation(
-                OTHER, NodeID(bytes([200 + index]) * 20), MAX_WEIGHT, "hearsay")
-        assert node._reputation.standing(OTHER) != OK          # the crowd's verdict
-        assert node._reputation.direct_standing(OTHER) == OK   # not ours
         _lose(node, _link(node, OTHER))
         assert OTHER in _lost(node)
 
@@ -446,7 +425,7 @@ class TestSeveralNodesLostAtOnce:
         for index in range(_LOSS_BURST_NODES + 2):
             node._peers.clear()
             peer = _link(node, NodeID(bytes([index + 1]) * 20))
-            peer.tarpit_until = time.monotonic() + 60.0
+            peer.cut = True
             _lose(node, peer)
         assert seen == [] and not node._recent_losses
 
@@ -479,19 +458,6 @@ class TestEveryWayALinkDies:
             _go_silent(_link(node, TARGET, uri=uri))
         node._reap_silent_links()
         assert TARGET in _lost(node)
-
-    async def test_a_tarpitted_link_reaped_on_its_timer_enrols_nothing(self):
-        node = _node()
-        peer = _link(node, TARGET)
-        node._tarpit(peer)
-        peer.tarpit_until = time.monotonic() - 1.0
-        node._reap_expired_tarpits()
-        for _ in range(50):
-            if peer not in node._peers:
-                break
-            await asyncio.sleep(0)
-        assert peer not in node._peers
-        assert not _lost(node)
 
 
 class TestTheLoop:

@@ -37,7 +37,7 @@ PSEUDO_ANNOUNCE   = 0x21   # gossip a signed claim binding a pseudo to its node
 CERT_RENEW        = 0x22   # "re-issue the membership certificate you signed for me"
 CERT_RENEWED      = 0x23   # reply: the fresh certificate
 CERT_REVOKE       = 0x24   # gossip a signed revocation of a membership
-ABUSE_REPORT      = 0x25   # gossip a signed accusation: "this node is misbehaving"
+# 0x25 said that a third node misbehaves: never reused.
 CAPABILITIES      = 0x26   # "here is what I can speak" — the base negotiation
 KA_PROPOSE        = 0x27   # "the keepalive cadences I can work with" (min, max)
 KA_REQUEST        = 0x28   # "slow your keepalive down to this" — never speed up
@@ -48,7 +48,7 @@ PKG_ANNOUNCE      = 0x2C   # gossip a signed record: "this key publishes that"
 # 0x2D to 0x2F handed a signing key to another node: never reused.
 SPEED_PROBE       = 0x31   # padding, to measure a link by loading it
 SPEED_ECHO        = 0x32   # the same padding back — one for one, never more
-STOP_RELAY        = 0x33   # a destination's signed "stop relaying that node to me"
+# 0x33 asked a relay to stop passing a node on: never reused.
 LINK_RELEASE      = 0x34   # "I am closing this link on purpose — do not chase me"
 LINK2             = 0x35   # one step of the v2 key exchange, or of new keys
 GOV               = 0x36   # who belongs to the network: signed documents (v2)
@@ -70,7 +70,6 @@ MESSAGE_NAMES = {
 
 
 __all__ = [
-    "ABUSE_REPORT",
     "CAPABILITIES",
     "CATALOG_ANNOUNCE",
     "CERT_RENEW",
@@ -114,6 +113,5 @@ __all__ = [
     "RELEASE2_SLICE",
     "SPEED_ECHO",
     "SPEED_PROBE",
-    "STOP_RELAY",
     "STORE",
 ]
