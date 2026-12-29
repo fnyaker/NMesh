@@ -4,49 +4,26 @@ What is held here cannot be read off the source: a refusal announced as a
 success, an answer that lands after the operator has moved to another machine,
 a value from a managed node that becomes markup. The scenarios are in
 ``fleet_page_test.js``; each is its own test here. They need ``node`` with
-Playwright and a Chromium, and are skipped where those are not installed.
+Playwright and a Chromium, and are skipped where those are not installed, except in CI.
 """
 import json
-import os
 import pathlib
-import shutil
 import subprocess
 
 import pytest
 
 from src import i18n, webassets
+from tests.browser_kit import NODE, browser_env
 
-NODE = shutil.which("node")
 # One browser for the lot: the scenarios share the run, so they share a worker.
 pytestmark = [pytest.mark.xdist_group("fleet_page"), pytest.mark.timeout(420)]
 SUITE = pathlib.Path(__file__).with_name("fleet_page_test.js")
 
 
-def _environment() -> dict:
-    """The environment `node` finds Playwright in, globally installed or not."""
-    env = dict(os.environ)
-    npm = shutil.which("npm")
-    if npm:
-        found = subprocess.run([npm, "root", "-g"], capture_output=True, text=True,
-                               timeout=30).stdout.strip()
-        env["NODE_PATH"] = os.pathsep.join(filter(None, [env.get("NODE_PATH"), found]))
-    return env
-
-
-def _playwright() -> bool:
-    if NODE is None:
-        return False
-    probe = ("const {chromium} = require('playwright');"
-             "process.exit(require('fs').existsSync(chromium.executablePath()) ? 0 : 1)")
-    return subprocess.run([NODE, "-e", probe], capture_output=True, timeout=30,
-                          env=_environment()).returncode == 0
-
-
 @pytest.fixture(scope="module")
 def outcomes(tmp_path_factory):
     """Every scenario run once: ``{name: error}``, empty where it held."""
-    if not _playwright():
-        pytest.skip("node with playwright and chromium is needed to run the pages")
+    env = browser_env()
     root = tmp_path_factory.mktemp("pages")
     for name in ("fleet", "term"):
         for kind in ("html", "css", "js"):
@@ -56,7 +33,7 @@ def outcomes(tmp_path_factory):
         'window.NMESH_LANG="en";window.NMESH_I18N=' + json.dumps(i18n.bundle("en")) + ";",
         encoding="utf-8")
     ran = subprocess.run([NODE, str(SUITE), str(root)], capture_output=True, text=True,
-                         timeout=400, env=_environment())
+                         timeout=400, env=env)
     rows = [json.loads(line) for line in ran.stdout.splitlines() if line.startswith("{")]
     assert rows, ran.stdout + ran.stderr
     return {row["name"]: row["error"] for row in rows}

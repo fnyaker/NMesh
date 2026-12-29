@@ -1,7 +1,7 @@
 // The console, driven the way a person drives it: a real browser on a real
 // console serving a real node. Run by test_console_browser.py, which gives it
 //   node console_browser_test.js <scenario> <url> <password> <spare udp port>
-const {chromium} = require('playwright');
+const {chromium} = require(process.env.NMESH_PLAYWRIGHT || 'playwright');
 const [scenario, url, password, port] = process.argv.slice(2);
 
 let fails = 0;
@@ -240,7 +240,8 @@ async function login(context){
 }
 
 (async () => {
-  const browser = await chromium.launch();
+  const browser = await chromium.launch(
+    {executablePath: process.env.NMESH_CHROMIUM || undefined});
   try{
     const context = await browser.newContext({locale: 'en-US',
                                               viewport: {width: 1400, height: 1000}});

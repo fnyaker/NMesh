@@ -20,7 +20,7 @@ from src import control
 from src import MeshNode
 from src.app_registry import FLEET_APP_ID
 from src.data_connector import ConnectorClient, DataConnector
-from src.apps import fleet_files
+from src.apps import fleet_files, fleet_ssh
 from src.apps.fleet import (ConsoleProxyError, FileTransferError, FleetApp,
                             StatusReceived, EnrolRequested, Failure,
                             ScanReceived)
@@ -676,7 +676,13 @@ class TestRemoteScan:
                 await asyncio.sleep(0.05)
         return operator, agent
 
-    async def test_remote_scan_result_reaches_the_console_bridge(self):
+    async def test_remote_scan_result_reaches_the_console_bridge(self, monkeypatch):
+        # The host keys are not what travels here, and `ssh-keyscan` is a remote
+        # shell to the guard in `tests/conftest.py`, loopback or not. Without
+        # this the test passed only where OpenSSH is not installed.
+        async def no_keys(_ip, _port, _timeout):
+            return ""
+        monkeypatch.setattr(fleet_ssh, "_keyscan", no_keys)
         operator, agent = await self._enrolled(19501, ["scan"])
         bridge = FleetBridge(operator.app)
         bridge.start(asyncio.get_running_loop())

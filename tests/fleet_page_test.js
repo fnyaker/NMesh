@@ -8,7 +8,7 @@
 // One JSON line per scenario: {"name", "ok", "error"}.
 const fs = require("fs");
 const path = require("path");
-const {chromium} = require("playwright");
+const {chromium} = require(process.env.NMESH_PLAYWRIGHT || "playwright");
 
 const ROOT = process.argv[2];
 const ONLY = process.argv.slice(3);
@@ -784,7 +784,8 @@ scenarios.an_upload_into_a_cut_listing_asks = async (browser, server) => {
 };
 
 (async () => {
-  const browser = await chromium.launch();
+  const browser = await chromium.launch(
+    {executablePath: process.env.NMESH_CHROMIUM || undefined});
   let failed = 0;
   for(const [name, run] of Object.entries(scenarios)){
     if(ONLY.length && !ONLY.includes(name)) continue;
