@@ -854,5 +854,65 @@
     "tests": [
       "tests/test_chat_delivery.py::TestMissingPieces::test_answers_are_bounded_over_the_life_of_the_file"
     ]
+  },
+  {
+    "id": "fleet-forged-silence",
+    "what": "A machine claims, in a refusal, that it never answered.",
+    "file": "src/apps/fleet_report.py",
+    "old": "_OURS = frozenset({\"no_answer\"})",
+    "new": "_OURS = frozenset()",
+    "tests": [
+      "tests/test_fleet_codes.py::TestTheWordTravels"
+    ]
+  },
+  {
+    "id": "fleet-code-any-text",
+    "what": "A refusal's code is whatever text a machine sent.",
+    "file": "src/apps/fleet_report.py",
+    "old": "isinstance(raw, str) and _CODE_RE.match(raw)",
+    "new": "isinstance(raw, str)",
+    "tests": [
+      "tests/test_fleet_codes.py::TestTheWordTravels"
+    ]
+  },
+  {
+    "id": "fleet-replace-anything-truthy",
+    "what": "A stack is replaced for any value that looks like a yes.",
+    "file": "src/apps/fleet.py",
+    "old": "replace=document.get(\"replace\") is True",
+    "new": "replace=bool(document.get(\"replace\"))",
+    "tests": [
+      "tests/test_fleet_codes.py::TestReplacingAStackIsSaid"
+    ]
+  },
+  {
+    "id": "fleet-port-address-dropped",
+    "what": "A port whose address is not one is opened to everybody.",
+    "file": "src/apps/fleet_docker.py",
+    "old": "            if not is_literal_address(address):\n",
+    "new": "            if False:\n",
+    "tests": [
+      "tests/test_fleet_codes.py::TestPorts"
+    ]
+  },
+  {
+    "id": "fleet-port-binding-lost",
+    "what": "A second place for one container port replaces the first.",
+    "file": "src/apps/fleet_docker.py",
+    "old": "        held = bindings.setdefault(key, [])\n",
+    "new": "        held = bindings[key] = []\n",
+    "tests": [
+      "tests/test_fleet_codes.py::TestPorts"
+    ]
+  },
+  {
+    "id": "fleet-results-untyped",
+    "what": "An installation's answer reaches the page as the machine wrote it.",
+    "file": "src/apps/fleet.py",
+    "old": "results = clean_results(document.get(\"results\"))",
+    "new": "results = [r for r in document.get(\"results\") if isinstance(r, dict)]",
+    "tests": [
+      "tests/test_fleet_codes.py::TestWhatIsLetThrough"
+    ]
   }
 ]

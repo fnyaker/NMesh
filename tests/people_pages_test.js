@@ -284,14 +284,14 @@ scenarios.asking_to_manage_is_three_levels = async (browser, server) => {
   const maintain = await ask(() => page.check('#confirm-body [value="maintain"]'));
   check(maintain.includes("update") && !maintain.includes("shell") && !maintain.includes("full"),
         "maintain is no terminal", maintain);
-  check(JSON.stringify(await ask(() => page.check('#confirm-body [name="nv-level"][value="full"]')))
+  check(JSON.stringify(await ask(() => page.check('#confirm-body [type="radio"][value="full"]')))
         === '["full"]', "full control is full");
   const custom = await ask(async () => {
     await page.click("#confirm-body summary");
     const seen = await text(page, "#confirm-body");
-    check(/terminal on it \(equals full control\)/.test(seen), "a terminal is full control", seen);
-    await page.check('#confirm-body [data-nv-cap][value="docker"]');
-    check(!(await page.locator('#confirm-body [name="nv-level"]:checked').count()),
+    check(/The same as full control of the machine/.test(seen), "a terminal is full control", seen);
+    await page.check('#confirm-body [value="docker"]');
+    check(!(await page.locator('#confirm-body [type="radio"]:checked').count()),
           "a choice of one's own is none of the levels");
   });
   check(JSON.stringify(custom) === '["status","logs","links","docker"]', "what is ticked is sent", custom);

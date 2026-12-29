@@ -789,6 +789,8 @@ class FleetState:
         with self._lock:
             self._expire_passwords()
             return [{"node": node, "at": entry["at"], "read_at": entry["read_at"],
+                     "forget_at": entry["read_at"] + PASSWORD_GRACE
+                     if entry["read_at"] else 0,
                      "host": entry["host"], "label": entry["label"]}
                     for node, entry in self._passwords.items()]
 

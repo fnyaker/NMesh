@@ -163,6 +163,7 @@ class FleetBridge:
         # A nearby peer can answer in under a millisecond, well before
         # ``_call`` returns, so completion must not depend on that ordering.
         self._done_early: "OrderedDict[str, tuple]" = OrderedDict()
+        self._early_results: "OrderedDict[str, list]" = OrderedDict()
         self._notice: str = ""
         # The logs of the machines we manage, one bounded ring each
         # (`fleet_logs.LogArchive`). Memory only, like every ring in this
@@ -295,6 +296,8 @@ class FleetBridge:
                 results = event.detail.get("results") or []
                 good = sum(1 for entry in results if entry.get("ok"))
                 detail = f"{good}/{len(results)} machine(s) installed"
+                self._say_failures(results, node_hex)
+                self._keep_results(event.rid, results)
             self._finish(event.rid, "ok" if event.ok else "failed", detail)
             self._say("ok" if event.ok else "err",
                       f"{event.kind} {'finished' if event.ok else 'failed'} "
@@ -374,12 +377,16 @@ class FleetBridge:
             return rid
         with self._lock:
             # `why` is a word for a program — "no_answer" when that machine said
-            # nothing at all — beside `detail`, which is a sentence.
+            # nothing at all, or the code it refused with — beside `detail`,
+            # which is a sentence.
             job = {"rid": rid, "kind": kind, "node": node_hex,
                    "state": "running", "detail": "", "why": "", "at": time.time()}
             early = self._done_early.pop(rid, None)
             if early is not None:
                 job.update(state=early[0], detail=early[1], why=early[2])
+            results = self._early_results.pop(rid, None)
+            if results is not None:
+                job["results"] = results
             self._jobs[rid] = job
             done = [key for key, held in self._jobs.items()
                     if held["state"] != "running" and key != rid]
@@ -413,6 +420,33 @@ class FleetBridge:
                 return
             job.update(state=state, detail=detail[:256], why=why, at=time.time())
             self._bump()
+
+    def _keep_results(self, rid: str, results: list) -> None:
+        """What became of each machine of one installation, for the page that
+        asked: which key to compare, what to type again. What the machines
+        printed goes to the activity log; it is too long for every snapshot."""
+        kept = [{key: entry[key] for key in
+                 ("host", "label", "ok", "status", "error", "code", "keys")}
+                for entry in results]
+        with self._lock:
+            job = self._jobs.get(rid)
+            if job is not None:
+                job["results"] = kept
+                return
+            while len(self._early_results) >= MAX_JOBS:
+                self._early_results.popitem(last=False)
+            self._early_results[rid] = kept
+
+    def _say_failures(self, results: list, node_hex: str) -> None:
+        """The target's own words about why it failed. Without these the log
+        says only that something went wrong, which is where this whole feature
+        used to leave the operator."""
+        for entry in results:
+            if entry.get("ok"):
+                continue
+            self._say("err", f"{entry.get('host')}: {entry.get('error')}", node_hex)
+            for line in (entry.get("output") or [])[-_FAIL_LOG_LINES:]:
+                self._say("out", f"{entry.get('host')}: {line}", node_hex)
 
     def _record_invite(self, node_hex: str, event) -> None:
         """Hold one invitation, with its QR drawn once.
@@ -775,7 +809,9 @@ class FleetBridge:
         without a password because `passwordless` was granted too). A page that
         offered "expand" on a machine with no session would offer a button that
         always fails."""
-        return {"targets": self.remote_targets()}
+        return {"targets": [{key: value for key, value in row.items()
+                             if key != "connected"}
+                            for row in self.remote_targets()]}
 
     def api_map_links(self) -> dict:
         """The links the machines we manage are reporting **right now**.
@@ -876,16 +912,16 @@ class FleetBridge:
                 return invite
             failure = self._job_failure(rid)
             if failure is not None:
-                return {"error": failure}
+                return {"error": failure[0], "code": failure[1]}
             time.sleep(0.05)
-        return {"error": "that node did not answer"}
+        return {"error": "that node did not answer", "code": "no_answer"}
 
     def _job_failure(self, rid: str):
         with self._lock:
             job = self._jobs.get(rid)
             if job is None or job.get("state") not in ("failed", "refused"):
                 return None
-            return job.get("detail") or "refused"
+            return job.get("detail") or "refused", job.get("why") or ""
 
     def enrol(self, node_hex: str, caps, label: str = "") -> bool:
         caps = clean_caps(caps)
@@ -1386,9 +1422,9 @@ class FleetBridge:
                 return answer
             failure = self._job_failure(rid)
             if failure is not None:
-                raise DockerError(failure)
+                raise DockerError(*failure)
             time.sleep(0.05)
-        raise DockerError("that node did not answer")
+        raise DockerError("that node did not answer", "no_answer")
 
     def _docker_answer(self, node_hex: str, rid: str) -> dict:
         """A slow operation's answer once it is in, or that it is not yet.
@@ -1404,7 +1440,7 @@ class FleetBridge:
             raise DockerError("no such operation")
         failure = self._job_failure(rid)
         if failure is not None:
-            raise DockerError(failure)
+            raise DockerError(*failure)
         return {"pending": True, "rid": rid}
 
     def take_docker(self, rid: str) -> dict | None:
@@ -1534,7 +1570,7 @@ class FleetBridge:
             except FileTransferError as exc:
                 taken = "no such file" not in str(exc)
         if taken:
-            raise FileTransferError("a file with that name is already there")
+            raise FileTransferError(fleet_files.TAKEN, "file_exists")
 
     def _note_update_step(self, node_hex: str, step: dict) -> None:
         """Remember where an update has got to, so the node list can show it.
@@ -1632,15 +1668,7 @@ class FleetBridge:
             join_uris=join_uris, join_code=join_code,
             on_progress=on_progress), timeout=3600.0)
         ok = sum(1 for entry in results if entry.get("ok"))
-        for entry in results:
-            if entry.get("ok"):
-                continue
-            # The target's own words about why it failed. Without these the log
-            # says only that something went wrong, which is where this whole
-            # feature used to leave the operator.
-            self._say("err", f"{entry.get('host')}: {entry.get('error')}", self.me)
-            for line in (entry.get("output") or [])[-_FAIL_LOG_LINES:]:
-                self._say("out", f"{entry.get('host')}: {line}", self.me)
+        self._say_failures(results, self.me)
         self._say("ok" if ok == len(results) else "err",
                   f"provisioned {ok}/{len(results)} machine(s)", self.me)
         return results
