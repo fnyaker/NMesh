@@ -20,6 +20,7 @@ from src.apps.chat import (
     ProfileReceived, GroupInvited, GroupMessage,
     Edited, Deleted, Reaction, Receipt, _READ,
 )
+from tests.integration import free_port
 from tests.network_kit import join
 
 
@@ -57,10 +58,11 @@ async def _wait_for(app, kind, timeout=20.0):
 
 class TestChatOverMesh:
     async def test_text_file_and_stream(self):
+        port = free_port()
         host = make_node()
         guest = make_node()
-        await host.start(["tcp://127.0.0.1:19180"])
-        await join(guest, host, "tcp://127.0.0.1:19180")
+        await host.start([f"tcp://127.0.0.1:{port}"])
+        await join(guest, host, f"tcp://127.0.0.1:{port}")
 
         host_conn, host_app = await _chat_for(host)
         guest_conn, guest_app = await _chat_for(guest)
@@ -102,10 +104,11 @@ class TestChatOverMesh:
 
 class TestRichChatOverMesh:
     async def test_reaction_edit_receipt_and_profile(self):
+        port = free_port()
         host = make_node()
         guest = make_node()
-        await host.start(["tcp://127.0.0.1:19182"])
-        await join(guest, host, "tcp://127.0.0.1:19182")
+        await host.start([f"tcp://127.0.0.1:{port}"])
+        await join(guest, host, f"tcp://127.0.0.1:{port}")
 
         host_conn, host_app = await _chat_for(host)
         guest_conn, guest_app = await _chat_for(guest)
@@ -150,10 +153,11 @@ class TestRichChatOverMesh:
 
 class TestSocialOverMesh:
     async def test_profile_group_and_name_lookup(self):
+        port = free_port()
         host = make_node(pseudo="hosty")
         guest = make_node(pseudo="guesty")
-        await host.start(["tcp://127.0.0.1:19181"])
-        await join(guest, host, "tcp://127.0.0.1:19181")
+        await host.start([f"tcp://127.0.0.1:{port}"])
+        await join(guest, host, f"tcp://127.0.0.1:{port}")
 
         host_conn, host_app = await _chat_for(host)
         guest_conn, guest_app = await _chat_for(guest)

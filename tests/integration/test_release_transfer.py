@@ -20,6 +20,7 @@ from src.mesh.messages import (RELEASE2_ANNOUNCE, RELEASE2_ANSWER, RELEASE2_ASK,
 from src.node import MeshNode
 from src.tcp_transport import TCPServer, TCPTransport
 from src.transport_manager import TransportManager
+from tests.integration import free_port
 from tests.network_kit import join, until
 from tests.test_release_transfer import _artifact
 
@@ -54,7 +55,8 @@ async def _hold(node, path, publisher) -> tuple:
 
 
 async def test_a_new_neighbour_is_told_and_fetches_it(tmp_path):
-    uri = "tcp://127.0.0.1:19482"
+    port = free_port()
+    uri = f"tcp://127.0.0.1:{port}"
     async with _pair(uri) as (holder, asker):
         publisher = CryptoIdentity()
         data, envelope = await _hold(holder, tmp_path / "held", publisher)
@@ -74,7 +76,8 @@ async def test_a_new_neighbour_is_told_and_fetches_it(tmp_path):
 
 
 async def test_a_node_that_does_not_speak_it_is_told_nothing(tmp_path, monkeypatch):
-    uri = "tcp://127.0.0.1:19483"
+    port = free_port()
+    uri = f"tcp://127.0.0.1:{port}"
     async with _pair(uri) as (holder, older):
         # Said once, inside the exchange that makes the link (`sealing.py`).
         monkeypatch.setattr(sealing.features, "agree",

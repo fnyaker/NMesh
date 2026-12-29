@@ -30,6 +30,7 @@ from src.apps.fleet_web import FleetBridge
 from src.data_connector import ConnectorClient, DataConnector
 from src.tcp_transport import TCPTransport, TCPServer
 from src.transport_manager import TransportManager
+from tests.integration import free_port
 from tests.network_kit import join
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(
@@ -92,11 +93,12 @@ async def _party(node, *, grants=True, bridge=False) -> Party:
     return Party(node, connector, app, web)
 
 
-async def _linked_pair(port: int, *, grants=True, bridge=False):
+async def _linked_pair(*, grants=True, bridge=False):
     host = MeshNode(_mgr())
     guest = MeshNode(_mgr())
-    await host.start([f"tcp://127.0.0.1:{port}"])
-    await join(guest, host, f"tcp://127.0.0.1:{port}")
+    uri = f"tcp://127.0.0.1:{free_port()}"
+    await host.start([uri])
+    await join(guest, host, uri)
     return (await _party(host, bridge=bridge),
             await _party(guest, grants=grants))
 
@@ -115,7 +117,7 @@ async def _enrol(operator: Party, agent: Party, caps) -> None:
 
 class TestTheMapIsLive:
     async def test_a_machine_reports_its_links_and_keeps_reporting(self):
-        operator, agent = await _linked_pair(19334, bridge=True)
+        operator, agent = await _linked_pair(bridge=True)
         try:
             await _enrol(operator, agent, ["links"])
             # A page opened the map: that, and only that, is what makes this
@@ -144,7 +146,8 @@ class TestTheMapIsLive:
     async def test_a_link_that_appears_reaches_the_map_on_its_own(self):
         """The whole point: a third machine joins the agent, and the operator's
         map learns it because the agent said so."""
-        operator, agent = await _linked_pair(19335, bridge=True)
+        port = free_port()
+        operator, agent = await _linked_pair(bridge=True)
         third = MeshNode(_mgr())
         try:
             await _enrol(operator, agent, ["links"])
@@ -153,8 +156,8 @@ class TestTheMapIsLive:
             await operator.wait_for(LinksReceived)
 
             # A machine the operator has never met joins the agent.
-            await agent.node.start(["tcp://127.0.0.1:19336"])
-            await join(third, agent.node, "tcp://127.0.0.1:19336",
+            await agent.node.start([f"tcp://127.0.0.1:{port}"])
+            await join(third, agent.node, f"tcp://127.0.0.1:{port}",
                        root=operator.node)
 
             async with asyncio.timeout(30.0):
@@ -175,7 +178,7 @@ class TestTheMapIsLive:
             await agent.close()
 
     async def test_the_operator_stops_being_told_once_nobody_looks(self):
-        operator, agent = await _linked_pair(19337, bridge=True)
+        operator, agent = await _linked_pair(bridge=True)
         try:
             await _enrol(operator, agent, ["links"])
             operator.bridge.api_map_links()
@@ -197,7 +200,7 @@ class TestTheMapIsLive:
 
 class TestTheTwoRefusals:
     async def test_a_machine_that_granted_nothing_answers_nothing(self):
-        operator, agent = await _linked_pair(19338)
+        operator, agent = await _linked_pair()
         try:
             await operator.app.follow_links(agent.id)
             failure = await operator.wait_for(Failure)
@@ -210,7 +213,7 @@ class TestTheTwoRefusals:
         """Two grants, and an operator has to be able to tell which is missing:
         "nothing came back" and "that machine's fleet app may not read its
         links" are different problems with different fixes."""
-        operator, agent = await _linked_pair(19339, grants=False)
+        operator, agent = await _linked_pair(grants=False)
         try:
             await _enrol(operator, agent, ["links"])
             await operator.app.follow_links(agent.id)

@@ -380,11 +380,19 @@ def _app_release(data: bytes):
 
 def _app_manifest(data: bytes):
     app_package.parse_manifest(data)
-    app_package.parse_root(data)
 
 
 def _app_package_seeds():
     return [lambda: app_package.build("demo", "1.0.0", {"main.py": b"print(1)\n"})[1]]
+
+
+def _app_root(data: bytes):
+    app_package.parse_root(data)
+
+
+def _app_root_seeds():
+    return [lambda: app_package.pack_root(_app_package_seeds()[0]())[0],
+            lambda: app_package.pack_root(b"")[0]]
 
 
 # -- the control plane and the edges ----------------------------------------
@@ -683,6 +691,8 @@ TARGETS = [
            _seeds(_app_release_seeds), max_len=16384),
     Target("app_manifest", _app_manifest, (app_package.AppPackageError,),
            _seeds(_app_package_seeds)),
+    Target("app_root", _app_root, (app_package.AppPackageError,),
+           _seeds(_app_root_seeds)),
     Target("release_envelope", lambda d: release_package.parse(d, _trust_all),
            (release_package.PackageError,), _seeds(_release_envelope_seeds),
            max_len=16384),

@@ -10,6 +10,26 @@
     ]
   },
   {
+    "id": "held-reads-ceiling",
+    "what": "Every browser together may hold any number of the console's threads.",
+    "file": "src/webconsole.py",
+    "old": "            if (self._shell_holds >= _MAX_SHELL_HOLDS\n                    or mine",
+    "new": "            if (False\n                    or mine",
+    "tests": [
+      "tests/test_console_fleet.py::TestFleetRoutes::test_every_browser_together_has_a_ceiling_of_held_reads"
+    ]
+  },
+  {
+    "id": "session-token-constant-time",
+    "what": "A session token is compared with `!=`, which stops at the first wrong byte.",
+    "file": "src/webconsole.py",
+    "old": "if not hmac.compare_digest(stored, token.encode(\"utf-8\", \"replace\")):",
+    "new": "if stored != token.encode(\"utf-8\", \"replace\"):",
+    "tests": [
+      "tests/test_charter.py::TestASessionTokenIsASecret::test_the_constant_time_comparison_is_what_decides"
+    ]
+  },
+  {
     "id": "T9-sliding",
     "what": "Using a browser session no longer moves its end.",
     "file": "src/webconsole.py",

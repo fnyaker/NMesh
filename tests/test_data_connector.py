@@ -9,6 +9,7 @@ import time
 
 import pytest
 
+from src import data_connector
 from src.data_connector import (
     DataConnector, ConnectorClient, _read_frame, _write_frame, _LEN,
     _AUTH, _SEND, _WHOAMI, _AUTH_OK, _AUTH_FAIL, _RECV, _WHOAMI_RESP,
@@ -84,6 +85,68 @@ class TestAuth:
             ftype, _ = await _read_frame(reader)
             assert ftype == _AUTH_FAIL
             writer.close()
+        finally:
+            await conn.stop(); await node.stop()
+
+
+async def _closed(reader) -> bool:
+    """Did the connector close it, without a word?"""
+    try:
+        return await asyncio.wait_for(reader.read(1), 5.0) == b""
+    except ConnectionResetError:
+        return True
+
+
+class TestConnectionsThatSayNothing:
+    """What opens the door and never speaks holds a place, on a port every
+    program of the machine can reach. Places are counted, and lent for a time."""
+
+    async def test_one_that_never_authenticates_is_hung_up_on(self, monkeypatch):
+        monkeypatch.setattr(data_connector, "_AUTH_DEADLINE", 0.1)
+        node, _, conn = await _make()
+        try:
+            reader, writer = await _open(conn)
+            assert await _closed(reader)
+            assert await _until(lambda: conn._pending == 0)
+            writer.close()
+        finally:
+            await conn.stop(); await node.stop()
+
+    async def test_only_so_many_may_be_waiting(self, monkeypatch):
+        monkeypatch.setattr(data_connector, "_MAX_PENDING_CLIENTS", 2)
+        node, _, conn = await _make()
+        try:
+            silent = [await _open(conn) for _ in range(2)]
+            assert await _until(lambda: conn._pending == 2)
+            reader, writer = await _open(conn)
+            assert await _closed(reader)            # the token is not even read
+            writer.close()
+            # One leaves, and its place is somebody's again.
+            silent[0][1].close()
+            assert await _until(lambda: conn._pending == 1)
+            reader, writer = await _open(conn)
+            assert await _auth(reader, writer) == _AUTH_OK
+            for _reader, other in (*silent, (reader, writer)):
+                other.close()
+        finally:
+            await conn.stop(); await node.stop()
+
+    async def test_only_so_many_may_be_connected(self, monkeypatch):
+        monkeypatch.setattr(data_connector, "_MAX_CLIENTS", 2)
+        node, _, conn = await _make()
+        try:
+            held = [await _open(conn) for _ in range(2)]
+            for pair in held:
+                assert await _auth(*pair) == _AUTH_OK
+            reader, writer = await _open(conn)
+            assert await _closed(reader)
+            writer.close()
+            held[0][1].close()
+            assert await _until(lambda: len(conn._clients) == 1)
+            reader, writer = await _open(conn)
+            assert await _auth(reader, writer) == _AUTH_OK
+            for _reader, other in (*held, (reader, writer)):
+                other.close()
         finally:
             await conn.stop(); await node.stop()
 

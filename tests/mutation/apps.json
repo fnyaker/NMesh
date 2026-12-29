@@ -10,6 +10,36 @@
     ]
   },
   {
+    "id": "connector-clients-bounded",
+    "what": "Any number of apps may be connected to the data connector.",
+    "file": "src/data_connector.py",
+    "old": "        if (len(self._clients) >= _MAX_CLIENTS\n                or self._pending",
+    "new": "        if (False\n                or self._pending",
+    "tests": [
+      "tests/test_data_connector.py::TestConnectionsThatSayNothing::test_only_so_many_may_be_connected"
+    ]
+  },
+  {
+    "id": "connector-pending-bounded",
+    "what": "Any number of connections may wait to authenticate on the data connector.",
+    "file": "src/data_connector.py",
+    "old": "        if (len(self._clients) >= _MAX_CLIENTS\n                or self._pending >= _MAX_PENDING_CLIENTS):",
+    "new": "        if len(self._clients) >= _MAX_CLIENTS:",
+    "tests": [
+      "tests/test_data_connector.py::TestConnectionsThatSayNothing::test_only_so_many_may_be_waiting"
+    ]
+  },
+  {
+    "id": "connector-auth-deadline",
+    "what": "A connection to the data connector may wait for ever before it authenticates.",
+    "file": "src/data_connector.py",
+    "old": "asyncio.timeout(_AUTH_DEADLINE):",
+    "new": "asyncio.timeout(None):",
+    "tests": [
+      "tests/test_data_connector.py::TestConnectionsThatSayNothing::test_one_that_never_authenticates_is_hung_up_on"
+    ]
+  },
+  {
     "id": "system-install-needs-root",
     "what": "A system install with no route to root is no longer refused before the SSH session opens.",
     "file": "src/apps/fleet.py",

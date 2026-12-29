@@ -17,6 +17,7 @@ from src import MeshNode
 from src.transport_manager import TransportManager
 from src.tcp_transport import TCPTransport, TCPServer
 from src.pseudo_dir import dir_key
+from tests.integration import free_port
 from tests.network_kit import join
 
 
@@ -26,11 +27,12 @@ def make_node(pseudo=None) -> MeshNode:
     return MeshNode(mgr, pseudo=pseudo)
 
 
-async def _pair(addr: str, host_name=None, guest_name=None):
+async def _pair(host_name=None, guest_name=None):
     host = make_node(host_name)
     guest = make_node(guest_name)
-    await host.start([f"tcp://{addr}"])
-    await join(guest, host, f"tcp://{addr}")
+    uri = f"tcp://127.0.0.1:{free_port()}"
+    await host.start([uri])
+    await join(guest, host, uri)
     await guest.bootstrap()
     await host.bootstrap()
     return host, guest
@@ -49,7 +51,7 @@ async def _until(predicate, timeout=15.0):
 
 class TestGossip:
     async def test_each_side_learns_the_other_name_on_connect(self):
-        host, guest = await _pair("127.0.0.1:19170", "Host Harriet", "guest")
+        host, guest = await _pair("Host Harriet", "guest")
         try:
             assert await _until(lambda: host.pseudo_of(guest.id) == "guest")
             assert await _until(lambda: guest.pseudo_of(host.id) == "Host Harriet")
@@ -58,7 +60,7 @@ class TestGossip:
             await host.stop()
 
     async def test_partial_search_finds_a_node_never_asked_about(self):
-        host, guest = await _pair("127.0.0.1:19174", "Host Harriet", "Alice Ada")
+        host, guest = await _pair("Host Harriet", "Alice Ada")
         try:
             assert await _until(lambda: host.find_pseudo("ali") != [])
             hits = host.find_pseudo("ali")
@@ -72,7 +74,7 @@ class TestGossip:
             await host.stop()
 
     async def test_a_rename_reaches_the_other_side(self):
-        host, guest = await _pair("127.0.0.1:19175", "host", "before")
+        host, guest = await _pair("host", "before")
         try:
             assert await _until(lambda: host.pseudo_of(guest.id) == "before")
             guest.set_pseudo("after")
@@ -86,12 +88,13 @@ class TestGossip:
     async def test_a_name_crosses_a_relay_it_was_never_sent_through(self):
         # A and B are not connected to each other; both only reach a relay. The
         # relay passes the claim on because accepting it changed its own view.
+        port = free_port()
         relay = make_node("relay")
         a = make_node("Alice Ada")
         b = make_node("bob")
-        await relay.start(["tcp://127.0.0.1:19176"])
-        await join(a, relay, "tcp://127.0.0.1:19176")
-        await join(b, relay, "tcp://127.0.0.1:19176")
+        await relay.start([f"tcp://127.0.0.1:{port}"])
+        await join(a, relay, f"tcp://127.0.0.1:{port}")
+        await join(b, relay, f"tcp://127.0.0.1:{port}")
         a._punch_enabled = False
         b._punch_enabled = False
         try:
@@ -105,7 +108,7 @@ class TestGossip:
 
 class TestDirectory:
     async def test_publish_then_exact_lookup_from_peer(self):
-        host, guest = await _pair("127.0.0.1:19171", None, "Alice")
+        host, guest = await _pair(None, "Alice")
         try:
             await guest.publish_pseudo()
             res = await asyncio.wait_for(host.lookup_pseudo("alice"), timeout=30.0)
@@ -120,7 +123,7 @@ class TestDirectory:
         """The complaint this exists for: "ask the network" only ever answered
         an exact name, because a key is a hash and half a name does not hash to
         the same thing. A claim is now filed under its prefixes too."""
-        host, guest = await _pair("127.0.0.1:19177", None, "Alice Ada")
+        host, guest = await _pair(None, "Alice Ada")
         try:
             await guest.publish_pseudo()
             # The host must not be answering from gossip: forget what it heard.
@@ -137,7 +140,7 @@ class TestDirectory:
     async def test_a_node_files_its_own_name_without_being_asked(self):
         """`publish_pseudo` existed and only the test suite ever called it, so
         the directory was empty on every real node."""
-        host, guest = await _pair("127.0.0.1:19178", None, "Bella Beth")
+        host, guest = await _pair(None, "Bella Beth")
         try:
             guest._wake_directory_publish()
             assert await _until(
@@ -147,7 +150,7 @@ class TestDirectory:
             await host.stop()
 
     async def test_lookup_unknown_returns_empty(self):
-        host, guest = await _pair("127.0.0.1:19172", "host", "guest")
+        host, guest = await _pair("host", "guest")
         try:
             res = await asyncio.wait_for(host.lookup_pseudo("ghost"), timeout=15.0)
             assert res == []
@@ -160,12 +163,13 @@ class TestDirectory:
         # (a common real deployment). The directory must still resolve, because
         # publish/lookup also fan out to direct peers (the relay), not only the
         # abstract closest-to-key nodes.
+        port = free_port()
         relay = make_node()
         a = make_node("alice")
         b = make_node()
-        await relay.start(["tcp://127.0.0.1:19173"])
-        await join(a, relay, "tcp://127.0.0.1:19173")
-        await join(b, relay, "tcp://127.0.0.1:19173")
+        await relay.start([f"tcp://127.0.0.1:{port}"])
+        await join(a, relay, f"tcp://127.0.0.1:{port}")
+        await join(b, relay, f"tcp://127.0.0.1:{port}")
         a._punch_enabled = False
         b._punch_enabled = False
         try:

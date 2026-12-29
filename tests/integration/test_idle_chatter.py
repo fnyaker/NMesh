@@ -18,6 +18,7 @@ from src import MeshNode
 from src.node import MESSAGE_NAMES
 from src.transport_manager import TransportManager
 from src.tcp_transport import TCPTransport, TCPServer
+from tests.integration import free_port
 from tests.network_kit import join
 
 
@@ -27,10 +28,11 @@ def make_node() -> MeshNode:
     return MeshNode(mgr)
 
 
-async def _joined_pair(addr: str):
+async def _joined_pair():
     host, guest = make_node(), make_node()
-    await host.start([f"tcp://{addr}"])
-    await join(guest, host, f"tcp://{addr}")
+    uri = f"tcp://127.0.0.1:{free_port()}"
+    await host.start([uri])
+    await join(guest, host, uri)
     await guest.bootstrap()
     await host.bootstrap()
     return host, guest
@@ -38,7 +40,7 @@ async def _joined_pair(addr: str):
 
 class TestIdleChatter:
     async def test_two_idle_nodes_stay_quiet(self):
-        host, guest = await _joined_pair("127.0.0.1:19506")
+        host, guest = await _joined_pair()
         try:
             await asyncio.sleep(2)          # let the join settle
             host.trace.start(seconds=40, events=20000, names=MESSAGE_NAMES)
@@ -54,7 +56,7 @@ class TestIdleChatter:
             found = [row for row in summary["rows"]
                      if row["type"] == "FOUND_NODE"]
             packets = sum(row["packets"] for row in found)
-            assert packets <= 4, f"FOUND_NODE en boucle : {summary['rows']}"
+            assert packets <= 4, f"FOUND_NODE is looping: {summary['rows']}"
         finally:
             await guest.stop()
             await host.stop()
@@ -67,7 +69,7 @@ class TestIdleChatter:
 
         Measured over a window covering at least one maintenance cycle, or the
         test would also pass on the buggy code."""
-        host, guest = await _joined_pair("127.0.0.1:19507")
+        host, guest = await _joined_pair()
         try:
             await asyncio.sleep(2)
             wakes = []
@@ -87,10 +89,10 @@ class TestIdleChatter:
     async def test_discovery_still_works_when_there_is_something_to_find(self):
         """The bound must not turn discovery off: a third node that arrives has
         to be found by the first, which never dialled it."""
-        host, guest = await _joined_pair("127.0.0.1:19343")
+        host, guest = await _joined_pair()
         third = make_node()
         try:
-            await join(third, host, "tcp://127.0.0.1:19343")
+            await join(third, host)
             await third.bootstrap()
             deadline = asyncio.get_event_loop().time() + 30
             while asyncio.get_event_loop().time() < deadline:

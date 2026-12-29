@@ -14,6 +14,7 @@ import pytest
 
 from src.metrics import LinkQuality
 from src.node import MeshNode
+from src.transports.medium import MAX_STAT_TEXT
 from tests.conftest import FakeTransport, make_manager, make_node
 
 
@@ -115,6 +116,7 @@ class TestLinkView:
             assert view["local"] is None            # endpoints() raised
             assert len(view["stats"]) <= 16         # bounded
             assert "nested" not in view["stats"]    # not scalar, dropped
+            assert view["stats"]["huge"] == "x" * MAX_STAT_TEXT
             snapshot = await node.console_snapshot()
             assert snapshot["peers"][0]["link"]["local"] is None
         finally:

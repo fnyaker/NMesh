@@ -30,6 +30,7 @@ from src.crypto import CryptoIdentity
 from src.node import MeshNode
 from src.node_id import NodeID
 from src.proto2 import codes
+from src import webconsole
 from src.webconsole import WebConsole
 from tests.conftest import make_manager
 from tests.test_webconsole import _request, _login, PW
@@ -391,7 +392,7 @@ class TestFleetRoutes:
                          {"node": "", "caps": ["status"]}):
                 status, _, _, _ = await _post(console, "/api/fleet/enrol", token,
                                               body)
-                assert status in (400, 503)
+                assert status == 400, body
         finally:
             console.stop()
             await host.stop_all()
@@ -474,6 +475,33 @@ class TestFleetRoutes:
             await host.stop_all()
             await node.stop()
 
+    async def test_a_request_turned_down_and_a_relation_ended_reach_the_ledger(self):
+        node, console, host, built = await _make(enabled=True)
+        try:
+            _status, token = await _login(console)
+            state, asking, boss = built["app"].state, "cc" * 20, "dd" * 20
+            state.add_pending_in(asking, b"\x01" * 32, caps=["full"], label="x",
+                                 proof=b"")
+            state.add_operator(boss, b"\x02" * 32, caps=["status"], label="boss")
+            status, _, _, answer = await _post(
+                console, "/api/fleet/deny", token, {"node": asking})
+            assert status == 200 and answer["ok"] is True
+            assert state.pending_in() == [] and state.operator(asking) is None
+            assert state.allows(boss, "status") is True
+            status, _, _, answer = await _post(
+                console, "/api/fleet/revoke", token, {"node": boss})
+            assert status == 200 and answer["ok"] is True
+            assert state.allows(boss, "status") is False
+            # Said once: there is nothing left to do it to.
+            for route, peer in (("deny", asking), ("revoke", boss)):
+                status, _, _, answer = await _post(
+                    console, "/api/fleet/" + route, token, {"node": peer})
+                assert status in (400, 404) and answer["ok"] is False
+        finally:
+            console.stop()
+            await host.stop_all()
+            await node.stop()
+
     async def test_a_refused_action_says_so_in_one_shape(self):
         """``ok`` false and a sentence, whatever the route: a page reading
         neither announced success on the actions that had been refused."""
@@ -525,7 +553,7 @@ class TestFleetRoutes:
                                 ("caps-drop", {"node": peer, "caps": "shell"})):
                 status, _, _, _ = await _post(console, "/api/fleet/" + route,
                                               token, body)
-                assert status in (400, 503), (route, body)
+                assert status == 400, (route, body)
             # An unknown capability must not have quietly become a grant.
             assert set(built["app"].state.operator(peer)["caps"]) == {"status"}
         finally:
@@ -969,6 +997,32 @@ class TestFleetRoutes:
                     token)
                 assert status == 200
             assert console._shell_holds == 0
+            # And the one that really waited, for as long as it did.
+            bridge._open_shell_record("cd" * 16, "dd" * 20)
+            waiting = asyncio.create_task(_get(
+                console, "/api/fleet/shell?sid=" + "cd" * 16 + "&wait=1", token))
+            async with asyncio.timeout(10):
+                while not console._shell_holds:
+                    await asyncio.sleep(0.01)
+            assert not waiting.done()
+            bridge._append_shell("cd" * 16, b"at last")
+            status, _, _, data = await asyncio.wait_for(waiting, 10)
+            assert status == 200 and base64.b64decode(data["data"]) == b"at last"
+            assert console._shell_holds == 0
+        finally:
+            console.stop()
+            await host.stop_all()
+            await node.stop()
+
+    async def test_every_browser_together_has_a_ceiling_of_held_reads(self):
+        """One browser's own share is another test's (`test_webconsole.py`)."""
+        node, console, host, _ = await _make(enabled=True)
+        try:
+            sessions = [f"browser {n}" for n in range(webconsole._MAX_SHELL_HOLDS)]
+            assert all(console._hold_shell(session) for session in sessions)
+            assert console._hold_shell("one more") is False
+            console._release_shell(sessions[0])
+            assert console._hold_shell("one more") is True
         finally:
             console.stop()
             await host.stop_all()
@@ -1022,13 +1076,18 @@ class TestFleetRoutes:
             await host.stop_all()
             await node.stop()
 
-    async def test_local_keys_never_return_key_material(self, tmp_path):
+    async def test_local_keys_never_return_key_material(self, tmp_path, monkeypatch):
+        folder = tmp_path / ".ssh"
+        folder.mkdir()
+        (folder / "id_test").write_text(TestKeyUpload.KEY)
+        monkeypatch.setenv("HOME", str(tmp_path))
         node, console, host, _ = await _make(enabled=True)
         try:
             _status, token = await _login(console)
             _s, _h, raw, body = await _get(console, "/api/fleet/keys", token)
-            assert "keys" in body
+            assert [key["name"] for key in body["keys"]] == ["id_test"]
             assert b"PRIVATE KEY" not in raw
+            assert TestKeyUpload.KEY.splitlines()[1].encode() not in raw
         finally:
             console.stop()
             await host.stop_all()

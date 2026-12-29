@@ -21,6 +21,7 @@ from src.node_id import NodeID
 from src.transport_manager import TransportManager
 from src.tcp_transport import TCPTransport, TCPServer
 from src.udp_transport import UDPTransport, UDPServer
+from tests.integration import free_port
 from tests.network_kit import join
 
 
@@ -46,6 +47,7 @@ async def _recv(node: MeshNode, timeout: float = 10.0) -> tuple[NodeID, bytes]:
 class TestUDPBasicTransport:
     async def test_udp_send_receive(self):
         """Two UDP transports on loopback can exchange packets."""
+        port = free_port()
         server = UDPServer()
         accepted: list[UDPTransport] = []
         accepted_event = asyncio.Event()
@@ -55,10 +57,10 @@ class TestUDPBasicTransport:
             accepted_event.set()
 
         server.on_new_connection = on_new_conn
-        await server.listen("127.0.0.1:19300")
+        await server.listen(f"127.0.0.1:{port}")
 
         client = UDPTransport()
-        await client.connect("127.0.0.1:19300")
+        await client.connect(f"127.0.0.1:{port}")
 
         from src.packet import Packet
         SRC = bytes(range(20))
@@ -82,6 +84,7 @@ class TestUDPBasicTransport:
 
     async def test_udp_multiple_packets(self):
         """Multiple packets arrive in order over UDP."""
+        port = free_port()
         server = UDPServer()
         accepted: list[UDPTransport] = []
         accepted_event = asyncio.Event()
@@ -91,10 +94,10 @@ class TestUDPBasicTransport:
             accepted_event.set()
 
         server.on_new_connection = on_new_conn
-        await server.listen("127.0.0.1:19301")
+        await server.listen(f"127.0.0.1:{port}")
 
         client = UDPTransport()
-        await client.connect("127.0.0.1:19301")
+        await client.connect(f"127.0.0.1:{port}")
 
         from src.packet import Packet
         SRC = bytes(range(20))
@@ -138,11 +141,12 @@ class TestUDPBasicTransport:
 class TestUDPMeshIntegration:
     async def test_invite_handshake_over_udp(self):
         """A guest joins a host over UDP and establishes a session."""
+        port = free_port()
         host = make_node()
         guest = make_node()
 
-        await host.start_udp(19310, "127.0.0.1")
-        await join(guest, host, "udp://127.0.0.1:19310")
+        await host.start_udp(port, "127.0.0.1")
+        await join(guest, host, f"udp://127.0.0.1:{port}")
 
         assert guest.session is not None
 
@@ -151,11 +155,12 @@ class TestUDPMeshIntegration:
 
     async def test_e2e_data_over_udp(self):
         """E2E encrypted data flows over a UDP link."""
+        port = free_port()
         host = make_node()
         guest = make_node()
 
-        await host.start_udp(19320, "127.0.0.1")
-        await join(guest, host, "udp://127.0.0.1:19320")
+        await host.start_udp(port, "127.0.0.1")
+        await join(guest, host, f"udp://127.0.0.1:{port}")
 
         await guest.send_data(host.id, b"hello via udp mesh")
         src, data = await _recv(host, timeout=15.0)
@@ -167,11 +172,12 @@ class TestUDPMeshIntegration:
 
     async def test_bidirectional_over_udp(self):
         """Both directions work over UDP."""
+        port = free_port()
         host = make_node()
         guest = make_node()
 
-        await host.start_udp(19330, "127.0.0.1")
-        await join(guest, host, "udp://127.0.0.1:19330")
+        await host.start_udp(port, "127.0.0.1")
+        await join(guest, host, f"udp://127.0.0.1:{port}")
 
         await guest.send_data(host.id, b"guest to host")
         await host.send_data(guest.id, b"host to guest")

@@ -11,6 +11,36 @@
     ]
   },
   {
+    "id": "found-node-ourselves",
+    "what": "An answer naming this node counts as a discovery, and starts the next search.",
+    "file": "src/node.py",
+    "old": "news = entry.node_id != self._id and not",
+    "new": "news = not",
+    "tests": [
+      "tests/test_routing_stability.py::TestNoSelfInflictedLookupLoop::test_only_a_node_we_did_not_know_is_a_discovery"
+    ]
+  },
+  {
+    "id": "reach-probe-metered",
+    "what": "A peer may have this node dial it back as often as it likes.",
+    "file": "src/node.py",
+    "old": "        if cnt >= _REACH_PROBE_RATE_MAX:",
+    "new": "        if False:",
+    "tests": [
+      "tests/test_ipv6_autonat.py::TestAutoNAT::test_reach_probe_rate_limited"
+    ]
+  },
+  {
+    "id": "ka-negotiation-metered",
+    "what": "A peer may change the cadence of a link as often as it likes.",
+    "file": "src/node.py",
+    "old": "        if count >= _KA_REQUEST_MAX:",
+    "new": "        if False:",
+    "tests": [
+      "tests/test_mlo.py::TestNegotiatingTheCadence::test_the_plane_is_metered_like_every_other"
+    ]
+  },
+  {
     "id": "cert-subject-id",
     "what": "A certificate's subject id need not be the hash of its key.",
     "file": "src/cert.py",

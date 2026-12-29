@@ -7,6 +7,8 @@ no mesh protocol) and focus on the transport contract: send/receive
 ordering, loss recovery, and hostile-input resilience.
 """
 import asyncio
+import os
+import socket
 import struct
 import pytest
 
@@ -18,8 +20,6 @@ from src.udp_transport import (
     _MAX_DECODED_BYTES, _MAX_SEND_QUEUE, _MAX_PEERS_UDP,
 )
 from src.packet import HEADER_SIZE, Packet
-
-ADDRESS = "127.0.0.1:19877"
 
 SRC     = bytes(range(20))
 DST     = bytes(range(20, 40))
@@ -260,9 +260,21 @@ class TestUDPTransport:
         """A hostile/garbage datagram must not crash the transport."""
         server, srv_transport, client = udp_pair
         assert srv_transport is not None
-        # Send garbage directly via the raw socket
-        if server._sock:
-            server._sock.sendto(b"\xff" * 100, ("127.0.0.1", 19890))
+        faults, arrived = [], asyncio.Event()
+        asyncio.get_running_loop().set_exception_handler(
+            lambda _loop, context: faults.append(context))
+        server.on_raw_datagram = lambda data, addr: arrived.set()
+        held = dict(server._transports)
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as stranger:
+            where = server.bound_endpoint()
+            for garbage in (b"", b"\xff", b"\xff" * 100, _MAGIC, _MAGIC + b"\xff" * 3,
+                            _MAGIC + b"\xff" * 100, os.urandom(1200)):
+                stranger.sendto(garbage, where)
+            # Loopback keeps the order: once this is in, all of it was read.
+            stranger.sendto(b"NPPB", where)
+        await asyncio.wait_for(arrived.wait(), timeout=5.0)
+        assert faults == []
+        assert server._transports == held       # and it opened nothing
         # The transport should still work after garbage
         pkt = make_packet(b"after garbage")
         await client.send(pkt)
@@ -353,7 +365,7 @@ class _StubSock:
 class TestUDPServer:
     async def test_listen_and_close(self):
         server = UDPServer()
-        await server.listen("127.0.0.1:19891")
+        await server.listen("127.0.0.1:0")
         assert server._sock is not None
         await server.close()
         assert server._sock is None
@@ -366,13 +378,17 @@ class TestUDPServer:
             accepted.append(t)
 
         server.on_new_connection = on_new_conn
-        await server.listen("127.0.0.1:19892")
+        await server.listen("127.0.0.1:0")
 
         client = UDPTransport()
-        await client.connect("127.0.0.1:19892")
+        await client.connect("%s:%d" % server.bound_endpoint())
         pkt = make_packet(b"trigger")
         await client.send(pkt)
-        await asyncio.sleep(0.3)
+        async with asyncio.timeout(5.0):
+            while not accepted:
+                await asyncio.sleep(0.01)
+        # The packet came in on the one link the first datagram opened.
+        assert (await asyncio.wait_for(accepted[0].receive(), 5.0)).pack() == pkt.pack()
 
         assert len(accepted) == 1
         await client.close()
@@ -382,13 +398,20 @@ class TestUDPServer:
         """A punch probe datagram (NPPB magic) should not create a transport."""
         server = UDPServer()
         raw_received: list[tuple] = []
-        server.on_raw_datagram = lambda data, addr: raw_received.append((data, addr))
-        await server.listen("127.0.0.1:19893")
+        arrived = asyncio.Event()
+
+        def on_raw(data, addr):
+            raw_received.append((data, addr))
+            arrived.set()
+
+        server.on_raw_datagram = on_raw
+        server.on_new_connection = lambda transport: None
+        await server.listen("127.0.0.1:0")
 
         # Send a fake punch probe
         probe = b"NPPB" + b"\x00" * 100
-        server._sock.sendto(probe, ("127.0.0.1", 19893))
-        await asyncio.sleep(0.1)
+        server._sock.sendto(probe, server.bound_endpoint())
+        await asyncio.wait_for(arrived.wait(), timeout=5.0)
 
         assert len(raw_received) == 1
         assert len(server._transports) == 0  # no transport created
