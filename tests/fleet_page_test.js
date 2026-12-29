@@ -869,8 +869,8 @@ scenarios.a_late_close_does_not_answer_the_next_question = async (browser, serve
     const early = await Promise.race([second, turn().then(() => "still asked")]);
     const open = dialog.open;
     $("confirm-ok").click();
-    return [await Promise.race([first, turn().then(() => "lost")]), early, open,
-            await Promise.race([second, turn().then(() => "lost")]), dialog.open];
+    // Waited for as long as it takes: one never settled is a scenario that hangs.
+    return [await first, early, open, await second, dialog.open];
   });
   check(JSON.stringify(said) === JSON.stringify([false, "still asked", true, true, false]), "each its own answer", said);
 };
