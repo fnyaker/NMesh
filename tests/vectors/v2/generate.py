@@ -6,6 +6,9 @@ Writes ``vectors.json`` from ``reference.py``. Needs the real liboqs::
 ML-DSA signing and ML-KEM encapsulation are randomised, so two runs differ: the
 vectors record what was drawn, and are checked by verifying and decapsulating.
 All values are hexadecimal. Every key here is a test key, published on purpose.
+
+The secret scan (gitleaks) takes some of them for real keys: a new run needs its
+fingerprints declared in ``.gitleaksignore``, with the commit that holds it.
 """
 import hashlib
 import json
