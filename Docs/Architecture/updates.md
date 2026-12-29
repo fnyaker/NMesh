@@ -33,7 +33,9 @@ manifest = {"format": 2, "name": "nmesh", "version": "0.5.0", "ts": 1798000000,
   as it was signed and never re-serialised. Unknown manifest keys are allowed (a
   later version may add one), an unknown `format` is refused. Each signature
   stands alone, so a second person signs a file the first one sent them. One key
-  counts once; a signature that does not verify makes the envelope invalid.
+  counts once; a signature that does not verify makes the envelope invalid. An
+  envelope nobody signed can be read, and is accepted by no key. The envelope
+  itself holds these two fields and nothing else.
 - **Platform**: `any`, or `<system>-<machine>` such as `linux-x86_64`. A node takes
   its own platform's artifact, else `any`, else says the release has none for it.
   This is what will carry a compiled core.
@@ -42,14 +44,39 @@ manifest = {"format": 2, "name": "nmesh", "version": "0.5.0", "ts": 1798000000,
   128 pieces.
 - **The artifact** is a deterministic `tar.gz`: sorted paths, no times, no owners,
   mode 0755 for what is executable in the source tree and 0644 for the rest,
-  regular files only. **Any top-level name is allowed** except the reserved
+  regular files only. Every entry has the one ustar header the builder writes,
+  compared byte for byte, so a link, a device or a tar extension is refused with
+  the rest. Paths are ASCII, at most 16 deep, and never collide where case does
+  not count. **Any top-level name is allowed** except the reserved
   `data`, `versions`, `envs`, `current`, `previous`, `keys.json`, `state.json`,
   `nmesh.conf` and names starting with a dot (`.gitignore`-style files are not
   shipped): the package decides what it contains, not the version that installs it.
+- The tar is the same on every machine; its **compression** depends on the zlib
+  that made it. Whoever rebuilds a release to check it compares the files, not
+  only the digest (`nmesh_release.py sign --verify-tree`).
 - `version` must equal `__version__` in the artifact's `src/version.py`.
 
-Limits: envelope 48 KiB, 8 signatures, 16 artifacts, artifact 64 MiB packed and
-256 MiB unpacked, 16384 files, notes 4000 characters.
+Limits: envelope 48 KiB, 4 signatures, 16 artifacts, artifact 64 MiB packed and
+256 MiB unpacked, 16384 files, notes 4000 characters. A signature with its key
+takes 10.5 KiB and a list of 128 pieces 9 KiB, so the envelope's own limit is
+usually the first one met.
+
+### Making one
+
+`scripts/nmesh_release.py`. A tag makes `release.yml` attach the artifact and
+`nmesh-<version>.manifest.json`, the **unsigned** manifest: CI holds no key.
+Each person then runs `sign` on their own machine, which shows what is being
+signed and, given a checkout of the tag, proves the artifact holds those files
+and nothing else. The first signs the manifest, the second signs the envelope the
+first produced, and `nmesh-<version>.json` is uploaded. Until then the release
+has no envelope and no node takes it.
+
+| | |
+|---|---|
+| `keygen --out FILE --name N` | a key encrypted under a passphrase; prints its line for `release-keys.json` |
+| `pack --out DIR` | artifact and unsigned manifest, from a checkout with nothing uncommitted |
+| `sign FILE --key K [--verify-tree DIR] [--artifact A]` | adds one signature |
+| `verify ENVELOPE [ARTIFACT…]` | who signed, and whether that counts here; exit status 0 only if an accepted key did |
 
 ### Whose signature counts
 

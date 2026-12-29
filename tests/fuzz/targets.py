@@ -13,6 +13,7 @@ inside the format rather than at its first length check.
 from __future__ import annotations
 
 import functools
+import gzip
 import json
 import socket
 import struct
@@ -21,7 +22,8 @@ import zlib
 
 from src import (accusation, app_auth, app_package, app_perms, console_feed,
                  core_release, features, invite, join_ticket, key_share, lan_discovery,
-                 own_addresses, pkg_dir, pseudo_dir, revocation, stop_relay, stun)
+                 own_addresses, pkg_dir, pseudo_dir, release_package, revocation,
+                 stop_relay, stun)
 from src.apps import (call, chat, fleet, fleet_host, fleet_provision,
                       fleet_report)
 from src.cert import Certificate
@@ -411,6 +413,30 @@ def _address(data: bytes):
     resolve.host_port(text)
 
 
+# -- a release ---------------------------------------------------------------
+
+def _release_tar(tar: bytes):
+    """Past the compression, whose own checksum would stop every mutant."""
+    for _entry in release_package._entries(gzip.compress(tar, 1)):
+        pass
+
+
+def _release_tar_seeds():
+    def tar(*files):
+        return b"".join(release_package._header(path, len(body), False) + body
+                        + bytes(-len(body) % 512) for path, body in files) + bytes(1024)
+    return [lambda: tar(("src/version.py", b'__version__ = "1.2.3"\n')),
+            lambda: tar(("a/b", b""), ("a/c", b"x"))]
+
+
+def _release_envelope_seeds():
+    def manifest():
+        return release_package.build_manifest(
+            "1.2.3", "notes", {"any": gzip.compress(_release_tar_seeds()[0]())}, 1)
+    return [lambda: release_package._envelope(manifest(), []),
+            lambda: release_package.sign(manifest(), _pub(), _sign)]
+
+
 TARGETS = [
     # The core: what any peer, authenticated or not, can put on a link.
     Target("packet", lambda d: Packet.unpack(d), (PacketError,), _seeds(_packet_seeds)),
@@ -450,6 +476,11 @@ TARGETS = [
            _seeds(_app_release_seeds), max_len=16384),
     Target("app_manifest", _app_manifest, (app_package.AppPackageError,),
            _seeds(_app_package_seeds)),
+    Target("release_envelope", lambda d: release_package.parse(d, _trust_all),
+           (release_package.PackageError,), _seeds(_release_envelope_seeds),
+           max_len=16384),
+    Target("release_artifact", _release_tar, (release_package.PackageError,),
+           _seeds(_release_tar_seeds)),
     # The edges: the control plane, an invitation pasted in, a file a
     # provisioner left, a STUN server's answer, a LAN neighbour, a call.
     Target("control_frame", _frame_decode, (), _seeds(_frame_seeds)),
