@@ -606,8 +606,7 @@ What belongs to no medium stays apart: the **Addressing** card says what this
 node claims about itself (advertised addresses, local IPs, schemes).
 
 The **Membership** card (*Advanced → Trust*) says what this node can prove about
-*itself*: where it
-stands, who admitted it, what its chain anchors on, and — the part that matters —
+*itself*: where it stands, who admitted it, what its chain anchors on, and — the part that matters —
 how long its certificate has left. Standing is one of four words, and three of
 them look identical in every other field on the card:
 
@@ -649,8 +648,8 @@ somebody into a mesh reached through another machine means asking that machine.
 Choosing one sends the ask over the mesh and shows what comes back, once.
 
 **Anchors, and taking a membership back** are under *Advanced → Trust*, and
-deliberately so: neither adds a node. There are the two ways trust is withdrawn, and they
-are not the same act:
+deliberately so: neither adds a node. They are the two ways
+trust is withdrawn, and not the same act:
 
 - **Take back a membership** revokes a node *this one admitted*. The statement is
   signed, so it can never reach somebody else's members; it travels the mesh,

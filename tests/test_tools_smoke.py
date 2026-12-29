@@ -139,7 +139,7 @@ class TestThePageWalk:
     def test_the_scripts_it_runs_in_the_page_parse(self, tmp_path):
         source = (TOOLS / "ui_walk.py").read_text()
         scripts = re.findall(r'page\.evaluate\("""(.*?)"""', source, re.S)
-        assert len(scripts) == 2
+        assert len(scripts) == 3
         for number, script in enumerate(scripts):
             page = tmp_path / f"{number}.js"
             page.write_text("(" + script.encode().decode("unicode_escape")
