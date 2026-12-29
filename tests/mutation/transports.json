@@ -170,5 +170,15 @@
     "tests": [
       "tests/test_ip_utils.py::TestAnAddressAPeerNamed::test_a_name_is_judged_by_where_it_leads_and_pinned_to_it"
     ]
+  },
+  {
+    "id": "udp-unproven-holds",
+    "what": "One forged datagram keeps the owner of an address out.",
+    "file": "src/transports/udp.py",
+    "old": "        return None if transport is None or transport._unproven() else transport\n",
+    "new": "        return transport\n",
+    "tests": [
+      "tests/test_udp_return.py::TestALinkNobodyProved"
+    ]
   }
 ]

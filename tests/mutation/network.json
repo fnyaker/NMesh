@@ -16,8 +16,7 @@
     "old": "            if not verdict.ok:\n                self._note_unrecognised(",
     "new": "            if False:\n                self._note_unrecognised(",
     "tests": [
-      "tests/test_v2_links.py::TestAnExchangeThatFails::test_a_banned_node_is_told_so_and_gets_nothing_more",
-      "tests/test_v2_network.py::TestABan::test_it_reaches_everybody_and_nobody_lets_the_node_back"
+      "tests/test_v2_links.py::TestAnExchangeThatFails::test_a_banned_node_is_told_so_and_gets_nothing_more"
     ]
   },
   {

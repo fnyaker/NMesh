@@ -273,7 +273,7 @@ async def test_a_member_buys_few_datagrams_towards_somebody_else(world):
 
 async def test_private_addresses_are_refused_from_somebody_elsewhere(world):
     a, b = await _asked_to_meet(world, [
-        Candidate(Kind.OUTSIDE, "10.9.9.9", 53), Candidate(Kind.LOCAL, "172.16.0.1", 53)])
+        Candidate(Kind.OUTSIDE, "10.9.9.9", 4053), Candidate(Kind.LOCAL, "172.16.0.1", 4053)])
     await until(lambda: a._meetings, what="the meeting")
     await asyncio.sleep(0.5)
     assert world.probes(a) == []

@@ -258,7 +258,8 @@ class TestALinkNobodyProved:
         assert len(opened) == 2
         assert not server.holds(PEER)
         assert server.adopt(PEER) is not fake and fake.is_closed()
-        await server.stop()
+        for transport in opened:
+            await transport.close()
 
     async def test_one_that_is_just_opening_does_not(self):
         server, opened = await self._forged()
@@ -266,7 +267,8 @@ class TestALinkNobodyProved:
         await asyncio.sleep(0)
         assert len(opened) == 1 and server.holds(PEER)
         assert server.adopt(PEER) is opened[0]
-        await server.stop()
+        for transport in opened:
+            await transport.close()
 
 
 class TestAFarEndThatChangedPort:
