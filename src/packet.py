@@ -243,6 +243,11 @@ class Packet:
                    _EMPTY_TAG, payload)
 
     @property
+    def wire_len(self) -> int:
+        """Bytes this takes on a medium, its framing aside."""
+        return HEADER_SIZE + len(self.__payload)
+
+    @property
     def type(self) -> int:
         return self.__type
 
@@ -271,6 +276,10 @@ class Packet:
     @property
     def nonce(self) -> bytes:
         return self.__nonce
+
+    @property
+    def tag(self) -> bytes:
+        return self.__gcm_tag
 
     def aad(self) -> bytes:
         return struct.pack(
@@ -307,3 +316,31 @@ class Packet:
         was, and dedup still recognises it. That is the whole reason those two
         exclusions exist."""
         return self._twin(ttl, self.__msg_id)
+
+
+class SealedFrame:
+    """A frame of a sealed link (``src/proto2/sealed.py``), as a medium sees it:
+    bytes it carries and cannot read."""
+
+    __slots__ = ("data",)
+
+    def __init__(self, data: bytes) -> None:
+        self.data = data
+
+    @property
+    def wire_len(self) -> int:
+        return len(self.data)
+
+
+SEALED_OVERHEAD = 26
+MAX_FRAME = HEADER_SIZE + 60000 + SEALED_OVERHEAD   # what every medium must carry
+
+
+def read_frame(data: bytes) -> 'Packet | SealedFrame':
+    """What a medium received, told apart by its first byte before anything is
+    parsed. Raises :class:`PacketError` on what is neither."""
+    if data[:1] == b"\x02":
+        if not SEALED_OVERHEAD <= len(data) <= MAX_FRAME:
+            raise PacketError("not a sealed frame")
+        return SealedFrame(data)
+    return Packet.unpack(data)

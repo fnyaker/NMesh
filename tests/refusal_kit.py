@@ -237,7 +237,8 @@ class E2EHandshake(Carrier):
         self._judge_e2e(answered)
 
     def _judge_e2e(self, *effects: bool) -> None:
-        effects = (*effects, self.src in self.node._e2e_sessions)
+        effects = (*effects, self.src in self.node._e2e_sessions
+                   or self.node._e2e_rekey_get(self.src) is not None)
         self.accepted, self.untouched = all(effects), not any(effects)
 
 
@@ -314,21 +315,3 @@ class Membership:
             "chain": self.node._cert_store.verify_chain(
                 self.world.member_chain) is not None,
         }
-
-
-def punch_datagram(kind: str, sender: Person, recipient: NodeID, *,
-                   signer: Person | None = None, minutes_ago: int = 0,
-                   signed_as: str | None = None, signature=None) -> bytes:
-    """A signed hole-punch ``probe`` or ``ack``, valid unless overridden."""
-    from src.node import (_PUNCH_ACK_MAGIC, _PUNCH_PROBE_MAGIC,
-                          _build_punch_ack, _build_punch_probe,
-                          _punch_signed_blob)
-    magic = {"probe": _PUNCH_PROBE_MAGIC, "ack": _PUNCH_ACK_MAGIC}
-    build = {"probe": _build_punch_probe, "ack": _build_punch_ack}[kind]
-    nonce = os.urandom(16)
-    made = (signer or sender).identity.sign(_punch_signed_blob(
-        magic[signed_as or kind], sender.id.raw, recipient.raw, nonce,
-        int(time.time() // 60) - minutes_ago))
-    if signature is not None:
-        made = signature(made)
-    return build(sender.id.raw, nonce, made)

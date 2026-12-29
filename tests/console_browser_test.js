@@ -188,13 +188,13 @@ const SCENARIOS = {
     check('nothing changed, nothing sent', saves.length === 1, saves);
     // Emptying a field is a change, and so is a box.
     await page.fill('#cfg-pseudo', '');
-    await page.click('#cfg-dynamic-address');
-    const was = await page.isChecked('#cfg-dynamic-address');
+    await page.click('#cfg-mlo-always');
+    const was = await page.isChecked('#cfg-mlo-always');
     await page.click('#config-save');
     await page.waitForTimeout(500);
     check('an emptied field and a box are changes',
           saves.length === 2 && saves[1].pseudo === '' &&
-          saves[1].dynamic_address === was &&
+          saves[1].mlo_always === was &&
           Object.keys(saves[1]).length === 2, saves);
   },
 };

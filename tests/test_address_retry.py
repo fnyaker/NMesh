@@ -2,28 +2,28 @@
 Redialling an address: by hand, or on its own.
 
 A node advertising four addresses of which only one works is the normal case on
-a real network. Three mechanisms follow from that, and this file holds them:
+a real network. Two mechanisms follow from that, and this file holds them:
 
 * **the button** — replay one precise address, or all of them, and *say* what
   each one did;
 * **the loop** — retry periodically, at the cadence the *medium* declares
-  (`retry_interval`), never at one the core imposes;
-* **steering on latency** — move a live link to a better address of the same
-  node, only when someone asked for it.
+  (`retry_interval`), never at one the core imposes.
 
 The thread running through them: none of this may become a flood, and a hostile
 input (an unknown id, a URI that is not this node's) dials nothing.
 """
 import asyncio
 import time
+from dataclasses import replace
 
 import pytest
 
+from src.mesh import keeping, links
 from src.node import NodeID, _RETRY_MAX_PER_PASS
 from src.tcp_transport import TCPTransport
 from src.transport import BaseTransport
 from src.udp_transport import UDPTransport
-from tests.conftest import FakeTransport, make_manager
+from tests.conftest import FakeTransport, dial_due, make_manager
 
 
 def _node():
@@ -102,10 +102,10 @@ class TestTheManualRetry:
         Here we dial only what we already know of it."""
         node = _node()
         target = _peer_id(8)
-        node._routing.add(target, ["fake://known:1"])
+        node._routing.add(target, ["fake://known-1"])
         dialled = []
 
-        async def _spy(node_id, uri, timeout):
+        async def _spy(node_id, uri, timeout, **_):
             dialled.append(uri)
             return None
         node._dial_uri = _spy
@@ -118,15 +118,15 @@ class TestTheManualRetry:
     async def test_every_address_is_reported_with_what_it_did(self):
         node = _node()
         target = _peer_id(9)
-        node._routing.add(target, ["fake://a:1", "fake://b:2"])
+        node._routing.add(target, ["fake://a-1", "fake://b-2"])
 
-        async def _fail(node_id, uri, timeout):
+        async def _fail(node_id, uri, timeout, **_):
             node._note_dial(node_id.raw.hex(), uri, "refused", "ConnectionRefusedError")
             return None
         node._dial_uri = _fail
         result = await node.console_retry_addresses(target.raw.hex())
         assert result["ok"] is True and result["connected"] is False
-        assert [row["uri"] for row in result["results"]] == ["fake://a:1", "fake://b:2"]
+        assert [row["uri"] for row in result["results"]] == ["fake://a-1", "fake://b-2"]
         assert all(row["outcome"] == "refused" for row in result["results"])
         assert all(row["detail"] == "ConnectionRefusedError" for row in result["results"])
 
@@ -136,10 +136,10 @@ class TestTheManualRetry:
         « ouvre-en quatre »."""
         node = _node()
         target = _peer_id(10)
-        node._routing.add(target, ["fake://a:1", "fake://b:2", "fake://c:3"])
+        node._routing.add(target, ["fake://a-1", "fake://b-2", "fake://c-3"])
         tried = []
 
-        async def _first_wins(node_id, uri, timeout):
+        async def _first_wins(node_id, uri, timeout, **_):
             tried.append(uri)
             node._note_dial(node_id.raw.hex(), uri, "connected")
             return object()
@@ -152,15 +152,15 @@ class TestTheManualRetry:
     async def test_one_named_address_dials_only_that_one(self):
         node = _node()
         target = _peer_id(11)
-        node._routing.add(target, ["fake://a:1", "fake://b:2"])
+        node._routing.add(target, ["fake://a-1", "fake://b-2"])
         tried = []
 
-        async def _spy(node_id, uri, timeout):
+        async def _spy(node_id, uri, timeout, **_):
             tried.append(uri)
             return None
         node._dial_uri = _spy
-        await node.console_retry_addresses(target.raw.hex(), "fake://b:2")
-        assert tried == ["fake://b:2"]
+        await node.console_retry_addresses(target.raw.hex(), "fake://b-2")
+        assert tried == ["fake://b-2"]
 
 
 class TestThePeriodicRetry:
@@ -169,9 +169,9 @@ class TestThePeriodicRetry:
     @pytest.mark.asyncio
     async def test_nothing_is_dialled_while_every_medium_says_zero(self):
         node = _node()
-        node._routing.add(_peer_id(1), ["fake://a:1"])
+        node._routing.add(_peer_id(1), ["fake://a-1"])
         node._dial_uri = _never_called
-        assert await node._retry_pass() == 0
+        assert await dial_due(node) == 0
 
     @pytest.mark.asyncio
     async def test_a_pass_is_capped_however_many_nodes_are_waiting(self):
@@ -181,61 +181,63 @@ class TestThePeriodicRetry:
         node._retry_interval = lambda uri: 10.0
         dialled = []
 
-        async def _spy(node_id, uri, timeout):
+        async def _spy(node_id, uri, timeout, **_):
             dialled.append(uri)
             return None
         node._dial_uri = _spy
-        assert await node._retry_pass() == _RETRY_MAX_PER_PASS
+        assert await dial_due(node) == _RETRY_MAX_PER_PASS
         assert len(dialled) == _RETRY_MAX_PER_PASS
 
     @pytest.mark.asyncio
     async def test_an_address_tried_recently_is_left_alone(self):
         node = _node()
         target = _peer_id(3)
-        node._routing.add(target, ["fake://a:1"])
+        node._routing.add(target, ["fake://a-1"])
         node._retry_interval = lambda uri: 300.0
-        node._note_dial(target.raw.hex(), "fake://a:1", "timeout")
+        node._note_dial(target.raw.hex(), "fake://a-1", "timeout")
         node._dial_uri = _never_called
-        assert await node._retry_pass() == 0
+        assert await dial_due(node) == 0
 
     @pytest.mark.asyncio
     async def test_it_is_dialled_again_once_the_interval_has_passed(self):
         node = _node()
         target = _peer_id(4)
-        node._routing.add(target, ["fake://a:1"])
+        node._routing.add(target, ["fake://a-1"])
         node._retry_interval = lambda uri: 1.0
-        node._note_dial(target.raw.hex(), "fake://a:1", "timeout")
-        node._dial_log[target.raw.hex()]["fake://a:1"]["at"] = time.monotonic() - 5
+        node._note_dial(target.raw.hex(), "fake://a-1", "timeout")
+        node._dial_log[target.raw.hex()]["fake://a-1"]["at"] = time.monotonic() - 5
         dialled = []
 
-        async def _spy(node_id, uri, timeout):
+        async def _spy(node_id, uri, timeout, **_):
             dialled.append(uri)
             return None
         node._dial_uri = _spy
-        assert await node._retry_pass() == 1
-        assert dialled == ["fake://a:1"]
+        assert await dial_due(node) == 1
+        assert dialled == ["fake://a-1"]
 
     @pytest.mark.asyncio
     async def test_a_node_already_linked_is_never_dialled(self):
         node = _node()
         target = _peer_id(5)
-        node._routing.add(target, ["fake://a:1"])
+        node._routing.add(target, ["fake://a-1"])
         node._retry_interval = lambda uri: 1.0
         fake = FakeTransport()
         peer = await node._inject_peer(fake)
         peer.authenticated_id = target
         peer.session = object()
         node._dial_uri = _never_called
-        assert await node._retry_pass() == 0
+        assert await dial_due(node) == 0
 
     @pytest.mark.asyncio
     async def test_the_loop_survives_a_dial_that_explodes(self, monkeypatch):
         """Zero crash: a recovery loop that dies is a silent loss of recovery.
         We really run it, several times, with a medium that raises on every
         call."""
-        monkeypatch.setattr("src.node._RETRY_TICK", 0.01)
+        monkeypatch.setattr(keeping, "_RETRY_TICK", 0.01)
+        monkeypatch.setitem(links.RULES, links.MEDIUM,
+                            replace(links.RULES[links.MEDIUM], gap=0.01))
         node = _node()
-        node._routing.add(_peer_id(6), ["fake://a:1"])
+        node._routing.add(_peer_id(6), ["fake://a-1"])
         node._retry_interval = lambda uri: 0.0001
         calls = []
 
@@ -244,7 +246,7 @@ class TestThePeriodicRetry:
             raise RuntimeError("the medium exploded")
         node._dial_uri = _boom
         node._running = True
-        task = asyncio.create_task(node._address_retry_loop())
+        task = asyncio.create_task(node._links_loop())
         try:
             for _ in range(200):
                 await asyncio.sleep(0.01)
@@ -263,162 +265,6 @@ class TestThePeriodicRetry:
 
 async def _never_called(*args, **kwargs):
     raise AssertionError("nothing should have been dialled")
-
-
-class TestSteeringOnLatency:
-    """Moving a live link to a better address — only when asked for it, and
-    only when the gain is real."""
-
-    def test_it_is_off_until_someone_asks(self):
-        node = _node()
-        assert node.dynamic_address is False
-        node.set_dynamic_address(True)
-        assert node.dynamic_address is True
-        node.set_dynamic_address(False)
-        assert node.dynamic_address is False
-
-    @pytest.mark.asyncio
-    async def test_a_link_never_measured_is_not_judged(self):
-        node = _node()
-        target = _peer_id(20)
-        node._routing.add(target, ["fake://a:1", "fake://b:2"])
-        peer = await node._inject_peer(FakeTransport())
-        peer.authenticated_id = target
-        peer.session = object()
-        peer.remote_addr = "fake://a:1"
-        peer.last_rtt = None
-        assert node._steer_candidate() == (None, "")
-
-    @pytest.mark.asyncio
-    async def test_the_address_in_use_is_never_its_own_candidate(self):
-        node = _node()
-        target = _peer_id(21)
-        node._routing.add(target, ["fake://a:1", "fake://b:2"])
-        peer = await node._inject_peer(FakeTransport())
-        peer.authenticated_id = target
-        peer.session = object()
-        peer.remote_addr = "fake://a:1"
-        peer.last_rtt = 0.05
-        _found, uri = node._steer_candidate()
-        assert uri == "fake://b:2"
-
-    @pytest.mark.asyncio
-    async def test_a_candidate_just_measured_is_not_measured_again(self):
-        node = _node()
-        target = _peer_id(22)
-        node._routing.add(target, ["fake://a:1", "fake://b:2"])
-        peer = await node._inject_peer(FakeTransport())
-        peer.authenticated_id = target
-        peer.session = object()
-        peer.remote_addr = "fake://a:1"
-        peer.last_rtt = 0.05
-        node._note_steer(target.raw.hex(), "fake://b:2")
-        assert node._steer_candidate() == (None, "")
-
-    @pytest.mark.asyncio
-    async def test_a_candidate_that_will_not_connect_changes_nothing(self):
-        node = _node()
-        target = _peer_id(23)
-        node._routing.add(target, ["fake://a:1", "fake://b:2"])
-        peer = await node._inject_peer(FakeTransport())
-        peer.authenticated_id = target
-        peer.session = object()
-        peer.remote_addr = "fake://a:1"
-        peer.last_rtt = 0.05
-        node._measure_peer = _measure(50.0)
-        node._dial_uri = _no_dial
-        assert await node._steer_pass() == "candidate did not connect"
-        assert peer in node._peers
-
-    @pytest.mark.asyncio
-    async def test_a_marginal_gain_is_not_a_reason_to_move(self):
-        """Two milliseconds better is noise — not a reason to pay for a
-        handshake."""
-        node, peer, target = await _steerable(24)
-        candidate = await _candidate(node, target)
-        node._measure_peer = _measure_by_peer({id(peer): 50.0, id(candidate): 48.5})
-        node._dial_uri = _dial_returning(node, candidate)
-        assert await node._steer_pass() == "kept the current address"
-        assert peer in node._peers and candidate not in node._peers
-
-    @pytest.mark.asyncio
-    async def test_a_real_gain_moves_the_link_and_closes_the_old_one(self):
-        node, peer, target = await _steerable(25)
-        candidate = await _candidate(node, target)
-        node._measure_peer = _measure_by_peer({id(peer): 90.0, id(candidate): 12.0})
-        node._dial_uri = _dial_returning(node, candidate)
-        assert await node._steer_pass() == "moved to fake://b:2"
-        assert candidate in node._peers and peer not in node._peers
-
-    @pytest.mark.asyncio
-    async def test_two_links_to_one_node_never_outlive_the_measurement(self):
-        for winner in (True, False):
-            node, peer, target = await _steerable(26 + winner)
-            candidate = await _candidate(node, target)
-            node._measure_peer = _measure_by_peer(
-                {id(peer): 90.0, id(candidate): 5.0 if winner else 95.0})
-            node._dial_uri = _dial_returning(node, candidate)
-            await node._steer_pass()
-            live = [p for p in node._peers if p.authenticated_id == target]
-            assert len(live) == 1, winner
-
-    @pytest.mark.asyncio
-    async def test_the_table_of_measured_candidates_is_bounded(self):
-        node = _node()
-        for seed in range(400):
-            node._note_steer(_peer_id(seed % 250).raw.hex(), f"fake://a{seed}:1")
-        assert len(node._steer_seen) <= 128
-        for seen in node._steer_seen.values():
-            assert len(seen) <= 8
-
-
-async def _steerable(seed):
-    node = _node()
-    target = _peer_id(seed)
-    node._routing.add(target, ["fake://a:1", "fake://b:2"])
-    peer = await node._inject_peer(FakeTransport())
-    peer.authenticated_id = target
-    peer.session = object()
-    peer.remote_addr = "fake://a:1"
-    peer.last_rtt = 0.09
-    return node, peer, target
-
-
-async def _candidate(node, target):
-    peer = await node._inject_peer(FakeTransport())
-    peer.authenticated_id = target
-    peer.session = object()
-    peer.remote_addr = "fake://b:2"
-    node._peers.remove(peer)          # le dial le remettra
-    return peer
-
-
-def _measure(value):
-    async def _run(peer):
-        return value
-    return _run
-
-
-def _measure_by_peer(table):
-    async def _run(peer):
-        return table[id(peer)]
-    return _run
-
-
-def _dial_returning(node, peer):
-    """What a real `_dial_uri` does: the peer that succeeded is in the list,
-    and a probe dial hands back a link marked as the deliberate duplicate it is."""
-    async def _run(node_id, uri, timeout, *, probe=False):
-        peer.remote_addr = uri
-        peer.probation = probe
-        if peer not in node._peers:
-            node._peers.append(peer)
-        return peer
-    return _run
-
-
-async def _no_dial(node_id, uri, timeout, *, probe=False):
-    return None
 
 
 class TestPriorityAndBalance:
@@ -476,17 +322,17 @@ class TestPriorityAndBalance:
         """"Never tried" is neither good news nor bad news."""
         node = _node()
         node.set_transport_balance(0)
-        never = node._address_score("fake://a:1", None)
-        assert node._address_score("fake://a:1", 1.0) > never
-        assert node._address_score("fake://a:1", 500.0) < never
+        never = node._address_score("fake://a-1", None)
+        assert node._address_score("fake://a-1", 1.0) > never
+        assert node._address_score("fake://a-1", 500.0) < never
 
     def test_latency_curves_so_one_absurd_number_flattens_nothing(self):
         """A linear scale would let one 4 s reading crush every real difference
         between 5 and 50 ms."""
         node = _node()
         node.set_transport_balance(0)
-        near = node._address_score("fake://a:1", 5.0) - node._address_score("fake://a:1", 50.0)
-        far = node._address_score("fake://a:1", 4000.0) - node._address_score("fake://a:1", 4050.0)
+        near = node._address_score("fake://a-1", 5.0) - node._address_score("fake://a-1", 50.0)
+        far = node._address_score("fake://a-1", 4000.0) - node._address_score("fake://a-1", 4050.0)
         assert near > far * 50
 
     @pytest.mark.asyncio
@@ -529,28 +375,6 @@ class TestPriorityAndBalance:
             U.SETTINGS = {}
 
     @pytest.mark.asyncio
-    async def test_steering_prefers_a_better_medium_at_equal_latency(self):
-        """The point of the system: at equal latency the preferred medium wins —
-        and it is the same rule that ordered the dials."""
-        node, peer, target = await _steerable(41)
-        node.set_transport_balance(100)
-        node._transport_priority = lambda uri: 254 if uri.endswith("b:2") else -254
-        candidate = await _candidate(node, target)
-        node._measure_peer = _measure_by_peer({id(peer): 40.0, id(candidate): 40.0})
-        node._dial_uri = _dial_returning(node, candidate)
-        assert await node._steer_pass() == "moved to fake://b:2"
-
-    @pytest.mark.asyncio
-    async def test_steering_will_not_move_to_a_worse_medium_that_is_barely_faster(self):
-        node, peer, target = await _steerable(42)
-        node.set_transport_balance(100)
-        node._transport_priority = lambda uri: -254 if uri.endswith("b:2") else 254
-        candidate = await _candidate(node, target)
-        node._measure_peer = _measure_by_peer({id(peer): 40.0, id(candidate): 38.0})
-        node._dial_uri = _dial_returning(node, candidate)
-        assert await node._steer_pass() == "kept the current address"
-
-    @pytest.mark.asyncio
     async def test_a_manager_that_cannot_answer_never_stops_a_dial(self):
         """Zero crash: a third-party transport manager that does not implement
         `setting()` must score neutral, not take the dial down with it."""
@@ -562,6 +386,6 @@ class TestPriorityAndBalance:
                 raise RuntimeError("no idea")
         node = _node()
         node._transport_manager = Mute()
-        assert node._transport_priority("fake://a:1") == 0
-        assert node._preferred(["fake://a:1", "fake://b:2"])
+        assert node._transport_priority("fake://a-1") == 0
+        assert node._preferred(["fake://a-1", "fake://b-2"])
         assert node.transport_preference() == []

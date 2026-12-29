@@ -10,6 +10,91 @@ For everything else: [`Docs/Setup/guide`](Docs/Setup/guide) (installation),
 
 ---
 
+## I cannot get a machine into the network
+
+There are two ways in, and no others. The old ones (ticket, code with an address,
+relay, blocks to exchange, finding each other on the local network) are gone.
+
+| | Short code | Long invitation |
+|---|---|---|
+| Looks like | 21 letters and digits, in groups of four | a text starting with `nmesh2:`, or a `.nmesh` file |
+| Leads to | one machine, checked from outside just before | all the machines that may answer, up to 16 |
+| Lasts | 15 minutes | 24 hours, up to 30 days |
+| Use it | to read out or type | whenever you can copy, scan or send a file |
+
+**If in doubt, make a long one.** It keeps working when one of the machines is off.
+
+### The way that works
+
+1. On your **first** machine, once: **Network → Members → Create your network** (or
+   `nmeshctl network create Home`). Copy its key file to a USB key: only this machine
+   can name the ones that may invite.
+2. On it, or on a machine it has allowed: **Network → Invite** (or `nmeshctl invite`,
+   `nmeshctl invite --long --file laptop.nmesh`).
+3. On the new machine: **Network → Join**, type, paste or open the file (or
+   `nmeshctl join laptop.nmesh`).
+4. Compare the **mark** shown on both. If they differ, you are in somebody else's
+   network: leave it.
+
+The new machine must reach a machine that answers: one with a public address and its
+port open (9000 unless you changed it), or one on the same local network. **Nothing
+goes round that**: two machines that are both behind a box with no open port cannot let
+each other in, however good the invitation. Open a port on one of them, or use a small
+public server as a member.
+
+### Making the invitation: what the console says, and what to do
+
+| It says | Do this |
+|---|---|
+| *This machine is in no network yet* | Create your network, on the machine that will be the main one. Do not create a second one on the newcomer. |
+| *This machine may not invite* | Make it on the main machine, or give this one the right: **Members → Let it invite**. |
+| *No machine of your network can be reached from the Internet* | Open port 9000 on the router towards one of them. If the new machine is close by: *For this local network only* (`nmeshctl invite --lan`). If you did open the port and know the address: *Advanced: give the address yourself*. |
+| *No other machine of your network could check that the address works* | Normal when this machine is alone: nobody can try its address from outside. Make a long invitation, or one for the local network, or give the address yourself. |
+| *A short code needs an address of the older kind (IPv4)* | Make a long invitation. |
+| *This machine listens on no address of a local network* | Connect it to the network, then add a listener under **Reachability**. |
+| *… did not reply* | The machine that should answer is off or cut off. Switch it on, then try again. |
+| *… refused this invitation* | It has not heard yet that this machine may invite. Wait a minute. |
+| *Too many invitations are waiting* | Withdraw those you no longer need. |
+| *The clocks … differ by more than ten minutes* | Set the date and time on both machines. |
+
+### Joining: what the console says, and what to do
+
+| It says | What happened | Do this |
+|---|---|---|
+| *No machine answers there* | Nothing at that address: the machine is off, its port is closed, or this machine has no way out. | Under *What was tried* each address has its own result. Check the port is open **from outside**. An invitation for a local network works only on it. |
+| *Something is at that address, but it does not answer like an NMesh machine* | Another program has the port, or NMesh there is older than version 2. | Update NMesh there, check it is running. |
+| *This invitation is not known there* | It ran out, was withdrawn, or the machine that knew it lost its data. | Ask for a new one. |
+| *Another machine has already used this invitation* | One invitation lets one machine in. | Ask for a new one. If nobody else should have had it, tell whoever made it: they can ban the machine that came in. |
+| *This code does not match the machine that answered* | A wrong character that still made a valid code, or a different machine there now. | Compare the code, or ask for a new one. |
+| *Another machine answers at that address now* | The address changed hands: two machines behind one public address, or an address given to somebody else. | Ask for a new invitation. |
+| *The code was corrected* | One or two wrong characters were found and repaired. | Compare, then confirm. |
+| *One end of the invitation is missing* | The text was cut by the application you sent it through. | Copy it again from `nmesh2:` to the last `;`, or send the file. |
+| *made by an old version of NMesh* | A ticket or a code of version 1. | Update the machine that made it, then ask for a new one. |
+| *This machine already belongs to a network* | It is in one, perhaps a test one of its own. | **Members → Leave this network**, then join. |
+| *This machine is banned from that network* | | Somebody who may invite lifts the ban. A new invitation does not. |
+
+A machine cut off half-way may try the same invitation again: it is kept for that
+machine and refused to any other.
+
+### It joined, then disappeared
+
+Look at **Network → Members** on the new machine.
+
+- *Its membership has run out*, or *no valid membership*: it was off for longer than a
+  membership lasts (a year unless you changed it). Invite it again.
+- Listed as a member but not connected: it is a network problem, not a membership one.
+  See [below](#network--reachability). If none of the addresses it knew works any more,
+  a new **long** invitation of the same network gives it fresh ones.
+
+### A machine of the old network does not follow
+
+Since version 2 a network has a main machine, and the others must be updated. Order
+and reasons: [`Docs/Setup/guide`](Docs/Setup/guide), *Moving a network to version 2*. A
+machine that is not in the network yet cannot use a version-1 invitation any more once
+the machine that would have made it is updated.
+
+---
+
 ## Updates
 
 ### `sudo: The "no new privileges" flag is set, which prevents sudo from running as root`
@@ -137,14 +222,6 @@ above, or grant `passwordless` from that node's own *Fleet* page.
 
 ## Network & reachability
 
-### `this node has no confirmed public address` when creating a join ticket
-
-A ticket carries only an address and a code: the scanner has nothing else to go
-on. Issuing one therefore requires a **confirmed `world` address** — an inbound
-connection has actually arrived on it — not an address believed to be public. On
-a node behind NAT with no port forwarding, use the full join (block exchange) or
-a relay.
-
 ### Two nodes cannot see each other although the addresses look right
 
 Open the peer's details (**Network → Peers → Details**): the **Addresses** table
@@ -204,9 +281,8 @@ a full disk, no compiler for liboqs).
 ### A deployed machine does not appear in the list
 
 It joins after installing its dependencies, which can take several minutes on a
-small machine (building liboqs). Its invitation lives far longer than a
-hand-typed code, precisely for that, and a machine that cannot reach the mesh
-keeps trying until it runs out (3 hours). The **Activity** tab shows where the
+small machine (building liboqs). Its invitation lasts three hours, precisely for that,
+and a machine that cannot reach the mesh keeps trying until it runs out. The **Activity** tab shows where the
 deployment has got to.
 
 ---

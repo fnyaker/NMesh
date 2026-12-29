@@ -29,7 +29,6 @@ class _FakePeer:
         self.authenticated_id = NodeID(os.urandom(20))
         self.session = object()
         self.sent = []
-        self.relay_only = False
         self._malformed = 0
         self.stopped = False
         self.tarpit_until = 0.0    # served, like any peer nothing is held against
@@ -44,6 +43,13 @@ class _FakePeer:
 
     async def send(self, pkt):
         self.sent.append(pkt)
+
+    def post(self, pkt):
+        self.sent.append(pkt)
+        return True
+
+    async def pass_on(self, pkt, came_by=None):
+        return self.post(pkt)
 
     async def stop(self):
         self.stopped = True
@@ -198,7 +204,7 @@ class TestGossip:
                 claim = _claim(CryptoIdentity(), "other")
                 node._pseudo_book.offer(parse_claim(claim, node._identity.verify), claim)
             peer = _FakePeer()
-            await node._sync_pseudos_to(peer)
+            await node._send_missing(peer, {})
             assert peer.sent[0].payload == node._pseudo_claim
             assert len(peer.sent) == 4
         finally:
@@ -211,7 +217,7 @@ class TestGossip:
                 claim = _claim(CryptoIdentity(), f"p{i}")
                 node._pseudo_book.offer(parse_claim(claim, node._identity.verify), claim)
             peer = _FakePeer()
-            await node._sync_pseudos_to(peer)
+            await node._send_missing(peer, {})
             assert len(peer.sent) == _PSEUDO_SYNC_MAX
         finally:
             await node.stop()

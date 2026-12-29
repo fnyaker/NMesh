@@ -328,6 +328,11 @@ FLEET_HTML = """<!doctype html>
             <button id="deploy-btn" class="primary">Deploy to <span id="deploy-count-2">0</span> machine(s)</button>
             <span id="deploy-state" class="msg"></span>
           </div>
+          <div id="deploy-none" class="notice warn" role="alert" hidden><div class="stack">
+            <p id="deploy-none-text"></p>
+            <p id="deploy-none-fix"></p>
+            <label class="check"><input id="deploy-alone" type="checkbox">
+              <span data-i18n="fleet.deploy_alone">Install all the same: the new machine will be in no network until I invite it myself</span></label></div></div>
         </div>
       </article>
     </section>
@@ -570,6 +575,24 @@ async function ask(path, body, fallback){
     return {ok:false, data:{}, error:t("console.console_is_not_reachable")};
   }
 }
+// Why a machine could make no invitation, in words when it gave a reason we know.
+function whyNoInvitation(id, said){
+  const key = ["invite.why.", "net.why."].map(family => family + (said.why || ""))
+    .find(name => STRINGS[name] != null);
+  return t("fleet.invite_refused", {who: id && id !== ST.me ? machineName(id) : t("net.this_one"),
+    reason: key ? t(key) : said.error || t("common.unknown")});
+}
+// A deployment that stopped before touching a machine, because it would have been
+// in no network: said before anything else, with the way on.
+let DEPLOY_FROM = "";
+function deployStopped(said){
+  $("deploy-none").hidden = !said;
+  if(!said){ $("deploy-alone").checked = false; return; }
+  $("deploy-none-text").textContent = t("fleet.deploy_none") + " " +
+    whyNoInvitation(DEPLOY_FROM, said);
+  $("deploy-none-fix").textContent = t("fleet.deploy_none_fix");
+  $("deploy-none").scrollIntoView({block:"nearest"});
+}
 function machineName(id){
   const node = (ST.managed || []).concat(ST.operators || [])
     .find((entry) => entry && entry.id === id);
@@ -666,7 +689,11 @@ async function poll(){
   }
   if(DEPLOY_RID){
     const job = (ST.jobs || []).find((entry) => entry && entry.rid === DEPLOY_RID);
-    if(job && job.state !== "running"){
+    if(job && job.state === "failed" && job.why){
+      setMessage("deploy-state", t("fleet.deploy_stopped"), true);
+      deployStopped({why:job.why, error:job.detail});
+      DEPLOY_RID = null;
+    }else if(job && job.state !== "running"){
       setMessage("deploy-state", (job.state === "ok" ? "Done: " : "Failed: ") +
         (job.detail || job.state), job.state !== "ok");
       DEPLOY_RID = null;
@@ -1337,6 +1364,7 @@ async function runScan(event){
 }
 function scanFromChanged(){
   HOSTS = []; PICKED = {}; SCAN_RID = null; SCAN_AT = scanStamp(); paintHosts(null);
+  deployStopped(null);
 }
 function scanStamp(){
   const entry = (ST.scans || {})[$("scan-from").value];
@@ -1472,6 +1500,7 @@ async function deploy(event){
     mode:(document.querySelector('input[name="dep-mode"]:checked') || {}).value || "system",
     caps:capsOf($("deploy-caps")),
     auto_update:$("deploy-auto").checked,
+    alone:!$("deploy-none").hidden && $("deploy-alone").checked,
     // What the install itself should be. Blank means "whatever install.sh
     // would have chosen", which is the only sensible default for a path.
     options:{
@@ -1499,11 +1528,18 @@ async function deploy(event){
     setMessage("deploy-state", t("fleet.deploying_watch_activity"));
     const {ok, data, error} = await ask("/api/fleet/provision", body,
                                         t("fleet.deployment_failed_to_start"));
-    // Drop the secrets from the DOM as soon as the run has been handed over.
-    $("ssh-pass").value = ""; $("ssh-kpass").value = "";
+    const stopped = Array.isArray(data.results)
+      ? data.results.find((result) => result.why) : null;
+    DEPLOY_FROM = body.node;
+    deployStopped(stopped);
+    // Drop the secrets from the DOM as soon as the run has been handed over, which
+    // one that stopped before the first machine was not.
+    if(!stopped){ $("ssh-pass").value = ""; $("ssh-kpass").value = ""; }
     if(!ok){
       setMessage("deploy-state", data.error
         ? t("fleet.deployment_refused_because", {reason: error}) : error, true);
+    }else if(stopped && !data.results.some((result) => result.ok)){
+      setMessage("deploy-state", t("fleet.deploy_stopped"), true);
     }else if(Array.isArray(data.results)){
       const good = data.results.filter((result) => result.ok).length;
       setMessage("deploy-state", t("fleet.done_succeeded", {good, length: data.results.length}),
@@ -2555,59 +2591,33 @@ document.body.addEventListener("click", async (event) => {
     return poll();
   }
 });
-// ---- an invitation minted by somebody else ---------------------------------
-// The node that will honour the invitation is the one that mints it, so this is
-// an ask, not a local action: it goes over the mesh, that node checks the
-// `invite` right, and what comes back is a live single-use code.
-//
-// Shown once. The console holds it until the page collects it and then forgets
-// it — a code re-served to every poll is a code sitting on the screen of
-// whoever opens this page next.
-const INVITE_WINDOWS = [["300", "5 minutes"], ["3600", "1 hour"]];
-
+// ---- an invitation made by a machine we manage -----------------------------
+// That machine makes it, hosts it and will vouch for whoever uses it: this only
+// asks, over the mesh, and it checks the `invite` right. Shown once: this
+// console forgets it as soon as the page has it.
 function inviteDialog(id){
   const who = managedLabel(id);
   $("modal-title").textContent = t("fleet.invite_somebody_to_s_mesh", {who});
   $("modal-body").innerHTML =
-    '<p class="muted small">' + esc(who) + " mints it, not this node: whoever uses it " +
-    "joins through that machine and has their certificate signed by it. It is single " +
-    "use, and it stops working when the window closes.</p>" +
-    '<label class="field"><span data-i18n="fleet.stays_live_for">Stays live for</span><select id="inv-ttl">' +
-    INVITE_WINDOWS.map((pair) => '<option value="' + pair[0] + '">' + pair[1] +
-      "</option>").join("") + "</select></label>" +
+    '<p class="muted small">' + esc(t("fleet.invite_explained", {who})) + "</p>" +
+    inviteForms("inv-form") +
     '<div class="btn-row"><button id="inv-go" class="primary" data-i18n="fleet.create">Create</button>' +
     '<button id="inv-no" data-i18n="common.cancel">Cancel</button></div>' +
-    '<p id="inv-msg" class="msg"></p><div id="inv-out"></div>';
+    '<p id="inv-msg" class="msg" role="status"></p><div id="inv-out"></div>';
   $("modal").showModal();
   $("inv-no").addEventListener("click", () => $("modal").close());
   $("inv-go").addEventListener("click", (event) => withBusy(event.target, async () => {
     setMessage("inv-msg", t("fleet.asking", {who}));
-    // Always scannable when that node can manage it: one invitation carries
-    // both routes in, and a node with neither answers with the code alone
-    // rather than refusing.
     const {ok, data} = await apiJson("/api/fleet/invite", "POST",
-      {node:id, ttl:parseInt($("inv-ttl").value, 10) || 300, ticket:true});
+      {node:id, form:$("inv-form").value});
     if(!ok || data.error){
-      setMessage("inv-msg", data.error || "That node refused.", true);
+      setMessage("inv-msg", data.why ? whyNoInvitation(id, data)
+        : data.error || t("fleet.that_change_was_refused"), true);
       return;
     }
     setMessage("inv-msg", "");
     $("inv-out").innerHTML = inviteHTML(data);
   }));
-}
-
-function inviteHTML(invite){
-  const uris = (invite.uris || []).map((uri) =>
-    '<div class="mono tiny truncate">' + esc(uri) + "</div>").join("");
-  return '<div class="notice"><span>Shown once. Close this and it is gone from ' +
-    "here — the invitation itself stays live until it is used or expires.</span></div>" +
-    '<div class="copyable"><code class="mono">' + esc(invite.code) +
-    '</code><button class="sm" data-copy="' + esc(invite.code) + '">Copy code</button></div>' +
-    (invite.ticket ? '<div class="copyable"><code class="mono">' + esc(invite.ticket) +
-      '</code><button class="sm" data-copy="' + esc(invite.ticket) +
-      '">Copy invitation</button></div>' : "") +
-    qrHTML(invite.qr_svg) +
-    (uris ? '<p class="small muted" data-i18n="fleet.reachable_at">Reachable at</p>' + uris : "");
 }
 
 // The console's description of a node, in fleet's own sheet: the same view, so

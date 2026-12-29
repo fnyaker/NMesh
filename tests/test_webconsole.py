@@ -149,7 +149,7 @@ class TestAuth:
                         "advertised", "listen", "local_ips", "transports",
                         "listening", "network", "transport_details",
                         "punch_enabled", "join_status", "reachability",
-                        "relay_capable", "pending_seeks", "lan_discovery"):
+                        "relay_capable"):
                 assert key in snap
             assert snap["id"] == node.id.raw.hex()
             assert "fake" in snap["transports"]
@@ -467,28 +467,6 @@ class TestListEndpoints:
 
 
 class TestManagement:
-    async def test_generate_invite(self):
-        node, console = await _make_console()
-        try:
-            _, token = await _login(console)
-            status, _, _, j = await asyncio.to_thread(
-                _request, console, "POST", "/api/invite", token)
-            assert status == 200 and j["code"]
-            assert node._invite.verify_response  # sanity
-            assert j["code"] in node._invite._codes
-        finally:
-            console.stop(); await node.stop()
-
-    async def test_join_requires_fields(self):
-        node, console = await _make_console()
-        try:
-            _, token = await _login(console)
-            status, _, _, _ = await asyncio.to_thread(
-                _request, console, "POST", "/api/join", token, {"uri": "tcp://x:1"})
-            assert status == 400
-        finally:
-            console.stop(); await node.stop()
-
     async def test_trust_certificate_roundtrip(self):
         node_a, console_a = await _make_console()
         node_b = MeshNode(transport_manager=make_manager())
@@ -514,103 +492,6 @@ class TestManagement:
         finally:
             console.stop(); await node.stop()
 
-    async def test_invite_block_roundtrip(self):
-        node, console = await _make_console()
-        try:
-            _, token = await _login(console)
-            status, _, _, j = await asyncio.to_thread(
-                _request, console, "POST", "/api/invite/block", token)
-            assert status == 200 and j["block"]
-            data = json.loads(base64.b64decode(j["block"]))
-            assert data["v"] == 1 and data["code"] in node._invite._codes
-        finally:
-            console.stop(); await node.stop()
-
-    async def test_join_block_rejects_garbage(self):
-        node, console = await _make_console()
-        try:
-            _, token = await _login(console)
-            for bad in ({"block": "not-base64!!!"}, {"block": ""}, {}):
-                status, _, _, j = await asyncio.to_thread(
-                    _request, console, "POST", "/api/join/block", token, bad)
-                # One shape for every refusal on this API (`control/errors.py`).
-                assert status == 400 and j["error"]
-        finally:
-            console.stop(); await node.stop()
-
-    async def test_connect_request_and_accept(self):
-        # host node accepts a request block and returns an invite block
-        node, console = await _make_console()
-        try:
-            _, token = await _login(console)
-            status, _, _, j = await asyncio.to_thread(
-                _request, console, "POST", "/api/connect/request", token)
-            assert status == 200 and j["block"]
-            # a request block with a fake-supported address is accepted
-            from src.node import _encode_conn_block
-            req = _encode_conn_block("req", uris=["fake://peer:1"])
-            status, _, _, j = await asyncio.to_thread(
-                _request, console, "POST", "/api/connect/accept", token,
-                {"block": req})
-            assert status == 200 and j["ok"] is True and j["block"]
-            from src.node import _decode_conn_block
-            inv = _decode_conn_block(j["block"], "inv")
-            assert inv["code"] in node._invite._codes
-        finally:
-            console.stop(); await node.stop()
-
-    async def test_connect_endpoints_reject_garbage(self):
-        node, console = await _make_console()
-        try:
-            _, token = await _login(console)
-            for path in ("/api/connect/accept", "/api/connect/complete"):
-                for bad in ({"block": "not-base64!!!"}, {"block": ""}, {}):
-                    status, _, _, j = await asyncio.to_thread(
-                        _request, console, "POST", path, token, bad)
-                    assert status == 400 and j["ok"] is False
-        finally:
-            console.stop(); await node.stop()
-
-    async def test_relay_invite_and_join_endpoints(self):
-        node, console = await _make_console()
-        try:
-            _, token = await _login(console)
-            status, _, _, j = await asyncio.to_thread(
-                _request, console, "POST", "/api/relay/invite", token)
-            assert status == 200 and j["block"]
-            import base64 as _b64, json as _json
-            data = _json.loads(_b64.b64decode(j["block"]))
-            assert data["v"] == 3 and data["kind"] == "relay-inv"
-            # join with garbage → validation error surfaced
-            status, _, _, j = await asyncio.to_thread(
-                _request, console, "POST", "/api/relay/join", token,
-                {"block": "not-base64!!!"})
-            assert status == 400 and j["ok"] is False
-        finally:
-            console.stop(); await node.stop()
-
-    async def test_lan_discovery_toggle(self):
-        node, console = await _make_console()
-        try:
-            _, token = await _login(console)
-            status, _, _, j = await asyncio.to_thread(
-                _request, console, "POST", "/api/lan/discovery", token,
-                {"enabled": True})
-            assert status == 200 and j["enabled"] is True
-            assert node._lan_discovery is not None
-            status, _, _, _ = await asyncio.to_thread(
-                _request, console, "POST", "/api/lan/discovery", token,
-                {"enabled": False})
-            assert status == 200 and node._lan_discovery is None
-            # type-checked
-            status, _, _, _ = await asyncio.to_thread(
-                _request, console, "POST", "/api/lan/discovery", token,
-                {"enabled": "yes"})
-            assert status == 400
-        finally:
-            await node.stop_lan_discovery()
-            console.stop(); await node.stop()
-
     async def test_punch_toggle(self):
         node, console = await _make_console()
         try:
@@ -628,52 +509,6 @@ class TestManagement:
                 _request, console, "POST", "/api/punch", token, {"enabled": "yes"})
             assert status == 400
         finally:
-            console.stop(); await node.stop()
-
-    async def test_punch_keepalive_toggle(self):
-        node, console = await _make_console()
-        try:
-            _, token = await _login(console)
-            assert node._punch_keepalive is False
-            status, _, _, j = await asyncio.to_thread(
-                _request, console, "POST", "/api/punch/keepalive", token,
-                {"enabled": True})
-            assert status == 200 and j["keepalive"] is True
-            assert node._punch_keepalive is True
-            status, _, _, _ = await asyncio.to_thread(
-                _request, console, "POST", "/api/punch/keepalive", token,
-                {"enabled": "nope"})
-            assert status == 400
-        finally:
-            node.console_set_punch_keepalive(False)
-            console.stop(); await node.stop()
-
-    async def test_open_hole_endpoint(self):
-        node, console = await _make_console()
-        try:
-            _, token = await _login(console)
-            # no UDP listener yet → rejected
-            status, _, _, j = await asyncio.to_thread(
-                _request, console, "POST", "/api/punch/open", token,
-                {"endpoint": "93.184.216.91:9001"})
-            # One shape for every refusal on this API: the status says what
-            # kind, the sentence says why (`src/control/errors.py`).
-            assert status == 400 and j["error"]
-            await node.start_udp(0, "127.0.0.1")
-            node._udp_server._sock.sendto = lambda *a: None  # no real traffic
-            status, _, _, j = await asyncio.to_thread(
-                _request, console, "POST", "/api/punch/open", token,
-                {"endpoint": "93.184.216.91:9001"})
-            assert status == 200 and j["ok"] is True
-            assert j["host"] == "93.184.216.91" and j["port"] == 9001
-            assert ("93.184.216.91", 9001) in node._manual_holes
-            # malformed endpoint
-            status, _, _, j = await asyncio.to_thread(
-                _request, console, "POST", "/api/punch/open", token,
-                {"endpoint": "garbage"})
-            assert status == 400 and j["error"]
-        finally:
-            node._cancel_manual_holes()
             console.stop(); await node.stop()
 
     async def test_punch_requires_auth(self):
@@ -1453,105 +1288,48 @@ class TestPasswordChange:
                 console.stop(); await node.stop()
 
 
-class TestJoinTicket:
-    """Issuing a ticket and joining with it, from the console."""
+class TestInvitingAndJoining:
+    """Both go through the control plane; the routes of version 1 are gone."""
 
-    async def test_issuing_needs_a_session(self):
-        node, console = await _make_console()
-        try:
-            status, _, _, _ = await asyncio.to_thread(
-                _request, console, "POST", "/api/ticket", None, {"ttl": 600})
-            assert status == 401
-        finally:
-            console.stop(); await node.stop()
-
-    async def test_a_node_with_no_public_address_is_told_why(self):
-        """A 409 with an explanation, not a ticket that cannot work."""
-        node, console = await _make_console()
-        try:
-            _, token = await _login(console)
-            status, _, _, body = await asyncio.to_thread(
-                _request, console, "POST", "/api/ticket", token, {"ttl": 600})
-            assert status == 409
-            assert "public" in body["error"]
-        finally:
-            console.stop(); await node.stop()
-
-    async def test_a_reachable_node_issues_a_ticket_with_its_qr(self):
-        node, console = await _make_console()
-        node.reachability = lambda: [
-            {"transport": "tcp", "scope": "world", "anchor": "",
-             "address": "tcp://203.0.113.7:9000", "confirmed": True}]
-        try:
-            _, token = await _login(console)
-            status, _, _, body = await asyncio.to_thread(
-                _request, console, "POST", "/api/ticket", token, {"ttl": 600})
-            assert status == 200
-            from src import join_ticket
-            parsed = join_ticket.decode(body["ticket"])
-            assert parsed["uri"] == "tcp://203.0.113.7:9000"
-            assert body["qr_svg"].startswith("<svg")
-            # The code travels inside the ticket; repeating it would put it in
-            # one more place.
-            assert "code" not in body
-        finally:
-            console.stop(); await node.stop()
-
-    async def test_a_silly_lifetime_is_clamped_not_obeyed(self):
-        node, console = await _make_console()
-        node.reachability = lambda: [
-            {"transport": "tcp", "scope": "world", "anchor": "",
-             "address": "tcp://203.0.113.7:9000", "confirmed": True}]
-        try:
-            _, token = await _login(console)
-            _, _, _, body = await asyncio.to_thread(
-                _request, console, "POST", "/api/ticket", token, {"ttl": 10 ** 9})
-            from src import join_ticket
-            assert body["ttl"] == join_ticket.MAX_TTL
-        finally:
-            console.stop(); await node.stop()
-
-    async def test_joining_with_a_broken_ticket_is_refused_locally(self):
-        """A typo has to fail here, with a clear message, not by dialling some
-        random address."""
-        node, console = await _make_console()
-        try:
-            _, token = await _login(console)
-            status, _, _, body = await asyncio.to_thread(
-                _request, console, "POST", "/api/join", token,
-                {"ticket": "NOT-A-REAL-TICKET"})
-            assert status == 400
-            assert body["error"]
-        finally:
-            console.stop(); await node.stop()
-
-    async def test_a_join_that_reaches_nothing_is_not_reported_as_success(self):
-        """`join` returns as soon as the socket is open, and the endpoint used
-        to report that as success — so a join about to be refused for every
-        reason there is answered "Joined", and the operator was left with a
-        console that showed nothing connected and said nothing about why."""
-        node, console = await _make_console()
-        try:
-            _, token = await _login(console)
-            status, _, _, body = await asyncio.to_thread(
-                _request, console, "POST", "/api/join", token,
-                {"uri": "tcp://127.0.0.1:1", "code": "no-such-code"})
-            # A join that reaches nothing is `unavailable` — the node was
-            # asked, it tried, and the far end is not there. The sentence
-            # beside it names which of the five ways it failed.
-            assert status == 503
-            assert body["error"] == "that address could not be reached"
-        finally:
-            console.stop(); await node.stop()
-
-    async def test_joining_still_accepts_a_uri_and_a_code(self):
-        """The ticket adds to the full join, it does not replace it."""
+    @pytest.mark.parametrize("path", [
+        "/api/invite", "/api/invite/block", "/api/ticket", "/api/join",
+        "/api/join/block", "/api/relay/invite", "/api/relay/join",
+        "/api/connect/request", "/api/connect/accept", "/api/connect/complete",
+        "/api/lan/discovery", "/api/addressing/dynamic", "/api/punch/open"])
+    async def test_the_old_ways_in_are_gone(self, path):
         node, console = await _make_console()
         try:
             _, token = await _login(console)
             status, _, _, _ = await asyncio.to_thread(
-                _request, console, "POST", "/api/join", token, {"uri": "tcp://"})
-            assert status == 400          # uri and code required, as before
+                _request, console, "POST", path, token, {"enabled": True})
+            assert status == 404
+        finally:
+            console.stop(); await node.stop()
+
+    async def _ask(self, console, token, op, **params):
+        _, _, _, answer = await asyncio.to_thread(
+            _request, console, "POST", "/api/control", token,
+            {"v": 1, "id": "1", "op": op, "params": params})
+        return answer
+
+    async def test_a_code_is_read_and_a_mistake_named(self):
+        node, console = await _make_console()
+        try:
+            _, token = await _login(console)
+            read = await self._ask(console, token, "join.read", text="ABCD")
+            assert read["ok"] and read["result"]["why"] == "length"
+            wrong = await self._ask(console, token, "join.read", text="nmesh2:x")
+            assert wrong["result"]["why"] in ("cut", "damaged")
+        finally:
+            console.stop(); await node.stop()
+
+    async def test_a_refusal_to_invite_reaches_the_page_with_its_reason(self):
+        node, console = await _make_console()
+        try:
+            _, token = await _login(console)
+            answer = await self._ask(console, token, "invite.create", form="short")
+            assert not answer["ok"] and answer["detail"]["why"] == "no_network"
+            assert "no_session" not in answer["detail"]
         finally:
             console.stop(); await node.stop()
 
@@ -2728,35 +2506,6 @@ class TestAddressRetryEndpoints:
                 {"id": target.raw.hex(), "uri": "tcp://169.254.169.254:80"})
             assert status == 400
             assert "not an address of that node" in body["error"]
-        finally:
-            console.stop(); await node.stop()
-
-    async def test_dynamic_addressing_toggles_and_shows_up_in_the_snapshot(self):
-        node, console = await _make_console()
-        try:
-            _, token = await _login(console)
-            _, _, _, state = await asyncio.to_thread(
-                _request, console, "GET", "/api/state", token)
-            assert state["dynamic_address"] is False
-            status, _, _, body = await asyncio.to_thread(
-                _request, console, "POST", "/api/addressing/dynamic", token,
-                {"enabled": True})
-            assert status == 200 and body["enabled"] is True
-            assert node.dynamic_address is True
-            _, _, _, state = await asyncio.to_thread(
-                _request, console, "GET", "/api/state", token)
-            assert state["dynamic_address"] is True
-        finally:
-            console.stop(); await node.stop()
-
-    async def test_dynamic_addressing_refuses_anything_but_a_boolean(self):
-        node, console = await _make_console()
-        try:
-            _, token = await _login(console)
-            for payload in ({}, {"enabled": "yes"}, {"enabled": 1}, {"enable": True}):
-                status, _, _, _ = await asyncio.to_thread(
-                    _request, console, "POST", "/api/addressing/dynamic", token, payload)
-                assert status == 400, payload
         finally:
             console.stop(); await node.stop()
 

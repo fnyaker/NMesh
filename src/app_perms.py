@@ -249,6 +249,8 @@ MODULE_SCOPE = {
     "alerts": ("readstate.alerts", "control.diagnostics"),
     "trust": ("readstate.trust", "control.trust"),
     "join": ("readstate.trust", "control.trust"),
+    "invite": ("readstate.trust", "control.trust"),
+    "members": ("readstate.trust", "control.trust"),
     "keys": ("readstate.trust", "control.updates"),
     "releases": ("readstate.updates", "control.updates"),
     "updates": ("readstate.updates", "control.updates"),

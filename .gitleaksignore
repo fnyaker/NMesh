@@ -4,6 +4,8 @@
 89c8d6d6aa4989e9a3e12f081c7fc8405a5815f6:tests/test_fleet_state.py:private-key:277
 89c8d6d6aa4989e9a3e12f081c7fc8405a5815f6:tests/test_console_fleet.py:private-key:409
 7f03db166e6b88f111ef1a12582a68fcd47830cc:tests/test_fleet_provision.py:private-key:223
+# Published test vectors of the version 2 protocol draft, made from fixed seeds.
+# On another branch, but the scan reads every branch the checkout fetched.
 # Reference vectors of the version 2 specification: keys and messages made for the
 # vectors alone, so that two implementations can be compared.
 875c1b49398b9dd3fdeb94c7494fb245fbee17ad:tests/vectors/v2/vectors.json:generic-api-key:41

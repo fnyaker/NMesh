@@ -16,6 +16,7 @@ from src.node import (MeshNode, HANDSHAKE, HANDSHAKE_ACK, FOUND_NODE,
 from src.packet import Packet
 from src.routing import NodeEntry
 from tests.conftest import FakeTransport, make_manager, make_node
+from tests.network_kit import v1_members
 
 
 # ---------------------------------------------------------------------------
@@ -151,18 +152,16 @@ class TestCertStore:
 # ---------------------------------------------------------------------------
 
 class TestNodeHandshakeCertIntegration:
-    @pytest.mark.parametrize("invited", [True, False])
-    async def test_a_stranger_gets_a_link_only_by_invitation(self, invited):
-        """The same handshake twice: the chain it presents reaches no root the
-        server trusts, so only an accepted invitation lets it in."""
+    @pytest.mark.parametrize("known", [True, False])
+    async def test_a_v1_link_needs_a_chain_to_a_root_we_trust(self, known):
+        """The same handshake twice. Nothing else lets a v1 node in."""
         node_a, fake_a = await make_node()
         node_b, fake_b = await make_node()
-
-        import os
+        if known:
+            v1_members(node_b, node_a)
         challenge = os.urandom(32)
         node_b._peers[0].pending_challenge = challenge
         node_a._peers[0].received_challenge = challenge
-        node_b._peers[0].invite_accepted = invited
 
         await node_a.initiate_handshake(node_a._peers[0])
         hello = next(p for p in fake_a.sent if p.type == HANDSHAKE)
@@ -171,39 +170,8 @@ class TestNodeHandshakeCertIntegration:
         answered = [p for p in fake_b.sent if p.type == HANDSHAKE_ACK]
         await node_a.stop()
         await node_b.stop()
-        assert b_peer.authenticated_id == (node_a.id if invited else None)
-        assert len(answered) == (1 if invited else 0)
-
-    async def test_handshake_with_invite_accepted_issues_cert(self):
-        """Post-invite handshake: server issues cert, client stores it, and from
-        then on proves its membership with it."""
-        node_a, fake_a = await make_node()
-        node_b, fake_b = await make_node()
-
-        import os
-        challenge = os.urandom(32)
-        node_b._peers[0].pending_challenge = challenge
-        node_a._peers[0].received_challenge = challenge
-        node_b._peers[0].invite_accepted = True
-        node_a._peers[0].joined_by_invite = True
-        assert not node_a._cert_store.is_root(node_b.id)
-
-        await node_a.initiate_handshake(node_a._peers[0])
-        hello = next(p for p in fake_a.sent if p.type == HANDSHAKE)
-        await node_b._handle_handshake(node_b._peers[0], hello)
-        ack = next(p for p in fake_b.sent if p.type == HANDSHAKE_ACK)
-        await node_a._handle_handshake_ack(node_a._peers[0], ack)
-        await node_a.stop()
-        await node_b.stop()
-        assert node_a._peers == [] or node_a._peers[0].authenticated_id == node_b.id
-        assert node_a._cert_store.is_root(node_b.id)
-        issued = [cert for cert in node_a._cert_store._certs[node_a.id.raw]
-                  if cert.issuer_id == node_b.id]
-        assert len(issued) == 1
-        server = CertStore(node_b.id)
-        server.add_root(node_b.id)
-        assert server.verify_chain(
-            [issued[0], node_b._identity.self_signed_cert()]) == node_b.id
+        assert b_peer.authenticated_id == (node_a.id if known else None)
+        assert len(answered) == (1 if known else 0)
 
 
 # ---------------------------------------------------------------------------

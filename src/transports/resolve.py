@@ -24,7 +24,7 @@ import os
 import socket
 import threading
 
-from ..ip_utils import split_host_port
+from ..ip_utils import _fmt_host, gossip_address_ok, split_host_port
 from ..mesh.constants import DNS_ADDRESSES_MAX, DNS_LOOKUPS_MAX, DNS_TIMEOUT
 
 
@@ -186,6 +186,32 @@ async def resolve(host: str, port: int, *, family: int = socket.AF_UNSPEC,
     if not out:
         raise ResolveError(f"could not resolve {host!r}: no usable address")
     return out
+
+
+async def pinned(uri: str, our_networks) -> str | None:
+    """An address a peer named, ready to dial: a name replaced by one of its
+    addresses that `gossip_address_ok` takes, or None if it has none.
+
+    Dial what this returns, never the name again: whoever holds the name may
+    answer the second lookup with an address of our own network."""
+    if not gossip_address_ok(uri, our_networks):
+        return None
+    scheme, _, rest = uri.partition("://")
+    try:
+        host, port = host_port(rest)
+    except ValueError:
+        return uri                      # not an address of IP
+    if numeric(host, port) is not None:
+        return uri
+    try:
+        found = await resolve(host, port)
+    except OSError:
+        return None
+    for _family, sockaddr in found:
+        there = f"{scheme}://{_fmt_host(literal(sockaddr))}:{port}"
+        if gossip_address_ok(there, our_networks):
+            return there
+    return None
 
 
 def literal(sockaddr: tuple) -> str:

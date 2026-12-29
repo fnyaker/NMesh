@@ -78,8 +78,9 @@ const CHANNEL = {
 
   // What a refusal from *over there* means for the context we are in.
   //   unauthorized — that node dropped our session; nothing here will work
-  //   conflict     — there is no session to that node any more (or no fleet
-  //                  app to carry one), which is the same dead end
+  //   conflict     — with `no_session`: there is no session to that node any
+  //                  more (or no fleet app to carry one), the same dead end.
+  //                  Without it, an answer: the node cannot do this as it is
   //   unavailable  — it did not answer *this time*; said in the strip, and
   //                  handed back only after `MISSES` in a row spanning
   //                  `LOST_AFTER`
@@ -87,7 +88,8 @@ const CHANNEL = {
   judge(reply){
     if(!CONTEXT.node) return;
     if(reply.ok || reply.code !== "unavailable"){
-      if(reply.code === "unauthorized" || reply.code === "conflict"){
+      if(reply.code === "unauthorized" ||
+         (reply.code === "conflict" && (reply.detail || {}).no_session)){
         this.misses = 0; this.failingSince = 0;
         CONTEXT.lost(reply.error || "");
         return;

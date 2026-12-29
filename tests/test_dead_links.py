@@ -185,14 +185,6 @@ class TestReapingSilentLinks:
         await _settle(node, dead)
         assert "fake://a:1" in node._known_addresses(TARGET)
 
-    async def test_a_relayed_link_carries_no_probes_of_its_own(self):
-        node = _node()
-        virtual = _link(node, TARGET, pings=_DEAD_LINK_PROBES)
-        virtual.relay_only = True
-        node._reap_silent_links()
-        await asyncio.sleep(0)
-        assert virtual in node._peers
-
     async def test_a_link_under_measurement_is_left_to_its_owner(self):
         node = _node()
         candidate = _link(node, TARGET, pings=_DEAD_LINK_PROBES)

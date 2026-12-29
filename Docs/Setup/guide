@@ -213,8 +213,8 @@ public_address = 203.0.113.10
 port is the one the outside sees for **TCP**; without one each listener keeps its
 own. In Docker the same thing is `NMESH_PUBLIC_ADDRESS`, and
 `docker/docker-compose.yml` publishes 9000/tcp and 9001/udp. It is read at
-startup. Invitations use it and say it is unverified until a node outside has
-reached it. The default listener is IPv4 only, and so is what is announced for
+startup. A long invitation uses it and says it is unverified until a node outside has
+reached it; a short code is only ever made of an address another node just reached. The default listener is IPv4 only, and so is what is announced for
 it.
 
 If a port is already taken the node starts anyway, prints `NOT LISTENING` with
@@ -300,10 +300,25 @@ bar sets the live ones a battery cares about in one move.
 `fleet` and `no_chat` act when **the setting itself changes**, in both
 directions: what is chosen afterwards on the Apps page is kept across restarts
 until the setting moves again. `stun = false` means no packet to a STUN server
-at all, the keepalive of a punched mapping (`punch_keepalive`) included.
+at all: two nodes behind boxes then find each other only with the help of members
+that have a public UDP address.
 
-**Network → Reachability** writes the same file: hole punching (`no_punch`), the
-NAT keepalive, LAN discovery, UDP (`udp`, `no_udp`), and the addresses listened
+**When this machine cannot find its network any more.** It remembers the addresses of
+the members it met. If all of them may change (home connections), name some that do
+not, best a public server of the network:
+
+```
+entry_points = tcp://203.0.113.10:9000 home.example.org:9000
+```
+
+Up to 16, separated by spaces or commas; a bare `host:port` is TCP; applied without a
+restart (`--entry-points` on the command line). They are only places to look: whoever
+answers must prove it is a member.
+
+`lan_discovery`, `dynamic_address` and `punch_keepalive` are gone. In an old file they are reported and
+dropped at the next change.
+
+**Network → Reachability** writes the same file: hole punching (`no_punch`), UDP (`udp`, `no_udp`), and the addresses listened
 on. The first TCP address is `listen`; removing it sets `no_listen` rather than
 losing it. Every other address goes in `also_listen`, URIs separated by spaces:
 
@@ -547,6 +562,61 @@ detection, privileges, paths, account creation and the generated units without
 installing anything (`tests/test_install_script.py`); `tests/test_install_lifecycle.py`
 runs it for real in a directory of its own, conversions of an older install included.
 
+## Making a network
+
+Installing gives a machine that belongs to no network.
+
+1. **Create it, once**, on the machine that will be the main one: **Network → Members**,
+   or `nmeshctl network create NAME`. Pick one that you keep: it alone can name the
+   machines that may invite, close version 1 and remove a stolen machine.
+2. **Keep a copy of its `node.key`** (in the state directory) off that machine. With it a
+   dead main machine is brought back; without it the network goes on, and its list of
+   inviting machines never changes again. Never run the copy beside the original: two
+   machines with one key sign contradictory decisions, and every member raises an alert.
+3. **Let a second machine invite**: *Let it invite* on the Members page, or
+   `nmeshctl members designate NODE`. Take one that is always on and that you trust
+   fully: it can let anybody in. Memberships are renewed by these machines.
+4. **Invite the others**: a short code for a machine in front of you, a long invitation
+   for the rest. At least one machine must be reachable: a public address, port 9000
+   open, or the same local network as the newcomer.
+
+To put a machine out: *Ban* on the Members page, or `nmeshctl members ban NODE`, on any
+machine that may invite. If the machine that was stolen could itself invite, the main
+one removes its authority: everything it signed falls with it, and the page shows first
+who it had let in, so that you keep those you recognise.
+
+A membership lasts a year and renews itself past its half, as long as one of the
+inviting machines is met. After that the machine needs a new invitation.
+
+## Moving a network to version 2
+
+A network made by an NMesh of version 1 (0.4.x) keeps working while it moves: updated machines speak version
+1 to those that are not. A machine not updated knows nothing of the new documents. Take
+them in this order.
+
+0. **Before touching anything, let in the machines that are still waiting**, a laptop
+   for instance, with the version they and the network have. Once the machine that
+   invites is updated it makes version-2 invitations only, and an old machine cannot use
+   one.
+1. **The main machine: back up its state directory, `node.key` first, then update
+   it.** It is the root of the version-1 network. On any machine, the Members page of
+   the new version names it. Create the network there and tick the machines that are
+   yours: they become members at once.
+2. **The public one next**, the machine others can reach. *Let it invite*: from here on
+   invitations have a machine that can answer.
+3. **All the others.** Each finds the network by itself, because the main machine is the
+   root it already trusts. If one asks *Which network is yours?*, compare the mark.
+4. When every machine shows as a member and works well, **confirm version 2 on each**,
+   from its own console. The others then refuse version 1 with it. It can be undone; if
+   you must go back to an older NMesh on it, undo this first (or
+   `nmeshctl link forget-v2 NODE` on the machines that refuse it).
+5. On the main machine, **close version 1**. Machines still listed as *Machines of
+   version 1 not let in yet* would be cut off: accept them first. From a terminal the
+   closing is refused until each is let in or named after `--given_up`.
+
+Until step 5 the network keeps the weaknesses of version 1, its unencrypted links
+between machines not updated included.
+
 ## Updating from GitHub
 
 A node can check whether a newer release exists and install it — **never without
@@ -638,7 +708,7 @@ docker compose -f docker/docker-compose.yml up -d
 | Port | What | Published |
 |---|---|---|
 | `9000/tcp` | mesh | everywhere |
-| `9001/udp` | mesh: direct links, hole punching | everywhere |
+| `9001/udp` | mesh: direct links; also between two machines behind boxes, with no port to open | everywhere |
 | `8787/tcp` | console | the host's loopback; `ssh -L 8787:127.0.0.1:8787 you@server` from elsewhere |
 
 The settings file is `/data/nmesh.conf` (`NMESH_CONFIG`), in the volume beside

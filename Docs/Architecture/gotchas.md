@@ -94,6 +94,7 @@ area, keep the fix — and if you add one, document it here.
 - [Eight addresses, all TCP](#eight-addresses-all-tcp)
 - [Integration tests that shared a port](#integration-tests-that-shared-a-port)
 - [Joining and moving: what kept a laptop out](#joining-and-moving-what-kept-a-laptop-out)
+- [Version 2: links, sessions and documents](#version-2-links-sessions-and-documents)
 - [Neighbourhood maintenance](#neighbourhood-maintenance)
 - [Docker: who owns a stack, and what an update must keep](#docker-who-owns-a-stack-and-what-an-update-must-keep)
 
@@ -129,10 +130,7 @@ A `CHALLENGE` arriving on a link we accepted and challenged ourselves is proof
 neither end will dial, so `_end_double_accept` ends it: the FIN tells the far
 end, and the next dial opens the link the normal way. **Not** by taking the
 dialler's part instead — that answers a datagram from any source address with a
-~21 kB handshake, a reflector. And **not** by sweeping every unauthenticated link
-on a timer: a relayed join's links (`relay_only` on the joiner, the joiner's
-link on the relay) stay unauthenticated on purpose for as long as the join's
-session lives. Relayed virtual peers are exempt here for the same reason.
+~21 kB handshake, a reflector.
 
 ### Two listeners accepting each other, without end
 The guard above ends a double accept once. Seen live (`BUGSVULNS.MD` 70): two
@@ -339,8 +337,8 @@ Waiting for a clock to come round is not the same as waiting for the thing you
 are waiting for.
 
 So each of these waits on an `asyncio.Event`, or on the moment the next piece of
-work is genuinely due (`_e2e_retry_wait`, `_retry_wait`) — the shape
-`_reconnect_loop` and `_neighbor_maintenance_loop` already had. Three traps come
+work is genuinely due (`_e2e_retry_wait`, `_links_wait`) — the shape
+the reconnect loop and `_neighbor_maintenance_loop` already had. Three traps come
 with it, and all three are cheap to hit.
 
 ### A due-time loop with no floor is a busy loop
@@ -360,11 +358,11 @@ it was told about. Anything mutated before the wake is visible to a read that
 happens after the clear, so this order cannot miss one.
 
 ### A loop asleep on "nothing can ever be due" still needs a ceiling
-`_address_retry_loop` waits indefinitely when no medium wants retries — which
+The retry of quiet addresses has nothing to wait for when no medium wants it — which
 is true until somebody changes a setting, through a path that has to remember to
 wake it (`TransportManager.on_settings_changed`). A path that forgets is a
 feature that never turns on, with nothing anywhere saying why.
-`_RETRY_IDLE_MAX` bounds that to a delay instead of a fault. The wake is what
+`_LINKS_IDLE_MAX` bounds that to a delay instead of a fault. The wake is what
 makes it prompt; the ceiling is what makes it recoverable.
 
 ## A probe count is not a timeout
@@ -509,8 +507,8 @@ skip the merge. It returned the same answer for a fraction of the cost, and it
 quietly dropped something `add` was also doing: **re-appending the entry to its
 k-bucket.**
 
-Bucket position *is* the eviction order (`oldest` is `_entries[0]`, and that is
-what `evict_oldest` takes). So being heard from is what has always kept a node
+Bucket position *is* the eviction order (among the entries that may go,
+`RoutingTable._make_room` takes the front one). So being heard from is what has always kept a node
 out of the firing line. After the change, the peer we probe ten times a
 second — the one we have the most evidence is alive — sat first in the queue
 while an id a stranger merely *mentioned* was promoted past it. In a table
@@ -614,7 +612,7 @@ precondition looked like part of the world rather than part of the work.
 
 ## A recovery phase that ends hands the work on — to nobody
 
-`_reconnect` chased a lost identity hard for `_RECONNECT_WINDOW = 120 s` and
+The reconnect book chased a lost identity hard for `_RECONNECT_WINDOW = 120 s` and
 then dropped it, and the comment said what the handover was: *after that the
 ordinary machinery still holds the identity, its addresses and its on-demand
 path*. Every word of that is true and none of it dials. The "ordinary
@@ -633,7 +631,7 @@ it, because the thing it named was off by default.
 > be running.** Follow the handover in the code — not in the comment — until
 > you reach something that actually dials, writes or sends on a stock node.
 
-The chase now slows instead of stopping (`_reconnect_delay`: one ladder, two
+The chase now slows instead of stopping (`LinkBook.ended`: one ladder, two
 ceilings). The same reading applies to a bounded book: sixteen identities at
 one dial per five minutes is what being ready for a node that vanished for an
 afternoon costs, and it does not grow with the network.
@@ -672,8 +670,9 @@ whole time, three hundred lines away.
 
 ## The address that works for us is not the address to hand out
 
-A relay-invite block carries "relays the joiner can reach us through", and
-`_select_relays` filled it with the `remote_addr` of the links *this* node had
+(The mechanism is gone with version 1's invitations; the mistake is not.) A
+relay-invite block carried "relays the joiner can reach us through", and it was
+filled with the `remote_addr` of the links *this* node had
 dialled — commented "we reached them, so a joiner likely can too". On a mesh
 whose peers are mostly on the same LAN, that is a list of `192.168.x.y`, posted
 to somebody on a different network. The joiner tried each one, could not
@@ -757,7 +756,7 @@ locally by string concatenation and then gossiped as fact.
 > and it is the second kind that travels furthest before anyone doubts it.
 
 The tell that it was always known: `public_endpoints()`, four hundred lines
-away, already refused to put an unconfirmed address in a join ticket, and said
+away, already refused to put an unconfirmed address in an invitation, and said
 why — *we think this address is public is not the same as an inbound connection
 arrived on it*. The rule existed; one caller applied it and the other did not.
 When you find a rule stated in one place, grep for the other places that need
@@ -780,7 +779,7 @@ Two smaller traps came out of the same fix:
 
 `_ensure_route_to(target, timeout=_ON_DEMAND_TIMEOUT)`. Five seconds, and the
 name says exactly who that is for: a packet is queued behind an on-demand dial.
-Both recovery loops — `_reconnect_pass` and `_maintain_neighbors` — took the
+Both recovery loops — reconnection and `_maintain_neighbors` — took the
 default, because a default is what you take when you have no opinion, and
 neither of them had been asked to have one.
 
@@ -1236,7 +1235,8 @@ reply ever left**. From the **fifth** certified node in the table onwards, every
 degraded to direct peers only as it grew. No log, no red test — the test
 topologies had 2-5 nodes, just under the cliff.
 → A **budgeted** reply (`_FOUND_NODE_MAX_BYTES`) and certificates shared through
-a pool (`_EntryPacker`); entries with no chain skipped. See `routing.md`.
+a pool (`_EntryPacker`); entries with no chain skipped unless a version-2 document
+speaks for the node. See `routing.md`.
 **Anything packing N certificates into a packet must be bounded in bytes, and
 checked by a test with N > 5.**
 
@@ -1277,6 +1277,11 @@ written:
   what correctness needs — and stops it in the background.
 - the three gossip handlers fanned out with `await p.send(...)` over every peer,
   so one peer's full send buffer stalled the link the announce arrived on.
+
+The last case of it was the ordinary one: a forward, or a `PONG`, awaited the send on
+a full link for up to ten seconds while the link it came from read nothing.
+`_Peer.post` never waits and `_Peer.pass_on` waits a second at most, once per stuck
+link ([`transports.md`](transports.md#the-way-out-of-a-link-meshsendingpy)).
 
 **The rule generalises: a handler's job is to decide, not to wait.** Anything
 that dials, stops a link, writes to disk or talks to every peer goes through
@@ -1473,16 +1478,19 @@ Two things that did not work, kept because each looked right:
 
 ## Hole punching (see also `transports.md`)
 
-- **Do not delete `_punch_pending` when the peer's UDP address is unknown** (a
-  relay that only knows the TCP link → an empty address). The initiator (the
-  larger NodeID) must keep its state to complete the punch from the incoming
-  PROBE. Deleting it blocked the punch deterministically (especially on 3.12).
-- **De-duplicate initiator transports**: both peers often punch at the same time
-  → a risk of two `UDPTransport`s to the same address racing each other (neither
-  authenticates).
-- **Kick in a burst**: opening the punched link with ONE keepalive was fragile
-  (one lost UDP datagram = a lost punch). `_kick_punched_link` sends a bounded
-  burst.
+- **A relay cannot say where to look.** It sees one TCP connection of ours, whose
+  port says nothing of our UDP one. The first version sent each node the other's
+  address *as its relay saw it* and never worked between two ordinary boxes; on
+  loopback, where every port is reachable, its tests passed. Test this with boxes:
+  `tests/boxes.py`, `tests/lab/test_boxes.py`.
+- **Ask from the socket that will be used.** A box maps sockets, not machines.
+- **An answer must repeat what was sent to that address.** Otherwise a copy sent on
+  from elsewhere names a way that leads nowhere.
+- **One side opens.** Both opening gives two transports to one address, and neither
+  authenticates.
+- **Knock more than once**: one lost datagram must not be a lost link.
+- **A task cancelled before its first step runs no `finally`.** Clean up in a done
+  callback (`_meeting_over`).
 
 ## A test that corrupts something must corrupt it whatever was there
 
@@ -1528,15 +1536,10 @@ The suite runs in parallel (`pytest-xdist`, `-n auto`, configured in
   tests must bind an **ephemeral** port (`:0`) and then read the port back (see
   the TCP/UDP fixtures in `tests/test_*_transport.py`). One fixed port for one
   unique test is fine; a shared fixed port is not.
-- **LAN broadcast = crosstalk between workers.** Tests that send or listen on
-  `DISCOVERY_PORT` hear each other. They are pinned to a single worker with
-  `pytestmark = pytest.mark.xdist_group("lan_discovery")` (+ `--dist loadgroup`).
-  Any new broadcast test must join that group.
-- **…and crosstalk with the host.** A developer machine that runs a real NMesh
-  node has an answerer on `DISCOVERY_PORT`; a test that expects silence hears
-  it and fails for the host, not for the code. `tests/test_lan_discovery.py`
-  patches the port to one free UDP port per test. Pin the premise the same way
-  for any new discovery test; the suite must not assume an idle machine.
+- **A broadcast, or any well-known port, is shared with the host.** Workers hear each
+  other, and a developer machine that runs a real NMesh node answers too: the test
+  then fails for the host, not for the code. Patch the port to a free one per test;
+  the suite must not assume an idle machine.
 - **No real network in tests.** The autouse fixture `_no_public_network_probes`
   (`tests/conftest.py`) neutralises `discover_public_ip` and the STUN probe → no
   Internet dependency, no risk of a freeze. Do not work around it without a
@@ -1598,7 +1601,7 @@ same shape, four more times:
 | `_rate_key` | `remote_ip()` is a `str` | `AttributeError` on the pre-auth rate limiter |
 | `_idle_ceiling` | `idle_timeout()` is a number | `TypeError` inside the keepalive sweep |
 | `_Peer._loop` | `receive()` is a `Packet` | link down, task exception nobody retrieved, peer never charged |
-| `reachability()` | a server answers descriptors | a `TypeError` in the console, the join ticket and the addressing logic |
+| `reachability()` | a server answers descriptors | a `TypeError` in the console, the invitation and the addressing logic |
 | `AppHost._start` | a factory answers `(app, bridge)` | `app, bridge = built` raised through `apply()`, which on start-up is the node |
 
 All of them now go through one reader — `src/transports/medium.py` for a medium,
@@ -2273,7 +2276,7 @@ A UDP queue that stayed full for `_SEND_WAIT` raised `ConnectionError("udp send
 queue full")` — the exception every caller reads as "the link died" — and
 `_send_to_candidates` tore the link down for it. Under load, which is precisely
 when a queue is full, a working link became a dropped link, a reconnect, a
-~400 kB catch-up of every announce the node holds (see `BUGSVULNS.MD`), and a
+~400 kB catch-up of every announce the node holds (`catchup.py` ended that one), and a
 congested link again. The medium now raises `LinkBusy` (not a
 `ConnectionError`), and routing tries the next candidate and keeps the link.
 
@@ -2645,6 +2648,11 @@ running X.
 - **A record *says* what a package holds.** An agreement counted over source
   digests taken from directory records is an agreement over claims. The digest is
   recomputed from the bytes that arrived, just before they are installed.
+- **An orderly stop is not a stop on purpose.** A version that dies on an
+  exception goes through the same `Shutdown` as `systemctl stop`, and that stop
+  took its start off the trial's count: a release that raised at every start was
+  started for ever and never undone. Only a signal or a restart says "clean"
+  (`Shutdown.asked`). The tests had only ever killed the process.
 - **A unit that says "something will restart you" has to mean it.** OpenRC's
   service used `command_background=true`: start-stop-daemon starts a process and
   forgets it. The unit exported `NMESH_SERVICE_MANAGED=1`, so the node exited
@@ -2881,9 +2889,8 @@ a mount, goes through `fleet_host.HostWorker`. Two traps in doing so:
 `advertised_uris()` expands each wildcard listener over every local address,
 TCP's listener first; a live host with a VPN, Tailscale and a dozen Docker and
 libvirt bridges advertised 32 URIs. Every bounded list cut it by position — a
-PING to eight, a join block to sixteen — so what actually left the node was
-TCP only: no peer ever heard a UDP address of ours from us, and a join block
-offered the host nothing to open a hole towards. The console showed all 32, so
+PING to eight — so what actually left the node was TCP only: no peer ever heard a
+UDP address of ours from us. The console showed all 32, so
 the list looked right wherever anybody looked. Bounded lists now go through
 `announced_uris()` (`ip_utils.announcement_order`), which gives each medium its
 turn. → When a list is cut, check what the cut keeps, not only what the full
@@ -2907,14 +2914,13 @@ chunks past the count and never completed.
 ## Integration tests that shared a port
 
 Two integration failures read as load for months and were not: `test_fleet` and
-`test_idle_chatter` both listened on TCP 19341, and `test_relay_invite` listened
-on `base + 1` after reserving only `base`. Under xdist the loser of the bind
-times out waiting for a session (or, for the ticket, falls back to the relay),
-most runs, and never serially. `tests/test_integration_ports.py` read only the
+`test_idle_chatter` both listened on TCP 19341, and a third test listened on
+`base + 1` after reserving only `base`. Under xdist the loser of the bind times out
+waiting for a session, most runs, and never serially. `tests/test_integration_ports.py` read only the
 `127.0.0.1:NNNN` form and the fleet port went to `_linked_pair` as a bare
 number; it now claims a bare 19xxx call argument as well. `free_port(n)`
 reserves the block a test actually uses. Two unit tests
-(`test_lan_discovery`, `test_ipv6_autonat`) still picked a port with
+(one was `test_ipv6_autonat`) still picked a port with
 `random.randint(20000, 40000)`, inside the kernel's ephemeral range, and failed
 about one run in twelve with "connection refused"; they use `free_port()` now,
 and the same guard file refuses a random port pick anywhere under `tests/`.
@@ -2961,13 +2967,13 @@ something else from outside.
 - **Spend a single-use code when the join completes**, not when it is presented:
   every broken link in between burnt an invitation. And write the membership
   down before the other end can spend it.
-- **An old relay refuses in silence.** No answer means *unconfirmed*, neither yes
-  nor no; say so instead of choosing one.
+- **No answer is neither yes nor no.** An old node refuses in silence. Say
+  *unconfirmed* instead of choosing one.
 
 **Addresses**
 
-- **Somebody answered is not we answered.** A punch names the *other* node's
-  address; both ends used to keep it as their own.
+- **Somebody answered is not we answered.** The first hole punch named the *other*
+  node's address; both ends used to keep it as their own.
 - **Global is not outside.** Every IPv6 address of a home network is global, and
   a neighbour on the same prefix dialling one proves nothing about the internet.
 - **Noise is not a move.** A container bridge appearing, or STUN answering from
@@ -2992,8 +2998,9 @@ something else from outside.
   leaves the far end holding the link until its timeout.
 - **The first frame sets the cursor.** A receiver that assumes the sequence
   starts at zero loses a link whose first datagram was lost.
-- **A relayed virtual link has no medium to time out.** It needs a deadline of
-  its own, or one failed join blocks the next.
+- **An exchange that never finishes needs a deadline of its own.** The medium's
+  timeout is reset by any byte, so the exchange counts its own ten seconds
+  (`V2_EXCHANGE_SECONDS`).
 - **Copy on the loop, write in the thread.** A table that changes while a thread
   walks it raises, the guard swallows it, and the write never happened. Clear the
   dirty flag when copying, set it again when the disk refuses.
@@ -3002,27 +3009,62 @@ something else from outside.
 
 **At the edges**
 
-- Control-plane `text` stops at 200 characters: a ticket or a block is a `blob`.
+- Control-plane `text` stops at 200 characters: an invitation is `pasted`, a type of its own.
 - `Permissions-Policy: camera=()` turns the QR scanner off in silence.
 - liboqs-python pads short inputs with zeros: check exact lengths first.
 
+## Version 2: links, sessions and documents
+
+- **A loop that sleeps while nothing is open cannot be what opens the first thing.**
+  `_sealing_loop` rests when there is no sealed link and no session. Whatever must run
+  on a node with nobody around it has to count as work (`_invites_busy`): the
+  operator's `entry_points` were never dialled by the one node they are for.
+- **A newcomer's link is the only copy of its last word.** Dropping it as a duplicate
+  before `JOINED` left the invitation open. The collapse waits for it.
+- **Take the counter when the medium takes the frame**, not when the packet is
+  queued: a full queue drops frames, and on a stream a gap in the counter closes the
+  link.
+- **Which session to send on is not decided by who dialled.** Two ends that dial at
+  once agree by sending on the one last heard on, and only then.
+- **A limit measured between two dates of a document limits nothing if the first may
+  be in the future**: `V2_AHEAD_MAX`.
+- **"No confirmation is missing" is a claim about a list.** Read what the list leaves
+  out before acting on it being empty: closing version 1 cut off machines nobody had
+  named.
+- **A success that does not last is a failure.** A link that came up cleared the
+  back-off, so a peer that shook hands and hung up was dialled twice a second for
+  ever. What the chase cost is kept until the link has lasted `_LINK_LASTED`.
+- **A verdict that came too early.** Judging at RESP and acting at WELCOME left the
+  other end to choose how long lay between, and a ban in that time was missed. Judge
+  where the link goes up (`_judged_since`). The same for version 1: who answers is
+  known only from the answer, so COMMIT and bans are asked again there.
+- **A quota is charged after the proof, not before.** Ten forged datagrams spent the
+  exchanges of the address they were forged from.
+- **Work that must happen cannot go through a pool that drops** (`_spawn_bounded`).
+  One pass of `_judge_again` dropped under load left its flag up, and no ban cut a
+  link again until the restart.
+- **"Nothing changed since" is not "it was written".** `_keep_network` read the dirty
+  flag after its write: a session that opened meanwhile made it say the disk had
+  refused, and a joiner forgot the network it had just entered.
+- **A node does not dial one it has a link to**, so a second link from it means the
+  first is dead, however young: sixty seconds of benefit of the doubt kept a laptop
+  that had just changed network out for that minute.
+
 ## Neighbourhood maintenance
 
-- **Two dialers, one address.** `_pending_connections` stops two
-  `_ensure_route_to` racing for one node, but the address-retry loop calls
-  `_dial_uri` directly, so with `retry_interval` set it and the neighbour loop
-  opened the same address twice, two milliseconds apart, and waited out the same
-  timeout twice (seen live on 0.4.66: `tcp://203.0.113.57:9000`,
-  `udp://203.0.113.10:42488`, both doubled). `_dial_uri` now coalesces on
-  `(node, address)`; see *One dial per address at a time* in `transports.md`.
-
+- **Two dialers, one address.** Five background loops kept five lists of nodes to
+  dial, and two of them opened the same address two milliseconds apart and waited
+  out the same timeout twice (seen live on 0.4.66). `_dial_uri` coalesces on
+  `(node, address)`; since then the loops are one, with one owner per node
+  (`mesh/links.py`). **A new reason to dial in the background is a `Reason` in
+  that book, never another loop.**
 - The distant-bucket scan uses `routing.get_closest(target, k)` sorted by XOR: if
   the current bucket is saturated, the oldest candidate rises and is tried first
   — which may target a node that is already connected. `_connect_routing`
   therefore de-duplicates existing sessions before dialling.
 - Failing identities accumulate an independent back-off; without a bound
   (`_NEIGHBOR_RETRY_TRACKED`), an enormous routing table could grow that tracking
-  endlessly. That table is a plain `dict`, bounded in size.
+  endlessly.
 - **Above `_NEIGHBOR_FLOOR = 3` live links, a maintenance cycle does nothing**
   (no `kad_lookup`, no dial) — that is intended (see `routing.md`). A test
   expecting a dial must therefore either stay below the floor or call
@@ -3066,18 +3108,19 @@ something else from outside.
   `test_routed_ping.py`, `test_nat_relay_e2e.py`) do not have this problem:
   with no dialable address, maintenance cannot create a shortcut.
 - **"Forget node" (web console, `console_forget_node`) is not a ban.** It removes
-  the entry from `RoutingTable` and cuts any live session, but the PONG merge
+  the entry from `RoutingTable`, cuts any live session, and the node is not
+  dialled in the background any more (`_never_dialled`) — until a link with it
+  comes up. It is not refused: it may come to us, and the PONG merge
   (every authenticated sender is reinserted into the table — see above) and the
-  neighbourhood maintenance scan above can relearn the same node as soon as it
-  contacts this one again. A real ban would need a persistent exclusion list
-  consulted by `RoutingTable.add`/PONG, which does not exist today.
+  answers of others put it back in the table. What keeps a node out for good is a
+  ban from the network.
 - **Maintenance is not reconnection, and used to be mistaken for it.** Above the
   floor a cycle does nothing, and the node a person was actually talking to is
   rarely one of the three XOR-nearest — so when its link died, *nothing dialled
   it back*. The address-retry loop only runs on media that declared a
   `retry_interval` (`0`, off, by default) and on-demand routing only wakes when
   an app sends again, so a conversation stayed dead until somebody typed into
-  it. The fix is a separate book (`_reconnect`, see
+  it. The fix is a reason of its own (`LOST`, see
   [`routing.md`](routing.md)): an established link lost involuntarily is chased
   from `0.5 s`, doubling, for two minutes — and then **patiently**, at
   `_RECONNECT_PATIENT_MAX = 300 s`, for as long as we want that node, because
@@ -3085,9 +3128,8 @@ something else from outside.
   "A recovery phase that ends hands the work on — to nobody" above). When you
   are looking at "it takes ages to come back", look there and not at
   `_maintain_neighbors`. When you are looking at "it came back and it is
-  terrible", look at `_rescue_loop` instead: a link that is *up* and losing a
-  fifth of its probes is neither dead nor lost, and neither of those books has
-  anything to say about it.
+  terrible", look at `RESCUE` instead: a link that is *up* and losing a
+  fifth of its probes is neither dead nor lost.
 - **A link *we* cut must never enter that book.** `_reap_peer` is the teardown
   path for a dead socket **and** for a tarpitted peer whose hold expired
   (`_reap_expired_tarpits`) — so `_note_node_lost` checks `peer.tarpit_until`
@@ -3097,7 +3139,7 @@ something else from outside.
   one layer up**: `_enforce_revocation` tears down every link to the node it
   names through that same reaper, so a node whose membership was just taken
   back would have gone straight into the book. It is refused there
-  (`revocation_for`) *and* dropped from the book before the teardown starts —
+  (`_never_dialled`) *and* dropped from the book before the teardown starts —
   either alone leaves a hole, because the reaper runs detached and lands after
   the enforcement returns.
 - **Judge a node lost only once every dead link is out of `_peers`.**

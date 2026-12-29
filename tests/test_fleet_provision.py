@@ -27,6 +27,7 @@ import pytest
 
 from src.apps import fleet_provision, fleet_ssh
 from src.apps.fleet_ssh import SshCredentials, SshError
+from src.proto2 import codes
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -475,12 +476,16 @@ class TestPayload:
             fleet_provision.build_payload(str(tmp_path))
 
 
+INVITATION = codes.make_long(b"s" * 32, b"n" * 32, 40_000_000, [
+    codes.Host(b"h" * 20, ("tcp://192.0.2.1:9000",))])
+
+
 class TestPreauth:
     def _document(self, **kwargs):
         pub = os.urandom(64)
         import hashlib
         node_id = hashlib.sha256(pub).digest()[:20]
-        defaults = dict(capabilities=["status"], join_uris=[], join_code="c")
+        defaults = dict(capabilities=["status"], invitation=INVITATION)
         defaults.update(kwargs)
         return fleet_provision.make_preauth(node_id, pub, **defaults)
 
@@ -489,6 +494,28 @@ class TestPreauth:
         parsed = fleet_provision.parse_preauth(document)
         assert parsed["token"] == token
         assert parsed["capabilities"] == ["status", "update"]
+        assert parsed["invitation"] == INVITATION
+
+    @pytest.mark.parametrize("bad", [
+        None, 7, ["nmesh2:"], "", "tcp://192.0.2.1:9000", "nmesh2:AAAA;",
+        "nmesh2:" + "A" * 9000 + ";", "nmesh2:" + "A" * 200_000 + ";",
+        "0123-4567-89AB-CDEF-GHJK-M"])
+    def test_only_a_whole_long_invitation_is_carried(self, bad):
+        """On both sides: what is written, and what is read from the file."""
+        document, _token = self._document(invitation=bad)
+        assert document["invitation"] == ""
+        document["invitation"] = bad
+        assert fleet_provision.parse_preauth(document)["invitation"] == ""
+
+    def test_the_format_of_version_1_is_refused_out_loud(self):
+        """Its addresses and code open nothing any more. Taken for a file with no
+        invitation, the machine would have tried for three hours and said
+        nothing useful."""
+        document, _token = self._document()
+        del document["invitation"]
+        document.update(v=1, join_uris=["tcp://192.0.2.1:9000"], join_code="c")
+        with pytest.raises(fleet_provision.OldPreauth, match="older version"):
+            fleet_provision.parse_preauth(document)
 
     def test_token_digest_is_domain_separated(self):
         token = os.urandom(32)
@@ -503,8 +530,8 @@ class TestPreauth:
         assert fleet_provision.parse_preauth(document) is None
 
     def test_junk_is_rejected(self):
-        for junk in (None, [], "text", 42, {}, {"v": 2}, {"v": 1},
-                     {"v": 1, "operator_id": "zz"}):
+        for junk in (None, [], "text", 42, {}, {"v": 2}, {"v": 3}, {"v": True},
+                     {"v": 1.0}, {"v": "2"}, {"v": 2, "operator_id": "zz"}):
             assert fleet_provision.parse_preauth(junk) is None
 
     def test_short_token_is_rejected(self):
@@ -515,10 +542,8 @@ class TestPreauth:
     def test_unknown_fields_are_bounded(self):
         document, _token = self._document()
         document["label"] = "x" * 10_000
-        document["join_uris"] = ["u" * 1000] * 100
         parsed = fleet_provision.parse_preauth(document)
         assert len(parsed["label"]) <= 128
-        assert len(parsed["join_uris"]) <= 8
 
     def test_publishers_travel_with_the_grant(self):
         """A headless box has nobody to paste a publisher key into a console:
@@ -587,8 +612,7 @@ class TestPreauth:
 class TestBootstrap:
     def _script(self, **kwargs):
         document, _token = fleet_provision.make_preauth(
-            b"\x01" * 20, b"\x02" * 32, capabilities=["status"],
-            join_uris=[], join_code=None)
+            b"\x01" * 20, b"\x02" * 32, capabilities=["status"])
         stage = kwargs.pop("stage", "stagedir")
         if kwargs:
             # Phase two carries the installation options; phase one only ever
@@ -633,8 +657,7 @@ class TestBootstrap:
         script = fleet_provision.build_bootstrap(
             b"the-real-payload",
             fleet_provision.make_preauth(b"\x01" * 20, b"\x02" * 32,
-                                         capabilities=["status"], join_uris=[],
-                                         join_code=None)[0],
+                                         capabilities=["status"])[0],
             stage="stagedir")
         body = script.split("<<'NMESH_PAYLOAD_EOF'\n", 1)[1]
         body = body.split("\nNMESH_PAYLOAD_EOF", 1)[0]
@@ -653,8 +676,7 @@ class TestProvisionRun:
 
         monkeypatch.setattr(fleet_ssh, "run", boom)
         document, _token = fleet_provision.make_preauth(
-            b"\x01" * 20, b"\x02" * 32, capabilities=["status"], join_uris=[],
-            join_code=None)
+            b"\x01" * 20, b"\x02" * 32, capabilities=["status"])
         result = await fleet_provision.provision_host(
             "10.0.0.1", SshCredentials("root", password="p"),
             payload=b"x", preauth=document)
@@ -673,8 +695,7 @@ class TestProvisionRun:
 
         monkeypatch.setattr(fleet_ssh, "run", fake_run)
         document, _token = fleet_provision.make_preauth(
-            b"\x01" * 20, b"\x02" * 32, capabilities=["status"], join_uris=[],
-            join_code=None)
+            b"\x01" * 20, b"\x02" * 32, capabilities=["status"])
         seen = []
         result = await fleet_provision.provision_host(
             "10.0.0.1", SshCredentials("root", password="p"),
@@ -692,8 +713,7 @@ class TestProvisionRun:
 
         monkeypatch.setattr(fleet_ssh, "run", fake_run)
         document, _token = fleet_provision.make_preauth(
-            b"\x01" * 20, b"\x02" * 32, capabilities=["status"], join_uris=[],
-            join_code=None)
+            b"\x01" * 20, b"\x02" * 32, capabilities=["status"])
         result = await fleet_provision.provision_host(
             "10.0.0.1", SshCredentials("root", password="p"),
             payload=b"x", preauth=document)
@@ -711,8 +731,7 @@ class TestHostKeyPinning:
 
         monkeypatch.setattr(fleet_ssh, "run", fake_run)
         document, _token = fleet_provision.make_preauth(
-            b"\x01" * 20, b"\x02" * 32, capabilities=["status"], join_uris=[],
-            join_code=None)
+            b"\x01" * 20, b"\x02" * 32, capabilities=["status"])
         result = await fleet_provision.provision_host(
             "10.0.0.1", SshCredentials("root", password="p"),
             payload=b"x", preauth=document, known_hosts_lines=[])
@@ -726,8 +745,7 @@ class TestHostKeyPinning:
 
         monkeypatch.setattr(fleet_ssh, "run", fake_run)
         document, _token = fleet_provision.make_preauth(
-            b"\x01" * 20, b"\x02" * 32, capabilities=["status"], join_uris=[],
-            join_code=None)
+            b"\x01" * 20, b"\x02" * 32, capabilities=["status"])
         result = await fleet_provision.provision_host(
             "10.0.0.1", SshCredentials("root", password="p"),
             payload=b"x", preauth=document,
@@ -827,8 +845,15 @@ class TestInstallOptions:
 
     def test_node_flags_come_from_a_list_not_from_the_wire(self):
         chosen = fleet_provision.clean_install_options({
-            "node_flags": ["--fleet", "--fleet", "--rm-rf", "; id", "--chat"]})
-        assert chosen["node_flags"] == ["--fleet", "--chat"]
+            "node_flags": ["--fleet", "--fleet", "--rm-rf", "; id",
+                           "--lan-discovery"]})
+        assert chosen["node_flags"] == ["--fleet"]
+
+    def test_every_node_flag_is_one_the_node_takes(self):
+        """`--chat` was on the list and no node knows it: a machine installed
+        with it never started."""
+        from src import config
+        assert set(fleet_provision.NODE_FLAGS) <= set(config.CLI_NAMES.values())
 
     def test_they_reach_the_install_script_as_switches_it_already_has(self):
         phase = fleet_provision.build_install_phase(

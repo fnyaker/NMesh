@@ -16,6 +16,12 @@ connecting. This medium removes both:
   then closed, which is what a port with nothing behind it looks like to a
   prober that is waiting for a banner.
 
+* **Both ends draw the keys.** The answer opens with a salt of the listener's
+  own, everything after it is under keys made from both salts, and the listener
+  hands the link over only once the dialler has said something under them. A
+  copied hello therefore opens no link anywhere, and two listeners it is played
+  to never use the same key stream.
+
 The key is a shared secret of the circle of nodes that use it, set in the
 medium's settings. It is a *network-wide* secret: any node that holds it can
 recognise the traffic, so it hides the mesh from a censor that does not, not
@@ -43,6 +49,7 @@ from ..mesh.constants import VEIL_SILENT_MAX, VEIL_SILENT_PER_SOURCE_MAX
 
 SALT = 16
 TAG = 16
+_SAYS = 6       # bytes of a salt that say its maker expects ours (`_new_salt`)
 # The hello's tag covers the minute it was made in, and a listener accepts this
 # many minutes either side: wide enough for a phone's clock, narrow enough that
 # a captured hello is dead soon after.
@@ -71,6 +78,11 @@ def _tag(key: bytes, salt: bytes, minute: int) -> bytes:
     return hmac.new(key, b"hello" + salt + struct.pack("!Q", minute), hashlib.sha256).digest()[:TAG]
 
 
+def _mark(key: bytes, what: bytes, salts: bytes) -> bytes:
+    """Sixteen bytes only a holder of the key can make for these salts."""
+    return hmac.new(key, what + salts, hashlib.sha256).digest()[:TAG]
+
+
 def _minute() -> int:
     return int(time.time() // 60)
 
@@ -83,11 +95,22 @@ def _clean_key(value) -> bytes:
 
 
 class _SealedReader:
-    def __init__(self, reader: asyncio.StreamReader, cipher) -> None:
-        self._reader, self._cipher = reader, cipher
+    def __init__(self, reader: asyncio.StreamReader, cipher,
+                 already: bytes = b"") -> None:
+        self._reader, self._cipher, self._already = reader, cipher, already
 
     async def readexactly(self, count: int) -> bytes:
-        return self._cipher.update(await self._reader.readexactly(count))
+        data, self._already = self._already[:count], self._already[count:]
+        if len(data) < count:
+            data += await self._reader.readexactly(count - len(data))
+        return self._cipher.update(data)
+
+    async def padding(self) -> bytes:
+        """The random bytes a side opens with, behind their two-byte length."""
+        count = struct.unpack("!H", await self.readexactly(2))[0]
+        if count > MAX_PADDING:
+            raise ConnectionError("not what a veil says")
+        return await self.readexactly(count)
 
 
 class _SealedWriter:
@@ -115,17 +138,41 @@ def _padding() -> bytes:
     return struct.pack("!H", count) + os.urandom(count)
 
 
+def _new_salt(key: bytes) -> bytes:
+    """A salt that says, to who has the key, that its maker expects the listener
+    to add one. In the salt because the tag covers it: said in the padding, a
+    flipped bit took it out, and the hello was an old one that can be copied."""
+    drawn = os.urandom(SALT - _SAYS)
+    return drawn + _mark(key, b"both", drawn)[:_SAYS]
+
+
+def _expects_answer(key: bytes, salt: bytes) -> bool:
+    return hmac.compare_digest(salt[-_SAYS:],
+                               _mark(key, b"both", salt[:-_SAYS])[:_SAYS])
+
+
 async def _dial_hello(reader, writer, key: bytes):
-    salt = os.urandom(SALT)
-    out, back = _stream(key, salt, b"c2s"), _stream(key, salt, b"s2c")
-    writer.write(salt + _tag(key, salt, _minute()) + out.update(_padding()))
+    """Say who we are, and read who answers.
+
+    A listener from before listeners had a salt sees a random one in ours and
+    answers as it always did; what the first bytes of an answer prove tells the
+    two apart."""
+    salt = _new_salt(key)
+    out = _stream(key, salt, b"c2s")
+    writer.write(salt + _tag(key, salt, _minute())
+                 + out.update(_padding()))
     await writer.drain()
-    sealed_in = _SealedReader(reader, back)
-    count = struct.unpack("!H", await sealed_in.readexactly(2))[0]
-    if count > MAX_PADDING:
-        raise ConnectionError("the listener did not answer as a veil does")
-    await sealed_in.readexactly(count)
-    return sealed_in, _SealedWriter(writer, out)
+    head = await reader.readexactly(SALT + TAG)
+    salts = salt + head[:SALT]
+    if hmac.compare_digest(head[SALT:], _mark(key, b"answer", salts)):
+        sealed_in = _SealedReader(reader, _stream(key, salts, b"s2c"))
+        sealed_out = _SealedWriter(writer, _stream(key, salts, b"c2s"))
+        sealed_out.write(_mark(key, b"heard", salts))
+    else:
+        sealed_in = _SealedReader(reader, _stream(key, salt, b"s2c"), head)
+        sealed_out = _SealedWriter(writer, out)
+    await sealed_in.padding()
+    return sealed_in, sealed_out
 
 
 class VeilTransport(TCPTransport):
@@ -235,13 +282,23 @@ class VeilServer(TCPServer):
                 if not proven or not self._fresh(salt):
                     return None
                 incoming = _SealedReader(reader, _stream(key, salt, b"c2s"))
-                count = struct.unpack("!H", await incoming.readexactly(2))[0]
-                if count > MAX_PADDING:
-                    return None
-                await incoming.readexactly(count)
-                sealed = _SealedWriter(writer, _stream(key, salt, b"s2c"))
+                await incoming.padding()
+                if not _expects_answer(key, salt):
+                    # A dialler from before the listener had a salt.
+                    sealed = _SealedWriter(writer, _stream(key, salt, b"s2c"))
+                    sealed.write(_padding())
+                    await writer.drain()
+                    return incoming, sealed
+                own = os.urandom(SALT)
+                salts = salt + own
+                incoming = _SealedReader(reader, _stream(key, salts, b"c2s"))
+                sealed = _SealedWriter(writer, _stream(key, salts, b"s2c"))
+                writer.write(own + _mark(key, b"answer", salts))
                 sealed.write(_padding())
                 await writer.drain()
+                if not hmac.compare_digest(await incoming.readexactly(TAG),
+                                           _mark(key, b"heard", salts)):
+                    return None
                 return incoming, sealed
         except (asyncio.TimeoutError, asyncio.IncompleteReadError, OSError, ConnectionError):
             return None

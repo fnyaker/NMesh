@@ -24,8 +24,15 @@ import time
 
 import pytest
 
-from src.node import MeshNode, NodeID, _E2E_RETRY_INTERVAL
+from src.node import MeshNode, NodeID, _E2E_RETRY_INTERVAL, _RETRY_TICK
 from tests.conftest import make_manager
+
+
+def _media_wait(node) -> float:
+    """Seconds until an address is dialled because its medium asks for it."""
+    node._look_at_media(time.monotonic())
+    due = node._link_book.next_due(time.monotonic())
+    return None if due is None else max(0.0, due - time.monotonic())
 
 
 def _node() -> MeshNode:
@@ -49,7 +56,7 @@ class TestTheE2ERetryKnowsWhenItIsDue:
         node._e2e_pending_data[target] = [b"x"]
         node._e2e_attempt[target] = time.monotonic()
         wait = node._e2e_retry_wait()
-        assert 0 < wait <= _E2E_RETRY_INTERVAL
+        assert 0 < wait <= _E2E_RETRY_INTERVAL, _RETRY_TICK
 
     def test_a_target_that_has_a_session_is_not_waited_on(self):
         node = _node()
@@ -60,9 +67,8 @@ class TestTheE2ERetryKnowsWhenItIsDue:
 
     async def test_a_target_it_cannot_handshake_does_not_spin(self, monkeypatch):
         """The failure mode a due-time loop invites, and the one that would
-        matter: `_initiate_e2e_handshake` returns without recording an attempt
-        when this node has no chain to present, so the target stays due for
-        ever. Without a floor that is a busy loop at a hundred percent of a
+        matter: `_open_session` ending without recording an attempt leaves the
+        target due for ever. Without a floor that is a busy loop at a hundred percent of a
         core, on exactly the node that is already broken."""
         monkeypatch.setattr("src.node._E2E_RETRY_INTERVAL", 0.02)
         node = _node()
@@ -72,7 +78,7 @@ class TestTheE2ERetryKnowsWhenItIsDue:
         async def _records_nothing(target):
             tries.append(target)
 
-        node._initiate_e2e_handshake = _records_nothing
+        node._open_session = _records_nothing
         node._running = True
         task = asyncio.create_task(node._e2e_retry_loop())
         try:
@@ -96,13 +102,13 @@ class TestTheAddressRetryKnowsWhenItIsDue:
         routing entries every five seconds to establish that."""
         node = _node()
         node._routing.add(NodeID(b"\x31" * 20), ["fake://a:1"])
-        assert node._retry_wait() is None
+        assert _media_wait(node) is None
 
     def test_an_address_never_dialled_is_due_at_once(self):
         node = _node()
         node._routing.add(NodeID(b"\x31" * 20), ["fake://a:1"])
         node._retry_interval = lambda uri: 30.0
-        assert node._retry_wait() == 0.0
+        assert _media_wait(node) == 0.0
 
     def test_an_address_just_dialled_waits_out_the_medium_s_cadence(self):
         node = _node()
@@ -110,7 +116,7 @@ class TestTheAddressRetryKnowsWhenItIsDue:
         node._routing.add(target, ["fake://a:1"])
         node._retry_interval = lambda uri: 30.0
         node._note_dial(target.raw.hex(), "fake://a:1", "no-answer")
-        wait = node._retry_wait()
+        wait = _media_wait(node)
         assert 0 < wait <= 30.0
 
     def test_a_node_already_linked_is_not_waited_on(self):
@@ -123,7 +129,7 @@ class TestTheAddressRetryKnowsWhenItIsDue:
         peer = _Peer(FakeTransport(), is_client_side=True)
         peer.authenticated_id, peer.session = target, object()
         node._peers.append(peer)
-        assert node._retry_wait() is None
+        assert _media_wait(node) is None
 
 
 class TestTheStateWriterWaitsForAChange:
@@ -162,35 +168,6 @@ class TestTheStateWriterWaitsForAChange:
         await asyncio.wait_for(node._state_writer_loop(), timeout=1.0)
 
 
-class TestSteeringWaitsOnItsSwitch:
-    async def test_it_is_quiet_while_off_and_starts_when_switched_on(
-            self, monkeypatch):
-        monkeypatch.setattr("src.node._ADDR_STEER_INTERVAL", 0.01)
-        node = _node()
-        passes = []
-
-        async def _pass():
-            passes.append(1)
-            return "nothing to examine"
-
-        node._steer_pass = _pass
-        node._running = True
-        task = asyncio.create_task(node._address_steering_loop())
-        try:
-            await asyncio.sleep(0.1)
-            assert passes == [], "steering ran while it was switched off"
-            node.set_dynamic_address(True)
-            await asyncio.sleep(0.1)
-            assert passes, "the switch did not wake the loop"
-        finally:
-            node._running = False
-            task.cancel()
-            try:
-                await task
-            except (asyncio.CancelledError, Exception):
-                pass
-
-
 class TestTheWakesAreWiredUp:
     def test_a_lost_link_makes_its_addresses_dialable_again(self):
         from src.node import _Peer
@@ -198,14 +175,16 @@ class TestTheWakesAreWiredUp:
         node = _node()
         peer = _Peer(FakeTransport(), is_client_side=True)
         peer.authenticated_id, peer.session = NodeID(b"\x31" * 20), object()
-        node._retry_wakeup.clear()
+        node._look_at_media(time.monotonic())
+        node._links_wakeup.clear()
         node._note_node_lost(peer)
-        assert node._retry_wakeup.is_set()
+        assert node._links_wakeup.is_set() and node._links_wait() <= _RETRY_TICK
 
     def test_a_medium_s_settings_changing_wakes_the_retry(self):
         """Turning `retry_interval` on must not wait out a ceiling: the loop is
         asleep precisely because the setting said there was nothing to do."""
         node = _node()
-        node._retry_wakeup.clear()
+        node._look_at_media(time.monotonic())
+        node._links_wakeup.clear()
         node._transport_manager.configure("fake", {})
-        assert node._retry_wakeup.is_set()
+        assert node._links_wakeup.is_set() and node._links_wait() <= _RETRY_TICK

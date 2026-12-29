@@ -15,6 +15,7 @@ import pytest
 from src import MeshNode
 from src.transport_manager import TransportManager
 from src.tcp_transport import TCPTransport, TCPServer
+from tests.network_kit import join
 
 
 def make_node() -> MeshNode:
@@ -36,8 +37,7 @@ class TestE2ERetry:
         a = make_node()
         b = make_node()
         await relay.start(["tcp://127.0.0.1:19262"])
-        await a.join("tcp://127.0.0.1:19262", relay.generate_invite())
-        await a.wait_for_session(timeout=15)
+        await join(a, relay, "tcp://127.0.0.1:19262")
         a._punch_enabled = False
 
         # A sends to B while B is not on the network yet: the handshake is armed
@@ -46,8 +46,7 @@ class TestE2ERetry:
         assert a._e2e_pending_data.get(b.id)
 
         # B comes online on the same relay.
-        await b.join("tcp://127.0.0.1:19262", relay.generate_invite())
-        await b.wait_for_session(timeout=15)
+        await join(b, relay, "tcp://127.0.0.1:19262")
         b._punch_enabled = False
 
         # The retry loop (cadence ~5s) must re-drive the handshake and flush.

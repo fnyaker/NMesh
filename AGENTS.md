@@ -81,7 +81,7 @@ design wish: it is the map a change has to agree with.
   unauthenticated or of an unexpected type is dropped with no side effect. A
   valid input must prove its validity.
 - Application data is E2E encrypted: relays see routing metadata only, never
-  the content.
+  the content. A version-2 link seals whole frames too.
 - A node's identity is the hash of its DSA public key. A `NodeID` that cannot
   be derived from the key presented is a lie: reject.
 - Secrets are compared in constant time (`hmac.compare_digest`).
@@ -107,22 +107,15 @@ design wish: it is the map a change has to agree with.
 - Anyone implements `BaseTransport` + `BaseServer` and registers it by URL
   scheme (`tcp://`, `ble://`, `lora://`, `usb://`…). The goal is to run over
   any medium that can carry bytes.
-- **Every module of the core is medium-agnostic except two, and each exception
-  is bounded and named.**
-  - **UDP, for NAT traversal**, known to `src/node.py` alone. A hole is
-    punched through a stateful datagram NAT by sending from the very socket
-    the listener owns; there is no medium-agnostic spelling of that. What the
-    punch path needs is declared on the contract — `BaseServer.bound_endpoint`,
-    `holds`, `adopt`, `send_raw`, and `BaseTransport.scheme`, `is_closed`,
-    `keepalive` — never read from a medium's privates. The capability list is
-    [`src/transports/contract.py`](src/transports/contract.py).
-  - **`RelayedTransport`**, defined by `src/mesh/peers.py`: a link that is not
-    a socket but another node carrying frames. That is core routing wearing
-    the transport interface, not a medium. `node.py` also names it to ask
-    whether a link is relayed when counting physical links.
-  A third would be something else entirely, so the list is checked:
-  `tests/test_medium_agnostic.py` fails if a medium spreads to a module that
-  did not own one, or if the punch path reaches into a medium.
+- **The core is medium-agnostic, with one exception, bounded and named: UDP, for
+  NAT traversal**, known to `src/node.py` and used by
+  `src/mesh/traversal.py`. A hole is punched through a
+  stateful datagram NAT by sending from the very socket the listener owns; there
+  is no medium-agnostic spelling of that. What it needs from a medium is declared
+  on the contract ([`src/transports/contract.py`](src/transports/contract.py)),
+  never read from a medium's privates. A second exception would be something else
+  entirely, so this is checked: `tests/test_medium_agnostic.py` fails if a medium
+  spreads to another module, or if the punch path reaches into one.
 - Whatever a medium answers is checked on the way back, never trusted for its
   annotated type ([`src/transports/medium.py`](src/transports/medium.py)).
 - Routing is medium-agnostic. Nodes announce URLs; each uses the schemes it
@@ -234,8 +227,8 @@ files carry it and a test holds them together:
 
 ## Network invariants (quick reminders)
 
-- The header is in the clear but **authenticated** as the GCM AAD; the payload
-  is encrypted.
+- To a relay the header is in the clear but **authenticated** as the GCM AAD; the
+  payload is encrypted. On the wire a version-2 link hides both.
 - `msg_id` binds the content and is verified on receipt, not only when sending.
   Its hash is negotiated per link and rewritten per hop; a receiver accepts
   either, and dedup keys on the node's own id of the content.

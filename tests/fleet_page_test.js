@@ -266,11 +266,11 @@ scenarios.a_right_that_is_not_the_last_does_not_ask = async (browser, server) =>
 
 // ---- the one drawing handed ready-made --------------------------------------------
 const SVG = (inside, more) => '<svg xmlns="http://www.w3.org/2000/svg" width="6" height="6" ' +
-  'viewBox="0 0 6 6" role="img" aria-label="Join ticket QR code"' + (more || "") + ">" +
+  'viewBox="0 0 6 6" role="img" aria-label="QR code"' + (more || "") + ">" +
   '<rect width="6" height="6" fill="#ffffff"/>' + inside + "</svg>";
 scenarios.an_invitation_draws_squares_and_nothing_else = async (browser, server) => {
   let picture = SVG('<rect x="1" y="1" width="1" height="1" fill="#000000"/>');
-  server.on["/api/fleet/invite"] = () => ({code:"the-code", uris:[], qr_svg:picture});
+  server.on["/api/fleet/invite"] = () => ({form:"short", text:"the-code", qr_svg:picture});
   server.state.managed[0].allows.push("invite");
   const page = await open(browser, server, "/fleet");
   const drawn = async () => {
@@ -328,6 +328,47 @@ scenarios.a_malformed_scan_costs_only_its_own_rows = async (browser, server) => 
   await page.click("#scan-btn");
   await until("the hosts", () => text(page, "#hosts"), (seen) => seen.includes("192.0.2.7"));
   check(await page.locator("[data-host]").count() === 2, "the two that are hosts");
+};
+// Nothing was installed: the reason in this page's words, and the way on, which
+// the operator takes knowingly.
+const NOT_LET = {host:"192.0.2.7", ok:false, joins:false, why:"not_allowed",
+                 error:"nothing was installed", join_error:"in the node's words"};
+async function readyToDeploy(browser, server){
+  server.on["/api/fleet/scan"] = () => HOSTS;
+  const page = await open(browser, server, "/fleet#deploy");
+  await page.click("#scan-btn");
+  await page.locator("[data-host]").check();
+  await page.fill("#ssh-user", "root"); await page.fill("#ssh-pass", "x");
+  return page;
+}
+scenarios.a_deployment_with_no_network_to_join_stops_first = async (browser, server) => {
+  server.on["/api/fleet/provision"] = (call) =>
+    ({results:[call.body.alone ? {host:"192.0.2.7", ok:true, joins:false} : NOT_LET]});
+  const page = await readyToDeploy(browser, server);
+  check(!await page.isVisible("#deploy-none"), "nothing to say before it was tried");
+  await page.click("#deploy-btn");
+  await page.waitForSelector("#deploy-none", {state:"visible"});
+  const seen = await text(page, "#deploy-none");
+  check(!/node's words|not_allowed|invite\.why/.test(seen), "not in this page's words", seen);
+  check(await page.inputValue("#ssh-pass") === "x", "the password has to be typed again");
+  await page.check("#deploy-alone");
+  await page.click("#deploy-btn");
+  await page.waitForSelector("#deploy-none", {state:"hidden"});
+  check(JSON.stringify(server.sent("/api/fleet/provision").map((call) => call.body.alone)) ===
+    "[false,true]", "said yes to what nobody ticked");
+  check(await page.inputValue("#ssh-pass") === "", "the password stays on the page");
+};
+scenarios.a_far_deployment_with_no_network_to_join_says_so = async (browser, server) => {
+  server.on["/api/fleet/provision"] = () => ({rid:"dep-1"});
+  const page = await readyToDeploy(browser, server);
+  await page.click("#deploy-btn");
+  await until("sent", () => server.sent("/api/fleet/provision").length, (count) => count === 1);
+  server.state.jobs = [{rid:"dep-1", kind:"provision", node:A, state:"failed", why:"failed",
+                        detail:"in the node's words", at:2}];
+  await poll(page);
+  await page.waitForSelector("#deploy-none", {state:"visible"});
+  const seen = await text(page, "#deploy-none");
+  check(!/node's words|\.why\./.test(seen), "not in this page's words", seen);
 };
 scenarios.deployment_refused_says_why = async (browser, server) => {
   server.on["/api/fleet/scan"] = () => HOSTS;

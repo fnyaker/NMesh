@@ -102,7 +102,7 @@ class TestADialThatReachesTheWrongNode:
     someone else" and "nobody answered" arrived here as the same word."""
 
     async def _dial_answering_as(self, node: MeshNode, target: NodeID,
-                                 answered: NodeID, uri: str = "fake://h:1"):
+                                 answered: NodeID, uri: str = "fake://h-1"):
         async def answered_elsewhere(peer, want, timeout):
             peer.answered_as = answered
             return False
@@ -113,7 +113,7 @@ class TestADialThatReachesTheWrongNode:
     async def test_it_is_recorded_as_the_wrong_node_not_as_no_answer(self):
         node = _node()
         target, other = NodeID(b"\x22" * 20), NodeID(b"\x33" * 20)
-        node._routing.add(target, ["fake://h:1"])
+        node._routing.add(target, ["fake://h-1"])
         result, row = await self._dial_answering_as(node, target, other)
         await node.stop()
         assert result is None
@@ -123,7 +123,7 @@ class TestADialThatReachesTheWrongNode:
     async def test_an_address_that_is_us_says_so_in_those_words(self):
         node = _node()
         target = NodeID(b"\x22" * 20)
-        node._routing.add(target, ["fake://h:1"])
+        node._routing.add(target, ["fake://h-1"])
         _, row = await self._dial_answering_as(node, target, node.id)
         await node.stop()
         assert row["outcome"] == "wrong node"
@@ -134,17 +134,17 @@ class TestADialThatReachesTheWrongNode:
         learn the same thing."""
         node = _node()
         target, other = NodeID(b"\x22" * 20), NodeID(b"\x33" * 20)
-        node._routing.add(target, ["fake://h:1", "fake://good:2"])
+        node._routing.add(target, ["fake://h-1", "fake://good-2"])
         await self._dial_answering_as(node, target, other)
         await node.stop()
-        assert node._routing.get(target).addresses == ["fake://good:2"]
+        assert node._routing.get(target).addresses == ["fake://good-2"]
 
     async def test_the_node_itself_is_kept(self):
         """One address was wrong. The node is still real, its other addresses
         may be good, and a punch can still reach it."""
         node = _node()
         target, other = NodeID(b"\x22" * 20), NodeID(b"\x33" * 20)
-        node._routing.add(target, ["fake://h:1"])
+        node._routing.add(target, ["fake://h-1"])
         await self._dial_answering_as(node, target, other)
         await node.stop()
         assert node._routing.contains(target)
@@ -153,16 +153,16 @@ class TestADialThatReachesTheWrongNode:
         """The old word still fits the old case: nothing proved an identity."""
         node = _node()
         target = NodeID(b"\x22" * 20)
-        node._routing.add(target, ["fake://h:1"])
+        node._routing.add(target, ["fake://h-1"])
 
         async def never(peer, want, timeout):
             return False
         node._wait_for_peer_authenticated = never
-        await node._dial_uri(target, "fake://h:1", 0.5)
+        await node._dial_uri(target, "fake://h-1", 0.5)
         await node.stop()
-        row = node._dial_log[target.raw.hex()]["fake://h:1"]
+        row = node._dial_log[target.raw.hex()]["fake://h-1"]
         assert row["outcome"] == "no-answer"
-        assert node._routing.get(target).addresses == ["fake://h:1"]
+        assert node._routing.get(target).addresses == ["fake://h-1"]
 
 
 class TestForgettingOneAddress:
@@ -172,21 +172,21 @@ class TestForgettingOneAddress:
         recently seen one."""
         node = _node()
         target = NodeID(b"\x22" * 20)
-        node._routing.add(target, ["fake://a:1", "fake://b:2"])
+        node._routing.add(target, ["fake://a-1", "fake://b-2"])
         before = node._routing.get(target).last_seen
-        assert node._routing.drop_address(target, "fake://a:1") is True
+        assert node._routing.drop_address(target, "fake://a-1") is True
         assert node._routing.get(target).last_seen == before
 
     def test_an_address_we_never_held_changes_nothing(self):
         node = _node()
         target = NodeID(b"\x22" * 20)
-        node._routing.add(target, ["fake://a:1"])
-        assert node._routing.drop_address(target, "fake://z:9") is False
-        assert node._routing.get(target).addresses == ["fake://a:1"]
+        node._routing.add(target, ["fake://a-1"])
+        assert node._routing.drop_address(target, "fake://z-9") is False
+        assert node._routing.get(target).addresses == ["fake://a-1"]
 
     def test_an_unknown_node_is_not_invented(self):
         node = _node()
-        assert node._routing.drop_address(NodeID(b"\x44" * 20), "fake://a:1") is False
+        assert node._routing.drop_address(NodeID(b"\x44" * 20), "fake://a-1") is False
 
 
 class TestNotDiallingOurselvesAtAll:
@@ -201,31 +201,31 @@ class TestNotDiallingOurselvesAtAll:
         return node
 
     def test_an_address_we_answer_on_is_known_to_be_ours(self):
-        node = self._node_answering_at("fake://me:1")
-        assert node._is_own_address("fake://me:1") is True
-        assert node._is_own_address("fake://somebody:2") is False
+        node = self._node_answering_at("fake://me-1")
+        assert node._is_own_address("fake://me-1") is True
+        assert node._is_own_address("fake://somebody-2") is False
 
     async def test_it_is_never_dialled(self):
-        node = self._node_answering_at("fake://me:1")
+        node = self._node_answering_at("fake://me-1")
         target = NodeID(b"\x22" * 20)
-        node._routing.add(target, ["fake://me:1"])
+        node._routing.add(target, ["fake://me-1"])
         opened = []
         node._transport_manager.connect = lambda uri: opened.append(uri)
-        result = await node._dial_uri(target, "fake://me:1", 0.5)
+        result = await node._dial_uri(target, "fake://me-1", 0.5)
         await node.stop()
         assert result is None
         assert opened == [], "a socket was opened to ourselves"
 
     async def test_it_is_named_and_remembered(self):
-        node = self._node_answering_at("fake://me:1")
+        node = self._node_answering_at("fake://me-1")
         target = NodeID(b"\x22" * 20)
-        node._routing.add(target, ["fake://me:1", "fake://good:2"])
-        await node._dial_uri(target, "fake://me:1", 0.5)
+        node._routing.add(target, ["fake://me-1", "fake://good-2"])
+        await node._dial_uri(target, "fake://me-1", 0.5)
         await node.stop()
-        row = node._dial_log[target.raw.hex()]["fake://me:1"]
+        row = node._dial_log[target.raw.hex()]["fake://me-1"]
         assert row["outcome"] == "wrong node"
         assert row["detail"] == "this address is this node itself"
-        assert node._routing.get(target).addresses == ["fake://good:2"]
+        assert node._routing.get(target).addresses == ["fake://good-2"]
 
 
 class TestAChallengeThatClaimsOurIdentity:
@@ -260,16 +260,16 @@ class TestAChallengeThatClaimsOurIdentity:
         somebody else" would be how you get a third party's address dropped."""
         node = _node()
         target = NodeID(b"\x22" * 20)
-        node._routing.add(target, ["fake://h:1"])
+        node._routing.add(target, ["fake://h-1"])
 
         async def claimed_us(peer, want, timeout):
             peer.claimed_self = True
             return False
         node._wait_for_peer_authenticated = claimed_us
-        await node._dial_uri(target, "fake://h:1", 0.5)
+        await node._dial_uri(target, "fake://h-1", 0.5)
         await node.stop()
-        assert node._routing.get(target).addresses == ["fake://h:1"]
-        row = node._dial_log[target.raw.hex()]["fake://h:1"]
+        assert node._routing.get(target).addresses == ["fake://h-1"]
+        row = node._dial_log[target.raw.hex()]["fake://h-1"]
         assert row["outcome"] == "wrong node"
         assert row["detail"] == "answered claiming our own identity"
 
@@ -283,10 +283,10 @@ class TestRememberingAWrongAddress:
     def test_a_dropped_address_is_not_relearned(self):
         node = _node()
         target, other = NodeID(b"\x22" * 20), NodeID(b"\x33" * 20)
-        node._routing.add(target, ["fake://bad:1"])
-        node._routing.note_wrong_address(target, "fake://bad:1", other)
-        node._routing.add(target, ["fake://bad:1", "fake://good:2"])
-        assert node._routing.get(target).addresses == ["fake://good:2"]
+        node._routing.add(target, ["fake://bad-1"])
+        node._routing.note_wrong_address(target, "fake://bad-1", other)
+        node._routing.add(target, ["fake://bad-1", "fake://good-2"])
+        assert node._routing.get(target).addresses == ["fake://good-2"]
 
     def test_it_is_the_pair_that_is_wrong_not_the_address(self):
         """The whole shape of the bug: the address is somebody's, just not the
@@ -294,29 +294,29 @@ class TestRememberingAWrongAddress:
         from the machine that actually answers there."""
         node = _node()
         ghost, real = NodeID(b"\x22" * 20), NodeID(b"\x33" * 20)
-        node._routing.note_wrong_address(ghost, "fake://shared:1", real)
-        node._routing.add(real, ["fake://shared:1"])
-        assert node._routing.get(real).addresses == ["fake://shared:1"]
+        node._routing.note_wrong_address(ghost, "fake://shared-1", real)
+        node._routing.add(real, ["fake://shared-1"])
+        assert node._routing.get(real).addresses == ["fake://shared-1"]
 
     def test_it_says_who_answered(self):
         node = _node()
         target, other = NodeID(b"\x22" * 20), NodeID(b"\x33" * 20)
-        node._routing.note_wrong_address(target, "fake://bad:1", other)
-        assert node._routing.wrong_address(target, "fake://bad:1") == other.raw
-        assert node._routing.wrong_address(target, "fake://other:2") is None
+        node._routing.note_wrong_address(target, "fake://bad-1", other)
+        assert node._routing.wrong_address(target, "fake://bad-1") == other.raw
+        assert node._routing.wrong_address(target, "fake://other-2") is None
 
     def test_it_stops_believing_it_after_a_while(self, monkeypatch):
         """An address is a lease. The node that owns it today may be the one we
         were looking for tomorrow."""
         node = _node()
         target, other = NodeID(b"\x22" * 20), NodeID(b"\x33" * 20)
-        node._routing.note_wrong_address(target, "fake://bad:1", other)
+        node._routing.note_wrong_address(target, "fake://bad-1", other)
         base = routing_mod.time.monotonic()
         monkeypatch.setattr(routing_mod.time, "monotonic",
                             lambda: base + routing_mod.WRONG_ADDRESS_TTL + 1)
-        assert node._routing.wrong_address(target, "fake://bad:1") is None
-        node._routing.add(target, ["fake://bad:1"])
-        assert node._routing.get(target).addresses == ["fake://bad:1"]
+        assert node._routing.wrong_address(target, "fake://bad-1") is None
+        node._routing.add(target, ["fake://bad-1"])
+        assert node._routing.get(target).addresses == ["fake://bad-1"]
 
     def test_it_is_bounded(self):
         node = _node()
@@ -330,8 +330,8 @@ class TestRememberingAWrongAddress:
         """A punch can still reach it, and it is still a real id."""
         node = _node()
         target, other = NodeID(b"\x22" * 20), NodeID(b"\x33" * 20)
-        node._routing.add(target, ["fake://bad:1"])
-        node._routing.note_wrong_address(target, "fake://bad:1", other)
+        node._routing.add(target, ["fake://bad-1"])
+        node._routing.note_wrong_address(target, "fake://bad-1", other)
         assert node._routing.contains(target)
         assert node._routing.get(target).addresses == []
 
@@ -352,9 +352,9 @@ class TestAnAddressSharedWithAnotherNode:
     def test_the_same_answer_again_is_held_twice_as_long(self):
         node = _node()
         target, other = NodeID(b"\x22" * 20), NodeID(b"\x33" * 20)
-        node._routing.note_wrong_address(target, "fake://shared:1", other)
+        node._routing.note_wrong_address(target, "fake://shared-1", other)
         first = self._held(node, target)
-        node._routing.note_wrong_address(target, "fake://shared:1", other)
+        node._routing.note_wrong_address(target, "fake://shared-1", other)
         assert self._held(node, target) > 1.9 * first
 
     def test_the_strikes_outlive_the_record(self, monkeypatch):
@@ -362,27 +362,27 @@ class TestAnAddressSharedWithAnotherNode:
         forgotten with it would start every cycle at ten minutes again."""
         node = _node()
         target, other = NodeID(b"\x22" * 20), NodeID(b"\x33" * 20)
-        node._routing.note_wrong_address(target, "fake://shared:1", other)
+        node._routing.note_wrong_address(target, "fake://shared-1", other)
         base = routing_mod.time.monotonic()
         monkeypatch.setattr(routing_mod.time, "monotonic",
                             lambda: base + routing_mod.WRONG_ADDRESS_TTL + 1)
-        assert node._routing.wrong_address(target, "fake://shared:1") is None
-        node._routing.note_wrong_address(target, "fake://shared:1", other)
+        assert node._routing.wrong_address(target, "fake://shared-1") is None
+        node._routing.note_wrong_address(target, "fake://shared-1", other)
         assert self._held(node, target) > 1.9 * routing_mod.WRONG_ADDRESS_TTL
 
     def test_the_hold_is_capped(self):
         node = _node()
         target, other = NodeID(b"\x22" * 20), NodeID(b"\x33" * 20)
         for _ in range(40):
-            node._routing.note_wrong_address(target, "fake://shared:1", other)
+            node._routing.note_wrong_address(target, "fake://shared-1", other)
         assert self._held(node, target) <= routing_mod.WRONG_ADDRESS_TTL_MAX
 
     def test_a_different_answer_starts_again(self):
         """An address that changed hands is a new fact, not a repeat."""
         node = _node()
         target = NodeID(b"\x22" * 20)
-        node._routing.note_wrong_address(target, "fake://shared:1", NodeID(b"\x33" * 20))
-        node._routing.note_wrong_address(target, "fake://shared:1", NodeID(b"\x44" * 20))
+        node._routing.note_wrong_address(target, "fake://shared-1", NodeID(b"\x33" * 20))
+        node._routing.note_wrong_address(target, "fake://shared-1", NodeID(b"\x44" * 20))
         assert self._held(node, target) <= routing_mod.WRONG_ADDRESS_TTL
 
     async def test_an_answer_from_another_node_ends_at_the_handshake(self):
@@ -456,39 +456,39 @@ class TestAnAddressAnotherLinkAlreadyHolds:
 
     async def test_an_address_we_dialled_another_node_at_is_not_dialled(self):
         holder, target = NodeID(b"\x33" * 20), NodeID(b"\x22" * 20)
-        node = self._node_linked_to(holder, dialled="fake://shared:1")
-        node._routing.add(target, ["fake://shared:1"])
-        opened, row = await self._dial(node, target, "fake://shared:1")
+        node = self._node_linked_to(holder, dialled="fake://shared-1")
+        node._routing.add(target, ["fake://shared-1"])
+        opened, row = await self._dial(node, target, "fake://shared-1")
         assert opened == []
         assert row["outcome"] == "wrong node"
         assert holder.raw.hex() in row["detail"]
-        assert node._routing.wrong_address(target, "fake://shared:1") == holder.raw
+        assert node._routing.wrong_address(target, "fake://shared-1") == holder.raw
 
     async def test_an_address_another_node_reached_us_from_is_not_dialled(self):
         holder, target = NodeID(b"\x33" * 20), NodeID(b"\x22" * 20)
-        node = self._node_linked_to(holder, remote="fake://shared:1")
-        opened, row = await self._dial(node, target, "fake://shared:1")
+        node = self._node_linked_to(holder, remote="fake://shared-1")
+        opened, row = await self._dial(node, target, "fake://shared-1")
         assert opened == []
         assert row["outcome"] == "wrong node"
 
     async def test_a_second_link_to_the_same_node_is_still_dialled(self):
         """Address steering dials a node it already reaches, on purpose."""
         target = NodeID(b"\x22" * 20)
-        node = self._node_linked_to(target, dialled="fake://shared:1")
-        opened, _ = await self._dial(node, target, "fake://shared:1")
-        assert opened == ["fake://shared:1"]
+        node = self._node_linked_to(target, dialled="fake://shared-1")
+        opened, _ = await self._dial(node, target, "fake://shared-1")
+        assert opened == ["fake://shared-1"]
 
     async def test_a_link_still_proving_itself_holds_nothing(self):
         """Only an identity proved against our own challenge strikes an address
         off; an unauthenticated link has proved nothing yet."""
         target = NodeID(b"\x22" * 20)
-        node = self._node_linked_to(NodeID(b"\x33" * 20), dialled="fake://shared:1")
+        node = self._node_linked_to(NodeID(b"\x33" * 20), dialled="fake://shared-1")
         node._peers[0].authenticated_id = None
-        opened, _ = await self._dial(node, target, "fake://shared:1")
-        assert opened == ["fake://shared:1"]
+        opened, _ = await self._dial(node, target, "fake://shared-1")
+        assert opened == ["fake://shared-1"]
 
     async def test_another_address_is_still_dialled(self):
         target = NodeID(b"\x22" * 20)
-        node = self._node_linked_to(NodeID(b"\x33" * 20), dialled="fake://shared:1")
-        opened, _ = await self._dial(node, target, "fake://own:2")
-        assert opened == ["fake://own:2"]
+        node = self._node_linked_to(NodeID(b"\x33" * 20), dialled="fake://shared-1")
+        opened, _ = await self._dial(node, target, "fake://own-2")
+        assert opened == ["fake://own-2"]

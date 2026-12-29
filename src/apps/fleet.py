@@ -53,6 +53,7 @@ import base64
 import json
 import math
 import os
+import re
 import secrets
 import shutil
 import signal
@@ -65,7 +66,11 @@ from ..accusation import KIND_FLOOD as ABUSE_FLOOD
 from ..app_auth import ctx_hash
 from ..app_guard import AppGuard, Limit
 from ..app_channel import builtin_id
+from ..ip_utils import is_global_ip
+from ..mesh.constants import (V2_INVITE_TEXT_MAX, V2_LONG_SECONDS,
+                              V2_SHORT_SECONDS, V2_SHORT_SECONDS_MAX)
 from ..node_id import NodeID
+from ..proto2 import codes
 from . import (fleet_console, fleet_docker, fleet_files, fleet_host,
                fleet_outbox, fleet_portainer, fleet_provision, fleet_ssh,
                fleet_stacks)
@@ -84,6 +89,7 @@ FLEET_APP_ID = builtin_id("fleet")
 # at it to grant more later: anything narrower is a door its owner can only
 # reopen by installing again.
 PROVISION_CAPS = ("full",)
+_WHY_RE = re.compile(r"[a-z][a-z0-9_]{0,31}\Z")
 
 # -- message types ----------------------------------------------------------
 ENROL_REQUEST = 0x01
@@ -195,11 +201,12 @@ MAX_JOBS = 64                     # pieces of work this app runs at once
 UPDATE_TIMEOUT = 1800.0
 UPDATE_CHUNK = 4096
 SCAN_TIMEOUT = 300.0
-# An invitation minted for somebody else. The operator asks for a window; the
-# node that will honour it decides, because it is the one carrying the risk of
-# a code that stays live. `src.invite` caps it again at `_INVITE_MAX_TTL`.
-INVITE_TTL_DEFAULT = 300.0
-INVITE_TTL_MAX = 3600.0           # what a relay will hold an invitation for
+# An invitation made for somebody else: ``form: (seconds by default, at most)``.
+# The operator asks for a window; the node whose network it opens decides, because
+# taking the `invite` right back does not take back what was already handed out.
+INVITE_SECONDS = {"short": (V2_SHORT_SECONDS, V2_SHORT_SECONDS_MAX),
+                  "long": (3600, V2_LONG_SECONDS)}
+MAX_INVITE_TEXT = V2_INVITE_TEXT_MAX + 16     # with the mark and the end
 MAX_KEY_DATA = 64 * 1024          # an uploaded private key, bounded
 # Docker. The reads are one round trip; an update pulls images for minutes and
 # holds a slot for all of them, so the two are counted apart — a page must still
@@ -333,19 +340,16 @@ class CommandResult:
 
 @dataclass
 class InviteIssued:
-    """A node we manage minted an invitation to its mesh, for us to hand on.
+    """A node we manage made an invitation to its network, for us to hand on.
 
-    ``code`` is single use and short-lived, and it is the whole secret: it is
-    kept out of the activity log on purpose and shown once, where it was asked
-    for. ``ticket`` is the same invitation in the compact scannable form, empty
-    when that node has no confirmed public address to put in one."""
+    ``text`` is all of it, a short code or a long invitation (``form``). It is
+    single use and a secret: kept out of the activity log and of every ``repr``,
+    and shown once, where it was asked for."""
     src: NodeID
     rid: str
-    uris: list
-    code: str
-    ticket: str = ""
-    expires_at: float = 0.0
-    ttl: float = 0.0
+    text: str = field(repr=False)
+    form: str
+    expires_at: float
 
 
 @dataclass
@@ -419,6 +423,7 @@ class Failure:
     src: NodeID
     rid: str
     error: str
+    why: str = ""       # a key the page has a sentence for, when they gave one
 
 
 # ---------------------------------------------------------------------------
@@ -524,14 +529,14 @@ class FleetApp:
     accept nothing from the mesh for ever. Same shape and same reason as
     ``mesh_invite``: a callable, so the app stays ignorant of the node.
 
-    ``mesh_invite(ttl=None, ticket=False)`` returns
-    ``{"uris": [...], "code": "...", "ticket": "...", "expires_at": …}`` — a
-    fresh single-use invitation to *this* node's mesh. Provisioning calls it
-    once per machine so the new node joins through the node that installed it
-    and has its certificate signed by it (see ``Docs/Apps/fleet``); the
-    ``invite`` capability calls it on an operator's behalf. Keeping it a
-    callable rather than a node reference is what lets the app stay ignorant of
-    the node, exactly like every other connector app."""
+    ``mesh_invite(form, seconds=…, lan=…, label=…)`` is the node's
+    ``create_invitation``: a coroutine answering ``{"text", "form",
+    "expires_at", …}``, one fresh single-use invitation to *this* node's
+    network, or raising with the sentence that says why it cannot. Provisioning
+    calls it once per machine; the ``invite`` capability calls it on an
+    operator's behalf. Keeping it a callable rather than a node reference is what
+    lets the app stay ignorant of the node, exactly like every other connector
+    app."""
 
     def __init__(self, client, auth, *, state: FleetState | None = None,
                  repo_root: str | None = None, mesh_invite=None,
@@ -855,8 +860,9 @@ class FleetApp:
             kind=fleet_outbox.STREAM if stream else fleet_outbox.KEPT,
             need=_CAP_OF_STANDING_ANSWER.get(kind, ""), dropped=dropped)
 
-    def _fail(self, target: NodeID, rid: str, error: str) -> None:
-        self._reply(target, ERROR, {"rid": rid, "error": error[:256]})
+    def _fail(self, target: NodeID, rid: str, error: str, why: str = "") -> None:
+        self._reply(target, ERROR, {"rid": rid, "error": error[:256],
+                                    **({"why": why} if why else {})})
 
     def _refuse(self, target: NodeID, rid: str, error: str) -> None:
         """Say no to something nothing was done for. Apart from :meth:`_fail`
@@ -2050,23 +2056,24 @@ class FleetApp:
             following=bool(following) if following is not None else None))
 
     # ======================================================================
-    # Invitations minted on another node's behalf
+    # Invitations made on another node's behalf
     # ======================================================================
     #
     # An operator holding `manage` could already do this: drive that node's
     # console and press the button. But "let me add somebody to your mesh" and
     # "let me drive your console" are not the same ask, and granting the second
     # to obtain the first is exactly the kind of over-grant this ledger exists
-    # to avoid. Hence a capability of its own — and the node that will honour
-    # the invitation is the one that mints it, bounds it and can revoke the
-    # right at any time.
+    # to avoid. Hence a capability of its own — and the node whose network it is
+    # makes the invitation, bounds it and can revoke the right at any time.
 
-    async def request_invite(self, target: NodeID, *, ttl: float | None = None,
-                             ticket: bool = False) -> str:
+    async def request_invite(self, target: NodeID, *, form: str = "long",
+                             seconds: float | None = None) -> str:
+        form = "short" if form == "short" else "long"
         rid = self._new_rid(target, "invite")
         await self._send(target, self._signed_frame(
             INVITE_REQUEST, target, PURPOSE_BY_CAP["invite"],
-            {"rid": rid, "ttl": _invite_ttl(ttl), "ticket": bool(ticket)}))
+            {"rid": rid, "form": form,
+             "seconds": _invite_seconds(form, seconds)}))
         return rid
 
     def _on_invite_request(self, src: NodeID, principal, document: dict) -> None:
@@ -2074,53 +2081,43 @@ class FleetApp:
         if not self._admit(src, "invite", rid):
             return
         if self._mesh_invite is None:
-            self._fail(src, rid, "this node cannot issue invitations")
+            self._fail(src, rid, "this node cannot issue invitations", "failed")
             return
         self._spawn(self._issue_invitation(src, rid, document))
 
     async def _issue_invitation(self, src: NodeID, rid: str,
                                 document: dict) -> None:
-        """Mint on the operator's behalf, off the receive loop.
-
-        Off it because minting a scannable invitation leaves a rendezvous with a
-        relay first — a round trip over the mesh — and the receive loop is not
-        somewhere to wait for one."""
-        # The operator asked for a window; this node decides what it is worth.
-        ttl = _invite_ttl(document.get("ttl"))
-        want_ticket = document.get("ticket") is True
-        try:
-            invitation = await self._mesh_invite(ttl=ttl, ticket=want_ticket)
-        except Exception:                       # noqa: BLE001 — never crash here
-            invitation = None
-        if not isinstance(invitation, dict) or not invitation.get("code"):
-            self._fail(src, rid, "could not mint an invitation")
+        """Make one on the operator's behalf, off the receive loop: its addresses
+        are checked through other nodes first, which can take a minute."""
+        form = document.get("form")
+        if form not in INVITE_SECONDS:
+            self._fail(src, rid, "an invitation is short or long")
             return
-        uris = [uri for uri in (invitation.get("uris") or [])
-                if isinstance(uri, str)][:8]
+        try:
+            made = await self._mesh_invite(
+                form, seconds=_invite_seconds(form, document.get("seconds")),
+                label=f"for {src.raw.hex()[:16]}")
+        except Exception as exc:                # noqa: BLE001 — never crash here
+            self._fail(src, rid, *_why_no_invitation(exc))
+            return
         self._reply(src, INVITE_ISSUED, {
-            "rid": rid,
-            "uris": uris,
-            "code": str(invitation.get("code"))[:64],
-            "ticket": str(invitation.get("ticket") or "")[:256],
-            "expires_at": float(invitation.get("expires_at") or (time.time() + ttl)),
-            "ttl": ttl,
-        })
+            "rid": rid, "form": form, "text": made["text"],
+            "expires_at": made["expires_at"]})
 
     def _on_invite_issued(self, src: NodeID, document: dict) -> None:
         if not self._claim_inflight(src, document, "invite"):
             return
-        code = document.get("code")
-        if not isinstance(code, str) or not code:
+        text, form = document.get("text"), document.get("form")
+        found = codes.classify(text[:MAX_INVITE_TEXT + 1]) \
+            if isinstance(text, str) else None
+        kind = {"short": codes.ShortCode, "long": codes.LongInvite}.get(
+            form if isinstance(form, str) else "")
+        if kind is None or not isinstance(found, kind) or len(text) > MAX_INVITE_TEXT:
+            self._emit(Failure(src, _rid(document),
+                               "what that node sent is not an invitation"))
             return
-        uris = document.get("uris")
-        uris = [uri for uri in uris if isinstance(uri, str)][:8] \
-            if isinstance(uris, list) else []
-        ticket = document.get("ticket")
-        self._emit(InviteIssued(
-            src, _rid(document), uris, code[:64],
-            ticket[:256] if isinstance(ticket, str) else "",
-            _as_time(document.get("expires_at")),
-            _invite_ttl(document.get("ttl"))))
+        self._emit(InviteIssued(src, _rid(document), text, form,
+                                _as_time(document.get("expires_at"))))
 
     # ======================================================================
     # Update
@@ -3163,10 +3160,9 @@ class FleetApp:
                                 sudo_password: str | None = None,
                                 mode: str = "system",
                                 caps: list[str] | None = None,
-                                join_uris: list[str] | None = None,
-                                join_code: str | None = None,
                                 publishers: list[dict] | None = None,
-                                options: dict | None = None) -> str:
+                                options: dict | None = None,
+                                alone: bool = False) -> str:
         """Operator side: have ``target`` install NMesh on machines it can reach.
 
         The SSH credential travels inside the end-to-end-encrypted DATA payload
@@ -3178,7 +3174,10 @@ class FleetApp:
         ``publishers`` are whose releases the new machines should accept. They
         come from **this** node, not from the one doing the SSH: which code a
         machine we are having installed will take is our decision, and a relay
-        holding `provision` never gets to add a key to it."""
+        holding `provision` never gets to add a key to it.
+
+        ``alone``: install even where ``target`` can make no invitation. Without
+        it such a machine is left untouched, and the result says why."""
         caps = _provision_caps(caps)
         rid = self._new_rid(target, "provision")
         document = {
@@ -3187,10 +3186,9 @@ class FleetApp:
             "username": str(username)[:64],
             "caps": caps,
             "publishers": fleet_provision.clean_publishers(publishers),
-            "join_uris": [str(u)[:256] for u in (join_uris or [])][:8],
-            "join_code": str(join_code or "")[:64],
             "mode": "user" if str(mode) == "user" else "system",
             "can_sudo": bool(can_sudo),
+            "alone": alone is True,
             # What the install itself should be: whether the new node may drive
             # that machine's docker, whether it keeps the update grant, where it
             # goes, and which apps come up. Cleaned here and cleaned again on the
@@ -3271,16 +3269,13 @@ class FleetApp:
         # The operator's list, re-cleaned here like anything else off the wire.
         # This node relays it; it never adds to it.
         publishers = fleet_provision.clean_publishers(document.get("publishers"))
-        join_uris = document.get("join_uris")
-        join_uris = [u for u in join_uris if isinstance(u, str)][:8] \
-            if isinstance(join_uris, list) else []
         results = []
         try:
             for target in targets:
                 results.append(await self._provision_one(
-                    src, rid, target, creds, payload, caps, join_uris,
-                    str(document.get("join_code") or ""), mode,
-                    publishers=publishers, options=options))
+                    src, rid, target, creds, payload, caps, mode,
+                    publishers=publishers, options=options,
+                    alone=document.get("alone") is True))
         finally:
             creds.wipe()          # the secret does not outlive the run
         self._reply(src, PROVISION_RESULT, {"rid": rid, "results": results},
@@ -3288,10 +3283,10 @@ class FleetApp:
 
     async def _provision_one(self, src: NodeID, rid: str, target: dict,
                              creds, payload: bytes, caps: list[str],
-                             join_uris: list[str], join_code: str,
                              mode: str = "system",
                              publishers: list[dict] | None = None,
-                             options: dict | None = None) -> dict:
+                             options: dict | None = None,
+                             alone: bool = False) -> dict:
         """Provision one machine, reporting each step as it happens.
 
         The pre-authorisation is minted *here*, on the node doing the SSH, but
@@ -3299,16 +3294,16 @@ class FleetApp:
         ends up managed by the human who asked, not by the relay that installed
         it."""
         host = target["ip"]
-        # The mesh invitation comes from *this* node — the one running the scan
-        # and the SSH. It is on the same LAN as the machine being installed, so
-        # it is the one actually reachable, and the certificate it issues at the
-        # handshake anchors the newcomer to the network. The operator is a
-        # separate matter: it is who the machine will *obey*, carried by the
+        # The invitation comes from *this* node — the one running the scan and
+        # the SSH, so the one that machine can reach. The operator is a separate
+        # matter: it is who the machine will *obey*, carried by the
         # pre-authorisation, and it need not be reachable at first boot.
-        uris, code = await self._fresh_invitation(join_uris, join_code)
+        invitation, refusal, why = await self._fresh_invitation(target)
+        if not invitation and not alone:
+            return _not_installed(target, refusal, why)
         preauth, token = fleet_provision.make_preauth(
             src.raw, self._operator_key(src), capabilities=caps,
-            join_uris=uris, join_code=code,
+            invitation=invitation,
             label=target.get("label", host), publishers=publishers)
         self._reply(src, PROVISION_PROGRESS, {
             "rid": rid, "host": host, "step": "starting",
@@ -3326,38 +3321,33 @@ class FleetApp:
             mode=mode, options=options, on_progress=on_progress)
         result["token_digest"] = fleet_provision.token_digest(token)
         result["label"] = target.get("label", host)
-        # Installed but with nowhere to join is a half-success worth naming: the
-        # machine will run and never appear on the mesh.
-        result["joins"] = bool(uris and code)
+        # Installed with nowhere to join, which the operator asked for: the
+        # machine runs and is in no network until somebody lets it in.
+        result["joins"], result["join_error"] = bool(invitation), refusal
         return result
 
-    async def _fresh_invitation(self, fallback_uris: list[str],
-                                fallback_code: str) -> tuple[list[str], str]:
-        """One single-use mesh invitation for one machine.
+    async def _fresh_invitation(self, target: dict) -> tuple[str, str, str]:
+        """``(a long invitation for this one machine, why there is none, the key
+        of that reason)``.
 
-        Minted per target, never shared: an invitation is single-use by design,
-        so one machine failing to come up must not burn another's. The window is
-        long because the machine only redeems it *after* installing its
-        dependencies, which can take a long while on a small box.
-
-        Falls back to whatever the caller passed when this node cannot invite
-        (no provider wired) — the machine is then installed but joins nothing,
-        which the caller reports rather than hiding."""
+        One per target, never shared: it is single use, so a machine that fails
+        to come up must not burn another's. A machine on a private address is
+        given this node's own addresses there, one on a public address those the
+        network answers at; whichever cannot be made, the other is tried."""
         if self._mesh_invite is None:
-            return fallback_uris, fallback_code
-        try:
-            invitation = await self._mesh_invite()
-        except Exception:
-            return fallback_uris, fallback_code
-        if not isinstance(invitation, dict):
-            return fallback_uris, fallback_code
-        uris = invitation.get("uris")
-        code = invitation.get("code")
-        if not isinstance(code, str) or not code:
-            return fallback_uris, fallback_code
-        uris = [u for u in uris if isinstance(u, str)][:8] \
-            if isinstance(uris, list) else []
-        return (uris or fallback_uris), code
+            return "", "this node cannot make invitations", "failed"
+        near = not is_global_ip(target["ip"])
+        refusal = why = ""
+        for lan in (near, not near):
+            try:
+                made = await self._mesh_invite(
+                    "long", seconds=fleet_provision.INVITE_SECONDS, lan=lan,
+                    label=f"installed on {target['ip']}")
+                return made["text"], "", ""
+            except Exception as exc:            # noqa: BLE001 — said in the result
+                if not refusal:
+                    refusal, why = _why_no_invitation(exc)
+        return "", refusal, why
 
     def _operator_key(self, src: NodeID) -> bytes:
         entry = self.state.operator(src.raw.hex()) or {}
@@ -3442,17 +3432,16 @@ class FleetApp:
                               sudo_password: str | None = None,
                               mode: str = "system",
                               caps: list[str] | None = None,
-                              join_uris: list[str] | None = None,
-                              join_code: str | None = None,
                               publishers: list[dict] | None = None,
                               options: dict | None = None,
+                              alone: bool = False,
                               on_progress=None) -> list[dict]:
         """Provision machines on *our* LAN, from this node, for ourselves.
 
         ``mode`` decides where the node lands: ``"system"`` gives it the
         dedicated service account under ``/opt`` that a host machine should
         have, ``"user"`` installs under the login account for a machine where
-        root is not available."""
+        root is not available. ``alone`` as in :meth:`request_provision`."""
         if self._repo_root is None:
             raise fleet_provision.ProvisionError("no NMesh tree to push")
         caps = _provision_caps(caps)
@@ -3473,11 +3462,13 @@ class FleetApp:
         results = []
         try:
             for target in targets:
-                uris, code = await self._fresh_invitation(join_uris or [],
-                                                          join_code or "")
+                invitation, refusal, why = await self._fresh_invitation(target)
+                if not invitation and not alone:
+                    results.append(_not_installed(target, refusal, why))
+                    continue
                 preauth, token = fleet_provision.make_preauth(
                     self.node_id.raw, self._auth.public_key,
-                    capabilities=caps, join_uris=uris, join_code=code,
+                    capabilities=caps, invitation=invitation,
                     label=target.get("label", target["ip"]),
                     publishers=publishers)
                 digest = fleet_provision.token_digest(token)
@@ -3489,7 +3480,8 @@ class FleetApp:
                     known_hosts_lines=target.get("known_hosts"),
                     mode=mode, options=options, on_progress=on_progress)
                 result["token_digest"] = digest
-                result["joins"] = bool(uris and code)
+                result["joins"] = bool(invitation)
+                result["join_error"] = refusal
                 results.append(result)
         finally:
             creds.wipe()
@@ -3528,7 +3520,7 @@ class FleetApp:
         if rid in self._file_calls:
             self._fail_file(rid, message or "refused")
             return
-        self._emit(Failure(src, rid, message))
+        self._emit(Failure(src, rid, message, clean_why(document.get("why"))))
 
 
 class FileTransferError(Exception):
@@ -3769,19 +3761,37 @@ def _rid(document: dict) -> str:
     return rid[:RID_LEN * 2] if isinstance(rid, str) else ""
 
 
-def _invite_ttl(value) -> float:
-    """A lifetime from anywhere — a page, the network — made safe.
+def _not_installed(target: dict, refusal: str, why: str) -> dict:
+    """The result for a machine nothing was done to: it would be in no network,
+    and the operator had not said that this is what they want."""
+    return {"host": target["ip"], "label": target.get("label", target["ip"]),
+            "ok": False, "joins": False, "join_error": refusal, "why": why,
+            "error": "nothing was installed, because this node could not make an "
+                     f"invitation for the new machine: {refusal}"}
 
-    Bounded on both sides of the wire: the operator's number is a request, and
-    the node that will honour the invitation is the one that decides what it is
-    worth leaving live."""
-    try:
-        window = float(value)
-    except (TypeError, ValueError):
-        return INVITE_TTL_DEFAULT
-    if window != window or window <= 0:          # NaN, zero, negative
-        return INVITE_TTL_DEFAULT
-    return min(window, INVITE_TTL_MAX)
+
+def _invite_seconds(form: str, value) -> int:
+    """A lifetime from anywhere — a page, the network — made safe. Bounded on
+    both sides of the wire: the operator's number is a request."""
+    default, most = INVITE_SECONDS[form]
+    if (isinstance(value, bool) or not isinstance(value, (int, float))
+            or not math.isfinite(value) or value <= 0):
+        return default
+    return int(max(60, min(value, most)))
+
+
+def _why_no_invitation(exc: Exception) -> tuple[str, str]:
+    """``(the node's own sentence, the key of its reason)`` when it gave one
+    (``CannotInvite``); an exception of any other kind describes this machine and
+    stays here."""
+    if hasattr(exc, "why"):
+        return str(exc)[:200], clean_why(exc.why)
+    return "could not make an invitation", "failed"
+
+
+def clean_why(value) -> str:
+    """A reason from another node: a key to look up, or nothing."""
+    return value if isinstance(value, str) and _WHY_RE.match(value) else ""
 
 
 def _as_time(value) -> float:

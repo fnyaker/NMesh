@@ -18,7 +18,7 @@ payload.
 | msg_id | 8 | uint64, see below — **per link**, rewritten at each hop like the TTL |
 | nonce | 12 | `os.urandom(12)`, unique per packet (AES-GCM) |
 | gcm_tag | 16 | AES-256-GCM authenticity tag |
-| payload | ≤ 60000 | in the clear for control, encrypted for DATA/E2E |
+| payload | ≤ 60000 | in the clear for control, encrypted for DATA/E2E. On a version-2 link the whole frame, header included, is sealed again and grows by 26 bytes |
 
 > **Correction.** The old "75 bytes / CRC32" note is wrong: it is 79 bytes and a uint64
 > `msg_id` derived from sha256.
@@ -28,9 +28,8 @@ payload.
 Answering costs more than asking, everywhere: a `FIND_NODE` buys a chain-building
 sweep, a `DIR_FIND` buys up to 56 kB of signed claims, a `RELEASE_FETCH` buys a
 48 kB slice, a `STORE` buys a slot in a store whose eviction is one global LRU,
-a `PUNCH_REQUEST` buys two packets — one of them on a link the requester does not
-pay for — and a raw punch datagram buys an ML-DSA verification with no link at
-all. So each of them is metered per ingress link, through one implementation
+and a `MEET` buys a hundred small datagrams. So each of them is metered: a `MEET` per
+member (`_on_meeting`), the others per ingress link, through one implementation
 (`_gossip_allowed`), with the constants stated next to what they protect.
 
 Two rules about those meters:
@@ -101,7 +100,8 @@ and gone once they update.
   TTL is not in it** (it changes at every hop).
 - The DATA/E2E payload is encrypted with AES-256-GCM under the session key; the
   `gcm_tag` covers AAD + payload.
-- The header is therefore *in the clear but authenticated*.
+- The header is therefore *in the clear but authenticated* to the relays, and to
+  anybody watching a version-1 link. A version-2 link hides it from the wire.
 
 ## Type table (`src/mesh/messages.py`)
 
@@ -112,15 +112,11 @@ and gone once they update.
 | FIND_NODE / FOUND_NODE | 0x03 / 0x04 | Kademlia lookup (nearby nodes) |
 | FIND_VALUE / FOUND_VALUE | 0x05 / 0x06 | DHT lookup by key |
 | STORE | 0x07 | store a DHT value (content-addressed) |
-| HANDSHAKE / HANDSHAKE_ACK | 0x08 / 0x09 | per-hop session (ML-KEM + ML-DSA + cert) |
-| INVITE / INVITE_ACK | 0x0A / 0x0B | presenting an invitation code: `HMAC(code, challenge)`, answered `status(1)`, or `status(1) ‖ reason(1)` on a refusal. An older node reads the first byte only (see [`security.md`](security.md#invitation-invitepy)) |
-| CHALLENGE | 0x0C | authentication challenge |
-| E2E_HANDSHAKE / _ACK | 0x0D / 0x0E | end-to-end session (re-keying with a live session: the candidate is probed by DATA, see `security.md`) |
+| HANDSHAKE / HANDSHAKE_ACK | 0x08 / 0x09 | the version-1 link handshake (ML-KEM + ML-DSA + cert); refused with a node once version 1 is closed for it |
+| CHALLENGE | 0x0C | 32 bytes a server sends first. The last eight say `NMESH2` and a version number when it speaks version 2; its sender id is zero once version 1 is closed ([`links-and-sessions.md`](links-and-sessions.md#which-version-a-link-speaks)) |
+| E2E_HANDSHAKE / _ACK | 0x0D / 0x0E | end-to-end session. Version 2 carries every step of its exchange in `E2E_HANDSHAKE`, told apart by its first bytes; version 1 uses both types (re-keying with a live session: the candidate is probed by DATA, see `security.md`) |
 | OBSERVED_ADDR | 0x0F | "here is the IP I see you from" (public address discovery) |
-| PUNCH_REQUEST / _RELAY | 0x10 / 0x11 | coordinating a NAT hole punch through a relay. `PUNCH_RELAY` = `peer_id(20) ‖ len(2) ‖ peer_addr ‖ len(2) ‖ receiver_addr`: the other node's address, then **the receiver's own** as the relay sees it. Older relays put the other node's in both, so nothing is learnt from the last field. A port of 0 is refused |
-| PUNCH_PROBE / _ACK | 0x12 / 0x13 | **raw UDP datagrams** (not mesh Packets), ML-DSA signed |
-| INVITE_SEEK | 0x14 | relayed invitation, **routable BEFORE auth**, token-gated. A 40-byte payload is the *short* form — an expiry and a code hash, honoured only where the inviter left a rendezvous (`INVITE_OFFER`) for that code |
-| RELAY_CARRY | 0x15 | carries a handshake packet between two nodes through a relay |
+| — | 0x10 to 0x13 | version 1's hole punching. Ignored, never reused: nodes meet inside a session ([`transports.md`](transports.md#nat-traversal-meetings-meshtraversalpy-proto2meetingpy)) |
 | REACH_PROBE / _ACK | 0x16 / 0x17 | AutoNAT: "call me back to confirm I am reachable". The answer may end with the port and address dialled; an older node ignores them (see [`transports.md`](transports.md)) |
 | CATALOG_ANNOUNCE | 0x18 | gossip of a **signed release** for the app store catalogue |
 | DIR_STORE / _FIND / _FOUND | 0x19 / 0x1A / 0x1B | pseudo directory: store/seek/answer a **signed claim** pseudo→node_id. A claim is filed under the whole folded name **and each word's prefixes**, so a lookup answers a partial name too (see [`routing.md`](routing.md)) |
@@ -128,10 +124,10 @@ and gone once they update.
 | RELEASE_ANNOUNCE | 0x1E | gossip of a **signed release of the node's own code**, prefixed by a `have` byte saying whether the sender holds the package (see [`../Updates/guide`](../Updates/guide)) |
 | RELEASE_FETCH / _DATA | 0x1F / 0x20 | "send me this release's package from this offset" and a slice in answer — **routable**, so a holder several hops away is reachable |
 | PSEUDO_ANNOUNCE | 0x21 | gossip of a **signed claim** binding a node's chosen name to its id (see [`routing.md`](routing.md)) |
-| CERT_RENEW / _RENEWED | 0x22 / 0x23 | "re-issue the membership you signed for me", and the fresh certificate — **routable**, the issuer is rarely still a neighbour a year on. A payload starting with `_COMPACT_MAGIC` carries a whole chain instead, asking the **root** to sign the member directly ([`security.md`](security.md#compaction-a-chain-that-does-not-grow-with-the-mesh-lineagepy)) |
+| CERT_RENEW / _RENEWED | 0x22 / 0x23 | version 1 only: "re-issue the membership you signed for me", and the fresh certificate — **routable**, the issuer is rarely still a neighbour a year on. In version 2 a renewal is a `GOV` message inside a session ([`network.md`](network.md)) |
 | CERT_REVOKE | 0x24 | gossip of a **signed revocation**: an issuer taking back a membership it granted (see [`security.md`](security.md)) |
 | ABUSE_REPORT | 0x25 | gossip of a **signed accusation**: one node's opinion that another is misbehaving. Carries no authority — the receiver weighs it (see [`security.md`](security.md)) |
-| CAPABILITIES | 0x26 | "here is what I can speak": a **set of feature names**, not a version. Sent pre-auth alongside the challenge and again once authenticated; silence means the classic set (see [`security.md`](security.md)) |
+| CAPABILITIES | 0x26 | "here is what I can speak": a **set of feature names**, not a version. Sent on version-1 links only, before authentication and again after; silence means the classic set (see [`security.md`](security.md)). A sealed link carries the same names inside its signed exchange |
 | KA_PROPOSE | 0x27 | "the cadences I can work with", a range per mode: `fast_min(I) ‖ fast_max(I) ‖ slow_min(I) ‖ slow_max(I)`. Both ends compute the same accord from the two declarations; nothing is exchanged to settle it. Four and not two because with one range the ceiling is a `min`, and a `min` is a lever anybody can pull (see [`transports.md`](transports.md)) |
 | KA_REQUEST | 0x28 | "slow your probes on this link to `wanted_ms(I)`, for now". Only ever *less* — a request that asks for more is dropped, or four bytes would buy somebody else's battery — and it lapses rather than sticking: the durable mechanism is the declaration above |
 | PKG_STORE / _FIND / _FOUND | 0x29 / 0x2A / 0x2B | package directory: store/seek/answer a **signed record** in which a node says "I hold this release and I serve it". Filed under the **node id**, under the **release** it names, and under the package name's prefixes — so "what does this machine offer?", "who can serve this release?" and "who offers something called this?" are one lookup with three keys. A record may carry a second signature by the key that signed the release, proving the node published it (see [`../Updates/guide`](../Updates/guide)) |
@@ -141,15 +137,20 @@ and gone once they update.
 | SPEED_ECHO | 0x32 | the same padding back, **one for one and byte for byte**. The handler copies the payload rather than producing one, because a reflector that answers more than it was sent is an amplifier — which is the single worst thing this pair could be. The answering side keeps its own ceiling per identity; the asking side cannot raise it |
 | STOP_RELAY | 0x33 | a destination's **signed** "stop relaying that node to me", for at most `stop_relay.MAX_TTL` — **direct**, re-stamped at each hop: a relay passes the same record back to the link that fed it the refused traffic. Honoured only for the destination that signed it (see [`security.md`](security.md#refusing-a-node-all-the-way-back-stop_relaypy)), negotiated as `stoprelay` |
 | LINK_RELEASE | 0x34 | **direct**, empty: "I am closing this link on purpose". The receiver only stops treating its end as a loss to chase (`peer.released`, read by `_note_node_lost`); a payload is charged as abuse and ignored. Sent by `_prune_idle_links` to a peer that announced `linkrelease`, never to one that did not |
-| INVITE_OFFER | 0x30 | a **rendezvous** an inviter leaves with a relay: "expect a seek for this code, and here is the proof I authorised it". Authenticated link only, and only ever about its own sender. It is what lets an invitation reach a node with no address of its own out of a string short enough for a QR code — the ML-DSA key and signature a relayed invitation needs stay with the relay, and the joiner sends 40 bytes. A 33-byte payload is the relay's **answer**, `status(1) ‖ h_code(32)` (0 = held), sent only to a peer that announced `rdvanswer` and believed only from the relay that was asked, while it is being waited for |
+| LINK2 | 0x35 | **direct**, both ids zero: every step of the version-2 link exchange, replacement of keys, and `JOINED` ([`links-and-sessions.md`](links-and-sessions.md#the-link-exchange)) |
+| GOV | 0x36 | **direct**, sealed links only: the signed documents of the network, compared (HAVE) and handed over (PUT) ([`network.md`](network.md#how-they-spread)) |
+| HAVE | 0x37 | **direct**, once per link: `type(1) ‖ count(2) ‖ count × 8 bytes` per kind of gossiped record we hold; the receiver sends the others. Negotiated as `have` ([`routing.md`](routing.md#catching-a-new-neighbour-up-meshcatchuppy)) |
+
+0x38 to 0x3B are kept for the updates of version 3 and may carry nothing else.
+Numbers 0x0A, 0x0B, 0x14, 0x15 and 0x30 belonged to the invitations of version 1.
+They are never given to another message.
 
 Groupings (constants):
 - `_DIRECT_TYPES`: a single authenticated hop → **they require an authenticated
   peer and `src_id == the authenticated peer`**. Only what is intrinsically
-  per-link: `PING`/`PONG` (keepalive), `OBSERVED_ADDR`, the punch signalling
-  (`PUNCH_*`, `REACH_PROBE*`), the keepalive accord (`KA_PROPOSE`,
+  per-link: `PING`/`PONG` (keepalive), `OBSERVED_ADDR`, `REACH_PROBE*`, the keepalive accord (`KA_PROPOSE`,
   `KA_REQUEST` — a cadence is a property of the pair, so it can only ever be
-  stated by the peer at the other end of it), and the six gossip planes
+  stated by the peer at the other end of it), `GOV`, and the six gossip planes
   `CATALOG_ANNOUNCE` / `RELEASE_ANNOUNCE` / `PSEUDO_ANNOUNCE` / `PKG_ANNOUNCE` /
   `CERT_REVOKE` / `ABUSE_REPORT` (re-stamped at every hop during epidemic
   gossip).
@@ -163,8 +164,8 @@ Groupings (constants):
   `KEY_OFFER`/`KEY_ACCEPT`/`KEY_GRANT`. → the DHT, both directories, a package
   download, a renewal and a key handover work `A→X` through relays, not only
   towards a direct peer.
-- `INVITE_SEEK` and `RELAY_CARRY` are handled **before** the gates (pre-auth,
-  strictly bounded/token-gated).
+- `LINK2` is handled **before** the gates: it is what proves who a peer is. Each
+  step is bounded, and INIT is counted per source before any cryptography.
 - `SPEED_PROBE` / `SPEED_ECHO` (0x31/0x32) are the one plane whose *purpose*
   is to spend a link, so the design is the list of what it refuses: a direct
   authenticated link or nothing, addressed to us or nothing, one echo per probe
@@ -194,11 +195,6 @@ Groupings (constants):
   deadline nothing new leaves and what is in flight gets a second to land. The
   rate is read between the first echo of the load and the last, so a long link
   is not under-read by the round trip it took the window to fill.
-- `INVITE_OFFER` (0x30) is the opposite: it is only ever accepted from an
-  **authenticated** peer, and only about that peer itself — the key in it has to
-  hash to the sender's own id and to have signed the token, which is the same
-  pair of checks a full seek goes through. Holding one is holding a statement
-  the sender could have made to anybody, never an authority over a third node.
 
 ### Application sections (inside the DATA payload)
 
@@ -222,26 +218,15 @@ Built-in apps each occupy their own section: `builtin_id("chat")`,
 
 The exact order applied to every packet received:
 
-1. `INVITE_SEEK` → dedicated pre-auth handler (rate-limited per link, bounded).
-   Forwarded to `_SEEK_FANOUT = 2` neighbours per hop, not one: greedy XOR to a
-   single neighbour fails precisely when that neighbour has no path to the
-   inviter, and a seek has no reply, no retry and no second attempt — it either
-   arrives or the join does not happen. It does not become a flood, because a
-   node forwards any given seek at most once (node-wide dedup on `msg_id`), so
-   the width is a factor on what a join costs and never an exponent; the TTL is
-   already cut for a pre-auth ingress (`_SEEK_TTL_PREAUTH`) and `_seek_allowed`
-   bounds how many seeks one link may inject at all.
-   Return.
-2. `RELAY_CARRY` → dedicated handler. Return.
+1. A link on its way out (a peer cut for misbehaviour) is read and ignored.
+2. `LINK2` → the exchange of the link. Return. While that exchange has not
+   finished, up to 32 packets that overtook its last step wait, and the rest are
+   dropped.
 
-> **Order inside the two pre-auth handlers.** TTL, then the **rate limit**, then
-> `msg_id`, then dedup, then the signature. The rate limit sits above `_is_seen`
-> because `_is_seen` is not a query — it *inserts*, into the node-wide dedup
-> table. These handlers run before every authentication gate, so any socket that
-> connects reaches them; with the limit below the insert, an unauthenticated
-> peer could flush the whole replay window (`_MSG_DEDUP_MAX`) at line rate, and
-> dedup is what stops a routed packet looping and a relay re-injecting the same
-> payload. The expensive ML-DSA verification stays last.
+There is no other handler before authentication but `CHALLENGE`, the version-1
+handshake and `CAPABILITIES`. On a **sealed** link the packet reached this point only
+by opening: an unsealed one is dropped by the link itself.
+
 3. If `type ∈ _DIRECT_TYPES`: reject if the peer is not authenticated, or if
    `src_id != authenticated_id`. ("reject by default".)
 4. If `type ∈ _ROUTABLE_TYPES`:

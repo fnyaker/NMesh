@@ -114,7 +114,7 @@ def schema_of(field: dict) -> dict:
         out = {"type": "integer", "minimum": 0}
         if field.get("limit") is not None:
             out["maximum"] = int(field["limit"])
-    elif kind == "tokens":
+    elif kind in ("tokens", "nodes"):
         out = {"type": "array", "items": {"type": "string"}}
     elif kind == "choice":
         out = {"type": "string", "enum": list(field.get("choices", ()))}

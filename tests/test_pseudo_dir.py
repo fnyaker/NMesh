@@ -265,7 +265,6 @@ class _FakePeer:
         self.authenticated_id = NodeID(os.urandom(20))
         self.session = object()
         self.sent = []
-        self.relay_only = False
         self._malformed = 0
         # A stand-in for a link is only useful while it still looks like one:
         # choosing between two links reads what they measured.
@@ -281,6 +280,13 @@ class _FakePeer:
 
     async def send(self, pkt):
         self.sent.append(pkt)
+
+    def post(self, pkt):
+        self.sent.append(pkt)
+        return True
+
+    async def pass_on(self, pkt, came_by=None):
+        return self.post(pkt)
 
     async def stop(self):
         pass
@@ -333,7 +339,7 @@ class TestNodeDirectory:
         peer.agreed = frozenset()
         try:
             node._directory_wake.clear()
-            node._schedule_pseudo_sync(peer)
+            node._links_grew()
             assert node._directory_wake.is_set()
         finally:
             await node.stop()

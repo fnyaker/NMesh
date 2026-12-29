@@ -5,7 +5,7 @@ The core is medium-agnostic — stated as an invariant rather than as a hope.
 `BaseServer` and registers it by URL scheme, and the core is supposed not to
 know what any of them are. It used to say the core knows **no** concrete
 transport, full stop, and that sentence was false: `src/node.py` names
-`UDPTransport` in thirty-three functions and defines `RelayedTransport` itself.
+`UDPTransport` for its NAT traversal.
 `Docs/Architecture/transports.md` admitted as much in a heading — "NAT hole
 punching (in `node.py`)" — so the two documents disagreed, and nothing held
 either of them to anything.
@@ -15,18 +15,17 @@ These tests hold the *corrected* claim, which is narrower and true:
 * every module in `src/` **except** the core's own modules (below) and the
   transport implementations is medium-agnostic — it never names a concrete
   transport at all;
-* the core's exception is bounded to exactly two media, and the bound is what
+* the core's exception is bounded to exactly one medium, and the bound is what
   is checked. NAT traversal cannot be written without knowing it is speaking
-  datagrams; a *third* concrete transport appearing in the core would be
+  datagrams; a *second* concrete transport appearing in the core would be
   something else entirely, and this is what makes that visible on the day it is
-  written rather than on the day somebody reads the file.
+  written rather than on the day somebody reads the file. (There were two: a
+  relayed transport existed for invitations by code. It went with them.)
 
 **Where the exception lives now.** `node.py` used to be one 14,000-line module
 holding the whole core, so "the core's exception" and "what `node.py` names"
 were the same sentence. The core is now split into focused modules, and the
-exception moved with the code that needs it: `src/mesh/peers.py` defines
-`RelayedTransport`, the bank of codecs is medium-agnostic, and the datagram
-work sits in the node. So the rule names the modules that may know a medium
+datagram work sits in the node alone. So the rule names the modules that may know a medium
 rather than continuing to imply that one filename is the whole core.
 """
 import ast
@@ -57,8 +56,7 @@ IMPLEMENTATIONS = {
     # and it is the single place a medium is declared (`registry.py`). It loads
     # them lazily, so naming a scheme here does not pull the module in.
     "transports/registry.py",
-    # `__init__.py` names RelayedTransport once, in prose, to say why it is *not*
-    # in this package. It imports no medium.
+    # `__init__.py` is the package's prose. It imports no medium.
     "transports/__init__.py",
 }
 
@@ -95,23 +93,14 @@ CONCRETE = re.compile(
 #              no medium-agnostic spelling of that, and a transport interface
 #              general enough to express it would be a UDP interface with
 #              another name.
-#   relayed  — the node's own transport, defined beside the link it tunnels
-#              through (`src/mesh/peers.py`): a link that is not a socket at all but
-#              another node carrying frames for two peers that cannot reach
-#              each other. It is core routing wearing the transport interface,
-#              not a medium.
-CORE_MAY_KNOW = {"UDPTransport", "UDPServer", "RelayedTransport"}
+CORE_MAY_KNOW = {"UDPTransport", "UDPServer"}
 
 # Which module of the core may know a medium, and the medium it may know. The
-# permission is per module on purpose: `src/mesh/peers.py` *defines* the relayed
-# transport, the node does the datagram work and also asks "is this link
-# relayed?" (a `isinstance` check, which is the cheapest way to exclude a
-# tunnelled link from a count of physical ones), and nothing else in the core
-# has any business naming either. A new module added to CORE is medium-agnostic
+# permission is per module on purpose: the node does the datagram work, and
+# nothing else in the core has any business naming a medium. A new module added to CORE is medium-agnostic
 # until somebody says otherwise here.
 CORE_MEDIUM_SITES = {
-    "src/node.py": {"UDPTransport", "UDPServer", "RelayedTransport"},
-    "src/mesh/peers.py": {"RelayedTransport"},
+    "src/node.py": {"UDPTransport", "UDPServer"},
 }
 
 
@@ -151,8 +140,8 @@ def test_only_the_core_knows_a_concrete_medium():
         f"{offenders}")
 
 
-def test_the_core_knows_exactly_the_two_media_the_charter_declares():
-    """And no third one appears without somebody saying why.
+def test_the_core_knows_exactly_the_one_medium_the_charter_declares():
+    """And no second one appears without somebody saying why.
 
     This is not a style rule. A core that knows a medium cannot be ported to
     one it has never seen, which is the whole third principle — so the list is

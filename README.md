@@ -22,15 +22,15 @@ cryptography; relays never see the content.
   (`spool://`), for offline or very high-latency links.
 - **Zero crash / self-repair** — no hostile packet brings a node down; abusive
   peers are cut off, dead links purged, links rebuilt on demand.
-- **Self-rooted P2P PKI** — invitations, certificate chains, trust roots; no
-  central authority.
-- **Opt-in persistence** — sessions and peers survive a restart (encrypted at
-  rest).
-- **One invitation, both ways round** — a short string (or a QR code you can
-  scan with a camera) carrying a single-use code, the inviting node's own
-  address when it has one, *and* a relay to reach it through when it does not.
-  Whichever situation the two machines are in, it is the same artifact and there
-  is no second exchange.
+- **Sealed links** — between two up-to-date nodes, everything on the wire is encrypted,
+  headers included; end-to-end sessions repair themselves after a restart.
+- **Your network is yours** — the machine that creates it names the ones that may
+  invite and ban, in signed documents every member holds. No server and no account.
+- **Opt-in persistence** — members, peers and invitations survive a restart
+  (encrypted at rest).
+- **Two ways in, and only two** — a short code of 21 characters to read out, whose
+  address another node has just checked from outside; or a long invitation to paste,
+  scan or send as a file, naming every machine that may answer.
 - **Multi-link operation** — a node reached over two media at once (a LAN
   address and a punched UDP path, IPv4 and IPv6) can carry one peer's traffic
   down *both*, in turn, instead of leaving one idle. Off by default and ticked
@@ -76,6 +76,20 @@ it down. Then open the URL it prints (the web console, over HTTPS). (A machine
 installed remotely from another node's *Fleet* page prints it where nobody is
 looking, which is why that route grants the deploying operator a way in that
 does not need it — see [`Docs/Apps/fleet`](Docs/Apps/fleet).)
+
+Then make a network. On the first machine: **Network → Members → Create your
+network**, and keep a copy of the key file it names. For each other machine:
+**Network → Invite** there, **Network → Join** on the new one. From a terminal, once
+`install.sh` has put `nmeshctl` in place:
+
+```bash
+nmeshctl network create Home       # once, on the first machine
+nmeshctl invite                    # a code to read out (15 minutes)
+nmeshctl invite --long --file laptop.nmesh   # …or a file (24 hours)
+nmeshctl join laptop.nmesh         # on the new machine
+```
+
+A machine does not get in? [`FAQ.md`](FAQ.md#i-cannot-get-a-machine-into-the-network).
 
 Useful options (every argument is passed through to the launcher):
 
@@ -207,7 +221,8 @@ Settings):
   (click a node to open its details; click the map itself for a bigger one you
   can pan and zoom), the table of active peers (direction, session, RTT, bytes).
 - Network: peers and known nodes, reachability, one block per transport (what
-  is bound, what it carries, what it takes), and how to add a node.
+  is bound, what it carries, what it takes), and the network
+  itself: making one, its members and bans, inviting a machine, joining.
 - Apps: installed apps, and **finding one by name**. There is no store: a store
   is a list, and a list is a thing to flood. You ask for a name and signed
   records come back.

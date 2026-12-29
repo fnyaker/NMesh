@@ -17,15 +17,14 @@ import pytest
 
 from src.node import DATA
 from src.packet import Packet
-from src.transports.tcp import _FRAME
 from tests.integration import free_port
 from tests.integration.test_local import make_node
+from tests.network_kit import join, send_raw
 
 
 async def _member(victim, port):
     node = make_node()
-    await node.join(f"tcp://127.0.0.1:{port}", victim.generate_invite())
-    await node.wait_for_session(timeout=20.0)
+    await join(node, victim, f"tcp://127.0.0.1:{port}")
     return node
 
 
@@ -51,13 +50,10 @@ async def _until(predicate, timeout=10.0):
 
 
 async def _junk(link, count):
-    """Frames the far side cannot even decode, on a link that is otherwise
-    perfectly authenticated."""
-    writer = link.transport._writer
+    """Frames that open under the link's key and hold no packet: what only the
+    member at the other end can send."""
     for _ in range(count):
-        junk = os.urandom(40)
-        writer.writelines((_FRAME.pack(len(junk)), junk))
-    await writer.drain()
+        await send_raw(link, os.urandom(40))
 
 
 # Where the sender sits in the clear header (`src/packet.py`, HEADER_FORMAT):
@@ -72,7 +68,6 @@ async def mesh():
     await victim.start([f"tcp://127.0.0.1:{port}"])
     hostile = await _member(victim, port)
     honest = await _member(victim, port)
-    await victim.wait_for_session(timeout=20.0)
     try:
         yield victim, hostile, honest, port
     finally:
@@ -122,7 +117,7 @@ class TestAFlooder:
         assert await _until(lambda: victim._reputation.is_suspect(hostile.id))
         for peer in list(hostile._peers):
             await peer.stop()
-        await hostile.join(f"tcp://127.0.0.1:{port}", victim.generate_invite())
+        await hostile._dial_uri(victim.id, f"tcp://127.0.0.1:{port}", 3.0)
         await asyncio.sleep(2.0)
         assert victim._reputation.is_suspect(hostile.id)
         await hostile.send_data(victim.id, b"a fresh start")
@@ -136,12 +131,12 @@ class TestWhatItSends:
         await _warm(hostile, victim)
         link = _link_to(hostile, victim)
         sent = []
-        original = link.transport.send
+        original = link.send
 
         async def capture(packet):
             sent.append(packet)
             await original(packet)
-        link.transport.send = capture
+        link.send = capture
         await hostile.send_data(victim.id, b"once")
         assert (await asyncio.wait_for(victim.receive_data(), timeout=10.0))[1] == b"once"
         data_packets = [p for p in sent if p.type == DATA]
@@ -160,13 +155,13 @@ class TestWhatItSends:
         await _warm(hostile, victim)
         link = _link_to(hostile, victim)
         held = []
-        original = link.transport.send
+        original = link.send
 
         async def hold(packet):
             held.append(packet)
-        link.transport.send = hold
+        link.send = hold
         await hostile.send_data(victim.id, b"whose is this")
-        link.transport.send = original
+        link.send = original
         real = [p for p in held if p.type == DATA]
         assert real
         for packet in real:

@@ -33,10 +33,11 @@ one that fails politely.
 """
 from __future__ import annotations
 
+import asyncio
 import math
 
 from .. import faults
-from ..packet import Packet
+from ..packet import Packet, SealedFrame
 
 # What a medium may say about one link. An address is an address; anything
 # longer is a payload wearing one's name.
@@ -51,6 +52,9 @@ MAX_STAT_TEXT = 128
 # listener answering a thousand is answering about somebody else's node.
 MAX_DESCRIPTORS = 32
 MAX_DESCRIPTOR_KEYS = 24
+# How long a medium may take to close a link or a listener. Longer than the
+# waits ours make inside theirs, and what a node may lose stopping on a bad one.
+CLOSE_TIMEOUT = 3.0
 
 
 def _ask(thing, name: str, default, *args):
@@ -171,7 +175,7 @@ def end_reason(transport) -> str:
 
 
 def received(raw):
-    """What ``receive()`` handed back, if it is a packet at all.
+    """What ``receive()`` handed back, if it is a packet or a sealed frame at all.
 
     The receive loop counts its length, traces it and hands it to a handler.
     All three assume a :class:`~src.packet.Packet`, and the one place that
@@ -180,4 +184,36 @@ def received(raw):
     guard and left an unretrieved task behind it. ``None`` here is the same
     answer as a frame that would not decode, which the loop already knows how
     to charge to the peer."""
-    return raw if isinstance(raw, Packet) else None
+    return raw if isinstance(raw, (Packet, SealedFrame)) else None
+
+
+async def close(thing) -> bool:
+    """Close a link or a listener; whether it was done in `CLOSE_TIMEOUT`.
+
+    Past that it is told to give up and left behind. Not `asyncio.timeout`:
+    that waits for the cancelled call to end, and one that will not finish may
+    not take a cancellation either."""
+    try:
+        closing = asyncio.ensure_future(thing.close())
+    except Exception as exc:                    # noqa: BLE001
+        faults.note("medium close", exc)
+        return False
+    try:
+        done, _ = await asyncio.wait({closing}, timeout=CLOSE_TIMEOUT)
+    except asyncio.CancelledError:
+        closing.add_done_callback(_read)
+        raise
+    if not done:
+        closing.cancel()
+        closing.add_done_callback(_read)
+        faults.note("medium close", TimeoutError("a close that did not end"))
+        return False
+    return _read(closing)
+
+
+def _read(closed: asyncio.Future) -> bool:
+    """Take what a close ended on, so nobody reports it as unretrieved."""
+    failure = None if closed.cancelled() else closed.exception()
+    if failure is not None:
+        faults.note("medium close", failure)
+    return failure is None and not closed.cancelled()

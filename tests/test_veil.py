@@ -14,6 +14,8 @@ import pytest
 
 from src.packet import Packet
 from src.transports import veil
+from src.transports.manager import TransportManager
+from src.transports.registry import register_all
 from src.transports.veil import VeilServer, VeilTransport
 
 KEY = "a shared phrase of the circle"
@@ -88,7 +90,11 @@ class TestALinkWorks:
             back = _packet(900)
             await accepted.send(back)
             assert (await asyncio.wait_for(client.receive(), 3)).pack() == back.pack()
-            assert client.scheme() == "veil" and accepted.scheme() == "veil"
+            manager = TransportManager()
+            register_all(manager)
+            for end in (client, accepted):
+                assert end.scheme() == manager.scheme_of(end) == "veil"
+                assert end.endpoints()["remote"].startswith("veil://127.0.0.1:")
         finally:
             await client.close()
             await server.close()
@@ -185,6 +191,36 @@ class TestAProber:
         finally:
             await relay.stop()
             await server.close()
+
+    @pytest.mark.parametrize("turned", [1, 2, 9])
+    async def test_a_hello_played_to_another_listener_opens_no_link(self, turned):
+        """The salts already seen are one listener's, and forgotten when it
+        restarts. Another one of the circle answers, once, and what it answers
+        with is its own."""
+        server, port, arrived = await _serve()
+        relay = _Relay(port)
+        await relay.start()
+        client = VeilTransport()
+        await client.connect(f"127.0.0.1:{relay.port}")
+        await asyncio.wait_for(arrived.get(), 3)
+        await asyncio.sleep(0.05)
+        captured, first = bytearray(relay.seen["up"]), relay.seen["down"]
+        # Nor with its bits turned: the cipher lets anybody do that, blind.
+        captured[veil.SALT + veil.TAG + turned] ^= 1
+        await client.close()
+        await relay.stop()
+        await server.close()
+        other, port, arrived = await _serve()
+        try:
+            answer, writer = await self._talk(port, bytes(captured))
+            await asyncio.sleep(0.1)
+            writer.close()
+            assert arrived.empty(), "nobody behind a copied hello knows the new key"
+            assert answer and not any(
+                a == b for a, b in zip([answer[i:i + 4] for i in range(0, 40, 4)],
+                                       [first[i:i + 4] for i in range(0, 40, 4)]))
+        finally:
+            await other.close()
 
     @pytest.mark.parametrize("minutes", [veil.CLOCK_WINDOW + 1, -(veil.CLOCK_WINDOW + 1), 60])
     async def test_a_hello_from_a_clock_far_away_is_not_answered(self, minutes):
@@ -293,6 +329,61 @@ class TestAProber:
             await server.close()
 
 
+def _old_hello(salt):
+    out = veil._stream(KEY.encode(), salt, b"c2s")
+    return (salt + veil._tag(KEY.encode(), salt, veil._minute())
+            + out.update(veil._padding())), out
+
+
+class TestANodeFromBeforeTheListenersSalt:
+    async def test_can_dial_this_one(self):
+        server, port, arrived = await _serve()
+        reader, writer = await asyncio.open_connection("127.0.0.1", port)
+        try:
+            salt = os.urandom(veil.SALT)
+            hello, out = _old_hello(salt)
+            writer.write(hello)
+            accepted = await asyncio.wait_for(arrived.get(), 3)
+            back = veil._SealedReader(reader, veil._stream(KEY.encode(), salt, b"s2c"))
+            await asyncio.wait_for(back.padding(), 3)
+            old = VeilTransport._from_accepted(back, veil._SealedWriter(writer, out))
+            sent = _packet()
+            await old.send(sent)
+            assert (await asyncio.wait_for(accepted.receive(), 3)).pack() == sent.pack()
+            await accepted.send(sent)
+            assert (await asyncio.wait_for(old.receive(), 3)).pack() == sent.pack()
+        finally:
+            writer.close()
+            await server.close()
+
+    @pytest.mark.parametrize("padding", [0, 1, 40])
+    async def test_can_be_dialled_by_this_one(self, padding):
+        got: asyncio.Queue = asyncio.Queue()
+        greeting = _packet()
+
+        async def old_listener(reader, writer):
+            head = await reader.readexactly(veil.SALT + veil.TAG)
+            salt = head[:veil.SALT]
+            incoming = veil._SealedReader(reader, veil._stream(KEY.encode(), salt, b"c2s"))
+            await incoming.padding()
+            sealed = veil._SealedWriter(writer, veil._stream(KEY.encode(), salt, b"s2c"))
+            sealed.write(padding.to_bytes(2, "big") + bytes(padding))
+            old = VeilTransport._from_accepted(incoming, sealed)
+            await old.send(greeting)            # as a node does at once
+            await got.put(await old.receive())
+        server = await asyncio.start_server(old_listener, "127.0.0.1", 0)
+        client = VeilTransport()
+        try:
+            await client.connect(f"127.0.0.1:{server.sockets[0].getsockname()[1]}")
+            assert (await asyncio.wait_for(client.receive(), 3)).pack() == greeting.pack()
+            sent = _packet()
+            await client.send(sent)
+            assert (await asyncio.wait_for(got.get(), 3)).pack() == sent.pack()
+        finally:
+            await client.close()
+            server.close()
+
+
 class TestAKeyIsRequired:
     async def test_no_key_no_listener_and_no_dial(self, monkeypatch):
         monkeypatch.setattr(VeilTransport, "SETTINGS", {"key": "short"})
@@ -304,6 +395,4 @@ class TestAKeyIsRequired:
 
 class TestRegistered:
     def test_the_node_offers_it(self):
-        from src.transports.manager import TransportManager
-        from src.transports.registry import register_all
         assert "veil" in register_all(TransportManager()).schemes()

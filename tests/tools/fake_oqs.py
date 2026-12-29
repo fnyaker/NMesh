@@ -44,6 +44,13 @@ class Signature:
     def verify(self, message: bytes, signature: bytes, public_key: bytes) -> bool:
         return len(signature) == _DSA_SIG and bytes(signature[:64]) == _h(bytes(public_key) + bytes(message), 64)
 
+    def sign_with_ctx_str(self, message: bytes, context: bytes) -> bytes:
+        return self.sign(_h(bytes(context)) + bytes(message))
+
+    def verify_with_ctx_str(self, message: bytes, signature: bytes, context: bytes,
+                            public_key: bytes) -> bool:
+        return self.verify(_h(bytes(context)) + bytes(message), signature, public_key)
+
     def free(self):
         pass
 
@@ -60,7 +67,9 @@ class KeyEncapsulation:
 
     @staticmethod
     def _pk(sk: bytes) -> bytes:
-        return _pad(_h(sk[:32], 64), _KEM_PK)
+        # Masked so that every 12-bit coefficient is below q: FIPS 203 has the
+        # other side refuse a key that is not one.
+        return _pad(bytes(b & 0x77 for b in _h(sk[:32], 64)), _KEM_PK)
 
     def generate_keypair(self) -> bytes:
         self._sk = _pad(os.urandom(32), _KEM_SK)

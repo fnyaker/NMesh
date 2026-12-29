@@ -216,7 +216,6 @@ class _FakePeer:
         self.authenticated_id = NodeID(os.urandom(20))
         self.session = object()
         self.sent = []
-        self.relay_only = False
         self.tarpit_until = 0.0    # served, like any peer nothing is held against
         # Never announced anything, which means "the classic set" — a peer from
         # before the negotiation must keep receiving what it received before.
@@ -224,6 +223,14 @@ class _FakePeer:
         self.agreed = None
     async def send(self, pkt):
         self.sent.append(pkt)
+
+    def post(self, pkt):
+        self.sent.append(pkt)
+        return True
+
+    async def pass_on(self, pkt, came_by=None):
+        return self.post(pkt)
+
     async def stop(self):
         pass
 
@@ -282,7 +289,7 @@ class TestCatalogGossip:
             release_bytes, _ = await self._release_from(author)
             node._catalog.offer(release_bytes, node._identity.verify)
             peer = _FakePeer()
-            await node._sync_catalog_to(peer)
+            await node._send_missing(peer, {})
             assert any(p.type == CATALOG_ANNOUNCE for p in peer.sent)
         finally:
             await author.stop(); await node.stop()

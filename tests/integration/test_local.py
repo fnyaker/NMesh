@@ -17,7 +17,9 @@ import pytest
 from src import MeshNode
 from src.node_id import NodeID
 from src.transport_manager import TransportManager
+from src.proto2 import codes
 from src.tcp_transport import TCPTransport, TCPServer
+from tests.network_kit import invitation, join
 
 
 def _mgr() -> TransportManager:
@@ -36,19 +38,17 @@ def persistent_node(state_dir: str, name: str) -> MeshNode:
         identity_path=os.path.join(state_dir, f"{name}.key"),
         cert_store_path=os.path.join(state_dir, f"{name}.certs"),
         session_store_path=os.path.join(state_dir, f"{name}.sessions"),
+        network_store_path=os.path.join(state_dir, f"{name}.network"),
     )
 
 
 async def establish_session(host_addr: str, guest_addr: str) -> tuple[MeshNode, MeshNode]:
     host = make_node()
     guest = make_node()
-    code = host.generate_invite()
 
     await host.start([f"tcp://{host_addr}"])
-    await guest.join(f"tcp://{host_addr}", code)
+    await join(guest, host, f"tcp://{host_addr}")
 
-    await guest.wait_for_session(timeout=15.0)
-    await host.wait_for_session(timeout=15.0)
     return host, guest
 
 
@@ -76,15 +76,12 @@ class TestInviteAndHandshake:
     async def test_wrong_code_no_session(self):
         host = make_node()
         guest = make_node()
-        host.generate_invite()
-
         await host.start(["tcp://127.0.0.1:19104"])
-        await guest.join("tcp://127.0.0.1:19104", "wrongcode1")
-
-        # A valid session forms in well under a second; 1.5s is ample to be
-        # sure a rejected code never produces one, without padding the suite.
-        with pytest.raises(TimeoutError):
-            await guest.wait_for_session(timeout=1.5)
+        good = codes.classify(await invitation(host, "tcp://127.0.0.1:19104"))
+        text = codes.make_long(bytes(32), good.net, good.expires_at // 60, good.hosts)
+        status = await guest.join_and_wait(text, timeout=20)
+        assert (status["ok"], status["why"]) == (False, "no_invitation")
+        assert guest.session is None and guest._registry.authority is None
         await guest.stop()
         await host.stop()
 
@@ -92,17 +89,13 @@ class TestInviteAndHandshake:
         host = make_node()
         guest1 = make_node()
         guest2 = make_node()
-        code = host.generate_invite()
 
         await host.start(["tcp://127.0.0.1:19105"])
-        await guest1.join("tcp://127.0.0.1:19105", code)
-        await guest1.wait_for_session(timeout=15.0)
-
-        await guest2.join("tcp://127.0.0.1:19105", code)
-        # guest1 already got a session in well under a second, so 1.5s is ample
-        # to be sure the reused code never grants guest2 one.
-        with pytest.raises(TimeoutError):
-            await guest2.wait_for_session(timeout=1.5)
+        text = await invitation(host, "tcp://127.0.0.1:19105")
+        assert (await guest1.join_and_wait(text, timeout=20))["ok"]
+        status = await guest2.join_and_wait(text, timeout=20)
+        assert (status["ok"], status["why"]) == (False, "used")
+        assert guest2.session is None
 
         await guest1.stop()
         await guest2.stop()
@@ -162,14 +155,10 @@ class TestMultiHopRouting:
         b = make_node()        # hub
         a = make_node()        # leaf
         c = make_node()        # leaf
-        code_a = b.generate_invite()
-        code_c = b.generate_invite()
 
         await b.start([f"tcp://{b_addr}"])
-        await a.join(f"tcp://{b_addr}", code_a)
-        await c.join(f"tcp://{b_addr}", code_c)
-        await a.wait_for_session(timeout=15.0)
-        await c.wait_for_session(timeout=15.0)
+        await join(a, b, f"tcp://{b_addr}")
+        await join(c, b, f"tcp://{b_addr}")
         return a, b, c
 
     async def test_a_to_c_through_b(self):
@@ -215,8 +204,8 @@ class TestSelfHealing:
 
 
 # ---------------------------------------------------------------------------
-# Direct-link persistence: a restarted node resumes its links and its E2E
-# sessions from disk, with no re-invitation.
+# Direct-link persistence: a restarted node resumes its links from disk, with no
+# re-invitation, and makes a new session: the old one's keys are gone.
 # ---------------------------------------------------------------------------
 
 class TestRestartRecovery:
@@ -227,11 +216,8 @@ class TestRestartRecovery:
             guest = persistent_node(d, "guest")
             guest_id = guest.id
 
-            code = host.generate_invite()
             await host.start([f"tcp://{addr}"])
-            await guest.join(f"tcp://{addr}", code)
-            await guest.wait_for_session(timeout=15.0)
-            await host.wait_for_session(timeout=15.0)
+            await join(guest, host, f"tcp://{addr}")
 
             await guest.send_data(host.id, b"before restart")
             src, data = await asyncio.wait_for(host.receive_data(), timeout=15.0)
@@ -243,7 +229,8 @@ class TestRestartRecovery:
             guest2 = persistent_node(d, "guest")
             assert guest2.id == guest_id
             assert guest2._routing.contains(host.id)          # link restored
-            assert host.id in guest2._e2e_sessions            # E2E restored
+            assert guest2._registry.net == host._registry.net  # and membership
+            assert not guest2._has_session(host.id)           # keys are never kept
 
             await guest2.send_data(host.id, b"after restart")
             src, data = await asyncio.wait_for(host.receive_data(), timeout=20.0)
@@ -265,10 +252,8 @@ class TestMultiPort:
         await host.add_listen("tcp://127.0.0.1:19201")
 
         gA, gB = make_node(), make_node()
-        await gA.join("tcp://127.0.0.1:19200", host.generate_invite())
-        await gB.join("tcp://127.0.0.1:19201", host.generate_invite())
-        await gA.wait_for_session(timeout=15.0)
-        await gB.wait_for_session(timeout=15.0)
+        await join(gA, host, "tcp://127.0.0.1:19200")
+        await join(gB, host, "tcp://127.0.0.1:19201")
 
         adv = host.advertised_uris()
         assert "tcp://127.0.0.1:19200" in adv
@@ -279,8 +264,9 @@ class TestMultiPort:
         assert await host.remove_listen("tcp://127.0.0.1:19201")
         assert "tcp://127.0.0.1:19201" not in host.advertised_uris()
         gC = make_node()
-        with pytest.raises(Exception):
-            await gC.join("tcp://127.0.0.1:19201", host.generate_invite())
+        status = await gC.join_and_wait(
+            await invitation(host, "tcp://127.0.0.1:19201"), timeout=20)
+        assert (status["ok"], status["why"]) == (False, "unreachable")
 
         await gA.stop(); await gB.stop(); await gC.stop(); await host.stop()
 
@@ -298,12 +284,9 @@ class TestObservedAddress:
         monkeypatch.setattr("src.own_addresses.is_global_ip", lambda ip: ip == "127.0.0.1")
         host = make_node()
         guest = make_node()
-        code = host.generate_invite()
         await host.start(["tcp://127.0.0.1:19210"])
         await guest.start(["tcp://0.0.0.0:19211"])   # guest also listens
-        await guest.join("tcp://127.0.0.1:19210", code)
-        await guest.wait_for_session(timeout=15.0)
-        await host.wait_for_session(timeout=15.0)
+        await join(guest, host, "tcp://127.0.0.1:19210")
 
         # The host saw the guest connect from loopback and told it so.
         loop = asyncio.get_event_loop()

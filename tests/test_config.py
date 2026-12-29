@@ -13,6 +13,8 @@ import sys
 import pytest
 
 from src import config
+from src.mesh.constants import V2_INVITE_HOSTS
+from src.uri import _validate_uri
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 
@@ -177,6 +179,66 @@ class TestHostileFiles:
             config.validate("listen", "0.0.0.0:9000\nfleet = true")
 
 
+class TestEntryPoints:
+    """The way back into the network when every known address has changed."""
+
+    def test_spaces_commas_and_a_bare_address_all_do(self):
+        values, problems = config.parse(
+            "entry_points = tcp://a.example:9000, 192.0.2.1:9001  "
+            "udp://[2001:db8::1]:9000,192.0.2.1:9001,\n")
+        assert problems == []
+        assert values["entry_points"].split() == [
+            "tcp://a.example:9000", "tcp://192.0.2.1:9001",
+            "udp://[2001:db8::1]:9000"]
+        assert config.validate("entry_points", "") == ""
+
+    @pytest.mark.parametrize("bad", [
+        "somewhere", "192.0.2.1", "192.0.2.1:0", "TCP://a:1", "tcp://",
+        "://a:1", "tcp://" + "a" * 300, "tcp://é:9000", "a:1 b:2 junk"])
+    def test_what_is_not_an_address_is_refused(self, bad):
+        with pytest.raises(config.ConfigError):
+            config.validate("entry_points", bad)
+
+    def test_what_is_accepted_is_what_the_node_takes(self):
+        assert config.MAX_ENTRY_POINTS == V2_INVITE_HOSTS
+        most = [f"192.0.2.{n}:9000" for n in range(V2_INVITE_HOSTS)]
+        value = config.validate("entry_points", ",".join(most))
+        assert all(_validate_uri(uri) for uri in value.split())
+        with pytest.raises(config.ConfigError):
+            config.validate("entry_points", ",".join(most + ["192.0.2.99:9000"]))
+
+    def test_it_can_be_read_back_from_the_file(self, tmp_path):
+        """Longer than a line of the file may be, it would vanish at the next
+        start."""
+        with pytest.raises(config.ConfigError):
+            config.validate("entry_points", " ".join(
+                f"tcp://{n}{'a' * 200}.example:9000" for n in range(6)))
+
+
+class TestRemovedSettings:
+    OLD = ("fleet = true\n\n# Answer LAN relay-discovery beacons\n"
+           "lan_discovery = true\n# mine\ndynamic-address = maybe\n"
+           "pseudo = box\n")
+
+    def test_a_file_that_names_one_still_loads_and_says_so(self):
+        values, problems = config.parse(self.OLD)
+        assert values == {"fleet": True, "pseudo": "box"}
+        assert problems == ["line 4: lan_discovery is no longer used — ignored",
+                            "line 6: dynamic_address is no longer used — ignored"]
+
+    def test_the_next_change_takes_them_out_and_nothing_else(self, tmp_path):
+        path = tmp_path / "nmesh.conf"
+        path.write_text(self.OLD)
+        config.update(str(path), {"pseudo": "other"})
+        assert path.read_text() == "fleet = true\n\n# mine\npseudo = other\n"
+
+    def test_none_of_them_is_a_setting(self):
+        assert not set(config.REMOVED) & set(config.SETTINGS)
+        for name in config.REMOVED:
+            with pytest.raises(config.ConfigError):
+                config.validate(name, "true")
+
+
 class TestUpdateBranchSetting:
     """Which branch the update check follows. The value lands in a URL path, so
     the parser is the gate — not whoever builds the URL."""
@@ -316,7 +378,6 @@ class TestLauncherPrecedence:
             "nmesh_node_module", os.path.join(ROOT, "scripts", "nmesh_node.py"))
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
-        import argparse
 
         class Args:
             pass
@@ -385,6 +446,14 @@ class TestInstallerMerge:
         path = tmp_path / "nmesh.conf"
         result = self.run(path, "--fleet", "--not-a-setting", "x")
         assert result.stdout.split() == ["--not-a-setting", "x"]
+        assert config.load(str(path))[0]["fleet"] is True
+
+    def test_an_option_that_is_gone_is_said_and_never_handed_back(self, tmp_path):
+        """Handed back, it would go into the service's command line."""
+        path = tmp_path / "nmesh.conf"
+        result = self.run(path, "--lan-discovery", "--fleet")
+        assert result.returncode == 0 and result.stdout == ""
+        assert "lan_discovery is no longer used" in result.stderr
         assert config.load(str(path))[0]["fleet"] is True
 
     def test_a_pseudo_survives_the_installer(self, tmp_path):
