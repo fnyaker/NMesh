@@ -63,7 +63,7 @@ REASONS = {
     "unsigned_system": "where root owns the program, only a signed release is installed",
     "platform": "this release has nothing for this kind of machine",
     "python": "this release needs a newer Python than this machine has",
-    "refused": "this version already failed here",
+    "refused": "this version was tried here and did not prove itself",
     "nothing": "there is no newer version to install",
     "changed": "that is not the version on offer: look again",
     "busy": "an update is already under way",

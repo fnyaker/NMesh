@@ -436,7 +436,11 @@ const PACKAGES = {
     });
     if(!agreed) return;
     setMessage("pkg-status", t("pkg.fetching_and_verifying"));
-    const {ok, error} = await this.op("packages.install", {record:row.id, release:row.release, confirm:true});
+    // The version the person was shown, and no other. A machine at 0.5.0 does not
+    // know that argument and refuses it by name: it is asked its own way.
+    let {ok, error} = await this.op("packages.install", {record:row.id, release:row.release, confirm:true});
+    if(!ok && /unknown argument 'release'/.test(error))
+      ({ok, error} = await this.op("packages.install", {record:row.id, confirm:true}));
     if(!ok){
       setMessage("pkg-status", error || t("pkg.install_failed"), true);
       return;

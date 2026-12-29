@@ -1913,6 +1913,28 @@ class TestConsoleControlRoute:
             console.stop()
             await node.stop()
 
+    async def test_a_refusal_of_the_far_node_arrives_as_it_was_said(self, monkeypatch):
+        """Its console answers a refusal under an error status, frame and all:
+        read as "no session there", it lost the code a page acts on."""
+        node, console = await _make_console()
+
+        class _Refuses:
+            def remote_call(self, session, node_hex, method, path, body, then=None):
+                return 409, "application/json", control.encode(
+                    {"v": 1, "id": "", "ok": False, "code": "conflict",
+                     "error": "not newer", "detail": {"why": "nothing"}})
+
+        try:
+            token = await _login(console)
+            _with_fleet(monkeypatch, _Refuses())
+            channel = control.RemoteChannel("ab" * 20, console._control_relay(token))
+            reply = await asyncio.to_thread(channel.call, "updates.send")
+            assert (reply.code, reply.error, reply.detail) == (
+                "conflict", "not newer", {"why": "nothing"})
+        finally:
+            console.stop()
+            await node.stop()
+
     async def test_the_far_nodes_session_expiring_is_not_ours(self, monkeypatch):
         node, console = await _make_console()
 

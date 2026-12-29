@@ -20,7 +20,7 @@ nmeshctl update             # look, show, ask, install, wait, say how it ended
 | `nmeshctl update --check` | look, change nothing |
 | `nmeshctl update --file nmesh-0.5.0.json` | from files on this machine, the `.nmpkg` beside the `.json` |
 | `nmeshctl --node <name> update` | on a node this one manages |
-| `nmeshctl update --all` | every node this one manages, one at a time, this one last. It stops at the first that does not come back proven, and says which were not touched |
+| `nmeshctl update --all` | every node this one manages, one at a time, this one last. It stops at the first that does not come back proven, and says which were not touched. Each must have granted this one `manage` and `govern` |
 | `--yes` | do not ask |
 
 The command follows the node through its restart and ends in one of two ways:
