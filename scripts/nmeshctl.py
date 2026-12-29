@@ -1307,7 +1307,8 @@ def main(argv=None) -> int:
     rest = argv[index:]
     try:
         known = rest and (rest[0] in COMMANDS or rest[0] == "keys"
-                          and rest[1:2] and rest[1] in KEYS_ACTIONS)
+                          and rest[1:2] and (rest[1] in KEYS_ACTIONS
+                                             or rest[1] in ("-h", "--help")))
         if rest and not known and not rest[0].startswith("-"):
             args = parser.parse_args(head)
             args.words = rest

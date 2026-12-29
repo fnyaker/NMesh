@@ -597,6 +597,11 @@ class TestSigningKeys:
         assert run("keys", "remove", row["key_id"], "--yes")[0] == 0
         assert json.loads(path.read_text()) == {"keys": []} and not node.asked
 
+    def test_help_on_keys_asks_no_console(self, capsys):
+        with pytest.raises(SystemExit) as stop:
+            ctl.main(["keys", "--help"])
+        assert stop.value.code == 0 and "--name" in capsys.readouterr().out
+
     def test_the_keys_module_is_still_there(self, far, monkeypatch):
         far(Far())
         monkeypatch.setattr(ctl, "catalogue", lambda _console: [
