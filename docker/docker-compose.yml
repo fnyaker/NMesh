@@ -1,5 +1,5 @@
-# A single relay node: mesh TCP open to the world, and the web console exposed
-# on all interfaces so you can reach the dashboard from another machine.
+# A single relay node: the mesh open to the world (TCP and UDP), and the web
+# console on this machine alone.
 # Bring it up with: docker compose -f docker/docker-compose.yml up -d
 #
 # By default this pulls the image published by CI (ghcr.io/fnyaker/nmesh:latest).
@@ -8,8 +8,9 @@
 #  build that base yourself: docker build -f docker/Dockerfile.base -t \
 #  ghcr.io/fnyaker/nmesh-base:latest .)
 #
-# Open the dashboard at  https://<server-ip>:8787/  (self-signed TLS → your
-# browser will warn once; that's expected, click through to proceed).
+# Open the dashboard at  https://127.0.0.1:8787/  on the server, or from your own
+# machine through SSH:  ssh -L 8787:127.0.0.1:8787 you@server
+# (self-signed TLS → your browser will warn once; that's expected).
 services:
   nmesh:
     image: ghcr.io/fnyaker/nmesh:latest
@@ -17,9 +18,13 @@ services:
       context: ..
       dockerfile: docker/Dockerfile
     restart: unless-stopped
+    # Time for the node to say goodbye to its peers and save its state.
+    stop_grace_period: 30s
+    # Starting values: written to /data/nmesh.conf, and again when you change one
+    # here. What is saved in the console in between holds (docker/entrypoint.sh).
     environment:
       NMESH_LISTEN: "0.0.0.0:9000"
-      NMESH_CONSOLE_HOST: "0.0.0.0"
+      NMESH_CONSOLE_HOST: "0.0.0.0"   # inside the container; see `ports` below
       NMESH_CONSOLE_PORT: "8787"
       # Dashboard password. Easiest: uncomment the next line and set your own —
       # then you log in with exactly that. If you leave it commented out, a
@@ -35,11 +40,12 @@ services:
       # NMESH_FLEET: "1"
     ports:
       - "9000:9000"                 # mesh TCP — reachable so this node can relay
-      - "8787:8787"                 # web console — exposed on all interfaces
-                                    # (HTTPS + password + login lockout). To keep
-                                    # it host-only instead: "127.0.0.1:8787:8787".
+      - "9001:9001/udp"             # mesh UDP — direct links and hole punching
+      - "127.0.0.1:8787:8787"       # web console — this machine only. To open it
+                                    # to every interface (HTTPS + password +
+                                    # login lockout still apply): "8787:8787".
     volumes:
-      - nmesh_data:/data            # identity, certs, sessions, console password persist here
+      - nmesh_data:/data            # identity, certs, sessions, settings, console password
       #
       # SSH keys for the fleet app's LAN provisioning.
       # A container has no ~/.ssh, so key auto-detection finds nothing. Two ways

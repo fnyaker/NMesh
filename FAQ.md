@@ -26,8 +26,7 @@ same project were contradicting each other.
 **The fix.** On the machine concerned:
 
 ```bash
-cd /opt/nmesh            # or your installation prefix
-sudo ./install.sh --allow-update
+sudo ./install.sh --allow-update        # from a checkout of your own
 ```
 
 The unit is rewritten with confinement compatible with the right that was
@@ -91,12 +90,32 @@ The state directory belongs to root while the node runs under another account �
 typically an installation done with `sudo` before the node had its own service
 account. Run `./install.sh` again: it repairs ownership as it goes.
 
+### `NMesh needs Python 3.11 or newer`
+
+Install one beside the system's own — it does not replace it — with its venv
+package, then run the script again; it takes the newest one it finds:
+
+```bash
+sudo apt install python3.11 python3.11-venv      # Ubuntu 22.04
+sudo dnf install python3.12                      # RHEL, Rocky, Alma 8 and 9
+```
+
+A node **already installed** on Python 3.10 keeps starting, with a warning. Once
+a newer Python is there its next start rebuilds the virtualenv on it, and keeps
+the old one if that fails.
+
+### I uninstalled: is my node gone?
+
+Not without `--purge`. `./install.sh --uninstall` prints where the identity was
+kept; run `./install.sh` again and the same node is back. Versions up to
+0.4.123, uninstalled **without root**, did delete it.
+
 ### I lost the console password
 
 On the machine:
 
 ```bash
-cd /opt/nmesh && sudo ./install.sh --reset-password
+sudo ./install.sh --reset-password      # from a checkout of your own
 ```
 
 A new password is generated and printed **once**. This is deliberately the only

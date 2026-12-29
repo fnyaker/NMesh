@@ -870,3 +870,239 @@ class TestTheProvenLibrary:
         prefix = self._prefix(tmp_path, stamp=self._current())
         (prefix / "lib" / "liboqs.so").symlink_to("liboqs.so.9")
         assert self._ask(tmp_path, "liboqs_writable_by_others", prefix) == "no"
+
+
+# ── the start is counted before anything can fail ───────────────────────────
+
+class TestTheGuardComesFirst:
+    """An update whose start.sh, Python or packages are what is broken used to
+    die before the count, and restarted for ever on a tree that never could."""
+
+    def _tree(self, tmp_path, script=None):
+        tree = tmp_path / "tree"
+        (tree / "src").mkdir(parents=True)
+        shutil.copy(START.parent / "src" / "boot_guard.py", tree / "src")
+        (tree / "start.sh").write_text(script or START.read_text())
+        previous = tree / ".nmesh-previous"
+        previous.mkdir()
+        (previous / "start.sh").write_text("#!/bin/sh\necho PREVIOUS $*\n")
+        (tree / ".nmesh-trial.json").write_text(
+            '{"version": "2", "previous": "1", "added": [], "boots": 0}')
+        return tree
+
+    def _start(self, tree, path="/usr/bin:/bin", **env):
+        return subprocess.run(
+            [BASH, str(tree / "start.sh"), "--flag"], capture_output=True, text=True,
+            timeout=60, env={"PATH": path, "HOME": str(tree), **env})
+
+    def _boots(self, tree):
+        import json
+        return json.loads((tree / ".nmesh-trial.json").read_text())["boots"]
+
+    def _nothing_installs(self, tmp_path):
+        """A machine whose only Python cannot be used for a node."""
+        stubs = tmp_path / "only"
+        stubs.mkdir()
+        for tool in ("dirname", "uname", "mktemp", "rm", "cat", "awk", "head",
+                     "cut", "mkdir", "env", "sed", "find", "bash", "id", "tr"):
+            (stubs / tool).symlink_to(shutil.which(tool))
+        import sys
+        (stubs / "python3").write_text(
+            f'#!/bin/sh\ncase "$*" in *venv*|"-c import sys;print"*) exit 1;; esac\n'
+            f'exec {sys.executable} "$@"\n')
+        (stubs / "python3").chmod(0o755)
+        return str(stubs)
+
+    def test_a_start_that_fails_on_python_is_counted_and_undone(self, tmp_path):
+        tree = self._tree(tmp_path)
+        path = self._nothing_installs(tmp_path)
+        for expected in (1, 2, 3):
+            result = self._start(tree, path)
+            assert result.returncode != 0
+            assert self._boots(tree) == expected, result.stdout
+        result = self._start(tree, path)
+        assert "PREVIOUS --flag" in result.stdout
+
+    def test_a_script_broken_further_down_is_undone(self, tmp_path):
+        tree = self._tree(tmp_path, START.read_text().replace(
+            "ok()   {", "if then fi (\nok()   {", 1))
+        for _ in range(3):
+            assert self._start(tree).returncode != 0
+        assert "PREVIOUS" in self._start(tree).stdout
+
+    def test_a_venv_that_does_not_run_is_not_the_last_word(self, tmp_path):
+        tree = self._tree(tmp_path, START.read_text().replace(
+            "# ── colours", "exit 7\n# ── colours", 1))
+        python = tree / ".venv" / "bin" / "python"
+        python.parent.mkdir(parents=True)
+        python.write_text("#!/bin/sh\nexit 127\n")
+        python.chmod(0o755)
+        assert self._start(tree).returncode == 7
+        assert self._boots(tree) == 1
+
+    def test_a_module_in_the_new_tree_cannot_stop_the_guard(self, tmp_path):
+        """`src/json.py` beside the guard would be what it imports."""
+        tree = self._tree(tmp_path, START.read_text().replace(
+            "# ── colours", "exit 7\n# ── colours", 1))
+        (tree / "src" / "json.py").write_text("raise SystemExit(9)\n")
+        self._start(tree)
+        assert self._boots(tree) == 1
+
+    @pytest.mark.parametrize("mode", ["NMESH_SETUP_ONLY", "NMESH_SYSTEM_ONLY"])
+    def test_an_installation_is_not_a_start(self, tmp_path, mode):
+        tree = self._tree(tmp_path)
+        self._start(tree, self._nothing_installs(tmp_path), **{mode: "1"})
+        assert self._boots(tree) == 0
+
+
+# ── which Python ────────────────────────────────────────────────────────────
+
+def _python(minor, extra=""):
+    """An interpreter that answers its version, and nothing else."""
+    return f'{extra}\ncase "$2" in *version_info*) echo {minor};; *) exit 1;; esac'
+
+
+class TestWhichPython:
+    def _find(self, tmp_path, *names, least=""):
+        return run_snippet(
+            tmp_path, f'find_python {least} && echo "$PYTHON $PYTHON_VER" || echo NONE',
+            fake_bins=[(name, _python(minor)) for name, minor in names], isolate=True)
+
+    def test_the_newest_wins_over_the_default(self, tmp_path):
+        assert self._find(tmp_path, ("python3", 11), ("python3.12", 12),
+                          ("python3.14", 14)) == "python3.14 3.14"
+
+    def test_the_default_one_is_enough_when_it_is_recent(self, tmp_path):
+        assert self._find(tmp_path, ("python3", 15)) == "python3 3.15"
+
+    def test_3_10_is_not_for_a_new_install(self, tmp_path):
+        assert self._find(tmp_path, ("python3", 10), ("python3.10", 10)) == "NONE"
+
+    def test_3_10_is_accepted_when_asked_for(self, tmp_path):
+        assert self._find(tmp_path, ("python3", 10), least=10) == "python3 3.10"
+
+    def _state(self, tmp_path, minor):
+        venv = tmp_path / "venv" / "bin"
+        venv.mkdir(parents=True)
+        (venv / "python").write_text(
+            '#!/bin/sh\ncase "$*" in *version_info*) echo %s;; esac\n' % minor)
+        (venv / "python").chmod(0o755)
+        return run_snippet(tmp_path, f'VENV="{tmp_path}/venv"; venv_state')
+
+    @pytest.mark.parametrize("minor,state", [(10, "old"), (11, "ok"), (14, "ok")])
+    def test_a_virtualenv_on_an_old_python_is_told_apart(self, tmp_path, minor, state):
+        assert self._state(tmp_path, minor) == state
+
+    def test_the_system_pass_reads_the_version_without_running_it(self, tmp_path):
+        venv = tmp_path / "venv"
+        venv.mkdir()
+        for line, minor in (("version = 3.10.12", "10"), ("version_info = 3.13.1", "13")):
+            (venv / "pyvenv.cfg").write_text(f"home = /usr/bin\n{line}\n")
+            assert run_snippet(
+                tmp_path, f'VENV="{venv}"; venv_recorded_minor') == minor
+
+
+class TestReplacingAVirtualenv:
+    """The old one is the only thing the node can run on until the new one has
+    been seen to work."""
+
+    def _rebuild(self, tmp_path, child):
+        """`child` stands for the start.sh that builds the new one."""
+        tree = tmp_path / "tree"
+        tree.mkdir()
+        venv = tree / "venv"
+        (venv / "bin").mkdir(parents=True)
+        (venv / "bin" / "python").write_text("#!/bin/sh\necho 10\n")
+        (venv / "bin" / "python").chmod(0o755)
+        (tree / "start.sh").write_text("#!/bin/sh\n" + child)
+        out = run_snippet(
+            tmp_path, f'NMESH_TREE="{tree}"; VENV="{venv}"; '
+                      'rebuild_venv 11 && echo REBUILT || echo KEPT; '
+                      'python_minor "$VENV/bin/python"')
+        return out.split(), venv
+
+    _MAKE = ('mkdir -p "$NMESH_VENV/bin"; printf "#!/bin/sh\\necho %s\\n" '
+             '> "$NMESH_VENV/bin/python"; chmod +x "$NMESH_VENV/bin/python"\n')
+
+    def test_a_new_one_that_works_replaces_it(self, tmp_path):
+        out, venv = self._rebuild(tmp_path, self._MAKE % 13)
+        assert out == ["REBUILT", "13"]
+        assert not Path(f"{venv}.old").exists()
+
+    def test_a_new_one_that_fails_does_not(self, tmp_path):
+        out, venv = self._rebuild(tmp_path, self._MAKE % 13 + "exit 1\n")
+        assert out == ["KEPT", "10"]
+        assert not Path(f"{venv}.old").exists()
+        assert (venv / ".nmesh-rebuild-failed").exists()
+
+    def test_nor_one_that_is_no_newer(self, tmp_path):
+        assert self._rebuild(tmp_path, self._MAKE % 10)[0] == ["KEPT", "10"]
+
+    def test_the_old_one_is_there_while_the_new_one_is_built(self, tmp_path):
+        out, _ = self._rebuild(
+            tmp_path, '[ -x "$NMESH_VENV.old/bin/python" ] && ' + self._MAKE % 13)
+        assert out == ["REBUILT", "13"]
+
+    def _interrupted(self, tmp_path, pid):
+        venv, old = tmp_path / "venv", tmp_path / "venv.old"
+        venv.mkdir()
+        (venv / "half").write_text("")
+        old.mkdir()
+        (old / "whole").write_text("")
+        (old / ".nmesh-rebuild-pid").write_text(f"{pid}\n")
+        return venv, old
+
+    def test_one_cut_short_is_undone(self, tmp_path):
+        venv, old = self._interrupted(tmp_path, "99999999")
+        run_snippet(tmp_path, f'VENV="{venv}"; settle_interrupted_rebuild')
+        assert (venv / "whole").exists() and not old.exists()
+
+    def test_one_still_running_is_waited_for(self, tmp_path):
+        """An installer beside a service that keeps restarting."""
+        import os
+        import time
+        venv, old = self._interrupted(tmp_path, os.getpid())
+        begun = time.monotonic()
+        run_snippet(tmp_path, f'VENV="{venv}"; settle_interrupted_rebuild',
+                    env={"NMESH_REBUILD_WAIT": "5"})
+        assert time.monotonic() - begun >= 5
+        assert (venv / "whole").exists()
+
+
+# ── the compiler is for compiling ───────────────────────────────────────────
+
+class TestBuildToolsOnlyToBuild:
+    def test_the_way_to_the_node_never_asks_for_them(self):
+        """A node whose liboqs is there refused to start once somebody removed
+        cmake. Only `build_liboqs_into` and the system pass look for them."""
+        main = START.read_text().split("─ MAIN ─", 1)[1]
+        assert "have_build_tools" not in main and "ensure_build_tools" not in main
+
+    def test_building_asks_first(self, tmp_path):
+        out = run_snippet(
+            tmp_path, 'ensure_build_tools() { return 1; }; '
+                      'build_liboqs_into /nowhere && echo BUILT || echo REFUSED')
+        assert out == "REFUSED"
+
+    def _must_build(self, tmp_path, prefix, reuse=""):
+        return run_snippet(
+            tmp_path, f'liboqs_must_be_built "{prefix}" && echo BUILD || echo HAVE',
+            env={"OQS_REUSE_FROM": reuse})
+
+    def test_a_proven_library_needs_none(self, tmp_path):
+        have, empty = tmp_path / "have", tmp_path / "empty"
+        have.mkdir()
+        empty.mkdir()
+        shutil.copy(START.parent / "scripts" / "liboqs.lock", have / "nmesh-liboqs.lock")
+        assert self._must_build(tmp_path, have) == "HAVE"
+        assert self._must_build(tmp_path, empty) == "BUILD"
+        assert self._must_build(tmp_path, empty, f"/nowhere:{have}") == "HAVE"
+
+    def test_no_empty_array_is_expanded_bare(self):
+        """macOS ships bash 3.2, where that is an unbound variable."""
+        for path in (START, START.parent / "scripts" / "build_liboqs.sh",
+                     START.parent / "install.sh"):
+            for line in path.read_text().splitlines():
+                for name in ("EXTRA_ARGS", "GENERATOR", "NODE_ARGS", "LEFTOVER"):
+                    if f'"${{{name}[@]}}"' in line:
+                        assert f"${{{name}[@]+" in line, line

@@ -15,6 +15,8 @@
 #
 # Environment switches:
 #   NMESH_SETUP_ONLY=1   install and verify everything, then stop (no node)
+#   NMESH_SYSTEM_ONLY=1  install the system packages a node needs, then stop:
+#                        no virtualenv, nothing run from it (install.sh, as root)
 #   NMESH_VENV=path      virtualenv location (default .venv)
 #   NMESH_DATA=path      node state directory (default ./data)
 #   NMESH_CONFIG=path    node options file (default nmesh.conf next to this script)
@@ -28,6 +30,34 @@ cd "$(dirname "$0")"
 # that decide which liboqs is trusted are read from here, never from the
 # current directory.
 NMESH_TREE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# ── a tree on trial ──────────────────────────────────────────────────────────
+# First, before a single definition below: an update writes the new tree and
+# restarts onto it, and what is broken may be this very script, or the Python or
+# packages it looks for. Each start is counted against a tree on trial, and after
+# its chances the previous tree is put back (src/boot_guard.py, standard library
+# only, run as a file and isolated: importing the package would import the very
+# code on trial). Any interpreter already here will do; an interpreter that
+# cannot run the guard is not an answer, so the next one is asked. A start
+# counted here is not counted again by the launcher.
+if [ -z "${NMESH_START_LIB:-}${NMESH_SETUP_ONLY:-}${NMESH_SYSTEM_ONLY:-}" ] \
+   && [ -f src/boot_guard.py ]; then
+    for guard_python in "${NMESH_VENV:-.venv}/bin/python" python3 python \
+                        python3.14 python3.13 python3.12 python3.11 python3.10; do
+        command -v "$guard_python" >/dev/null 2>&1 || continue
+        "$guard_python" -I -c 'import sys; sys.exit(sys.version_info < (3, 8))' \
+            >/dev/null 2>&1 || continue
+        guard_status=0
+        "$guard_python" -I src/boot_guard.py begin "$PWD" || guard_status=$?
+        if [ "$guard_status" -eq 3 ]; then
+            echo "[warn] The new version did not stay up — the previous one is back; starting it"
+            exec bash "$PWD/start.sh" "$@"
+        fi
+        [ "$guard_status" -eq 0 ] || continue
+        export NMESH_BOOT_COUNTED=1
+        break
+    done
+fi
 
 # ── colours ──────────────────────────────────────────────────────────────────
 if [ -t 1 ]; then
@@ -176,6 +206,12 @@ pkg_names() {
         apt:optional)   echo "ninja-build python3-dev pkg-config";;
         apt:native)     echo "libssl-dev libffi-dev cargo rustc";;
 
+        # A release whose own python3 is too old often packages a newer one
+        # beside it (Ubuntu 22.04, RHEL 8 and 9). Tried one by one.
+        apt:newpython|dnf:newpython|yum:newpython) echo "python3.13 python3.12 python3.11";;
+        zypper:newpython) echo "python313 python312 python311";;
+        freebsd:newpython) echo "python312 python311";;
+
         dnf:python|yum:python)     echo "python3";;
         dnf:pipvenv|yum:pipvenv)   echo "python3-pip";;
         dnf:build|yum:build)       echo "cmake gcc gcc-c++ make git ca-certificates";;
@@ -297,26 +333,48 @@ manual_hint() {
     case "$PKG" in
         nix)    warn "  nix-shell -p python3 python3Packages.virtualenv cmake gcc gnumake git ninja";;
         gentoo) warn "  emerge -n dev-lang/python dev-build/cmake dev-vcs/git dev-build/ninja";;
-        *)      warn "  cmake, a C/C++ compiler, make, git, and Python ≥3.10 with venv + pip";;
+        *)      warn "  cmake, a C/C++ compiler, make, git, and Python ≥3.11 with venv + pip";;
     esac
 }
 
 # ── python / venv / build helpers ────────────────────────────────────────────
 
+# asyncio.timeout, which every link depends on, is Python 3.11. A node already
+# installed on 3.10 keeps starting (src/compat.py carries what it lacks), but
+# nothing new is built on it. A rebuild in progress says what it may settle for.
+MIN_PYTHON_MINOR="${NMESH_VENV_REBUILD:-11}"
+
+python_minor() {
+    "$1" -c 'import sys;print(sys.version_info[1] if sys.version_info[0] == 3 else 0)' 2>/dev/null \
+        || echo 0
+}
+
 # Newest first: a machine with several interpreters (deadsnakes, RHEL modules,
-# Homebrew) should not be pinned to the oldest one that merely qualifies.
+# Homebrew) should not be pinned to whatever `python3` happens to be.
+# `find_python 10` accepts an older one than a new install would.
 find_python() {
     PYTHON=""; PYTHON_VER=""
-    local candidate ver major minor
-    for candidate in python3 python3.14 python3.13 python3.12 python3.11 python3.10; do
+    local candidate minor least="${1:-$MIN_PYTHON_MINOR}"
+    for candidate in python3.14 python3.13 python3.12 python3.11 python3 python3.10; do
         command -v "$candidate" &>/dev/null || continue
-        ver=$("$candidate" -c 'import sys;print(f"{sys.version_info.major}.{sys.version_info.minor}")' 2>/dev/null || echo "0.0")
-        major="${ver%%.*}"; minor="${ver##*.}"
-        case "$major$minor" in *[!0-9]*|"") continue;; esac
-        if [ "$major" -gt 3 ] || { [ "$major" -eq 3 ] && [ "$minor" -ge 10 ]; }; then
-            PYTHON="$candidate"; PYTHON_VER="$ver"
-            return 0
-        fi
+        minor="$(python_minor "$candidate")"
+        case "$minor" in *[!0-9]*|"") continue;; esac
+        [ "$minor" -ge "$least" ] || continue
+        PYTHON="$candidate"; PYTHON_VER="3.$minor"
+        return 0
+    done
+    return 1
+}
+
+install_python() {
+    local name
+    pkg_install_role python || true
+    hash -r
+    find_python && return 0
+    for name in $(pkg_names newpython); do
+        pkg_install "$name" >/dev/null 2>&1 || continue
+        hash -r
+        find_python && return 0
     done
     return 1
 }
@@ -342,9 +400,111 @@ venv_broken() {
     return 1
 }
 
+# Which Python minor the virtualenv was made with, read from its own record:
+# the system pass runs as root and must not run anything out of the venv.
+venv_recorded_minor() {
+    sed -n 's/^version\(_info\)\{0,1\} *= *3\.\([0-9][0-9]*\).*/\2/p' \
+        "$VENV/pyvenv.cfg" 2>/dev/null | head -n 1
+}
+
+# none · broken · old (it runs, on a Python nothing new is built on) · ok
+venv_state() {
+    if [ ! -d "$VENV" ]; then echo none; return; fi
+    if venv_broken; then echo broken; return; fi
+    if [ "$(python_minor "$VENV/bin/python")" -ge "$MIN_PYTHON_MINOR" ]; then echo ok; else echo old; fi
+}
+
+# Make sure $PYTHON can create a virtualenv, and say how (VENV_TOOL). Since
+# PEP 668 the system pip refuses to install anything anyway, so a working venv
+# is the only path — never a fallback to installing into the system.
+ensure_venv_tool() {
+    VENV_TOOL="venv"
+    venv_capable && return 0
+    info "$PYTHON cannot create a virtualenv (no ensurepip/pip) — installing the missing packages…"
+    pkg_install_role pipvenv || true
+    # Debian keeps venv in a per-minor package when several interpreters are
+    # installed; the python3-venv metapackage then points at the wrong one.
+    if [ "$PKG" = apt ] && ! venv_capable; then
+        pkg_install "python${PYTHON_VER}-venv" >/dev/null 2>&1 \
+            || pkg_install "python3-full" >/dev/null 2>&1 || true
+    fi
+    hash -r
+    venv_capable && return 0
+    # Last resort: virtualenv bundles its own pip, so it works even when
+    # ensurepip was stripped out of the interpreter.
+    info "Still no usable venv — trying virtualenv…"
+    case "$PKG" in
+        apt|dnf|yum|zypper|xbps) pkg_install "python3-virtualenv" >/dev/null 2>&1 || true;;
+        pacman)                  pkg_install "python-virtualenv" >/dev/null 2>&1 || true;;
+        apk)                     pkg_install "py3-virtualenv" >/dev/null 2>&1 || true;;
+    esac
+    hash -r
+    if "$PYTHON" -m virtualenv --version >/dev/null 2>&1; then
+        VENV_TOOL="virtualenv"
+    elif command -v virtualenv &>/dev/null; then
+        VENV_TOOL="virtualenv-bin"
+    else
+        return 1
+    fi
+}
+
+# ── replacing a virtualenv that exists ───────────────────────────────────────
+# The one in place may be the only thing this node can run on, so it is moved
+# aside whole and comes back unless the new one was installed *and verified* —
+# by this same script, in a process of its own, because every failure in it is
+# an exit. A virtualenv cannot be built elsewhere and moved in: its scripts
+# carry the path they were made at.
+rebuild_venv() {
+    local least="$1" minor
+    rm -rf "$VENV.old"
+    mv "$VENV" "$VENV.old" || return 1
+    echo "$$" > "$VENV.old/.nmesh-rebuild-pid" 2>/dev/null || true
+    if NMESH_VENV_REBUILD="$least" NMESH_SETUP_ONLY=1 NMESH_VENV="$VENV" \
+           bash "$NMESH_TREE/start.sh" </dev/null; then
+        minor="$(python_minor "$VENV/bin/python")"
+        if [ "$minor" -ge "$least" ]; then
+            rm -rf "$VENV.old"
+            return 0
+        fi
+    fi
+    put_venv_back
+    : > "$VENV/.nmesh-rebuild-failed" 2>/dev/null || true
+    return 1
+}
+
+put_venv_back() {
+    rm -rf "$VENV"
+    mv "$VENV.old" "$VENV"
+    rm -f "$VENV/.nmesh-rebuild-pid"
+}
+
+# A rebuild cut short (power, a killed service) left the old virtualenv aside.
+# One still running belongs to somebody else — an installer beside a service
+# that keeps restarting — and is waited for, within reason.
+settle_interrupted_rebuild() {
+    local pid waited=0
+    [ -d "$VENV.old" ] || return 0
+    pid="$(head -n 1 "$VENV.old/.nmesh-rebuild-pid" 2>/dev/null | tr -cd '0-9')" || pid=""
+    while [ -n "$pid" ] && [ -d "$VENV.old" ] && kill -0 "$pid" 2>/dev/null \
+          && [ "$waited" -lt "${NMESH_REBUILD_WAIT:-900}" ]; do
+        [ "$waited" -gt 0 ] || info "The virtualenv is being rebuilt by process $pid — waiting for it…"
+        sleep 5; waited=$((waited + 5))
+    done
+    [ -d "$VENV.old" ] || return 0
+    warn "A virtualenv rebuild was interrupted — putting the previous one back"
+    put_venv_back
+}
+
+# One failed rebuild a day: each costs minutes a node spends down.
+rebuild_failed_lately() {
+    [ -n "$(find "$VENV/.nmesh-rebuild-failed" -mmin -1440 2>/dev/null)" ]
+}
+
 have_build_tools() {
     local tool
-    for tool in cmake make git; do command -v "$tool" &>/dev/null || return 1; done
+    for tool in cmake make; do command -v "$tool" &>/dev/null || return 1; done
+    # Either way build_liboqs.sh fetches the source: a clone, or the archive.
+    command -v git &>/dev/null || command -v curl &>/dev/null || return 1
     command -v cc &>/dev/null || command -v gcc &>/dev/null || command -v clang &>/dev/null || return 1
     # liboqs needs a modern CMake; the 2.8 shipped by old enterprise distros
     # configures and then fails deep into the build.
@@ -354,6 +514,32 @@ have_build_tools() {
     case "${major}${minor}" in *[!0-9]*|"") return 1;; esac
     [ "$major" -gt 3 ] && return 0
     [ "$major" -eq 3 ] && [ "$minor" -ge 18 ]
+}
+
+install_build_tools() {
+    info "Installing the build tools liboqs needs (cmake, a C compiler)…"
+    pkg_install_role build || warn "Some build packages could not be installed"
+    pkg_install_role optional >/dev/null 2>&1 || true
+    hash -r
+    have_build_tools
+}
+
+# Asked for only by what is about to compile: a node whose liboqs is already
+# there owes nothing to a compiler somebody removed since.
+ensure_build_tools() {
+    have_build_tools && return 0
+    install_build_tools && return 0
+    # Unknown distro, or one whose cmake is too old: pip ships official cmake
+    # and ninja wheels, and the venv is ours to install into.
+    if [ -n "${VIRTUAL_ENV:-}" ]; then
+        info "Getting cmake/ninja from pip (no usable system build tooling)…"
+        python -m pip install --quiet cmake ninja >/dev/null 2>&1 || true
+        hash -r
+        have_build_tools && return 0
+    fi
+    manual_hint
+    warn "No usable cmake + C compiler — liboqs cannot be built."
+    return 1
 }
 
 cpu_count() { nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 1; }
@@ -475,6 +661,7 @@ liboqs_build_jobs() {
 
 build_liboqs_into() {
     local prefix="$1" jobs build_dir
+    ensure_build_tools || return 1
     jobs="$(liboqs_build_jobs)"
     info "Building liboqs with $jobs parallel job(s) (capped by available RAM)…"
     build_dir="${LIBOQS_BUILD_DIR:-$(node_home)/_oqs_build}"
@@ -556,6 +743,19 @@ liboqs_candidates() {
     return 0
 }
 
+# Will this node have to compile liboqs? Answered from files alone, for the
+# system pass: the destination and the places a build may be reused from. A
+# wrong "no" is put right by the second pass (NMESH_SYSTEM_ONLY=all).
+liboqs_must_be_built() {
+    local item
+    liboqs_proven_at "$1" && return 1
+    local IFS=:
+    for item in ${OQS_REUSE_FROM:-}; do
+        if [ -n "$item" ] && liboqs_proven_at "$item"; then return 1; fi
+    done
+    return 0
+}
+
 adopt_liboqs() {
     local candidate
     while read -r candidate; do
@@ -583,6 +783,27 @@ adopt_liboqs() {
         fi
     done < <(liboqs_candidates "${1:-}")
     return 1
+}
+
+# ── the system half, on its own ──────────────────────────────────────────────
+# What only root can install, for a node that runs as another account. install.sh
+# runs this from the copy it was launched from; everything else is then done by
+# the node's account in a tree root never executes anything from.
+system_packages() {
+    local had
+    had="$(venv_recorded_minor)"
+    if ! find_python && ! install_python; then
+        [ -n "$had" ] || return 1
+        warn "Python 3.$had is all this machine has — the existing virtualenv is kept as it is"
+    elif [ -z "$had" ] || [ "$had" -lt "$MIN_PYTHON_MINOR" ]; then
+        ensure_venv_tool || [ -n "$had" ] || return 1
+    fi
+    if [ "$NMESH_SYSTEM_ONLY" = all ] \
+       || liboqs_must_be_built "${OQS_INSTALL_PATH:-$(node_home)/_oqs}"; then
+        have_build_tools || install_build_tools || warn "Build tools still incomplete"
+    fi
+    if [ "$NMESH_SYSTEM_ONLY" = all ]; then pkg_install_role native || true; fi
+    return 0
 }
 
 # ── is the cryptography install actually usable? ─────────────────────────────
@@ -676,114 +897,76 @@ case "$PKG" in
     *)          info "OS: ${OS_ID:-$OS_KERNEL} (${PKG})";;
 esac
 
-# ── step 1: Python ───────────────────────────────────────────────────────────
-info "Checking Python…"
-if ! find_python; then
-    info "No Python ≥ 3.10 found — installing it…"
-    pkg_install_role python || true
-    hash -r
-    find_python || { manual_hint; fail "Python ≥ 3.10 not found. Install it: https://www.python.org/downloads/"; }
-fi
-ok "Python $PYTHON_VER ($PYTHON)"
+VENV="${NMESH_VENV:-.venv}"
 
-# ── step 2: venv + pip must actually work ────────────────────────────────────
-# Since PEP 668 the system pip refuses to install anything anyway, so a working
-# venv is the only path — never a fallback to installing into the system.
-VENV_TOOL="venv"
-if ! venv_capable; then
-    info "Python cannot create a virtualenv (no ensurepip/pip) — installing the missing packages…"
-    pkg_install_role pipvenv || true
-    # Debian keeps venv in a per-minor package when several interpreters are
-    # installed; the python3-venv metapackage then points at the wrong one.
-    if [ "$PKG" = apt ] && ! venv_capable; then
-        pkg_install "python${PYTHON_VER}-venv" >/dev/null 2>&1 \
-            || pkg_install "python3-full" >/dev/null 2>&1 || true
-    fi
-    hash -r
-    if ! venv_capable; then
-        # Last resort: virtualenv bundles its own pip, so it works even when
-        # ensurepip was stripped out of the interpreter.
-        info "Still no usable venv — trying virtualenv…"
-        case "$PKG" in
-            apt|dnf|yum|zypper|xbps) pkg_install "python3-virtualenv" >/dev/null 2>&1 || true;;
-            pacman)                  pkg_install "python-virtualenv" >/dev/null 2>&1 || true;;
-            apk)                     pkg_install "py3-virtualenv" >/dev/null 2>&1 || true;;
-        esac
-        hash -r
-        if "$PYTHON" -m virtualenv --version >/dev/null 2>&1; then
-            VENV_TOOL="virtualenv"
-        elif command -v virtualenv &>/dev/null; then
-            VENV_TOOL="virtualenv-bin"
+if [ -n "${NMESH_SYSTEM_ONLY:-}" ]; then
+    system_packages || { manual_hint; fail "This machine has no Python ≥ 3.11 that can create a virtualenv: https://www.python.org/downloads/"; }
+    ok "System packages ready"
+    exit 0
+fi
+
+# ── step 1: a virtualenv, on a Python ≥ 3.11 ─────────────────────────────────
+# One that works is used as it is, without probing the system again.
+[ -n "${NMESH_VENV_REBUILD:-}" ] || settle_interrupted_rebuild
+case "$(venv_state)" in
+    ok) ;;
+    old)
+        OLD_VER="3.$(python_minor "$VENV/bin/python")"
+        # Whoever named a virtualenv of their own decides what it runs on.
+        if [ -n "${NMESH_VENV:-}" ]; then
+            :
+        elif [ -z "${NMESH_SETUP_ONLY:-}" ] && rebuild_failed_lately; then
+            info "A newer Python did not work here in the last day — not trying again yet"
+        elif { find_python || { [ -n "${NMESH_SETUP_ONLY:-}" ] && install_python; }; } \
+             && ensure_venv_tool; then
+            info "Moving the virtualenv from Python $OLD_VER to $PYTHON_VER (the old one is kept until the new one works)…"
+            rebuild_venv 11 && ok "Virtualenv rebuilt on Python $PYTHON_VER" \
+                || warn "The rebuild did not succeed — still on the Python $OLD_VER virtualenv"
+        fi
+        if [ "$(venv_state)" = old ]; then
+            warn "════════════════════════════════════════════════════════════"
+            warn "This node runs on Python $OLD_VER. NMesh needs 3.11 or newer:"
+            warn "it still starts, with a stand-in for what $OLD_VER lacks, and"
+            warn "a later version will not. Install python3.11 or newer (and its"
+            warn "venv package), then start again: the virtualenv follows by itself."
+            warn "════════════════════════════════════════════════════════════"
+        fi;;
+    broken)
+        warn "Existing virtualenv in $VENV is unusable — recreating it"
+        LEAST=11
+        if ! find_python && ! install_python && find_python 10; then
+            LEAST=10        # a node that ran here is not refused for its Python's age
+        fi
+        if [ -n "$PYTHON" ] && ensure_venv_tool && rebuild_venv "$LEAST"; then
+            ok "Virtualenv recreated on Python $PYTHON_VER"
+        elif [ "$(python_minor "$VENV/bin/python")" -ge 10 ]; then
+            # It has lost its pip, not its packages: enough to run on.
+            warn "Could not recreate it — going on with it, since its Python still runs"
         else
             manual_hint
-            fail "Cannot create a virtualenv: $PYTHON has no working venv/pip and virtualenv is unavailable."
+            fail "The virtualenv could not be recreated (see output above)"
+        fi;;
+    none)
+        info "Checking Python…"
+        if ! find_python; then
+            info "No Python ≥ 3.$MIN_PYTHON_MINOR found — installing it…"
+            install_python || { manual_hint; fail "NMesh needs Python 3.11 or newer, and the newest one here is $(python3 --version 2>/dev/null || echo "none at all"). Install it: https://www.python.org/downloads/"; }
         fi
-    fi
-fi
-ok "Virtualenv support available ($VENV_TOOL)"
-
-# ── step 3: system build tools ───────────────────────────────────────────────
-info "Checking build tools (liboqs needs cmake + a C compiler)…"
-if have_build_tools; then
-    ok "Build tools already installed"
-else
-    info "Installing missing build tools…"
-    pkg_install_role build || warn "Some build packages could not be installed"
-    pkg_install_role optional >/dev/null 2>&1 || true
-    hash -r
-    have_build_tools && ok "System dependencies installed" \
-        || warn "Build tools still incomplete — will try pip-provided cmake/ninja below"
-fi
-
-# ── step 4: virtualenv ───────────────────────────────────────────────────────
-VENV="${NMESH_VENV:-.venv}"
-if [ -d "$VENV" ] && venv_broken; then
-    warn "Existing virtualenv in $VENV is unusable — recreating it"
-    rm -rf "$VENV"
-fi
-if [ ! -d "$VENV" ]; then
-    info "Creating virtualenv in $VENV…"
-    case "$VENV_TOOL" in
-        venv)           "$PYTHON" -m venv "$VENV";;
-        virtualenv)     "$PYTHON" -m virtualenv "$VENV";;
-        virtualenv-bin) virtualenv -p "$PYTHON" "$VENV";;
-    esac || fail "Failed to create virtualenv"
-    venv_broken && fail "Virtualenv created without a working pip — remove $VENV and re-run"
-fi
+        ok "Python $PYTHON_VER ($PYTHON)"
+        ensure_venv_tool || { manual_hint; fail "Cannot create a virtualenv: $PYTHON has no working venv/pip and virtualenv is unavailable."; }
+        info "Creating virtualenv in $VENV…"
+        case "$VENV_TOOL" in
+            venv)           "$PYTHON" -m venv "$VENV";;
+            virtualenv)     "$PYTHON" -m virtualenv "$VENV";;
+            virtualenv-bin) virtualenv -p "$PYTHON" "$VENV";;
+        esac || fail "Failed to create virtualenv"
+        venv_broken && fail "Virtualenv created without a working pip — remove $VENV and re-run";;
+esac
 # shellcheck disable=SC1091
 . "$VENV/bin/activate"
 ok "Virtualenv active ($VENV)"
 
-# ── step 4b: a tree on trial ─────────────────────────────────────────────────
-# An update writes the new tree and restarts onto it. If that tree cannot start
-# — a dependency it needs will not install, a module raises on import — every
-# step below fails on it, the service manager starts us again, and a machine
-# nobody is watching stays down for good. So each start is counted against a
-# tree on trial before anything else touches it, and after its chances the
-# previous tree is put back (src/boot_guard.py, standard library only, run as a
-# file because importing the package would import the very code on trial).
-# A start counted here is not counted again by the launcher.
-if [ -z "${NMESH_SETUP_ONLY:-}" ] && [ -f src/boot_guard.py ]; then
-    guard_status=0
-    python src/boot_guard.py begin "$PWD" || guard_status=$?
-    if [ "$guard_status" -eq 3 ]; then
-        warn "The new version did not stay up — the previous one is back; starting it"
-        exec bash "$PWD/start.sh" "$@"
-    fi
-    export NMESH_BOOT_COUNTED=1
-fi
-
-# Unknown distro, or one whose cmake is too old: pip ships official cmake and
-# ninja wheels, and the venv is ours to install into.
-if ! have_build_tools; then
-    info "Getting cmake/ninja from pip (no usable system build tooling)…"
-    python -m pip install --quiet cmake ninja >/dev/null 2>&1 || true
-    hash -r
-    have_build_tools || { manual_hint; fail "No usable cmake + C compiler — liboqs cannot be built."; }
-    ok "cmake provided by pip"
-fi
-
-# ── step 5: Python dependencies ──────────────────────────────────────────────
+# ── step 2: Python dependencies ──────────────────────────────────────────────
 OQS_PREFIX="${OQS_INSTALL_PATH:-$(node_home)/_oqs}"
 # Exported, not just computed: the wrapper reads this variable at import time,
 # and so do the probes below. Without it they fall back to their own idea of
@@ -791,8 +974,7 @@ OQS_PREFIX="${OQS_INSTALL_PATH:-$(node_home)/_oqs}"
 # would be built in one place and looked for in another.
 export OQS_INSTALL_PATH="$OQS_PREFIX"
 
-if pq_ready && ! liboqs_unproven_at "$OQS_PREFIX" && crypto_ready \
-   && python -c "import pytest, pytest_asyncio" >/dev/null 2>&1; then
+if pq_ready && ! liboqs_unproven_at "$OQS_PREFIX" && crypto_ready; then
     ok "Dependencies already installed (fast start)"
 else
     info "Installing Python dependencies…"
@@ -814,9 +996,15 @@ else
         # back to compiling cryptography, which needs Rust and the OpenSSL/FFI
         # headers. Install those once, then retry.
         warn "pip install failed — installing native build dependencies and retrying…"
+        pkg_install_role build || true
         pkg_install_role native || true
         hash -r
-        python -m pip install -r requirements.txt || fail "pip install failed (see output above)"
+        # Offline, with everything a node runs on already here, is no reason
+        # for a node to stay down.
+        python -m pip install -r requirements.txt \
+            || { pq_lib_on_disk && pq_ready && crypto_ready \
+                 && warn "pip install failed — going on with the packages already installed"; } \
+            || fail "pip install failed (see output above)"
     fi
 
     # pip is satisfied by a *version*, so a cryptography that installs cleanly
@@ -832,6 +1020,7 @@ else
     fi
     if ! crypto_ready; then
         warn "still no usable binding — building cryptography from source…"
+        pkg_install_role build || true
         pkg_install_role native || true
         hash -r
         # Android quirk: setuptools-rust derives the target triple from Python's
@@ -890,7 +1079,7 @@ else
     ok "Python dependencies installed"
 fi
 
-# ── step 6: verify imports ───────────────────────────────────────────────────
+# ── step 3: verify imports ───────────────────────────────────────────────────
 info "Verifying imports…"
 if pq_ready; then
     ok "liboqs-python (ML-KEM-768, ML-DSA-65)"
@@ -923,7 +1112,7 @@ if [ -n "${NMESH_SETUP_ONLY:-}" ]; then
     exit 0
 fi
 
-# ── step 7: launch ───────────────────────────────────────────────────────────
+# ── step 4: launch ───────────────────────────────────────────────────────────
 DATA="${NMESH_DATA:-./data}"
 mkdir -p "$DATA"
 
@@ -938,7 +1127,7 @@ EXTRA_ARGS=("$@")
 # NMESH_UDP_PORT stays honoured: asking for a port through the environment is an
 # explicit request, like passing the flag.
 if [ -n "${NMESH_UDP_PORT:-}" ]; then
-    EXTRA_ARGS=(--udp "$NMESH_UDP_PORT" "${EXTRA_ARGS[@]}")
+    EXTRA_ARGS=(--udp "$NMESH_UDP_PORT" ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"})
 fi
 
 echo ""
@@ -947,4 +1136,5 @@ echo "  NMesh starting — state in $DATA"
 echo "═══════════════════════════════════════════════════════════════"
 echo ""
 
-exec python -u scripts/nmesh_node.py --data "$DATA" "${EXTRA_ARGS[@]}"
+# The `+` form: macOS still ships bash 3.2, where an empty array is "unbound".
+exec python -u scripts/nmesh_node.py --data "$DATA" ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}

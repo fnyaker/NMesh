@@ -15,7 +15,9 @@ gets the Docker socket, a scan comes before the registry login, an image of
 this repository is used only once its provenance is checked.
 """
 import pathlib
+import os
 import re
+import subprocess
 
 import pytest
 
@@ -219,3 +221,47 @@ def test_an_image_reference_never_goes_through_the_job_environment(path):
             for line in job.splitlines():
                 assert not ("GITHUB_ENV" in line and re.search(r"\b(APP|BASE)=", line)), \
                     f"{path.name}/{name}: {line.strip()}"
+
+
+# ── what makes a release ────────────────────────────────────────────────────
+
+def test_a_release_comes_from_a_version_tag_and_nothing_else():
+    """The workflow waited for `v*` while every real tag is `0.4.120`: it never
+    ran, and the releases carry no file."""
+    text = (WORKFLOWS / "release.yml").read_text()
+    trigger = text[text.index("\non:"):text.index("\npermissions:")]
+    patterns = re.findall(r'- "([^"]+)"', trigger)
+    assert re.findall(r"^  (\w+):", trigger, re.M) == ["push"]
+    assert "branches" not in trigger
+
+    def matches(tag):
+        # Of GitHub's filter syntax, what these patterns use: [], + and *.
+        return any(re.fullmatch(p.replace(".", r"\.").replace("*", "[^/]*"), tag)
+                   for p in patterns)
+    assert matches("0.4.120") and matches("v0.4.120") and matches("0.10.0")
+    assert not matches("latest") and not matches("vnext") and not matches("0.4")
+
+
+def _check_tag(tag, version_file=None):
+    env = {"PATH": os.environ["PATH"]}
+    if version_file is not None:
+        env["VERSION_FILE"] = str(version_file)
+    return subprocess.run(
+        [str(WORKFLOWS.parent / "scripts" / "check-tag.sh"), tag],
+        capture_output=True, text=True, env=env, timeout=30).returncode
+
+
+def test_a_tag_that_is_not_the_version_is_refused(tmp_path):
+    from src.version import __version__
+    assert _check_tag(__version__) == 0
+    assert _check_tag("v" + __version__) == 0
+    assert _check_tag(__version__ + "0") != 0
+    assert _check_tag("vv" + __version__) != 0
+    empty = tmp_path / "version.py"
+    empty.write_text("")
+    assert _check_tag("", empty) != 0
+
+
+def test_the_tag_is_checked_before_anything_is_built():
+    jobs = _jobs((WORKFLOWS / "release.yml").read_text())
+    assert jobs["test"].index("check-tag.sh") < jobs["test"].index("actions/suite")
