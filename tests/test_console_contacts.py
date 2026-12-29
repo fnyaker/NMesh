@@ -203,7 +203,53 @@ class TestHostileCalls:
             _request, console, "POST", "/api/contacts/save", token, None, b"\xff\xfe not json")
         assert status < 500
 
-    async def test_only_the_owner_can_share(self, running):
+    async def test_only_the_owner_can_share(self):
+        """The right to write in somebody's book is not the right to hand it to
+        a third node. The same call on a book of our own goes through."""
+        node, console, host = await _make()
+        try:
+            _, token = await _login(console)
+            state = host.app("contacts").state
+            assert state.receive_offer(ADA, "ab" * 16, "Shared", "red", "write", 0)
+            status, _, _, _ = await _post(console, "/api/contacts/answer", token,
+                                          {"book": "ab" * 16, "from": ADA, "accept": True})
+            assert status == 200 and state.book("ab" * 16)["role"] == "write"
+            share = {"book": "ab" * 16, "node": BOB, "role": "read"}
+            status, _, _, body = await _post(console, "/api/contacts/share", token, share)
+            assert status == 400 and body["why"] == "not_owner"
+            assert state.member_state("ab" * 16, BOB) is None
+            status, _, _, _ = await _post(console, "/api/contacts/unshare", token, share)
+            assert status == 400
+
+            own, _ = await _book(console, token)
+            share["book"] = own
+            status, _, _, _ = await _post(console, "/api/contacts/share", token, share)
+            assert status == 200 and state.member_state(own, BOB)["role"] == "read"
+            status, _, _, _ = await _post(console, "/api/contacts/unshare", token, share)
+            assert status == 200 and state.member_state(own, BOB) is None
+        finally:
+            console.stop()
+            await host.stop_all()
+            await node.stop()
+
+    def test_the_store_itself_refuses_a_mirror(self):
+        """The route is not the only caller: the rule is held where the members
+        are kept, with nothing in front of it."""
+        state = ContactsState(me=ME.raw.hex())
+        assert state.receive_offer(ADA, "ab" * 16, "Shared", "red", "write", 0)
+        assert state.accept_offer(state.take_offer("ab" * 16, ADA))
+        own = state.create_book("Mine", "blue")
+        assert state.share(own, BOB, "read") is True
+        assert state.share("ab" * 16, BOB, "read") is False
+        assert state.member_state("ab" * 16, BOB) is None
+        # A mirror carries no members, so one is written in by hand: the refusal
+        # must rest on whose book it is, not on the list being empty.
+        state._books["ab" * 16]["members"][BOB] = dict(state.member_state(own, BOB))
+        assert state.unshare("ab" * 16, BOB) is False
+        assert state.member_state("ab" * 16, BOB) is not None
+        assert state.unshare(own, BOB) is True
+
+    async def test_a_book_is_shared_with_somebody_else_and_somebody_real(self, running):
         console, token = running
         book, _ = await _book(console, token)
         # sharing with this very node is refused rather than looped
