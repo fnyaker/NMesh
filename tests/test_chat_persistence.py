@@ -158,7 +158,7 @@ class TestAStrangerCannotEraseAConversation:
         for i in range(2500):
             _incoming(bridge, f"{i % 300:040x}", "hi")
         assert len(_kept(bridge, FRIEND)) == 100
-        assert len(bridge._messages) <= 100 + 400
+        assert len(bridge._messages) <= 100 + 200
         assert len(bridge._by_mid) == len(bridge._messages)
 
     def test_a_group_a_stranger_made_is_a_stranger(self, tmp_path):
@@ -175,9 +175,11 @@ class TestAStrangerCannotEraseAConversation:
         _incoming(bridge, STRANGER, "hello")
         with bridge._lock:
             bridge._add(STRANGER, "me", bridge._text_rec(new_mid(), "hi", None))
+        for i in range(5):               # more than every stranger's share
+            _incoming(bridge, STRANGER, f"{i} " + FULL_TEXT[:15_000])
         for i in range(10):
             _incoming(bridge, f"{i:040x}", FULL_TEXT)
-        assert _kept(bridge, STRANGER) == ["hello", "hi"]
+        assert len(_kept(bridge, STRANGER)) == 7
 
     def test_one_long_conversation_does_not_cost_the_others(self):
         other = "cc" * 20

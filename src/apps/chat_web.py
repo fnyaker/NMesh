@@ -36,7 +36,6 @@ from .chat import (
 )
 
 _MAX_BODY = 64 * 1024
-_MESSAGES_MAX = 2000
 _CALL_TIMEOUT = 10.0
 # A search that asks the network is the one call here that deliberately waits on
 # other nodes. The node bounds that round and the connector bounds the question;
@@ -48,11 +47,11 @@ _MESSAGES_KEY = "messages"        # drawer key holding the persisted feed
 # strangers have separate shares, so nothing a stranger sends can push out a
 # word of anybody else's. The two together, with the unread counts, stay under
 # the 256 KiB one drawer value may hold — and the feed stays one document in
-# the shape every earlier version reads.
+# the shape every earlier version reads. An empty message weighs over 250, so
+# this bounds their number as well.
 _KNOWN_BUDGET = 188 * 1024
 _STRANGER_BUDGET = 48 * 1024
 _CONV_BUDGET = 94 * 1024          # one conversation: half of the known share
-_STRANGER_MESSAGES = 400          # of `_MESSAGES_MAX`
 _RECORD_OVERHEAD = 64             # separators, and its conversation's unread count
 _TYPING_TTL = 6.0                 # seconds a typing indicator stays live
 _FILES_MAX = 64                   # received/sent blobs cached for serving
@@ -222,22 +221,20 @@ class ChatBridge:
         # of anything: anyone can invite us into one.
         known = {conv for conv in convs if conv in contacts or conv in mine}
         gone: set[int] = set()
-        for share, budget, count in (
-                (known, _KNOWN_BUDGET, _MESSAGES_MAX - _STRANGER_MESSAGES),
-                (set(convs) - known, _STRANGER_BUDGET, _STRANGER_MESSAGES)):
+        for share, budget in ((known, _KNOWN_BUDGET),
+                              (set(convs) - known, _STRANGER_BUDGET)):
             weight = {conv: sum(sizes[index] for index in convs[conv]) for conv in share}
             first = dict.fromkeys(share, 0)
-            total, held = sum(weight.values()), sum(len(convs[conv]) for conv in share)
+            total = sum(weight.values())
             while weight:
                 conv = max(weight, key=weight.get)
-                if total <= budget and held <= count and weight[conv] <= _CONV_BUDGET:
+                if total <= budget and weight[conv] <= _CONV_BUDGET:
                     break
                 index = convs[conv][first[conv]]
                 first[conv] += 1
                 gone.add(index)
                 weight[conv] -= sizes[index]
                 total -= sizes[index]
-                held -= 1
                 if first[conv] == len(convs[conv]):
                     del weight[conv]
         if gone:
