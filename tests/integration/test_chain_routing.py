@@ -15,6 +15,7 @@ import pytest
 from src import MeshNode
 from src.transport_manager import TransportManager
 from src.tcp_transport import TCPTransport, TCPServer
+from tests.integration import free_port
 from tests.network_kit import connect, enrol
 
 
@@ -24,7 +25,8 @@ def make_node() -> MeshNode:
     return MeshNode(mgr)
 
 
-async def _line(n: int, base: int):
+async def _line(n: int):
+    base = free_port(n)
     nodes = [make_node() for _ in range(n)]
     for i, nd in enumerate(nodes):
         await nd.start([f"tcp://127.0.0.1:{base + i}"])
@@ -39,7 +41,7 @@ async def _line(n: int, base: int):
 
 class TestChainRouting:
     async def test_everything_over_a_five_node_line(self):
-        nodes = await _line(5, 19290)
+        nodes = await _line(5)
         a, x = nodes[0], nodes[-1]
         try:
             # A and X are not direct peers.

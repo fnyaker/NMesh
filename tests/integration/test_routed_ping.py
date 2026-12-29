@@ -14,6 +14,7 @@ import pytest
 from src import MeshNode
 from src.transport_manager import TransportManager
 from src.tcp_transport import TCPTransport, TCPServer
+from tests.integration import free_port
 from tests.network_kit import join
 
 
@@ -25,12 +26,13 @@ def make_node() -> MeshNode:
 
 class TestRoutedPing:
     async def test_ping_node_through_relay(self):
+        port = free_port()
         relay = make_node()
         a = make_node()
         c = make_node()
-        await relay.start(["tcp://127.0.0.1:19272"])   # only the relay listens
-        await join(a, relay, "tcp://127.0.0.1:19272")
-        await join(c, relay, "tcp://127.0.0.1:19272")
+        await relay.start([f"tcp://127.0.0.1:{port}"])   # only the relay listens
+        await join(a, relay, f"tcp://127.0.0.1:{port}")
+        await join(c, relay, f"tcp://127.0.0.1:{port}")
         # No direct link and no hole punch: A and C only reach each other via R.
         a._punch_enabled = False
         c._punch_enabled = False
@@ -49,8 +51,9 @@ class TestRoutedPing:
             await relay.stop()
 
     async def test_ping_unreachable_id_reports_unreachable(self):
+        port = free_port()
         node = make_node()
-        await node.start(["tcp://127.0.0.1:19273"])
+        await node.start([f"tcp://127.0.0.1:{port}"])
         try:
             # A random id we have no path to → reachable False, no crash.
             res = await asyncio.wait_for(
