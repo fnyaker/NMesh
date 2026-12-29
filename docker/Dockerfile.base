@@ -1,7 +1,7 @@
 # NMesh base image — Python + liboqs (post-quantum crypto) compiled from source.
 #
 # This layer is heavy (it builds the liboqs C library) and changes rarely, so it
-# is built and published on its own — only when requirements.txt, its lock,
+# is built and published on its own — only when scripts/requirements.lock,
 # scripts/liboqs.lock or this file changes (see
 # .github/workflows/base-image.yml). The application image
 # (docker/Dockerfile) builds FROM this one, so ordinary NMesh code changes never
@@ -27,6 +27,6 @@ RUN bash ./scripts/build_liboqs.sh "$OQS_INSTALL_PATH" "$(nproc)"
 # Every package at the version and hash the lock names (`uv pip compile
 # --generate-hashes`, from requirements.txt): a release published after the
 # lock, or a file that does not hash to it, is refused.
-COPY requirements.txt docker/requirements.lock ./
-RUN pip install --no-cache-dir --require-hashes -r requirements.lock \
+COPY scripts/requirements.lock ./scripts/
+RUN pip install --no-cache-dir --require-hashes -r scripts/requirements.lock \
     && python -c "import oqs; oqs.KeyEncapsulation('ML-KEM-768'); oqs.Signature('ML-DSA-65')"

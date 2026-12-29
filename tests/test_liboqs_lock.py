@@ -2,7 +2,7 @@
 The liboqs a node compiles is the one `scripts/liboqs.lock` names, proven so.
 
 Three things have to agree — the lock, `requirements.txt`'s pin of the wrapper
-and the hash-locked set the base image installs — and the build has to refuse a
+and the hash-locked set every install takes — and the build has to refuse a
 source that is not the locked one, whichever way it was fetched. The refusals
 are checked offline, with a `git` and a `curl` that hand back the wrong thing.
 """
@@ -44,12 +44,12 @@ class TestTheLockAgrees:
         pins = (ROOT / "requirements.txt").read_text().splitlines()
         assert f"liboqs-python=={_lock()['LIBOQS_PYTHON_VERSION']}" in pins
 
-    def test_the_image_installs_the_same_wrapper(self):
-        text = (ROOT / "docker" / "requirements.lock").read_text()
+    def test_every_install_gets_the_same_wrapper(self):
+        text = (ROOT / "scripts" / "requirements.lock").read_text()
         assert f"liboqs-python=={_lock()['LIBOQS_PYTHON_VERSION']} " in text
 
     def test_every_locked_package_carries_a_hash(self):
-        text = (ROOT / "docker" / "requirements.lock").read_text()
+        text = (ROOT / "scripts" / "requirements.lock").read_text()
         entries = re.split(r"\n(?=\S)", text.strip())
         packages = [entry for entry in entries if "==" in entry]
         assert packages
@@ -57,11 +57,34 @@ class TestTheLockAgrees:
             assert "--hash=sha256:" in entry, entry.splitlines()[0]
 
     def test_every_requirement_is_in_the_lock(self):
-        lock = (ROOT / "docker" / "requirements.lock").read_text().lower()
+        lock = (ROOT / "scripts" / "requirements.lock").read_text().lower()
         for line in (ROOT / "requirements.txt").read_text().splitlines():
             name = re.split(r"[=<>~! ]", line.strip(), maxsplit=1)[0].lower()
             if name:
                 assert re.search(rf"^{re.escape(name)}==", lock, re.M), name
+
+    def test_a_node_gets_no_test_tool(self):
+        for path in ("requirements.txt", "scripts/requirements.lock"):
+            assert "pytest" not in (ROOT / path).read_text(), path
+        dev = (ROOT / "requirements-dev.txt").read_text().splitlines()
+        assert "-r requirements.txt" in dev and "pytest" in dev
+        test_image = (ROOT / "docker" / "requirements-test.lock").read_text()
+        for line in dev:
+            if line and not line.startswith(("#", "-")):
+                assert f"\n{line}==" in test_image, line
+
+    def test_the_test_image_runs_on_the_node_s_own_versions(self):
+        def pins(path):
+            return dict(re.findall(r"^([a-z][\w-]*)==(\S+)", (ROOT / path).read_text(), re.M))
+        node, tests = pins("scripts/requirements.lock"), pins("docker/requirements-test.lock")
+        shared = set(node) & set(tests)
+        assert {"cryptography", "liboqs-python"} <= shared
+        assert {name: node[name] for name in shared} == {name: tests[name] for name in shared}
+
+    def test_both_images_install_from_a_lock_alone(self):
+        for name in ("Dockerfile", "Dockerfile.base", "Dockerfile.test"):
+            for line in re.findall(r"pip install.*", (ROOT / "docker" / name).read_text()):
+                assert "--require-hashes" in line, (name, line)
 
     def test_no_other_script_fetches_liboqs(self):
         """One place decides which source is compiled. A second fetch is a

@@ -2757,10 +2757,11 @@ a mount, goes through `fleet_host.HostWorker`. Two traps in doing so:
   published only on dependency updates; the application image builds FROM it),
   by `scripts/build_liboqs.sh` into `OQS_INSTALL_PATH=/opt/liboqs`, **before**
   anything imports the wrapper: `import oqs` with no library fetches and builds
-  one itself, unchecked. The packages come from `docker/requirements.lock`
+  one itself, unchecked. The packages come from `scripts/requirements.lock`
   under `--require-hashes`; regenerate it with
-  `uv pip compile requirements.txt --universal --generate-hashes --python-version 3.10 --no-header -o docker/requirements.lock`
-  — from the oldest Python `start.sh` accepts, so the markers cover every
+  `uv pip compile requirements.txt --universal --generate-hashes --python-version 3.10 --no-header -o scripts/requirements.lock`
+  — then `docker/requirements-test.lock`, whose command is in
+  `docker/requirements-test.in` — from the oldest Python `start.sh` accepts, so the markers cover every
   interpreter that may read it, the audit runner's included.
   The base build needs `make` → `build-essential`, not `gcc` alone (otherwise
   CMake: "CMAKE_MAKE_PROGRAM is not set").

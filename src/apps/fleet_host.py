@@ -74,6 +74,9 @@ _PACKAGE_MANAGERS = [
     }),
 ]
 
+# Belongs to the account that installed it, and refuses to run as root.
+_NEVER_ROOT = frozenset({"brew"})
+
 # Init systems, in the order we probe for them.
 _INIT_SYSTEMS = [
     ("systemd", "systemctl"),
@@ -329,6 +332,10 @@ class HostFacts:
         and no remedy."""
         if not self.package_manager:
             return "no package manager this node knows how to drive"
+        if self.package_manager in _NEVER_ROOT:
+            # Run by the account it belongs to, never through sudo.
+            return ("Homebrew refuses to run as root, and this node does"
+                    if self.escalation is None else "")
         if self.escalation is None:
             return ""                     # already root: nothing to escalate
         if self.escalation == "none":
@@ -354,6 +361,8 @@ class HostFacts:
         log."""
         if not self.package_manager:
             return False
+        if self.package_manager in _NEVER_ROOT:
+            return self.escalation is not None
         if self.no_new_privs and self.escalation not in (None, ):
             # A setuid binary cannot help a process the kernel has already
             # barred; saying "yes" here only moves the failure later.
@@ -406,7 +415,8 @@ def update_argv(facts: HostFacts) -> list[list[str]] | None:
     commands = [list(step) for step in steps if step]
     if not commands:
         return None
-    if facts.escalation in ("sudo", "doas"):
+    if facts.escalation in ("sudo", "doas") \
+            and facts.package_manager not in _NEVER_ROOT:
         prefix = [facts.escalation, "-n"] if facts.escalation == "sudo" else [facts.escalation]
         commands = [prefix + command for command in commands]
     return commands
@@ -429,7 +439,7 @@ def update_plan(facts) -> list:
     ``None`` when it cannot run at all; ``facts.update_blocked`` says why."""
     if getattr(facts, "update_blocked", ""):
         return None
-    if os.path.exists(UPDATE_WRAPPER):
+    if os.path.exists(UPDATE_WRAPPER) and facts.package_manager not in _NEVER_ROOT:
         if os.geteuid() == 0 if hasattr(os, "geteuid") else False:
             return [[UPDATE_WRAPPER]]
         if facts.escalation == "sudo":

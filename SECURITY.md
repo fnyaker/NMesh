@@ -69,7 +69,7 @@ installs from the mesh is decided by the publishers its operator pinned
   ML-DSA-65), and a node with no liboqs refuses to start rather than let the
   wrapper fetch one. liboqs's own advisories are checked against the locked
   version on every change and every week. The base image installs a
-  hash-locked package set (`docker/requirements.lock`) that `pip-audit` checks
+  hash-locked package set (`scripts/requirements.lock`) that `pip-audit` checks
   the same way.
 - The image a node runs carries no compiler or build tools, and is scanned by
   Trivy on every build, every release and every week: a fixable HIGH or
