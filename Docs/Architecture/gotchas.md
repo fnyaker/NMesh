@@ -2648,6 +2648,11 @@ running X.
 - **A record *says* what a package holds.** An agreement counted over source
   digests taken from directory records is an agreement over claims. The digest is
   recomputed from the bytes that arrived, just before they are installed.
+- **An orderly stop is not a stop on purpose.** A version that dies on an
+  exception goes through the same `Shutdown` as `systemctl stop`, and that stop
+  took its start off the trial's count: a release that raised at every start was
+  started for ever and never undone. Only a signal or a restart says "clean"
+  (`Shutdown.asked`). The tests had only ever killed the process.
 - **A unit that says "something will restart you" has to mean it.** OpenRC's
   service used `command_background=true`: start-stop-daemon starts a process and
   forgets it. The unit exported `NMESH_SERVICE_MANAGED=1`, so the node exited

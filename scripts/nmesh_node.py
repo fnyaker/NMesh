@@ -621,6 +621,7 @@ class Shutdown:
         self.requested = asyncio.Event()
         self.started = False
         self.signal = None
+        self.asked = False      # by somebody, rather than by a failure
         self._launch_password = launch_password
         self._loop = asyncio.get_running_loop()
         self._main = asyncio.current_task()
@@ -648,7 +649,7 @@ class Shutdown:
         if self.signal is not None:
             self.abandon()
             os._exit(128 + number)
-        self.signal = number
+        self.signal, self.asked = number, True
         self.arm()
         try:
             self._loop.call_soon_threadsafe(self._begin)
@@ -691,6 +692,7 @@ class Shutdown:
     async def for_restart(self) -> bool:
         """The same stop, then: may this process come back? Not when somebody
         asked it to end in the meantime."""
+        self.asked = True
         await self.run()
         if self.signal is not None:
             return False
@@ -722,7 +724,8 @@ class Shutdown:
                 # Links may be left half closed; what the node knows may not.
                 await self._step("state", self.FLUSH,
                                  self.node._stop_state_writer())
-        _clean_stop()
+        if self.asked:          # a start that failed counts against a trial
+            _clean_stop()
         self._finished = True
 
     async def _step(self, name: str, budget: float, work) -> bool:

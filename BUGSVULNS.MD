@@ -29,7 +29,7 @@ may still be an adversary.
 - **173 — medium — A version-1 link does not encrypt its frames** — fixed between upgraded nodes; open on every version-1 link
 - **P20 — 128 MiB of DHT and 16 MiB of session store are large defaults** — partly fixed
 
-20 of 181 findings are open or partly open.
+20 of 182 findings are open or partly open.
 
 ## Open findings in full
 
@@ -692,7 +692,7 @@ Open. None of them costs a node its identity or its membership.
 | 166 | low | A manual connect block does not list the public UDP address STUN found | gone: manual connect blocks were removed |
 | 167 | low | A shared-directory peer known before the update is not dialled again | open |
 | 168 | medium | A write the disk refused, or a table that changed under it, was taken for done | fixed: said, and tried again after a minute (`tests/test_membership_on_disk.py`) |
-| 169 | medium | A date in the future stretches a membership or an invitation | fixed: `V2_AHEAD_MAX`, 400 days, since a late clock must still connect |
+| 169 | high | A new version that died on an exception was never undone: its orderly stop took the start off the count | fixed: `Shutdown.asked` (`tests/lab/test_versions.py`) |
 | 170 | low | One inviting node can take every place a host keeps for invitations | fixed: a share per inviter (`V2_HOSTED_PER_ISSUER`, `V2_SHORT_PER_ISSUER`) |
 | 171 | high | A node with no neighbour never dials its `entry_points` | fixed: `_invites_busy` keeps the pass awake (`tests/test_v2_network.py`) |
 | 172 | medium | Closing version 1 from the command line does not say which machines it cuts off | fixed: refused with `cuts_off` unless `cut_off` is given |
@@ -702,6 +702,7 @@ Open. None of them costs a node its identity or its membership.
 | 176 | high | Hole punching never worked between two ordinary boxes: each end was told an address its relay saw on another connection | fixed: `mesh/traversal.py` (`tests/test_v2_traversal.py`, `tests/lab/test_boxes.py`) |
 | 177 | high | A peer that shook hands and hung up was dialled twice a second for ever | fixed: `_LINK_LASTED` (`tests/test_links.py`) |
 | 178 | medium | A peer could make this node connect to a machine of its own network, or to itself | fixed: `_where_to_dial` (`tests/test_gossiped_addresses.py`) |
+| 179 | medium | A date in the future stretches a membership or an invitation | fixed: `V2_AHEAD_MAX`, 400 days, since a late clock must still connect |
 | P1 | perf | The packet dispatch table is rebuilt for every packet | fixed |
 | P2 | perf | `NodeID.distance` is a Python loop over 20 bytes | fixed |
 | P3 | perf | `get_closest` materialises and sorts the whole routing table | fixed |

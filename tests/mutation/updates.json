@@ -1,5 +1,15 @@
 [
   {
+    "id": "crash-is-not-clean",
+    "what": "A version that dies on an error is taken for one stopped on purpose, and never undone.",
+    "file": "scripts/nmesh_node.py",
+    "old": "        if self.asked:          # a start that failed counts against a trial",
+    "new": "        if True:",
+    "tests": [
+      "tests/test_node_launcher.py::TestShutdown::test_only_a_stop_somebody_asked_for_is_a_clean_one"
+    ]
+  },
+  {
     "id": "short-write",
     "what": "A short write is taken for a whole one: a truncated file replaces a good one.",
     "file": "src/safe_file.py",
