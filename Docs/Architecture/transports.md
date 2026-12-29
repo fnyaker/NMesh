@@ -270,8 +270,8 @@ there, or reached from there (`_address_held_by`). The proof is the same
 signature, made on that link. Dialling it anyway is refused at the handshake,
 but only after the far end has answered and counted the new link as its own —
 and its reaper then closes the older, healthy link to us as redundant
-(`BUGSVULNS.MD` 71). A second link to the *same* node is still dialled: address
-steering does that on purpose.
+(`BUGSVULNS.MD` 71). A second link to the *same* node is still dialled:
+multi-link operation and the rescue loop do that on purpose.
 
 The third is the net for a self-dial at an address we did not recognise as ours:
 it ends the link before a 21 kB handshake is built for it, but a *claim* must
@@ -408,8 +408,7 @@ Two intended properties:
 
 - **Both halves are mapped onto 0..1 absolutely**, not against each other. A
   score therefore means the same thing on every pass: two addresses compared
-  today and tomorrow give the same answer, and the steering loop can use a fixed
-  margin.
+  today and tomorrow give the same answer.
 - **Latency *curves*, it does not scale.** 0 ms is worth 1, 25 ms 0.5, 4 s still
   something. A linear scale would let one absurd measurement flatten every real
   difference between 5 and 50 ms.
@@ -421,7 +420,7 @@ that is no reason to stop dialling.
 `node._preferred(uris, node_hex)` sorts by descending score; a **global IPv6**
 address breaks a tie (reachable end to end, it avoids NAT entirely). That is the
 sort *every* path choosing an address uses: the routing-table walk, the re-dial,
-the join block, the hole punch. `node.transport_preference()` returns the order
+the hole punch. `node.transport_preference()` returns the order
 of the schemes alone, so the console can show it without reimplementing the rule
 in JavaScript.
 
@@ -463,9 +462,7 @@ punished for being new.
 `_authenticated_peers()` returns the **best** link per identity by the same
 score (identities keep the order they were first seen in, so a list on a screen
 does not reshuffle when two links swap rank), which puts routing, gossip
-fan-out and the neighbourhood on it too. Address steering multiplies by the same
-factor on both sides of its comparison — a lossy incumbent is precisely what
-steering exists to leave, so it has to count there or it never gets left.
+fan-out and the neighbourhood on it too.
 
 ### Cutting a link that answers nothing (`_reap_silent_links`)
 
@@ -496,7 +493,7 @@ Three things keep it from cutting something that works:
 - **each link is judged on its own probes**, so a node reached over `tcp` and
   `udp` loses only the medium that stopped answering.
 - **relayed and `probation` links are left alone** — the first carries no probes
-  of its own, the second belongs to the steering pass.
+  of its own, the second belongs to the rescue pass.
 
 Cutting heals the link rather than losing the node: the identity, its addresses
 and the routes through it are untouched (`_safe_stop_peer`, not `_reap_peer`),
@@ -540,9 +537,8 @@ pass does exactly what the button does.
    (`_measure_peer`) and compared on `_link_score` — the same rule that chooses
    which link carries traffic and which address gets dialled, because those are
    one question and a second rule here would contradict the first the day
-   either changes. One verdict differs from steering's: an incumbent that
-   answers **nothing** loses outright, since that silence is the entire reason
-   we dialled. The loser is closed either way.
+   either changes. An incumbent that answers **nothing** loses outright, since
+   that silence is the entire reason we dialled. The loser is closed either way.
 
 Every bound is one the MLO second-link dial already uses, because it is the
 same risk — a loop that a peer's behaviour can start:
@@ -558,39 +554,6 @@ same risk — a loop that a peer's behaviour can start:
 The loop waits on the book being filled and on nothing else: a node whose links
 all work never wakes it. It never raises — this one dying would be a silent
 loss of recovery, in the state an operator notices last.
-
-## Steering an address on latency (`dynamic_address`, off by default)
-
-A node reachable at several addresses is usually reachable at several
-**qualities** — a LAN address and the same machine's public one, IPv4 and IPv6
-over different paths. The one in use is the one dialled first: chosen by order,
-not by what it is worth.
-
-`_address_steering_loop` fixes that when the operator asks
-(`--dynamic-address`, the `dynamic_address` key, or the console's button).
-**One** candidate per pass:
-
-1. a live link whose latency we have measured, and an address of the same node
-   that is neither the one in use nor measured recently
-   (`_ADDR_STEER_COOLDOWN`);
-2. the current latency is measured with real probes (`_ADDR_STEER_PROBES`);
-3. the candidate is **dialled** and measured the same way — an address that
-   looks fast but cannot finish a handshake is not a better address;
-4. we only move if the **score** (above, so priority *and* latency) wins by at
-   least `_ADDR_STEER_MIN_GAIN`. Deliberately the same score as the dial order:
-   "this medium is preferred" and "this address is faster" are settled by one
-   rule, not by two that can contradict each other. Two milliseconds is noise;
-   at equal latency, the preferred medium wins.
-
-The loser is closed either way: the node never keeps two links to one peer
-beyond the measurement. It is off by default because it is a trade — a dial and
-a handshake against a few milliseconds — and only the operator knows whether it
-is worth it.
-
-The candidate is dialled with `_dial_uri(..., probe=True)`, which marks it
-`probation` **before** its handshake can complete. That is what keeps the
-duplicate reaper below out of the measurement: a second link opened on purpose,
-whose loser this pass closes itself.
 
 ## One link per node per medium (`_collapse_redundant_links`)
 
@@ -616,8 +579,12 @@ Two guards keep it from eating something legitimate:
 - **only the same scheme**. A node reached over both `tcp://` and `udp://` holds
   one link on each and that is the design; two `tcp://` links to one node is the
   accident.
-- **never a `probation` link** (address steering, above) and never a relayed
-  virtual peer — a tunnelled link has no medium and no port to duplicate.
+- **never a `probation` link**: a second one opened on purpose by the rescue pass,
+  which closes the loser itself.
+
+A sealed link is kept before one that is not, whichever end dialled it, and a link on
+which a machine is still entering is not judged before its `JOINED`
+([`links-and-sessions.md`](links-and-sessions.md#sealed-frames)).
 
 When both links run the same way round (we dialled twice, or were dialled
 twice), direction cannot choose, and the **older** one wins: the far end sees
@@ -968,7 +935,9 @@ A `spool://` address is taken from this node's configuration only
 The mesh also runs over a **directory/file** (`spool://DIR`): each node writes
 its outgoing packets to a file and polls (`_POLL = 0.02 s`) the peer's file. For
 offline / very high latency links ("a USB stick carried on foot"). The same
-invite/handshake/E2E, with no socket.
+handshakes and sessions, with no socket. It does not keep order
+(`ORDERED = False`), so a version-2 link over it accepts frames in any order inside its
+window.
 
 Whoever can write to that directory decides how many sessions appear, so
 `SpoolServer` bounds both: `_MAX_SESSIONS` live links at once, `_MAX_SEEN`
@@ -987,8 +956,7 @@ would go to the next file the process opens, with the rest of the record.
 > such in `AGENTS.md` §3 rather than admitted in a heading. A hole is punched
 > through a stateful datagram NAT by sending from the very socket the listener
 > owns; there is no transport-agnostic way to say that.
-> `tests/test_medium_agnostic.py` holds the exception to exactly UDP and the
-> node's own relayed transport, and holds the punch path to the interface: it
+> `tests/test_medium_agnostic.py` holds the exception to exactly UDP, and holds the punch path to the interface: it
 > reads **no** private of a medium.
 
 What the punch path actually needs is declared on `BaseServer`, so the core asks
@@ -1164,12 +1132,9 @@ off (`note_wrong_address`, "it answers as somebody else").
   about. It is announced without proof, with `source: "configured"`, and is not
   called confirmed until somebody has dialled it. A concrete listen URI
   (`tcp://their.public.ip:9000`) is still returned unchanged.
-- **What an invitation names** (`issue_join_ticket`): a proved public address;
-  then a configured one or a global IPv4 address an interface holds
-  (`_untried_endpoints`, answered with `confirmed: false`) — the first node of a
-  server has nobody to be proved by; then a confirmed LAN address; then a relay;
-  then an untried LAN address. An address we were merely told about is never
-  offered untried.
+- **What an invitation names** (`InvitesMixin._addresses_of`,
+  [`network.md`](network.md#inviting)): the addresses a node announces, each dialled by
+  another member before a short code is made of one.
 - **When a collision happens anyway, the cause is named.** "It answers as
   somebody else" is true and useless; `_wrong_node_detail` says *both nodes are
   behind 93.184.216.33, and one port can only reach one of them*.

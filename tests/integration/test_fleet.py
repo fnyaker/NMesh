@@ -557,7 +557,7 @@ class TestProvisionedNodeJoinsTheMesh:
         party = await self._provisioner(19323, monkeypatch)
         newcomer = MeshNode(_mgr())
         try:
-            text, refusal = await party.app._fresh_invitation(self.TARGET)
+            text, refusal, why = await party.app._fresh_invitation(self.TARGET)
             assert text and not refusal
             status = await newcomer.join_and_wait(text, timeout=30)
             assert status["ok"], status
@@ -572,8 +572,8 @@ class TestProvisionedNodeJoinsTheMesh:
         party = await self._provisioner(19321, monkeypatch)
         first, second = MeshNode(_mgr()), MeshNode(_mgr())
         try:
-            one, _ = await party.app._fresh_invitation(self.TARGET)
-            other, _ = await party.app._fresh_invitation(self.TARGET)
+            one, *_ = await party.app._fresh_invitation(self.TARGET)
+            other, *_ = await party.app._fresh_invitation(self.TARGET)
             assert (await first.join_and_wait(one, timeout=30))["ok"]
             late = await second.join_and_wait(one, timeout=30)
             assert (late["ok"], late["why"]) == (False, "used")
@@ -588,11 +588,12 @@ class TestProvisionedNodeJoinsTheMesh:
         node = MeshNode(_mgr())
         party = await _party(node, mesh_invite=None)
         try:
-            text, refusal = await party.app._fresh_invitation(self.TARGET)
-            assert text == "" and "cannot make invitations" in refusal
+            text, refusal, why = await party.app._fresh_invitation(self.TARGET)
+            assert text == "" and "cannot make invitations" in refusal and why
             party.app._mesh_invite = node.create_invitation     # in no network
-            text, refusal = await party.app._fresh_invitation(self.TARGET)
+            text, refusal, why = await party.app._fresh_invitation(self.TARGET)
             assert text == "" and "no network" in refusal
+            assert why == "no_network"
         finally:
             await party.close()
 

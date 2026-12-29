@@ -447,3 +447,41 @@ class TestTheMeshBehindIt:
             root.id.raw, "tcp", ROOT, 443)
         await asyncio.sleep(0.2)
         assert not root._own.is_proved("tcp", 443, ROOT, [ROOT])
+
+
+class TestWhatIsShown:
+    async def test_a_retired_inviter_whose_membership_ended_is_still_listed(self, air):
+        """It is in nobody's hands but the root's: hidden, it could be neither
+        named again nor taken off the list."""
+        root, other = air.node(ROOT), air.node(ONE)
+        now, keys = int(time.time()), root._registry
+        pub = other._identity.dsa_public_key
+        keys.sign_authority(root._identity, now - 9 * DAY, network_name="home",
+                            member_days=1, designate=[pub])
+        keys.sign_authority(root._identity, now - 5 * DAY, retire=[other._registry.own])
+        assert other._registry.own not in {m.subject for m in keys.members(now)}
+        [row] = [r for r in root.network_status()["members"] if r["node"] == _hex(other)]
+        assert (row["role"], row["retired"], row["expires_at"]) == ("retired", True, None)
+        await root.change_authority(drop=[_hex(other)])
+        assert _hex(other) not in {r["node"] for r in root.network_status()["members"]}
+
+    async def test_a_name_another_node_signed_cannot_act_on_a_screen(self, air):
+        """A network of an older version, or a hostile root, signs what it likes."""
+        root, one = air.node(ROOT), air.node(ONE)
+        raw = docs.Authority.make(
+            root._identity, root_pub=root._identity.dsa_public_key, epoch=1,
+            issued_at=int(time.time()), legacy_allowed=True, member_days=30,
+            network_name="Ho\x1b[2Jme\u202e", listed=())
+        one._registry.adopt_first(raw)
+        assert one.network_status()["name"] == "Ho\ufffd[2Jme\ufffd"
+
+    async def test_a_machine_of_version_1_that_is_off_can_be_let_in(self, air):
+        """Seen on the page by its certificate alone: the button has to work."""
+        root, one = air.node(ROOT), air.node(ONE)
+        v1_members(root, one)
+        await root.create_network("home")
+        [row] = root.network_status()["known"]
+        assert row["node"] == _hex(one)
+        await root.accept_member(row["node"])
+        status = root.network_status()
+        assert _hex(one) in {r["node"] for r in status["members"]} and not status["known"]

@@ -1,26 +1,22 @@
 """
-Who vouched for whom before a root shortened the chain.
+Who vouched for whom, where a root signed a member directly.
 
-A member's certificate is signed by the node that invited it, so every
-generation of invitations adds one certificate to the chain — about 7 kB each —
-and a mesh that grows by members inviting members outgrows what a handshake and
-a routing answer can carry (`Docs/Architecture/scale.md`). The root fixes that
-by signing members directly once their chain proves they belong
-(`CERT_RENEW` with a chain, see `node._serve_chain_compaction`).
+In version 1 a member's certificate is signed by the node that invited it, so a
+chain grew by one certificate per generation of invitations. Earlier versions let
+the root shorten it, by signing a member whose chain proved it belonged. Signing
+directly loses one thing the long chain gave for free: revoking a member voided
+every chain running through it, so everyone it had invited went with it. This is
+what keeps that property: for each member it signed that way, the root remembers
+the issuers the chain ran through, and a revocation of any of them is passed on
+(``node._cascade_revocation``).
 
-Signing directly loses one thing the long chain gave for free: revoking a
-member used to void every chain running through it, so everyone it had invited
-went with it. A certificate the root signed itself does not run through
-anybody. This is what keeps that property — for every member it compacted, the
-root remembers the issuers its original chain ran through, and a revocation of
-any of them is passed on to the members below it.
+The shortening itself is gone: a version-2 membership is one document. What earlier
+versions recorded is still read from ``node.certs`` and still used, and nothing else
+adds to it.
 
-Nothing here is trusted from the network: the root records what it verified
-itself, and a file read back is checked for shape like any other input.
-
-Bounded, and **full refuses rather than evicts**: forgetting a member's lineage
-would silently make it unrevocable by its inviter, which is worse than leaving
-its chain long. A refused member keeps the chain it has.
+A file read back is checked for shape like any other input. Bounded, and **full
+refuses rather than evicts**: forgetting a lineage would silently make a member
+unrevocable by its inviter.
 """
 from __future__ import annotations
 

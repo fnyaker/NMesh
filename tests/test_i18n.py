@@ -535,7 +535,8 @@ class TestThePagesUseTheCatalogue:
         used = _used_keys()
         shared = ("common.", "state.", "count.", "language.", "config.")
         # Families built from a code the node sends.
-        built = shared + ("contacts.err.", "contacts.color.", "invite.why.", "join.why.")
+        built = shared + ("contacts.err.", "contacts.color.", "invite.why.", "join.why.",
+                          "net.why.", "console.alert.")
         orphans = sorted(key for key in _raw("en")
                          if key not in used and not key.startswith(built))
         assert not orphans, orphans[:10]

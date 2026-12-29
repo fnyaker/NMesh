@@ -354,6 +354,14 @@ class TestInviting:
         assert console.posts == [("invite.create", {
             "form": "short", "seconds": 1800, "lan": False, "label": "Ana"})]
 
+    def test_an_address_given_by_hand_goes_with_it(self, monkeypatch):
+        made = dict(MADE, form="long", hosts=[{"checked": False}])
+        console = _Fake(frames=[_ok(made)])
+        code, _out, err = _run(console, monkeypatch, "invite", "--long", "--address",
+                               "203.0.113.5:9000", "--address", "198.51.100.7")
+        assert code == 0 and "warning" in err
+        assert console.posts[0][1]["addresses"] == "203.0.113.5:9000 198.51.100.7"
+
     def test_a_long_one_goes_to_a_private_file(self, monkeypatch, tmp_path):
         path = tmp_path / "ana.nmesh"
         made = dict(MADE, form="long", hosts=[{"checked": False}])
@@ -456,7 +464,9 @@ class TestJoining:
         fails here rather than as a bare word on somebody's screen."""
         import re
         from src.mesh import invites
-        from src.proto2 import codes
+        from src.control.modules import invite
+        from src.mesh import network
+        from src.proto2 import codes, registry
         source = Path(invites.__file__).read_text()
         reasons = {why.value for why in codes.Why} | set(invites._JOIN_WHY.values())
         reasons |= set(re.findall(r'CannotInvite\("(\w+)"', source))
@@ -464,6 +474,8 @@ class TestJoining:
         reasons |= set(re.findall(r'"why": "(\w+)"', source))
         reasons |= {"unreachable", "no_answer", "host_silent", "clock", "host_full",
                     "host_refused", "no_ipv4", "failed"}
+        for module in (registry, network, invite):
+            reasons |= set(re.findall(r'why="(\w+)"', Path(module.__file__).read_text()))
         assert reasons == set(ctl.WHY)
 
 
@@ -497,6 +509,54 @@ class TestTheNetwork:
         console = _Fake(frames=[_ok(STATE)])
         assert _run(console, monkeypatch, *words)[0] != 0
         assert [op for op, _params in console.posts if op != "members.status"] == []
+
+    def test_a_network_longer_than_an_answer_is_walked(self, monkeypatch):
+        """The first page comes with the status; the others are asked for."""
+        rows = [{"key": "%064x" % n, "node": ("%064x" % n)[:40], "name": f"pc {n}",
+                 "role": "member", "expires_at": 1, "self": False} for n in range(1, 231)]
+
+        class Long(_Fake):
+            def frame(self, op, params=None, **_kw):
+                self.posts.append((op, params))
+                if op == "members.status":
+                    return _ok({**STATE, "members": rows[:20], "bans": [], "unrecognised": [],
+                                "counts": {"members": len(rows)}})
+                if op != "members.list":
+                    return _ok()
+                found = [r for r in rows if params["query"] in r["name"]
+                         or r["key"].startswith(params["query"])]
+                at = params["offset"]
+                return _ok({"of": "members", "rows": found[at:at + params["limit"]],
+                            "total": len(found)})
+        code, out, _err = _run(Long(), monkeypatch, "members")
+        assert code == 0 and out.count("pc ") == 230 and "pc 230" in out
+        code, out, _err = _run(Long(), monkeypatch, "members", "list", "pc 23")
+        assert code == 0 and out.count("pc ") == 2
+        console = Long()
+        assert _run(console, monkeypatch, "members", "ban", "pc 229", "--yes")[0] == 0
+        assert console.posts[-1] == ("members.ban", {"node": rows[228]["key"]})
+        assert "members   230" in _run(Long(), monkeypatch, "network")[1]
+
+    def test_taking_one_off_the_list_says_what_goes_with_it(self, monkeypatch):
+        falls = {"members": [{"node": "12" * 20, "name": "ta\x1b[2Jblet"}], "bans": [],
+                 "counts": {"members": 1, "bans": 0}}
+        console = _Fake(frames=[_ok(STATE), _ok(falls), _ok()])
+        code, _out, err = _run(console, monkeypatch, "members", "drop", "laptop", tty="")
+        assert code == 1 and "ta\ufffd[2Jblet" in err
+        assert [op for op, _ in console.posts] == ["members.status", "members.falls_with"]
+        console = _Fake(frames=[_ok(STATE), _ok(falls), _ok()])
+        assert _run(console, monkeypatch, "members", "drop", "laptop", "--yes")[0] == 0
+        assert console.posts[-1] == ("members.authority", {"drop": ["ab" * 32]})
+
+    def test_a_name_never_drives_the_terminal(self, monkeypatch):
+        bad = "Ho\x1b[2J\u202eme\n"
+        state = {**STATE, "name": bad, "members": [{**STATE["members"][0], "name": bad}]}
+        for words in (["network"], ["members"], ["invite"], ["invite", "--long"]):
+            console = _Fake(frames=[_ok({**MADE, "network": bad} if words[0] == "invite"
+                                        else state)])
+            code, out, err = _run(console, monkeypatch, *words)
+            assert code == 0 and "Ho\ufffd[2J\ufffdme\ufffd" in out + err, words
+            assert not {"\x1b", "\u202e"} & set(out + err), words
 
     def test_leaving_and_banning_are_asked_about(self, monkeypatch):
         for words in (["network", "leave"], ["members", "ban", "laptop"]):

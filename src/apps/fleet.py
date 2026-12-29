@@ -53,6 +53,7 @@ import base64
 import json
 import math
 import os
+import re
 import secrets
 import shutil
 import signal
@@ -88,6 +89,7 @@ FLEET_APP_ID = builtin_id("fleet")
 # at it to grant more later: anything narrower is a door its owner can only
 # reopen by installing again.
 PROVISION_CAPS = ("full",)
+_WHY_RE = re.compile(r"[a-z][a-z0-9_]{0,31}\Z")
 
 # -- message types ----------------------------------------------------------
 ENROL_REQUEST = 0x01
@@ -421,6 +423,7 @@ class Failure:
     src: NodeID
     rid: str
     error: str
+    why: str = ""       # a key the page has a sentence for, when they gave one
 
 
 # ---------------------------------------------------------------------------
@@ -857,8 +860,9 @@ class FleetApp:
             kind=fleet_outbox.STREAM if stream else fleet_outbox.KEPT,
             need=_CAP_OF_STANDING_ANSWER.get(kind, ""), dropped=dropped)
 
-    def _fail(self, target: NodeID, rid: str, error: str) -> None:
-        self._reply(target, ERROR, {"rid": rid, "error": error[:256]})
+    def _fail(self, target: NodeID, rid: str, error: str, why: str = "") -> None:
+        self._reply(target, ERROR, {"rid": rid, "error": error[:256],
+                                    **({"why": why} if why else {})})
 
     def _refuse(self, target: NodeID, rid: str, error: str) -> None:
         """Say no to something nothing was done for. Apart from :meth:`_fail`
@@ -2077,7 +2081,7 @@ class FleetApp:
         if not self._admit(src, "invite", rid):
             return
         if self._mesh_invite is None:
-            self._fail(src, rid, "this node cannot issue invitations")
+            self._fail(src, rid, "this node cannot issue invitations", "failed")
             return
         self._spawn(self._issue_invitation(src, rid, document))
 
@@ -2094,7 +2098,7 @@ class FleetApp:
                 form, seconds=_invite_seconds(form, document.get("seconds")),
                 label=f"for {src.raw.hex()[:16]}")
         except Exception as exc:                # noqa: BLE001 — never crash here
-            self._fail(src, rid, _why_no_invitation(exc))
+            self._fail(src, rid, *_why_no_invitation(exc))
             return
         self._reply(src, INVITE_ISSUED, {
             "rid": rid, "form": form, "text": made["text"],
@@ -3157,7 +3161,8 @@ class FleetApp:
                                 mode: str = "system",
                                 caps: list[str] | None = None,
                                 publishers: list[dict] | None = None,
-                                options: dict | None = None) -> str:
+                                options: dict | None = None,
+                                alone: bool = False) -> str:
         """Operator side: have ``target`` install NMesh on machines it can reach.
 
         The SSH credential travels inside the end-to-end-encrypted DATA payload
@@ -3169,7 +3174,10 @@ class FleetApp:
         ``publishers`` are whose releases the new machines should accept. They
         come from **this** node, not from the one doing the SSH: which code a
         machine we are having installed will take is our decision, and a relay
-        holding `provision` never gets to add a key to it."""
+        holding `provision` never gets to add a key to it.
+
+        ``alone``: install even where ``target`` can make no invitation. Without
+        it such a machine is left untouched, and the result says why."""
         caps = _provision_caps(caps)
         rid = self._new_rid(target, "provision")
         document = {
@@ -3180,6 +3188,7 @@ class FleetApp:
             "publishers": fleet_provision.clean_publishers(publishers),
             "mode": "user" if str(mode) == "user" else "system",
             "can_sudo": bool(can_sudo),
+            "alone": alone is True,
             # What the install itself should be: whether the new node may drive
             # that machine's docker, whether it keeps the update grant, where it
             # goes, and which apps come up. Cleaned here and cleaned again on the
@@ -3265,7 +3274,8 @@ class FleetApp:
             for target in targets:
                 results.append(await self._provision_one(
                     src, rid, target, creds, payload, caps, mode,
-                    publishers=publishers, options=options))
+                    publishers=publishers, options=options,
+                    alone=document.get("alone") is True))
         finally:
             creds.wipe()          # the secret does not outlive the run
         self._reply(src, PROVISION_RESULT, {"rid": rid, "results": results},
@@ -3275,7 +3285,8 @@ class FleetApp:
                              creds, payload: bytes, caps: list[str],
                              mode: str = "system",
                              publishers: list[dict] | None = None,
-                             options: dict | None = None) -> dict:
+                             options: dict | None = None,
+                             alone: bool = False) -> dict:
         """Provision one machine, reporting each step as it happens.
 
         The pre-authorisation is minted *here*, on the node doing the SSH, but
@@ -3287,7 +3298,9 @@ class FleetApp:
         # the SSH, so the one that machine can reach. The operator is a separate
         # matter: it is who the machine will *obey*, carried by the
         # pre-authorisation, and it need not be reachable at first boot.
-        invitation, refusal = await self._fresh_invitation(target)
+        invitation, refusal, why = await self._fresh_invitation(target)
+        if not invitation and not alone:
+            return _not_installed(target, refusal, why)
         preauth, token = fleet_provision.make_preauth(
             src.raw, self._operator_key(src), capabilities=caps,
             invitation=invitation,
@@ -3308,33 +3321,33 @@ class FleetApp:
             mode=mode, options=options, on_progress=on_progress)
         result["token_digest"] = fleet_provision.token_digest(token)
         result["label"] = target.get("label", host)
-        # Installed but with nowhere to join is a half-success worth naming: the
-        # machine will run and never appear on the mesh.
+        # Installed with nowhere to join, which the operator asked for: the
+        # machine runs and is in no network until somebody lets it in.
         result["joins"], result["join_error"] = bool(invitation), refusal
         return result
 
-    async def _fresh_invitation(self, target: dict) -> tuple[str, str]:
-        """``(a long invitation for this one machine, why there is none)``.
+    async def _fresh_invitation(self, target: dict) -> tuple[str, str, str]:
+        """``(a long invitation for this one machine, why there is none, the key
+        of that reason)``.
 
         One per target, never shared: it is single use, so a machine that fails
         to come up must not burn another's. A machine on a private address is
         given this node's own addresses there, one on a public address those the
-        network answers at; whichever cannot be made, the other is tried. With
-        neither the machine is installed and joins nothing, and the result says
-        so."""
+        network answers at; whichever cannot be made, the other is tried."""
         if self._mesh_invite is None:
-            return "", "this node cannot make invitations"
+            return "", "this node cannot make invitations", "failed"
         near = not is_global_ip(target["ip"])
-        refusal = ""
+        refusal = why = ""
         for lan in (near, not near):
             try:
                 made = await self._mesh_invite(
                     "long", seconds=fleet_provision.INVITE_SECONDS, lan=lan,
                     label=f"installed on {target['ip']}")
-                return made["text"], ""
+                return made["text"], "", ""
             except Exception as exc:            # noqa: BLE001 — said in the result
-                refusal = refusal or _why_no_invitation(exc)
-        return "", refusal
+                if not refusal:
+                    refusal, why = _why_no_invitation(exc)
+        return "", refusal, why
 
     def _operator_key(self, src: NodeID) -> bytes:
         entry = self.state.operator(src.raw.hex()) or {}
@@ -3421,13 +3434,14 @@ class FleetApp:
                               caps: list[str] | None = None,
                               publishers: list[dict] | None = None,
                               options: dict | None = None,
+                              alone: bool = False,
                               on_progress=None) -> list[dict]:
         """Provision machines on *our* LAN, from this node, for ourselves.
 
         ``mode`` decides where the node lands: ``"system"`` gives it the
         dedicated service account under ``/opt`` that a host machine should
         have, ``"user"`` installs under the login account for a machine where
-        root is not available."""
+        root is not available. ``alone`` as in :meth:`request_provision`."""
         if self._repo_root is None:
             raise fleet_provision.ProvisionError("no NMesh tree to push")
         caps = _provision_caps(caps)
@@ -3448,7 +3462,10 @@ class FleetApp:
         results = []
         try:
             for target in targets:
-                invitation, refusal = await self._fresh_invitation(target)
+                invitation, refusal, why = await self._fresh_invitation(target)
+                if not invitation and not alone:
+                    results.append(_not_installed(target, refusal, why))
+                    continue
                 preauth, token = fleet_provision.make_preauth(
                     self.node_id.raw, self._auth.public_key,
                     capabilities=caps, invitation=invitation,
@@ -3503,7 +3520,7 @@ class FleetApp:
         if rid in self._file_calls:
             self._fail_file(rid, message or "refused")
             return
-        self._emit(Failure(src, rid, message))
+        self._emit(Failure(src, rid, message, clean_why(document.get("why"))))
 
 
 class FileTransferError(Exception):
@@ -3744,6 +3761,15 @@ def _rid(document: dict) -> str:
     return rid[:RID_LEN * 2] if isinstance(rid, str) else ""
 
 
+def _not_installed(target: dict, refusal: str, why: str) -> dict:
+    """The result for a machine nothing was done to: it would be in no network,
+    and the operator had not said that this is what they want."""
+    return {"host": target["ip"], "label": target.get("label", target["ip"]),
+            "ok": False, "joins": False, "join_error": refusal, "why": why,
+            "error": "nothing was installed, because this node could not make an "
+                     f"invitation for the new machine: {refusal}"}
+
+
 def _invite_seconds(form: str, value) -> int:
     """A lifetime from anywhere — a page, the network — made safe. Bounded on
     both sides of the wire: the operator's number is a request."""
@@ -3754,10 +3780,18 @@ def _invite_seconds(form: str, value) -> int:
     return int(max(60, min(value, most)))
 
 
-def _why_no_invitation(exc: Exception) -> str:
-    """The node's own sentence when it has one (``CannotInvite``); an exception
-    of any other kind describes this machine and stays here."""
-    return str(exc)[:200] if hasattr(exc, "why") else "could not make an invitation"
+def _why_no_invitation(exc: Exception) -> tuple[str, str]:
+    """``(the node's own sentence, the key of its reason)`` when it gave one
+    (``CannotInvite``); an exception of any other kind describes this machine and
+    stays here."""
+    if hasattr(exc, "why"):
+        return str(exc)[:200], clean_why(exc.why)
+    return "could not make an invitation", "failed"
+
+
+def clean_why(value) -> str:
+    """A reason from another node: a key to look up, or nothing."""
+    return value if isinstance(value, str) and _WHY_RE.match(value) else ""
 
 
 def _as_time(value) -> float:

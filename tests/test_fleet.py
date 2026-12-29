@@ -33,6 +33,7 @@ from src.crypto import CryptoIdentity
 from src.mesh.invites import CannotInvite
 from src.node_id import NodeID
 from src.proto2 import codes
+from tests.network_kit import until
 
 
 class StubClient:
@@ -982,8 +983,8 @@ class TestFiles:
         await agent.app.set_operator_capabilities(operator.id.raw.hex(),
                                                   ["status"])
         assert agent.app._uploads == {}
-        await settle()                  # the file goes on a worker's time
-        assert list(tmp_path.iterdir()) == []
+        # The file goes on a worker thread's time, which no fixed wait covers.
+        await until(lambda: not list(tmp_path.iterdir()), what="the file's end")
 
     async def test_the_agent_bounds_operations_in_flight(self, operator, agent,
                                                          tmp_path):
@@ -1227,8 +1228,8 @@ class TestSignatureGate:
         await self._enrolled(operator, agent)
         frame = self._status_frame(operator, agent)
         agent.app._dispatch(operator.id, frame)
-        await settle()
-        assert len(agent.take_sent()) == 1        # first one is honoured
+        # Several workers one after the other: waited for by its answer.
+        assert len(await until(agent.take_sent, what="the answer")) == 1
         agent.app._dispatch(operator.id, frame)   # same nonce, second time
         await settle()
         assert agent.take_sent() == []
@@ -1474,7 +1475,8 @@ class TestInvite:
             return {"text": self.LONG}
         agent.app._mesh_invite = mint
         window = fleet_provision.INVITE_SECONDS
-        assert await agent.app._fresh_invitation({"ip": "10.0.0.5"}) == (self.LONG, "")
+        assert await agent.app._fresh_invitation({"ip": "10.0.0.5"}) == (
+            self.LONG, "", "")
         assert asked == [("long", window, True), ("long", window, False)]
         asked.clear()
         assert (await agent.app._fresh_invitation({"ip": "1.1.1.1"}))[0]
@@ -1843,7 +1845,8 @@ class TestWhatAnInstalledMachineGrants:
 
     async def _here(self, peer, caps):
         return await peer.app.provision_local([{"ip": "192.0.2.5"}],
-                                              username="bob", password="x", caps=caps)
+                                              username="bob", password="x", caps=caps,
+                                              alone=True)
 
     @pytest.mark.parametrize("ticked", [[], ["statut"], ["status", "statut"], "full"])
     async def test_an_unreadable_choice_installs_nothing_here(self, installs, ticked):
@@ -1874,7 +1877,7 @@ class TestWhatAnInstalledMachineGrants:
         await operator.app._send(agent.id, operator.app._signed_frame(
             fleet.PROVISION_REQUEST, agent.id, fleet.PURPOSE_BY_CAP["provision"],
             {"rid": rid, "targets": [{"ip": "192.0.2.5"}], "username": "bob",
-             "password": "x", **caps}))
+             "password": "x", "alone": True, **caps}))
         operator.drain_events()
         await deliver(operator, agent)
         await deliver(agent, operator)
@@ -1890,6 +1893,73 @@ class TestWhatAnInstalledMachineGrants:
         await self._delegated(operator, caps=["status", "logs"])
         await self._delegated(operator)
         assert installs == [["logs", "status"], ["full"]]
+
+
+class TestAMachineWithNoNetworkToJoin:
+    """The node doing the SSH may not invite. Installed all the same, the machine
+    would be in no network and out of everybody's reach: said first, and done only
+    for somebody who asks for it knowingly."""
+
+    @pytest.fixture
+    def installs(self, monkeypatch):
+        done = []
+
+        async def provision_host(host, creds, *, preauth, **_rest):
+            done.append(host)
+            return {"host": host, "ok": True}
+
+        monkeypatch.setattr(fleet_provision, "build_payload", lambda root: b"tree")
+        monkeypatch.setattr(fleet_provision, "provision_host", provision_host)
+        monkeypatch.setattr(fleet.fleet_ssh, "ssh_available", lambda: True)
+        return done
+
+    def _relay(self):
+        async def mint(*_args, **_kw):
+            raise CannotInvite("not_allowed", "this node may not invite")
+        relay = Peer(repo_root="/tree")
+        relay.app._mesh_invite = mint
+        return relay
+
+    @pytest.mark.parametrize("alone", [False, True])
+    async def test_from_here(self, installs, alone):
+        [row] = await self._relay().app.provision_local(
+            [{"ip": "192.0.2.5"}], username="bob", password="x", alone=alone)
+        assert installs == (["192.0.2.5"] if alone else [])
+        assert (row["ok"], row["joins"], row.get("why", "")) == (
+            alone, False, "" if alone else "not_allowed")
+        assert "may not invite" in row["join_error"]
+
+    @pytest.mark.parametrize("alone", [False, True])
+    async def test_through_another_machine(self, operator, installs, alone):
+        relay = self._relay()
+        await enrol(operator, relay, caps=["provision"])
+        await operator.app.request_provision(
+            relay.id, targets=[{"ip": "192.0.2.5"}], username="bob", password="x",
+            alone=alone)
+        await deliver(operator, relay)
+        await deliver(relay, operator)
+        [row] = next(e for e in operator.drain_events()
+                     if isinstance(e, fleet.CommandResult)).detail["results"]
+        assert installs == (["192.0.2.5"] if alone else [])
+        assert row["ok"] is alone and row.get("why", "") == ("" if alone else "not_allowed")
+
+    async def test_only_a_plain_yes_is_one(self, operator, installs):
+        """The word arrives from the network."""
+        relay = self._relay()
+        await enrol(operator, relay, caps=["provision"])
+        for word in ("yes", 1, [True]):
+            rid = operator.app._new_rid(relay.id, "provision")
+            await operator.app._send(relay.id, operator.app._signed_frame(
+                fleet.PROVISION_REQUEST, relay.id, fleet.PURPOSE_BY_CAP["provision"],
+                {"rid": rid, "targets": [{"ip": "192.0.2.5"}], "username": "bob",
+                 "password": "x", "alone": word}))
+            await deliver(operator, relay)
+        assert installs == []
+
+    @pytest.mark.parametrize("why, kept", [
+        ("not_allowed", "not_allowed"), ("<img src=x>", ""), (7, ""), ("a" * 300, "")])
+    async def test_the_reason_another_node_gives_is_a_key_or_nothing(self, why, kept):
+        assert fleet.clean_why(why) == kept
 
 
 class TestShellBinding:

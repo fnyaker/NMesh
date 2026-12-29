@@ -328,6 +328,11 @@ FLEET_HTML = """<!doctype html>
             <button id="deploy-btn" class="primary">Deploy to <span id="deploy-count-2">0</span> machine(s)</button>
             <span id="deploy-state" class="msg"></span>
           </div>
+          <div id="deploy-none" class="notice warn" role="alert" hidden><div class="stack">
+            <p id="deploy-none-text"></p>
+            <p id="deploy-none-fix"></p>
+            <label class="check"><input id="deploy-alone" type="checkbox">
+              <span data-i18n="fleet.deploy_alone">Install all the same: the new machine will be in no network until I invite it myself</span></label></div></div>
         </div>
       </article>
     </section>
@@ -570,6 +575,24 @@ async function ask(path, body, fallback){
     return {ok:false, data:{}, error:t("console.console_is_not_reachable")};
   }
 }
+// Why a machine could make no invitation, in words when it gave a reason we know.
+function whyNoInvitation(id, said){
+  const key = ["invite.why.", "net.why."].map(family => family + (said.why || ""))
+    .find(name => STRINGS[name] != null);
+  return t("fleet.invite_refused", {who: id && id !== ST.me ? machineName(id) : t("net.this_one"),
+    reason: key ? t(key) : said.error || t("common.unknown")});
+}
+// A deployment that stopped before touching a machine, because it would have been
+// in no network: said before anything else, with the way on.
+let DEPLOY_FROM = "";
+function deployStopped(said){
+  $("deploy-none").hidden = !said;
+  if(!said){ $("deploy-alone").checked = false; return; }
+  $("deploy-none-text").textContent = t("fleet.deploy_none") + " " +
+    whyNoInvitation(DEPLOY_FROM, said);
+  $("deploy-none-fix").textContent = t("fleet.deploy_none_fix");
+  $("deploy-none").scrollIntoView({block:"nearest"});
+}
 function machineName(id){
   const node = (ST.managed || []).concat(ST.operators || [])
     .find((entry) => entry && entry.id === id);
@@ -666,7 +689,11 @@ async function poll(){
   }
   if(DEPLOY_RID){
     const job = (ST.jobs || []).find((entry) => entry && entry.rid === DEPLOY_RID);
-    if(job && job.state !== "running"){
+    if(job && job.state === "failed" && job.why){
+      setMessage("deploy-state", t("fleet.deploy_stopped"), true);
+      deployStopped({why:job.why, error:job.detail});
+      DEPLOY_RID = null;
+    }else if(job && job.state !== "running"){
       setMessage("deploy-state", (job.state === "ok" ? "Done: " : "Failed: ") +
         (job.detail || job.state), job.state !== "ok");
       DEPLOY_RID = null;
@@ -1337,6 +1364,7 @@ async function runScan(event){
 }
 function scanFromChanged(){
   HOSTS = []; PICKED = {}; SCAN_RID = null; SCAN_AT = scanStamp(); paintHosts(null);
+  deployStopped(null);
 }
 function scanStamp(){
   const entry = (ST.scans || {})[$("scan-from").value];
@@ -1472,6 +1500,7 @@ async function deploy(event){
     mode:(document.querySelector('input[name="dep-mode"]:checked') || {}).value || "system",
     caps:capsOf($("deploy-caps")),
     auto_update:$("deploy-auto").checked,
+    alone:!$("deploy-none").hidden && $("deploy-alone").checked,
     // What the install itself should be. Blank means "whatever install.sh
     // would have chosen", which is the only sensible default for a path.
     options:{
@@ -1499,11 +1528,18 @@ async function deploy(event){
     setMessage("deploy-state", t("fleet.deploying_watch_activity"));
     const {ok, data, error} = await ask("/api/fleet/provision", body,
                                         t("fleet.deployment_failed_to_start"));
-    // Drop the secrets from the DOM as soon as the run has been handed over.
-    $("ssh-pass").value = ""; $("ssh-kpass").value = "";
+    const stopped = Array.isArray(data.results)
+      ? data.results.find((result) => result.why) : null;
+    DEPLOY_FROM = body.node;
+    deployStopped(stopped);
+    // Drop the secrets from the DOM as soon as the run has been handed over, which
+    // one that stopped before the first machine was not.
+    if(!stopped){ $("ssh-pass").value = ""; $("ssh-kpass").value = ""; }
     if(!ok){
       setMessage("deploy-state", data.error
         ? t("fleet.deployment_refused_because", {reason: error}) : error, true);
+    }else if(stopped && !data.results.some((result) => result.ok)){
+      setMessage("deploy-state", t("fleet.deploy_stopped"), true);
     }else if(Array.isArray(data.results)){
       const good = data.results.filter((result) => result.ok).length;
       setMessage("deploy-state", t("fleet.done_succeeded", {good, length: data.results.length}),
@@ -2575,7 +2611,8 @@ function inviteDialog(id){
     const {ok, data} = await apiJson("/api/fleet/invite", "POST",
       {node:id, form:$("inv-form").value});
     if(!ok || data.error){
-      setMessage("inv-msg", data.error || t("fleet.that_change_was_refused"), true);
+      setMessage("inv-msg", data.why ? whyNoInvitation(id, data)
+        : data.error || t("fleet.that_change_was_refused"), true);
       return;
     }
     setMessage("inv-msg", "");

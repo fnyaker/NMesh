@@ -26,7 +26,7 @@ from ..proto2 import documents as docs
 from ..proto2 import exchange as ex
 from ..proto2 import invitations as inv
 from ..proto2 import sessions as table
-from ..proto2.registry import NotAllowed, Registry
+from ..proto2.registry import NotAllowed, Registry, clean_name
 from ..proto2.wire import Refused, key_hash
 from ..routing import _validate_uri
 from ..transports import medium
@@ -54,8 +54,7 @@ class CannotInvite(NotAllowed):
     """``why`` is a key the interface has a sentence for."""
 
     def __init__(self, why: str, text: str) -> None:
-        super().__init__(text)
-        self.why = why
+        super().__init__(text, why=why)
 
 
 @dataclass
@@ -698,7 +697,7 @@ class InvitesMixin:
         authority = self._registry.authority
         out = {"id": grant.invite_id.hex(), "form": form, "text": text,
                "expires_at": grant.expires_at, "lan": lan,
-               "network": authority.network_name,
+               "network": clean_name(authority.network_name),
                "mark": codes.network_mark(authority.net),
                "hosts": [{"node": kh[:20].hex(),
                           "name": self.pseudo_of(NodeID(kh[:20])),
@@ -707,7 +706,7 @@ class InvitesMixin:
         if form == "long":
             until = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(grant.expires_at))
             out["file"] = codes.file_text(
-                f"NMesh invitation to the network \"{authority.network_name}\" "
+                f"NMesh invitation to the network \"{out['network']}\" "
                 f"({out['mark']}).\nIt lets one machine in, until {until}. Keep it "
                 "private.\nOpen it with NMesh, or paste it in Join.", text)
         return out
@@ -868,7 +867,7 @@ class InvitesMixin:
                 self._routing.add(NodeID(point.node_id), list(point.addresses))
         await self._keep_membership()
         self.log("this machine joined a network", source="network", topic="network",
-                 network=authority.network_name,
+                 network=clean_name(authority.network_name),
                  mark=codes.network_mark(authority.net))
         self._network_changed()
 
@@ -924,7 +923,7 @@ class InvitesMixin:
         net = getattr(found, "net", None)
         if reg.authority is not None and (net is None or net != reg.net):
             return {"ok": False, "why": "has_network",
-                    "network": reg.authority.network_name}
+                    "network": clean_name(reg.authority.network_name)}
         other = self._leading_v1_root()
         if reg.authority is None and other is not None and (
                 net is None or net[:20].hex() != other):
@@ -1024,7 +1023,7 @@ class InvitesMixin:
                         authority = self._registry.authority
                         status.update(
                             connected=uri, node=peer.authenticated_id.raw.hex(),
-                            network=authority.network_name, why="", detail="",
+                            network=clean_name(authority.network_name), why="", detail="",
                             mark=codes.network_mark(authority.net))
                         return None, False
                     if peer not in self._peers:

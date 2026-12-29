@@ -268,7 +268,7 @@ class TestRefusals:
         app = Peer(repo_root=ROOT).app
         results = await app.provision_local(
             [{"ip": "192.0.2.5"}], username="bob", password="pw",
-            can_sudo=False, mode="user")
+            can_sudo=False, mode="user", alone=True)
         assert calls == [("192.0.2.5", "bob", True, "user")]
         assert [r["ok"] for r in results] == [True]
 

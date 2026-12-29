@@ -957,3 +957,35 @@ def test_a_file_cannot_hold_what_a_peer_could_not_send(monkeypatch):
     monkeypatch.setattr(reg, "V2_BANS_PER_DESIGNATED", 1)
     with pytest.raises(Refused, match="bounds"):
         Registry.load(bans, DESK.pub)
+
+
+@pytest.mark.parametrize("why, act", [
+    ("no_network", lambda r: Registry(ROOT.pub).sign_member(ROOT.id, BOB.kh, T0)),
+    ("not_allowed", lambda r: r.sign_member(ANN.id, BOB.kh, T0)),
+    ("not_allowed", lambda r: r.sign_ban(ANN.id, BOB.kh, T0)),
+    ("root", lambda r: r.sign_ban(DESK.id, ROOT.kh, T0)),
+    ("root_only", lambda r: r.sign_authority(DESK.id, T0)),
+    ("banned", lambda r: (r.sign_ban(DESK.id, BOB.kh, T0),
+                          r.sign_member(ROOT.id, BOB.kh, T0))),
+    ("not_banned", lambda r: r.sign_ban(DESK.id, BOB.kh, T0, lift=True)),
+    ("alone", lambda r: r.sign_authority(ROOT.id, T0, legacy_allowed=False,
+                                         retire=[DESK.kh]))])
+def test_a_refusal_carries_the_key_of_its_reason(why, act):
+    r = node(authority(listed=((DESK, 1, 0), (DESK2, 2, T0))), OTHER, member(ANN))
+    with pytest.raises(NotAllowed) as refused:
+        act(r)
+    assert refused.value.why == why and str(refused.value)
+
+
+@pytest.mark.parametrize("name", [
+    "Ho\nme", "Ho\x1b[2Jme", "\u202eemoH", "Ho\u200bme", "Ho\u2028me", "\ufeffHome", "",
+    "n" * 65])
+def test_a_name_that_hides_something_is_not_signed(name):
+    r = Registry(ROOT.pub)
+    with pytest.raises(NotAllowed) as refused:
+        r.sign_authority(ROOT.id, T0, network_name=name)
+    assert refused.value.why == "name" and r.authority is None
+    r.sign_authority(ROOT.id, T0, network_name="Chez Éloïse 家")
+    with pytest.raises(NotAllowed):
+        r.sign_authority(ROOT.id, T0, network_name=name or "\x00")
+    assert r.authority.network_name == "Chez Éloïse 家"

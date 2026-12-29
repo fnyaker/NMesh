@@ -1152,12 +1152,12 @@ def test_every_count_on_screen_uses_the_field_that_names_it():
     # The ambiguous field is gone from the page as well as from the node.
     assert "authenticated_peers" not in js
     # Nodes where it says nodes…
-    assert '"Connected to " + plural(nodes, "node")' in js
+    assert 't("console.overview_connected", {nodes:plural(nodes, "node")})' in js
     assert '$("nav-peers").textContent = nodes' in js
-    assert '["Connected nodes", state.node_count' in js
+    assert '[t("console.metric_nodes"), state.node_count' in js
     # …links where it says links.
-    assert 'plural(links, "link") + " up"' in js
-    assert '["Active links", state.link_count' in js
+    assert 't("console.rail_links", {links:plural(links, "link")})' in js
+    assert '[t("console.metric_links"), state.link_count' in js
 
 
 def test_a_list_painted_on_a_timer_is_not_rebuilt_for_nothing():

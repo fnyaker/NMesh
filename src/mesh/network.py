@@ -18,7 +18,7 @@ from ..packet import Packet
 from ..proto2 import documents as docs
 from ..proto2.codes import network_mark
 from ..proto2.registry import (HAVE_ORDER, Alert, NotAllowed, Reason, Registry,
-                               may_adopt_first)
+                               clean_name, may_adopt_first)
 from ..proto2.wire import Refused, key_hash
 from .codecs import _decode_chain, _encode_chain
 from .constants import (V2_GOV_INTERVAL, V2_GOV_VERIFY_PER_SECOND,
@@ -30,6 +30,11 @@ _PUTS_PER_HAVE = 64
 _ASK_AGAIN = 3.0            # seconds after something new came, before a new HAVE
 _WAITING_MAX = 64           # networks met and not adopted; keys not recognised
 
+# The order a person reads members in: who decides, then everybody else.
+_ROLES = ("root", "inviter", "retired", "member", "banned")
+
+# A console in another language finds its own sentence by the alert's key:
+# `console.alert.<what follows "network:">` in the catalogues.
 _ALERTS = {
     Alert.AUTHORITY_CONFLICT: "the network's root key signed two different "
                               "decisions under one number: a restored backup, or a theft",
@@ -248,7 +253,8 @@ class NetworkMixin:
         self._registry.adopt_first(authority)
         self._network_offers.clear()
         self.log("network adopted", source="network", topic="network",
-                 network=authority.network_name, mark=network_mark(authority.net))
+                 network=clean_name(authority.network_name),
+                 mark=network_mark(authority.net))
         self._network_changed()
         self._pass_on(docs.AUTHORITY, authority.raw)
         self._judge_again_soon()
@@ -372,7 +378,7 @@ class NetworkMixin:
         """For the console and ``nmeshctl``. No secret in it."""
         reg, now = self._registry, _now()
         authority = reg.authority
-        offers = [{"net": net.hex(), "name": a.network_name,
+        offers = [{"net": net.hex(), "name": clean_name(a.network_name),
                    "mark": network_mark(net)}
                   for net, a in self._network_offers.items()]
         if authority is None:
@@ -382,26 +388,28 @@ class NetworkMixin:
                     "other_root": self._leading_v1_root(),
                     "is_root": False, "may_invite": False}
         own = reg.own
-        roles = {key_hash(pub): "inviter" for pub in reg.inviters()}
+        ends = {member.subject: member.expires_at for member in reg.members(now)}
+        # A retired node is listed until the root drops it, member or not: what
+        # it signed still counts, and only the root can end that.
+        roles = {kh: "inviter" if authority.in_office(kh) else "retired"
+                 for kh in authority.by_hash if not reg.is_banned(kh)}
         roles[authority.net] = "root"
-        members = []
-        for member in reg.members(now):
-            members.append(self._member_row(member.subject, roles.pop(
-                member.subject, "member"), member.expires_at))
-        for kh, role in roles.items():
-            members.append(self._member_row(kh, role, None))
+        members = [self._member_row(kh, roles.get(kh, "member"), ends.get(kh))
+                   for kh in {**roles, **ends}]
         credential = reg.own_credential(now)
         return {
             "adopted": True, "offers": offers, "net": authority.net.hex(),
-            "name": authority.network_name, "mark": network_mark(authority.net),
-            "epoch": authority.epoch, "legacy_allowed": authority.legacy_allowed,
+            "name": clean_name(authority.network_name),
+            "mark": network_mark(authority.net), "epoch": authority.epoch,
+            "legacy_allowed": authority.legacy_allowed,
             "member_days": authority.member_days,
             "is_root": own == authority.net, "may_invite": authority.in_office(own),
             "banned": reg.is_banned(own),
             "membership": credential.kind if credential else None,
             "inviters": len(reg.inviters()),
-            "members": sorted(members, key=lambda row: row["node"]),
-            "bans": [self._member_row(kh, "banned", None) for kh in reg.banned()],
+            "members": sorted(members, key=self._reading_order),
+            "bans": sorted((self._member_row(kh, "banned", None)
+                            for kh in reg.banned()), key=self._reading_order),
             "committed": reg.is_committed(own),
             # Machines only a version-1 certificate speaks for: still to be let in.
             "known": self._named(
@@ -413,13 +421,24 @@ class NetworkMixin:
                              for kh, (address, at) in self._unrecognised.items()],
         }
 
+    @staticmethod
+    def _reading_order(row: dict) -> tuple:
+        """By role, then by name, those without one last."""
+        return (_ROLES.index(row["role"]), not row["name"], row["name"].casefold(),
+                row["node"])
+
     def _named(self, nodes) -> list[dict]:
         return sorted(({"node": node.raw.hex(), "name": self.pseudo_of(node)}
-                       for node in nodes), key=lambda row: row["node"])
+                       for node in nodes),
+                      key=lambda row: (not row["name"], row["name"].casefold(),
+                                       row["node"]))
 
     def _member_row(self, kh: bytes, role: str, expires_at: int | None) -> dict:
-        node = NodeID(kh[:20])
+        node, authority = NodeID(kh[:20]), self._registry.authority
         return {"key": kh.hex(), "node": node.raw.hex(), "role": role,
+                # Still on the root's list with no office, a banned one included.
+                "retired": kh in authority.by_hash and kh != authority.net
+                and not authority.in_office(kh),
                 "name": self.pseudo_of(node), "expires_at": expires_at,
                 "committed": self._registry.is_committed(kh),
                 "self": node == self._id}
@@ -447,13 +466,15 @@ class NetworkMixin:
         other = self._leading_v1_root()
         if other is not None:
             raise NotAllowed(f"this machine belongs to the network of {other[:16]}: "
-                             "create it there")
+                             "create it there", why="elsewhere")
         if self._registry.authority is not None:
-            raise NotAllowed("this machine already belongs to a network")
+            raise NotAllowed("this machine already belongs to a network",
+                             why="has_network")
         known = self._other_v1_members()
         wanted = {str(m).lower() for m in members}
         if wanted - {n.raw.hex() for n in known}:
-            raise NotAllowed("one of these machines is not known here")
+            raise NotAllowed("one of these machines is not known here",
+                             why="unknown")
         now = _now()
         out = self._registry.sign_authority(
             self._identity, now, network_name=name, legacy_allowed=bool(known))
@@ -487,7 +508,8 @@ class NetworkMixin:
         try:
             raw = bytes.fromhex(str(text))
         except ValueError:
-            raise NotAllowed("not the identifier of a machine") from None
+            raise NotAllowed("not the identifier of a machine",
+                             why="unknown") from None
         if len(raw) == 32:
             return raw
         if len(raw) == 20:
@@ -497,7 +519,10 @@ class NetworkMixin:
             entry = self._routing.get(NodeID(raw))
             if entry is not None and entry.dsa_pub:
                 return key_hash(entry.dsa_pub)
-        raise NotAllowed("this machine is not known here")
+            # Known by its version-1 certificate alone, and perhaps switched off.
+            for cert in self._cert_store.certs_for(NodeID(raw)):
+                return key_hash(cert.subject_pub)
+        raise NotAllowed("this machine is not known here", why="unknown")
 
     def _pub(self, text: str) -> bytes:
         kh = self._key(text)
@@ -507,7 +532,11 @@ class NetworkMixin:
         for peer in self._peers:
             if peer.dsa_pub and key_hash(peer.dsa_pub) == kh:
                 return peer.dsa_pub
-        raise NotAllowed("its public key is not known here: connect to it first")
+        for cert in self._cert_store.certs_for(NodeID(kh[:20])):
+            if key_hash(cert.subject_pub) == kh:
+                return cert.subject_pub
+        raise NotAllowed("its public key is not known here: connect to it first",
+                         why="no_key")
 
     async def ban_member(self, who: str, reason: int = 0, *, lift: bool = False) -> dict:
         await self._latest_word()
@@ -566,7 +595,7 @@ class NetworkMixin:
         """The operator's answer to "which network is mine"."""
         authority = self._network_offers.get(bytes.fromhex(net_hex))
         if authority is None:
-            raise NotAllowed("no such network was offered")
+            raise NotAllowed("no such network was offered", why="unknown")
         self._adopt_network(authority)
 
     def forget_network(self) -> None:

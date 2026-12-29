@@ -94,6 +94,7 @@ area, keep the fix — and if you add one, document it here.
 - [Eight addresses, all TCP](#eight-addresses-all-tcp)
 - [Integration tests that shared a port](#integration-tests-that-shared-a-port)
 - [Joining and moving: what kept a laptop out](#joining-and-moving-what-kept-a-laptop-out)
+- [Version 2: links, sessions and documents](#version-2-links-sessions-and-documents)
 - [Neighbourhood maintenance](#neighbourhood-maintenance)
 - [Docker: who owns a stack, and what an update must keep](#docker-who-owns-a-stack-and-what-an-update-must-keep)
 
@@ -129,10 +130,7 @@ A `CHALLENGE` arriving on a link we accepted and challenged ourselves is proof
 neither end will dial, so `_end_double_accept` ends it: the FIN tells the far
 end, and the next dial opens the link the normal way. **Not** by taking the
 dialler's part instead — that answers a datagram from any source address with a
-~21 kB handshake, a reflector. And **not** by sweeping every unauthenticated link
-on a timer: a relayed join's links (`relay_only` on the joiner, the joiner's
-link on the relay) stay unauthenticated on purpose for as long as the join's
-session lives. Relayed virtual peers are exempt here for the same reason.
+~21 kB handshake, a reflector.
 
 ### Two listeners accepting each other, without end
 The guard above ends a double accept once. Seen live (`BUGSVULNS.MD` 70): two
@@ -672,8 +670,9 @@ whole time, three hundred lines away.
 
 ## The address that works for us is not the address to hand out
 
-A relay-invite block carries "relays the joiner can reach us through", and
-`_select_relays` filled it with the `remote_addr` of the links *this* node had
+(The mechanism is gone with version 1's invitations; the mistake is not.) A
+relay-invite block carried "relays the joiner can reach us through", and it was
+filled with the `remote_addr` of the links *this* node had
 dialled — commented "we reached them, so a joiner likely can too". On a mesh
 whose peers are mostly on the same LAN, that is a list of `192.168.x.y`, posted
 to somebody on a different network. The joiner tried each one, could not
@@ -757,7 +756,7 @@ locally by string concatenation and then gossiped as fact.
 > and it is the second kind that travels furthest before anyone doubts it.
 
 The tell that it was always known: `public_endpoints()`, four hundred lines
-away, already refused to put an unconfirmed address in a join ticket, and said
+away, already refused to put an unconfirmed address in an invitation, and said
 why — *we think this address is public is not the same as an inbound connection
 arrived on it*. The rule existed; one caller applied it and the other did not.
 When you find a rule stated in one place, grep for the other places that need
@@ -1236,7 +1235,8 @@ reply ever left**. From the **fifth** certified node in the table onwards, every
 degraded to direct peers only as it grew. No log, no red test — the test
 topologies had 2-5 nodes, just under the cliff.
 → A **budgeted** reply (`_FOUND_NODE_MAX_BYTES`) and certificates shared through
-a pool (`_EntryPacker`); entries with no chain skipped. See `routing.md`.
+a pool (`_EntryPacker`); entries with no chain skipped unless a version-2 document
+speaks for the node. See `routing.md`.
 **Anything packing N certificates into a packet must be bounded in bytes, and
 checked by a test with N > 5.**
 
@@ -1528,15 +1528,10 @@ The suite runs in parallel (`pytest-xdist`, `-n auto`, configured in
   tests must bind an **ephemeral** port (`:0`) and then read the port back (see
   the TCP/UDP fixtures in `tests/test_*_transport.py`). One fixed port for one
   unique test is fine; a shared fixed port is not.
-- **LAN broadcast = crosstalk between workers.** Tests that send or listen on
-  `DISCOVERY_PORT` hear each other. They are pinned to a single worker with
-  `pytestmark = pytest.mark.xdist_group("lan_discovery")` (+ `--dist loadgroup`).
-  Any new broadcast test must join that group.
-- **…and crosstalk with the host.** A developer machine that runs a real NMesh
-  node has an answerer on `DISCOVERY_PORT`; a test that expects silence hears
-  it and fails for the host, not for the code. `tests/test_lan_discovery.py`
-  patches the port to one free UDP port per test. Pin the premise the same way
-  for any new discovery test; the suite must not assume an idle machine.
+- **A broadcast, or any well-known port, is shared with the host.** Workers hear each
+  other, and a developer machine that runs a real NMesh node answers too: the test
+  then fails for the host, not for the code. Patch the port to a free one per test;
+  the suite must not assume an idle machine.
 - **No real network in tests.** The autouse fixture `_no_public_network_probes`
   (`tests/conftest.py`) neutralises `discover_public_ip` and the STUN probe → no
   Internet dependency, no risk of a freeze. Do not work around it without a
@@ -1598,7 +1593,7 @@ same shape, four more times:
 | `_rate_key` | `remote_ip()` is a `str` | `AttributeError` on the pre-auth rate limiter |
 | `_idle_ceiling` | `idle_timeout()` is a number | `TypeError` inside the keepalive sweep |
 | `_Peer._loop` | `receive()` is a `Packet` | link down, task exception nobody retrieved, peer never charged |
-| `reachability()` | a server answers descriptors | a `TypeError` in the console, the join ticket and the addressing logic |
+| `reachability()` | a server answers descriptors | a `TypeError` in the console, the invitation and the addressing logic |
 | `AppHost._start` | a factory answers `(app, bridge)` | `app, bridge = built` raised through `apply()`, which on start-up is the node |
 
 All of them now go through one reader — `src/transports/medium.py` for a medium,
@@ -2874,9 +2869,8 @@ a mount, goes through `fleet_host.HostWorker`. Two traps in doing so:
 `advertised_uris()` expands each wildcard listener over every local address,
 TCP's listener first; a live host with a VPN, Tailscale and a dozen Docker and
 libvirt bridges advertised 32 URIs. Every bounded list cut it by position — a
-PING to eight, a join block to sixteen — so what actually left the node was
-TCP only: no peer ever heard a UDP address of ours from us, and a join block
-offered the host nothing to open a hole towards. The console showed all 32, so
+PING to eight — so what actually left the node was TCP only: no peer ever heard a
+UDP address of ours from us. The console showed all 32, so
 the list looked right wherever anybody looked. Bounded lists now go through
 `announced_uris()` (`ip_utils.announcement_order`), which gives each medium its
 turn. → When a list is cut, check what the cut keeps, not only what the full
@@ -2900,14 +2894,13 @@ chunks past the count and never completed.
 ## Integration tests that shared a port
 
 Two integration failures read as load for months and were not: `test_fleet` and
-`test_idle_chatter` both listened on TCP 19341, and `test_relay_invite` listened
-on `base + 1` after reserving only `base`. Under xdist the loser of the bind
-times out waiting for a session (or, for the ticket, falls back to the relay),
-most runs, and never serially. `tests/test_integration_ports.py` read only the
+`test_idle_chatter` both listened on TCP 19341, and a third test listened on
+`base + 1` after reserving only `base`. Under xdist the loser of the bind times out
+waiting for a session, most runs, and never serially. `tests/test_integration_ports.py` read only the
 `127.0.0.1:NNNN` form and the fleet port went to `_linked_pair` as a bare
 number; it now claims a bare 19xxx call argument as well. `free_port(n)`
 reserves the block a test actually uses. Two unit tests
-(`test_lan_discovery`, `test_ipv6_autonat`) still picked a port with
+(one was `test_ipv6_autonat`) still picked a port with
 `random.randint(20000, 40000)`, inside the kernel's ephemeral range, and failed
 about one run in twelve with "connection refused"; they use `free_port()` now,
 and the same guard file refuses a random port pick anywhere under `tests/`.
@@ -2954,8 +2947,8 @@ something else from outside.
 - **Spend a single-use code when the join completes**, not when it is presented:
   every broken link in between burnt an invitation. And write the membership
   down before the other end can spend it.
-- **An old relay refuses in silence.** No answer means *unconfirmed*, neither yes
-  nor no; say so instead of choosing one.
+- **No answer is neither yes nor no.** An old node refuses in silence. Say
+  *unconfirmed* instead of choosing one.
 
 **Addresses**
 
@@ -2985,8 +2978,9 @@ something else from outside.
   leaves the far end holding the link until its timeout.
 - **The first frame sets the cursor.** A receiver that assumes the sequence
   starts at zero loses a link whose first datagram was lost.
-- **A relayed virtual link has no medium to time out.** It needs a deadline of
-  its own, or one failed join blocks the next.
+- **An exchange that never finishes needs a deadline of its own.** The medium's
+  timeout is reset by any byte, so the exchange counts its own ten seconds
+  (`V2_EXCHANGE_SECONDS`).
 - **Copy on the loop, write in the thread.** A table that changes while a thread
   walks it raises, the guard swallows it, and the write never happened. Clear the
   dirty flag when copying, set it again when the disk refuses.
@@ -2995,9 +2989,26 @@ something else from outside.
 
 **At the edges**
 
-- Control-plane `text` stops at 200 characters: a ticket or a block is a `blob`.
+- Control-plane `text` stops at 200 characters: an invitation is `pasted`, a type of its own.
 - `Permissions-Policy: camera=()` turns the QR scanner off in silence.
 - liboqs-python pads short inputs with zeros: check exact lengths first.
+
+## Version 2: links, sessions and documents
+
+- **A loop that sleeps while nothing is open cannot be what opens the first thing.**
+  `_sealing_loop` rests when there is no sealed link and no session. Whatever must run
+  on a node with nobody around it needs its own wake (`BUGSVULNS.MD` 171).
+- **A newcomer's link is the only copy of its last word.** Dropping it as a duplicate
+  before `JOINED` left the invitation open. The collapse waits for it.
+- **Take the counter when the medium takes the frame**, not when the packet is
+  queued: a full queue drops frames, and on a stream a gap in the counter closes the
+  link.
+- **Which session to send on is not decided by who dialled.** Two ends that dial at
+  once agree by sending on the one last heard on, and only then.
+- **A limit measured between two dates of a document limits nothing if the first may
+  be in the future** (`BUGSVULNS.MD` 169).
+- **"No confirmation is missing" is a claim about a list.** Read what the list leaves
+  out before acting on it being empty (`BUGSVULNS.MD` 172).
 
 ## Neighbourhood maintenance
 

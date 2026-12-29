@@ -14,90 +14,34 @@ may still be an adversary.
 
 ## Open findings
 
-- **2 — high — `_e2e_sessions` is unbounded, and each new entry re-writes the store** — partly fixed
 - **9 — high — `RELEASE_FETCH` blocks the receive loop and reflects 48 KB to an unverified id** — partly fixed
 - **52 — medium — Receive loops still await their sends (open)** — open
 - **53 — low — Every new link costs a ~360 kB catch-up burst each way (open)** — open
-- **81 — low — `test_spool_transport::test_bidirectional_over_directory` lost one message, once** — believed fixed, not proven
 - **93 — medium — A liboqs built before the lock, or left in a cache, is reused unproven** — open
 - **115 — medium — liboqs 0.16.0 carries four advisories, in code a node never calls** — fixed for new builds; open for libraries already built
 - **116 — low — The container runs as root** — open
 - **143 — high — No abuse report made by an app through the connector ever reaches the node** — open
 - **144 — medium — Fleet takes update output and installation progress from a node other than the one asked** — open
 - **145 — low — A chat receipt is believed whoever sent it** — open
-- **160 — high — An end-to-end answer can be replayed as a link handshake answer** — open
-- **161 — high — An invitation can be relayed by a machine in the middle** — open
+- **160 — high — An end-to-end answer can be replayed as a link handshake answer** — open while version 1 is accepted
 - **162 — medium — A far end that vanishes is noticed after about 80 seconds** — open
-- **163 — low — An expired member that has issued certificates reads as a root** — open
-- **164 — low — Fleet hides why an invitation could not be made** — open
+- **163 — low — An expired member that has issued certificates reads as a root** — fixed in a version-2 network
 - **165 — low — Reading the networks through `ip` or `ifconfig` blocks the loop** — open
-- **166 — low — A manual connect block does not list the public UDP address STUN found** — open
 - **167 — low — A shared-directory peer known before the update is not dialled again** — open
+- **169 — medium — A date in the future stretches a membership or an invitation** — open
+- **170 — low — One inviting node can take every place a host keeps for invitations** — open
+- **171 — high — A node with no neighbour never dials its `entry_points`** — open
+- **172 — medium — Closing version 1 from the command line does not say which machines it cuts off** — open
+- **173 — medium — A version-1 link does not encrypt its frames** — fixed between upgraded nodes; open on every version-1 link
 - **P20 — 128 MiB of DHT and 16 MiB of session store are large defaults** — partly fixed
 
-20 of 176 findings are open or partly open.
+20 of 181 findings are open or partly open.
 
 ## Open findings in full
 
 The body of each entry is the audit text, written against the tree *before* its
 fix; its **Status** line is the current statement. Read the status first, then
 the invariant and reproduction.
-
-## 2 — high — `_e2e_sessions` is unbounded, and each new entry re-writes the store
-
-> **Status — partly fixed.** `_keep_e2e_session` bounds the table
-> (`_MAX_E2E_SESSIONS`, LRU, never evicting a target with data queued) and
-> `_forget_e2e` drops all four tables together. The persistence half — the
-> synchronous fsync per handshake — is **P8**, in the receive-loop pass.
-
-**Where** — `src/node.py`, `MeshNode._handle_e2e_handshake` /
-`_handle_e2e_handshake_ack` / `_handle_data`, and `MeshNode._persist_state`.
-
-**Reach** — `_handle_packet` → `_ROUTABLE_TYPES` gate (needs *a* live
-authenticated link, not that `src_id` is that link) → `_handle_e2e_handshake`.
-
-**What happens** — `self._e2e_sessions: dict[NodeID, SessionKey]` has no
-ceiling and no expiry. `_handle_e2e_handshake` writes one entry per distinct
-`src_id` that presents a chain to a root. `src_id` is *not* the authenticated
-peer — it is whatever the packet claims, checked only against the DSA key
-inside the payload (`NodeID.from_public_key(dsa_pub) != src`), so an adversary
-generates a fresh key pair per handshake and gets a fresh entry every time.
-`_e2e_pending_kem`, `_e2e_pending_nonce` and `_e2e_attempt` are equally
-unbounded (see **36**). `_e2e_pending_data` is the one table that *is* bounded, by
-`send_data`.
-
-Every one of those handshakes also calls `_persist_state()`, which is
-`SessionStore.save(...)` — a synchronous serialise-encrypt-write of the
-*entire* session table plus `self._routing.export_entries()`, on the event
-loop. Cost per handshake is therefore O(number of sessions), so N handshakes
-cost O(N²) of blocking disk I/O.
-
-**Impact** — memory exhaustion plus a self-amplifying event-loop stall. It also
-degrades before it exhausts: once the store is a few megabytes, every E2E
-handshake freezes the loop for the duration of a full encrypt-and-write.
-
-Note the asymmetry with the code right beside it: `_e2e_rekey` *is* bounded
-(`_E2E_REKEY_MAX`, `_E2E_REKEY_TTL`) precisely because the comment there
-reasons about "a flood of valid-but-useless handshakes". The primary table has
-the same exposure and none of the bound.
-
-**Fixing it without breaking something** — bound `_e2e_sessions` (LRU with a
-ceiling, and an idle TTL), and evict the companion tables with it —
-`_MAX_PENDING_TARGETS` already exists and already governs
-`_e2e_pending_data`; the other three ignore it (**36**). Two traps:
-
-- eviction must not be able to drop a session that has data queued for it, or
-  `_e2e_retry_loop` will re-handshake in a loop; evict by last use and skip
-  targets present in `_e2e_pending_data`.
-- do **not** make `_persist_state` async-with-await inside the handlers: they
-  run in a receive loop (see gotcha §10). The right shape is to mark the state
-  dirty and let one bounded background task write at most every N seconds —
-  `_release_loop` is the pattern already in the file.
-
----
-
-
----
 
 ## 9 — high — `RELEASE_FETCH` blocks the receive loop and reflects 48 KB to an unverified id
 
@@ -331,27 +275,6 @@ have been load-bearing.
 
 ---
 
-## 81 — low — `test_spool_transport::test_bidirectional_over_directory` lost one message, once
-
-> **Status — believed fixed, not proven.** Seen three times: CI runs 37657786505
-> and 38392590031, and once in a hundred or so local runs before the change
-> below.
-
-**What happens** — after both sessions came up, `host` received `g2h` and
-`guest` never received `h2g` within 25 s.
-
-**A mechanism that has exactly this effect** — `SpoolTransport.send` wrote each
-record from its own thread, so two sends in flight could reach the file in either
-order. A message that overtakes the end-to-end answer unlocking it finds no
-session and is dropped, and nobody sends it again. Writes are now one at a time
-and in order
-(`test_spool.py::TestSpoolTransport::test_a_slow_write_is_not_overtaken_by_the_next`).
-
-**What is missing** — nobody caught that reordering in a failing run. Close this
-if CI stays quiet; if it comes back, the cause is elsewhere.
-
----
-
 ## 93 — medium — A liboqs built before the lock, or left in a cache, is reused unproven
 
 > **Status — open.**
@@ -470,39 +393,24 @@ or read. Read in the code, not reproduced.
 
 ## 160 — high — An end-to-end answer can be replayed as a link handshake answer
 
-> **Status — open.**
+> **Status — open for as long as version 1 is accepted.** Version 2 signs under a
+> separate context for each side of the exchange, so nothing it signs can be moved.
 
 **Where** — `src/node.py`, `_handle_e2e_handshake` and `_handle_handshake_ack`.
 
-**What happens** — both answers sign `nonce ‖ ciphertext ‖ DSA key`, with no word
-in the signature saying which exchange it belongs to, and the nonce is chosen by
-whoever asks. A member in the middle of a link can present the link's challenge
-as the nonce of an end-to-end handshake with the node being impersonated, and put
-the signed answer on the link.
+**What happens** — both version-1 answers sign `nonce ‖ ciphertext ‖ DSA key`,
+with no word saying which exchange it belongs to, and the nonce is chosen by
+whoever asks. An upgraded node still answers a version-1 end-to-end handshake, so
+it is a signing oracle: a member in the middle of a link can present the link's
+challenge as the nonce of an end-to-end handshake with the node being
+impersonated, and put the signed answer on the link.
 
 **Limit** — the ciphertext is encapsulated to the key the asker sent, so this
 takes an attacker already in the network and on the path.
 
-**Fixing it** — a domain in every signature. That changes the wire format; it is
-in the specification of version 2 of the protocol and cannot be done beside
-0.4.x nodes.
-
----
-
-## 161 — high — An invitation can be relayed by a machine in the middle
-
-> **Status — open.**
-
-**Where** — `src/invite.py`, the `INVITE` / `HANDSHAKE` exchange.
-
-**What happens** — `HMAC(code, challenge)` names neither end, and the inviter
-never proves it knows the code. A machine on the path of a **typed** invitation
-passes the proof on, becomes the member, and hands the joiner a root of its own.
-A ticket with a relay names its inviter, and is refused; one with only an address
-does not.
-
-**Fixing it** — a password-authenticated exchange bound to both identities,
-version 2 of the protocol. Until then, invite over a network you trust.
+**Closing it** — a node that signed a COMMIT (`nmeshctl members commit --on true`)
+is no longer accepted in version 1 by those who hold the COMMIT. For the
+whole network, a new AUTHORITY without `legacy_allowed`. Until then it is open.
 
 ---
 
@@ -522,20 +430,12 @@ keepalive accord has to allow. Step 2.4 of the plan.
 
 ## 163 — low — An expired member that has issued certificates reads as a root
 
-> **Status — open.**
+> **Status — fixed in a version-2 network, open in one that never moved.** With an
+> AUTHORITY, `trust_status` reads the standing off the signed documents.
 
-**Where** — `trust_status` in `src/node.py`. A node whose own membership ran
-out but which invited others is reported as a root, so it is not told that it has
-expired and `_require_membership` lets it go on inviting.
-
----
-
-## 164 — low — Fleet hides why an invitation could not be made
-
-> **Status — open.**
-
-**Where** — `_issue_invitation` in `src/apps/fleet.py` drops the reason the node
-gives, so the page shows a general failure.
+**Where** — `trust_status` in `src/node.py`. Without an AUTHORITY, a node whose own
+version-1 membership ran out but which certified others is reported as a root, so
+it is not told that it has expired.
 
 ---
 
@@ -549,16 +449,6 @@ answers (macOS, BSD). Linux never gets there.
 
 ---
 
-## 166 — low — A manual connect block does not list the public UDP address STUN found
-
-> **Status — open.**
-
-**What happens** — the block carries what is announced. An address only STUN
-vouches for is not announced until somebody has reached it, so a node behind a
-box offers no UDP address in the two-step exchange, though a punch could use it.
-
----
-
 ## 167 — low — A shared-directory peer known before the update is not dialled again
 
 > **Status — open.**
@@ -566,6 +456,95 @@ box offers no UDP address in the two-step exchange, though a punch could use it.
 **What happens** — `spool://` addresses are dialled only when this node itself
 joined through them, which older state files did not record. After an update such
 a link comes back when the other end dials, or after one manual join.
+
+---
+
+## 169 — medium — A date in the future stretches a membership or an invitation
+
+> **Status — open.** Run on 2026-12-29: a MEMBER dated twenty years ahead was
+> accepted, and valid in twenty years.
+
+**Where** — `src/proto2/registry.py`, `_void_member` and `_void_admission`.
+
+**What happens** — a MEMBER is limited to 400 days and a GRANT to 30, measured
+between its two dates. Nothing checks that the first date is not in the future. A
+designated node can sign documents that begin when it chooses, so the limit on
+their length limits nothing.
+The specification accepts future dates so that a machine with a late clock can connect
+(§4.3), which needs ten minutes, not years.
+
+**Limit** — it takes a node the root designated, and removing that node with
+`--remove` voids all of it.
+
+**Fixing it** — refuse `issued_at` more than `V2_CLOCK_TOLERANCE` ahead. Every node
+must refuse alike, and a node whose clock is late must ask again rather than
+remember a refusal.
+
+---
+
+## 170 — low — One inviting node can take every place a host keeps for invitations
+
+> **Status — open.**
+
+**Where** — `src/proto2/invitations.py`, `HostBook.place`.
+
+**What happens** — a host keeps 64 invitations and 7 short codes, whoever placed
+them. One designated node that asks for 64 long invitations of 30 days leaves none
+to the others, who get `host_full`.
+
+**Fixing it** — a share per issuer, as `V2_ADMITS_PER_HOST` does for the ADMIT.
+
+---
+
+## 171 — high — A node with no neighbour never dials its `entry_points`
+
+> **Status — open.** Run on 2026-12-29: a node alone with one entry point dialled
+> nothing in six seconds, and its pass had not run once.
+
+**Where** — `src/mesh/invites.py`, `_try_entry_points`, called only from
+`_invites_pass`, itself called only from `_sealing_pass`. `_sealing_loop`
+(`src/mesh/sealing.py`) sleeps while `_sealing_busy()` is false, which is when there
+is no sealed link, no session and no exchange: exactly the case the setting is for.
+
+**What happens** — a machine whose remembered addresses are all dead stays out of
+the network, though the operator gave it an address that works.
+
+**Until then** — there is no longer an operation to dial an address by hand: give the
+machine a long invitation of the same network, which carries addresses that work.
+
+**Fixing it** — count "entry points are set and no link is authenticated" as busy,
+or give them their own timer. The same pass sends the inviter's waiting messages.
+
+---
+
+## 172 — medium — Closing version 1 from the command line does not say which machines it cuts off
+
+> **Status — open.**
+
+**Where** — `Registry.not_ready` and `NetworkMixin.change_authority`.
+
+**What happens** — the closing is refused while a machine has not confirmed version
+2, but only machines holding a version-2 document are counted. One known by its
+version-1 certificate alone (`known` in `members status`) is not. The docstring of
+`not_ready` says the node adds it; nothing does. The console page shows them and
+asks; `nmeshctl members authority --legacy_allowed false` closes without a word,
+and those machines are out until they get a new invitation.
+
+**Until then** — read `known` in `nmeshctl members status` first; it must be empty.
+
+---
+
+## 173 — medium — A version-1 link does not encrypt its frames
+
+> **Status — fixed between upgraded nodes, open on every version-1 link.**
+
+**What happens** — the version-1 handshake derives a key and seals nothing with it.
+Whoever watches the wire reads source, destination, type and size of every packet
+and the content of the control traffic: announcements, routing answers, pings.
+Application data is encrypted end to end and stays unreadable. A version-2 link
+seals whole frames, header included (`src/proto2/sealed.py`).
+
+**Closing it** — upgrade both ends; close version 1 so that none can come back.
 
 ---
 
@@ -689,7 +668,7 @@ Open. None of them costs a node its identity or its membership.
 | # | Severity | Finding | Status |
 |---|---|---|---|
 | 1 | critical | A dialled peer can install itself as a trust root | fixed |
-| 2 | high | `_e2e_sessions` is unbounded, and each new entry re-writes the store | partly fixed |
+| 2 | high | `_e2e_sessions` is unbounded, and each new entry re-writes the store | fixed: version-1 sessions are bounded (512) and written in the background; version-2 sessions are bounded and never written (`src/proto2/sessions.py`) |
 | 3 | high | Pre-auth packets poison the replay-dedup cache before any rate limit | fixed |
 | 4 | high | Unauthenticated links hold every peer slot for ever | fixed |
 | 5 | high | `UDPServer._transports` is never pruned | fixed |
@@ -768,7 +747,7 @@ Open. None of them costs a node its identity or its membership.
 | 78 | medium | A node with many interfaces announced no UDP address | fixed |
 | 79 | low | The map said "measuring" for links it had refused to bundle | fixed |
 | 80 | low | Every GET page route failed through MCP | fixed |
-| 81 | low | `test_spool_transport::test_bidirectional_over_directory` lost one message, once | believed fixed, not proven |
+| 81 | low | `test_spool_transport::test_bidirectional_over_directory` lost one message, once | fixed: records are written one at a time and in order, and a message with no session makes one instead of leaving two halves apart |
 | 82 | low | A needless fast retransmit was counted as a spurious timeout | fixed |
 | 83 | high | A mesh grown by invitations stopped working after a few generations | fixed (chain compaction) |
 | 84 | high | Compaction made every compacted member depend on the root | fixed before any node ran it (introduced by the fix for 83 in |
@@ -835,15 +814,20 @@ Open. None of them costs a node its identity or its membership.
 | 157 | high | A membership was lost by stopping the node within two seconds of joining | fixed: `_keep_membership` (`tests/test_membership_on_disk.py`, and the lab) |
 | 158 | medium | liboqs-python pads short inputs, so two different ciphertexts could be one | fixed: exact lengths in `crypto.py` |
 | 159 | low | A shared-directory link could close its file under a write in progress | fixed: `_close_out` |
-| 160 | high | An end-to-end answer can be replayed as a link handshake answer | open |
-| 161 | high | An invitation can be relayed by a machine in the middle | open |
+| 160 | high | An end-to-end answer can be replayed as a link handshake answer | open while version 1 is accepted; no v2 signature can be moved |
+| 161 | high | An invitation can be relayed by a machine in the middle | fixed: that exchange is gone. A code is proved inside the key exchange (CPace, `src/proto2/cpace.py`), which signs both ends |
 | 162 | medium | A far end that vanishes is noticed after about 80 seconds | open |
-| 163 | low | An expired member that has issued certificates reads as a root | open |
-| 164 | low | Fleet hides why an invitation could not be made | open |
+| 163 | low | An expired member that has issued certificates reads as a root | fixed in a version-2 network, open in one that never moved |
+| 164 | low | Fleet hides why an invitation could not be made | fixed: `_why_no_invitation` (`src/apps/fleet.py`) |
 | 165 | low | Reading the networks through `ip` or `ifconfig` blocks the loop | open |
-| 166 | low | A manual connect block does not list the public UDP address STUN found | open |
+| 166 | low | A manual connect block does not list the public UDP address STUN found | gone: manual connect blocks were removed |
 | 167 | low | A shared-directory peer known before the update is not dialled again | open |
 | 168 | medium | A write the disk refused, or a table that changed under it, was taken for done | fixed: said, and tried again after a minute (`tests/test_membership_on_disk.py`) |
+| 169 | medium | A date in the future stretches a membership or an invitation | open |
+| 170 | low | One inviting node can take every place a host keeps for invitations | open |
+| 171 | high | A node with no neighbour never dials its `entry_points` | open |
+| 172 | medium | Closing version 1 from the command line does not say which machines it cuts off | open |
+| 173 | medium | A version-1 link does not encrypt its frames | fixed between upgraded nodes; open on every version-1 link |
 | P1 | perf | The packet dispatch table is rebuilt for every packet | fixed |
 | P2 | perf | `NodeID.distance` is a Python loop over 20 bytes | fixed |
 | P3 | perf | `get_closest` materialises and sorts the whole routing table | fixed |

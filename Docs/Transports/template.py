@@ -10,7 +10,7 @@ specification. `Docs/Transports/guide` restates it in prose.
 """
 import asyncio
 from src.transports.contract import BaseTransport, BaseServer
-from src.packet import Packet
+from src.packet import Packet, SealedFrame, read_frame
 
 
 # ---------------------------------------------------------------------------
@@ -26,6 +26,8 @@ class MyTransport(BaseTransport):
     - If the medium is a stream (TCP, UART...), you must implement framing.
     - If the medium is datagram-based (UDP, LoRa...), no framing is needed.
     """
+
+    # ORDERED = True      # only if everything arrives, once and in order: a stream
 
     def __init__(self) -> None:
         super().__init__()
@@ -46,6 +48,9 @@ class MyTransport(BaseTransport):
     async def send(self, packet: Packet) -> None:
         """Serialise and send the packet.
 
+        Call `pack()` once, when the bytes are about to go and in the order they
+        leave: on a sealed link that call numbers the frame.
+
         Bounded: wait for room a few seconds at most, then raise `LinkBusy`
         (from `src.transports.contract`) *before* writing anything — the link
         is full, not gone, and the node keeps it. Raise `ConnectionError` only
@@ -58,14 +63,14 @@ class MyTransport(BaseTransport):
         # TODO: datagram → send it directly
         raise NotImplementedError
 
-    async def receive(self) -> Packet:
-        """Block until a packet arrives, and return it."""
+    async def receive(self) -> Packet | SealedFrame:
+        """Block until a frame arrives, and return it."""
         # TODO: stream → read the size prefix, then the N bytes
         #   length = struct.unpack('!H', await read(2))[0]
         #   data = await read(length)
         # TODO: datagram → read one whole datagram
         # Then deserialise:
-        #   return Packet.unpack(data)
+        #   return read_frame(data)       # a sealed frame is not a Packet
         raise NotImplementedError
 
     async def close(self) -> None:
@@ -128,17 +133,19 @@ if __name__ == "__main__":
     async def demo():
         # The host node
         host = make_node()
-        code = host.generate_invite()
         await host.start(["mine://address:1234"])
+        await host.create_network("demo")
+        invitation = await host.create_invitation(
+            "long", addresses=["mine://address:1234"])
 
         # The invited node
         guest = make_node()
-        await guest.join("mine://address:1234", code)
-        await guest.wait_for_session(timeout=10.0)
+        joined = await guest.join_and_wait(invitation["text"])
+        assert joined["ok"], joined["why"]
 
-        await guest.send_data(b"hello over my transport")
-        data = await host.receive_data()
-        print(f"received: {data}")
+        await guest.send_data(host.id, b"hello over my transport")
+        sender, data = await host.receive_data()
+        print(f"received from {sender}: {data}")
 
         await guest.stop()
         await host.stop()

@@ -3,8 +3,13 @@ The ``members`` module: who belongs to this node's network, and who decides.
 
 The node signs and spreads the documents (``mesh/network.py``); this only asks.
 What the network's rules forbid — a decision that belongs to the root, a machine
-nobody here has heard of — comes back as a ``conflict`` with the node's own
-sentence.
+nobody here has heard of — comes back as a ``conflict`` with ``why`` in the
+detail, a key every interface has a sentence for.
+
+**No answer holds a whole network.** It may count thousands of machines and an
+answer has a ceiling (``frame.MAX_REPLY``), so ``status`` gives the ``counts``, the
+first rows of each list and, apart, the few that decide (``officers``) and this
+one (``own``); ``list`` walks the rest, page by page or by a search.
 
 **Reading travels, deciding needs ``govern``.** Every change here is signed with
 this node's key and binds the whole network, which is a good deal more than
@@ -16,10 +21,15 @@ from ...mesh.constants import V2_MEMBER_DAYS_MAX
 from ...proto2.registry import NotAllowed
 from ..context import on_loop
 from ..errors import ControlError
+from ..listing import DEFAULT_LIMIT, MAX_LIMIT, MAX_QUERY, machines
 from ..params import MAX_NODES, param
 from ..plane import operation
 
 _READ = 10.0
+# The lists of machines a network has, each of which can be longer than an answer.
+_ROWS = ("members", "bans", "known", "not_ready", "unrecognised")
+# What one removal shows, and what one decision takes in `keep`.
+MAX_FALLS = MAX_NODES
 _LISTS = ("designate", "retire", "remove", "drop", "keep", "given_up")
 
 
@@ -30,6 +40,14 @@ class MembersModule:
 
     OPERATIONS = (
         operation("status", "This node's network, its members and their roles",
+                  remote=True, timeout=_READ),
+        operation("list", "One page of the members, or of another list of machines",
+                  [param("of", "choice", choices=_ROWS, required=False,
+                         default="members"),
+                   param("query", "text", required=False, default=""),
+                   param("offset", "count", required=False, default=0),
+                   param("limit", "count", required=False, default=DEFAULT_LIMIT,
+                         limit=MAX_LIMIT)],
                   remote=True, timeout=_READ),
         operation("create", "Start a network with this node at its root",
                   [param("name", "text"),
@@ -81,11 +99,34 @@ class MembersModule:
         try:
             answer = self._context.ask(coro, _READ)
         except NotAllowed as exc:
-            raise ControlError("conflict", str(exc)) from None
+            raise ControlError("conflict", str(exc), {"why": exc.why}) from None
         return answer if isinstance(answer, dict) else {"ok": True}
 
+    def _network(self) -> dict:
+        """Everything the node knows, every list in rows. Not an answer yet."""
+        whole = self._ask(on_loop(self._node.network_status))
+        rows = {row["key"]: row for row in whole.get("members") or ()}
+        whole["not_ready"] = [rows.get(key) or {"key": key, "node": key[:40], "name": ""}
+                              for key in whole.get("not_ready") or ()]
+        whole["unrecognised"] = [{**row, "node": row["key"][:40], "name": ""}
+                                 for row in whole.get("unrecognised") or ()]
+        return whole
+
     def op_status(self) -> dict:
-        return self._ask(on_loop(self._node.network_status))
+        whole = self._network()
+        members = whole.get("members") or ()
+        whole["counts"] = {of: len(whole.get(of) or ()) for of in _ROWS}
+        whole["officers"] = [row for row in members if row["role"] != "member"]
+        whole["own"] = next((row for row in members if row["self"]), None)
+        for of in _ROWS:
+            whole[of] = list(whole.get(of) or ())[:DEFAULT_LIMIT]
+        return whole
+
+    def op_list(self, of: str, query: str, offset: int, limit: int) -> dict:
+        found = machines(list(self._network().get(of) or ()), query[:MAX_QUERY])
+        limit = max(1, limit)
+        return {"of": of, "rows": found[offset:offset + limit], "total": len(found),
+                "offset": offset, "limit": limit}
 
     def op_create(self, name: str, members: list) -> dict:
         return self._ask(self._node.create_network(name, members))
@@ -106,7 +147,11 @@ class MembersModule:
         return self._ask(self._node.accept_member(node))
 
     def op_falls_with(self, node: str) -> dict:
-        return self._ask(on_loop(self._node.network_falls_with, node))
+        """``counts`` says what the rows leave out, past ``MAX_FALLS``."""
+        falls = self._ask(on_loop(self._node.network_falls_with, node))
+        rows = {of: falls.get(of) or [] for of in ("members", "bans")}
+        return {**{of: found[:MAX_FALLS] for of, found in rows.items()},
+                "counts": {of: len(found) for of, found in rows.items()}}
 
     def op_authority(self, **given) -> dict:
         """Only what was given: an empty name is "leave it", not "erase it"."""

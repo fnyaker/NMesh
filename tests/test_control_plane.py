@@ -29,6 +29,7 @@ from src.apps import fleet as fleet_app
 from src.apps import fleet_console
 from src.control import frame as frame_mod
 from src.control import jobs as jobs_mod
+from src.control import listing as listing_mod
 from src.control import params as params_mod
 from src import faults as faults_mod
 from src.control import transfer as transfer_mod
@@ -39,6 +40,8 @@ from src.control.plane import ControlPlane, Origin, REMOTE_BUDGET, operation
 from src.mesh.invites import CannotInvite
 from src.node import MeshNode
 from src.proto2.registry import NotAllowed
+from src.transports.manager import TransportManager
+from src.transports.registry import register_all
 from src.webconsole import CONTROL_PATH, WebConsole, _STATUS_BY_CODE
 from tests.conftest import make_manager
 
@@ -968,6 +971,7 @@ class _Networked:
 
     def __init__(self):
         self.did = []
+        self._transport_manager = register_all(TransportManager())
 
     def _said(self, name):
         def call(*args, **kwargs):
@@ -1039,7 +1043,7 @@ class TestJoiningAndTheNetwork:
         remote, govern = reach(Origin.REMOTE), reach(Origin.GOVERN)
         assert remote["join"] == {"read", "start", "status"}
         assert "invite" not in remote
-        assert remote["members"] == {"status", "falls_with"}
+        assert remote["members"] == {"status", "list", "falls_with"}
         assert govern["invite"] == {"create", "list", "withdraw", "hosts",
                                     "set_hosts"}
         assert {"create", "ban", "authority"} <= govern["members"]
@@ -1081,7 +1085,7 @@ class TestJoiningAndTheNetwork:
         assert made.result["text"] == node.text
         assert made.result["qr_svg"].startswith("<svg")
         assert node.did == [("create_invitation", ("long",), {
-            "label": "Ana", "seconds": 600, "lan": True})]
+            "label": "Ana", "seconds": 600, "lan": True, "addresses": ()})]
         node.text = "nmesh2:" + "a" * 8000 + ";"
         made = await self._ask(node, "invite.create", {"form": "long"})
         assert made.ok and made.result["qr_svg"] == ""
@@ -1102,7 +1106,7 @@ class TestJoiningAndTheNetwork:
         assert (await self._ask(node, "invite.withdraw",
                                 {"id": "ab" * 16})).result == {"withdrawn": False}
         hosts = await self._ask(node, "invite.set_hosts", {"keys": ["AB" * 32]})
-        assert hosts.result == {"hosts": [{"key": "ab" * 32}]}
+        assert hosts.result == {"hosts": [{"key": "ab" * 32}], "total": 1}
         assert node.did == [("set_invitation_hosts", (["ab" * 32],), {})]
 
     @pytest.mark.parametrize("bad", [
@@ -1142,8 +1146,63 @@ class TestJoiningAndTheNetwork:
             assert (await self._ask(node, "members." + op, params)).ok, op
             assert node.did[-1] == expected
 
+    async def test_a_whole_network_never_has_to_fit_in_one_answer(self):
+        """Thousands of machines: counted, shown by the page, and found."""
+        def row(n, name=""):
+            return {"key": "%064x" % n, "node": ("%064x" % n)[:40], "name": name,
+                    "role": "root" if n == 1 else "member", "self": n == 3999,
+                    "retired": False, "committed": False, "expires_at": 1_900_000_000}
+        node, rows = _Networked(), [row(n, f"machine {n}") for n in range(1, 4001)]
+        node.network_status = lambda: {
+            "adopted": True, "may_invite": True, "members": list(rows), "bans": rows[:700],
+            "known": rows[:300], "not_ready": [r["key"] for r in rows],
+            "unrecognised": []}
+        assert len(json.dumps(rows)) > frame_mod.MAX_REPLY
+        status = (await self._ask(node, "members.status")).result
+        assert len(json.dumps(status)) < frame_mod.MAX_REPLY / 10
+        assert status["counts"] == {"members": 4000, "bans": 700, "known": 300,
+                                    "not_ready": 4000, "unrecognised": 0}
+        assert [r["node"] for r in status["officers"]] == [rows[0]["node"]]
+        assert status["own"] == rows[3998]
+        assert status["not_ready"][0]["name"] == "machine 1"
+        seen = []
+        while len(seen) < 4000:
+            page = (await self._ask(node, "members.list", {
+                "offset": len(seen), "limit": listing_mod.MAX_LIMIT})).result
+            assert page["total"] == 4000 and len(page["rows"]) == listing_mod.MAX_LIMIT
+            seen += page["rows"]
+        assert seen == rows
+        for of, query, total in (("members", "MACHINE 4000", 1), ("bans", "", 700),
+                                 ("members", rows[41]["key"], 1), ("known", "zz", 0),
+                                 ("not_ready", "machine 399", 11)):
+            page = (await self._ask(node, "members.list", {"of": of, "query": query})).result
+            assert page["total"] == total, (of, query)
+        assert (await self._ask(node, "members.list", {"of": "offers"})).code == "bad_request"
+
+    async def test_the_address_of_an_invitation_may_be_given_by_hand(self):
+        node = _Networked()
+        for given, reaches in (("", ()), ("203.0.113.5", ("tcp://203.0.113.5:9000",)),
+                               ("203.0.113.5:9443, tcp://198.51.100.7:9000",
+                                ("tcp://203.0.113.5:9443", "tcp://198.51.100.7:9000")),
+                               ("home.example:9001", ("tcp://home.example:9001",)),
+                               ("[2001:db8::1]:9000", ("tcp://[2001:db8::1]:9000",))):
+            reply = await self._ask(node, "invite.create",
+                                    {"form": "long", "addresses": given})
+            assert reply.ok, (given, reply)
+            assert node.did[-1][2]["addresses"] == reaches
+        did = len(node.did)
+        for bad in ("127.0.0.1:9000", "0.0.0.0", "[ff02::1]:9000", "203.0.113.5:0",
+                    "203.0.113.5:99999", "not an address", "http://203.0.113.5/", "[::1]:9000",
+                    "203.0.113", "home.example..", "tcp://home:9000", "home.example:x",
+                    " ".join(f"203.0.113.{n}" for n in range(1, 6))):
+            reply = await self._ask(node, "invite.create", {"form": "long", "addresses": bad})
+            assert (reply.code, (reply.detail or {}).get("why")) == ("conflict", "address"), (
+                bad, reply)
+        assert len(node.did) == did
+
     async def test_what_the_rules_forbid_is_a_conflict_in_their_own_words(self):
         reply = await self._ask(_Networked(), "members.adopt", {"net": "ab" * 32})
+        assert reply.detail == {"why": "failed"}        # it gave no closer reason
         assert (reply.code, reply.error) == ("conflict",
                                              "no such network was offered")
 
@@ -1153,7 +1212,7 @@ class TestJoiningAndTheNetwork:
             before = await self._ask(node, "invite.create", {"form": "long"})
             assert before.detail == {"why": "no_network"}
             long_name = await self._ask(node, "members.create", {"name": "n" * 200})
-            assert long_name.code == "conflict"
+            assert (long_name.code, long_name.detail) == ("conflict", {"why": "name"})
             assert (await self._ask(node, "members.create", {"name": "Home"})).ok
             status = (await self._ask(node, "members.status")).result
             assert status["name"] == "Home" and status["is_root"]

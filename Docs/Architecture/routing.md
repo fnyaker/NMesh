@@ -798,9 +798,11 @@ The reply is therefore **budgeted**:
   sending it"). Measured on a table of 8 certified nodes: **29 238 → 592 bytes**,
   and 9 entries where the budget used to fit 3 — so the lookup converges in
   fewer rounds as well.
-- Entries **with no chain** are skipped: the receiver drops them anyway
-  (`_handle_found_node` requires a verifiable chain), so there is no point
-  spending the budget. Chains are built as we go, so the budget also caps the
+- Entries **with no chain** are sent only for a node our own lists know as a member
+  (`_may_be_v2_member`), and the receiver keeps one only if *its* lists know it too
+  (`_handle_found_node`): in version 2 a membership is a document both hold, not a
+  chain in the answer. Any other entry without a chain is skipped, since the receiver
+  drops it. Chains are built as we go, so the budget also caps the
   CPU cost of a `FIND_NODE`.
 - We **scan wider than k** (`_FIND_NODE_SCAN = 64`) to fill that budget: `k`
   bounds what we **return**, not what we **look at**. Usable entries are
@@ -814,7 +816,7 @@ The reply is therefore **budgeted**:
   lookup routed all the way to the **exact id being sought** then came back with
   that node's neighbours, the shortlist stopped progressing, and the lookup gave
   up one hop from an id it had in fact reached (`_kademlia_lookup` returns
-  `routing.contains(target)`). The receiver still verifies the chain **and** that
+  `routing.contains(target)`). The receiver still verifies the chain, when there is one, **and** that
   the subject of the first certificate *is* the entry's node_id: a relay cannot
   forge that entry.
 - Fewer entries per reply = a few more rounds, never a dead lookup.
@@ -844,24 +846,22 @@ B↔C is Wi-Fi…").
   only fail to dial — once per address, and a host running containers has one
   per virtual interface. A concrete link-local listen URI is the operator's
   word and is kept. The rule is `ip_utils.advertisable_ips`, and the
-  reachability descriptors (`ip_reachability`, which LAN tickets and LAN
-  discovery answers read) apply the same one: two places that publish an
+  reachability descriptors (`ip_reachability`, which an invitation for
+  the local network reads) apply the same one: two places that publish an
   address, one rule.
 - **The order is the order peers dial in.** `local_ip_addresses()` puts the
   addresses the default routes leave from first and sorts the rest after them.
   Sorted alone, a host on `192.168.x` with Docker advertised eleven `172.x`
-  bridges ahead of the one address its neighbours could reach, and
-  `_lan_relay_addrs()`, which keeps eight, dropped that one entirely.
+  bridges ahead of the one address its neighbours could reach, and every list
+  that keeps eight dropped that one entirely.
 - **What leaves is cut, and cut by medium.** A PING or a FOUND_NODE entry
-  holds eight addresses (`_MAX_ADDRESSES`) and a join block sixteen
-  (`_JOIN_BLOCK_MAX_URIS`), while `advertised_uris()` expands every wildcard
+  holds eight addresses (`_MAX_ADDRESSES`), while `advertised_uris()` expands every wildcard
   listener over every interface, one listener after another. `announced_uris()`
   (`ip_utils.announcement_order`) is what those bounded lists carry: the
   media take turns, in listener order, and within one medium a globally
   routable address or a configured name goes before a private one, the host's
   own order kept otherwise. Cut by position instead, a host with container
-  bridges announced eight TCP addresses and no UDP one at all, and its join
-  blocks named no endpoint to punch towards (`gotchas.md`, *Eight addresses,
+  bridges announced eight TCP addresses and no UDP one at all (`gotchas.md`, *Eight addresses,
   all TCP*). The console still shows the full `advertised_uris()`.
 - The **PING carries `announced_uris`**; `_handle_ping` does
   `_routing.add(src, valid_uris, dsa_pub)` (a merge) and answers PONG.

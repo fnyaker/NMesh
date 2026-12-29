@@ -12,6 +12,7 @@ recognises. A change of AUTHORITY drops the others at once.
 from __future__ import annotations
 
 import enum
+import unicodedata
 from collections import Counter
 from dataclasses import dataclass
 
@@ -55,12 +56,29 @@ class Alert(enum.Enum):
     SECOND_SUBJECT = "second_subject"           # two keys redeemed one invitation
 
 
-class NotAllowed(Exception):
-    """What was asked for here would break a rule. The text is for the operator."""
+FAILED = "failed"
 
-    def __init__(self, text: str, alert: Alert | None = None) -> None:
+# Controls, marks of direction and other invisible characters, surrogates, private
+# and unassigned characters, line and paragraph separators.
+_UNSEEN = frozenset(("Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp"))
+
+
+class NotAllowed(Exception):
+    """What was asked for here would break a rule. The text is for the log; ``why``
+    is a key every interface has a sentence for. One key for each thing there is
+    to do about it, not for each rule (``FAILED``: nothing but try again)."""
+
+    def __init__(self, text: str, alert: Alert | None = None, *,
+                 why: str = FAILED) -> None:
         super().__init__(text)
         self.alert = alert
+        self.why = why
+
+
+def clean_name(text: str) -> str:
+    """A network's name as it may be shown: whoever made the network chose it, and
+    what cannot be seen, or turns a line around, stands out as U+FFFD."""
+    return "".join("\ufffd" if unicodedata.category(c) in _UNSEEN else c for c in text)
 
 
 @dataclass(frozen=True)
@@ -106,6 +124,7 @@ def may_adopt_first(authority: Authority, trusted_v1_roots, own_id: bytes) -> st
 
 
 _NO_ISSUER = "its issuer has no right to sign"
+_NO_ROOM = "no room"
 
 
 def _void_member(authority: Authority, member: Member, now: int) -> str | None:
@@ -402,7 +421,7 @@ class Registry:
         operator, or has just redeemed an invitation."""
         if self.authority is not None:
             if self.authority.net != authority.net:
-                raise NotAllowed("this node already belongs to a network")
+                raise NotAllowed("this node already belongs to a network", why="has_network")
             self._consider(authority)
             return
         if not authority.verify(authority.root_pub):
@@ -552,7 +571,7 @@ class Registry:
         if held is not None and _rank(new) <= _rank(held):
             return Absorbed(verified=1), None
         if held is None and not self._room_for_member(new):
-            return Absorbed(refused="no room", verified=1), None
+            return Absorbed(refused=_NO_ROOM, verified=1), None
         self._members[key] = new
         # Provisional members of the same invitation fall with this.
         changed = any(invite == new.invite_id and subject != new.subject
@@ -586,7 +605,7 @@ class Registry:
             return Absorbed(verified=2), None   # the same key through another host
         if not self._room_for_admission(grant, admit, now):
             # Refused as a bearer too: a subject not remembered is not counted.
-            return Absorbed(refused="no room", verified=2), "no room"
+            return Absorbed(refused=_NO_ROOM, verified=2), _NO_ROOM
         self._admits[key] = grant, admit
         return Absorbed(new=True, verified=2), None
 
@@ -616,7 +635,7 @@ class Registry:
         if held is None:
             share = _BANS_FOR_ROOT if new.issuer == self.net else V2_BANS_PER_DESIGNATED
             if sum(b.issuer == new.issuer for b in self._bans.values()) >= share:
-                return Absorbed(refused="no room", verified=1,
+                return Absorbed(refused=_NO_ROOM, verified=1,
                                 alerts=(Alert.BANS_FULL,))
         self._bans[key] = new
         return Absorbed(new=True, changed=self._weigh(new.subject), verified=1)
@@ -628,7 +647,7 @@ class Registry:
         if not new.verify(self.authority.root_pub):
             return _forged(1)
         if held is None and len(self._lifts) >= V2_LIFTS:
-            return Absorbed(refused="no room", verified=1, alerts=(Alert.LIFTS_FULL,))
+            return Absorbed(refused=_NO_ROOM, verified=1, alerts=(Alert.LIFTS_FULL,))
         self._lifts[new.subject] = new
         return Absorbed(new=True, changed=self._weigh(new.subject), verified=1)
 
@@ -648,7 +667,7 @@ class Registry:
             # Those of nodes that are members no more have no claim to a place.
             gone = next((kh for kh in self._commits if not self._has_place(kh)), None)
             if gone is None:
-                return Absorbed(refused="no room", verified=1)
+                return Absorbed(refused=_NO_ROOM, verified=1)
             del self._commits[gone]
             self._forgotten.discard(gone)
         if held is not None and new.seq > held.seq:
@@ -697,15 +716,15 @@ class Registry:
 
     def _need_authority(self) -> Authority:
         if self.authority is None:
-            raise NotAllowed("this node has adopted no authority")
+            raise NotAllowed("this node has adopted no authority", why="no_network")
         return self.authority
 
     def _signer(self, identity, *, root: bool = False) -> bytes:
         authority, kh = self._need_authority(), key_hash(identity.dsa_public_key)
         if root and kh != authority.net:
-            raise NotAllowed("only the root can do this")
+            raise NotAllowed("only the root can do this", why="root_only")
         if not authority.in_office(kh):
-            raise NotAllowed("this node may not invite or ban")
+            raise NotAllowed("this node may not invite or ban", why="not_allowed")
         return kh
 
     def _make(self, cls, identity, **values):
@@ -718,7 +737,8 @@ class Registry:
         """Our own signature goes through the same gate as a peer's."""
         done = self.absorb(kind, doc.raw, now)
         if done.refused:
-            raise NotAllowed(done.refused, next(iter(done.alerts), None))
+            raise NotAllowed(done.refused, next(iter(done.alerts), None),
+                             why="full" if done.refused == _NO_ROOM else FAILED)
         return doc
 
     def sign_member(self, identity, subject: bytes, now: int, *,
@@ -727,7 +747,7 @@ class Registry:
         a renewal must not make its invitation look unused."""
         issuer = self._signer(identity)
         if self.is_banned(subject):
-            raise NotAllowed("this key is banned")
+            raise NotAllowed("this key is banned", why="banned")
         if invite_id is None:
             invite_id = next((m.invite_id for m in self._held_for(subject)
                               if m.invite_id != NO_INVITE), NO_INVITE)
@@ -769,11 +789,11 @@ class Registry:
         if lift:
             held = self._bans.get((subject, issuer))
             if held is None or held.state != BANNED:
-                raise NotAllowed("this node has not banned that key")
+                raise NotAllowed("this node has not banned that key", why="not_banned")
         elif subject == self.net:
-            raise NotAllowed("the root cannot be banned")
+            raise NotAllowed("the root cannot be banned", why="root")
         elif self.authority.in_office(subject):
-            raise NotAllowed("only the root can remove a designated node")
+            raise NotAllowed("only the root can remove a designated node", why="root_only")
         return self._ban(identity, subject, now, LIFTED if lift else BANNED, reason)
 
     def sign_lift(self, identity, subject: bytes, now: int) -> list:
@@ -781,7 +801,7 @@ class Registry:
         which leaves the LIFT enough places for all sixteen others."""
         root = self._signer(identity, root=True)
         if not self._upholders(subject):
-            raise NotAllowed("this key is not banned")
+            raise NotAllowed("this key is not banned", why="not_banned")
         old, pairs, out = self._lifts.get(subject), [], []
         for issuer in self._issuers():
             ban = self._bans.get((subject, issuer))
@@ -817,38 +837,45 @@ class Registry:
         if held is not None:
             self._signer(identity, root=True)
         elif network_name is None:
-            raise NotAllowed("a new network needs a name")
+            raise NotAllowed("a new network needs a name", why="name")
+        if network_name is not None and (
+                not network_name.strip() or clean_name(network_name) != network_name
+                or len(network_name.encode()) > docs.NAME_MAX):
+            raise NotAllowed("a name that is empty, too long, or holds characters "
+                             "nobody can see", why="name")
         listed = dict(held.by_hash) if held else {}
         retire, remove, drop = set(retire), set(remove), set(drop)
         if (len(retire | remove | drop) != len(retire) + len(remove) + len(drop)
                 or (retire | remove | drop) & {key_hash(pub) for pub in designate}):
-            raise NotAllowed("two decisions about one node")
+            raise NotAllowed("two decisions about one node", why="changed")
         for pub in designate:
             kh = key_hash(pub)
             if kh == key_hash(identity.dsa_public_key):
-                raise NotAllowed("the root needs no designation")
+                raise NotAllowed("the root needs no designation", why="root")
             if self._upholders(kh):
-                raise NotAllowed("this key is banned: lift the ban first")
+                raise NotAllowed("this key is banned: lift the ban first", why="banned")
             listed[kh] = Designated(bytes(pub))
         for kh in retire:
             if kh not in listed or listed[kh].status != ACTIVE:
-                raise NotAllowed("not an active designated node")
+                raise NotAllowed("not an active designated node", why="changed")
             if self._upholders(kh):
-                raise NotAllowed("a ban would apply to it: lift the ban first")
+                raise NotAllowed("a ban would apply to it: lift the ban first", why="banned")
             listed[kh] = Designated(listed[kh].pub, RETIRED, now)
         for kh in remove | drop:
             if kh not in listed or (kh in drop and listed[kh].status == ACTIVE):
-                raise NotAllowed("not a designated node, or still an active one")
+                raise NotAllowed("not a designated node, or still an active one", why="changed")
             del listed[kh]
+        if len(listed) > V2_DESIGNATED:
+            raise NotAllowed("too many designated nodes", why="full")
         was_open = held is None or held.legacy_allowed
         if legacy_allowed is None:
             legacy_allowed = was_open
         # A network that never had a v1 node starts closed.
         if held is not None and was_open and not legacy_allowed:
             if not any(d.status == ACTIVE for d in listed.values()):
-                raise NotAllowed("two nodes able to invite are required")
+                raise NotAllowed("two nodes able to invite are required", why="alone")
             if self.not_ready(now) - set(given_up):
-                raise NotAllowed("some nodes are not ready for the closing")
+                raise NotAllowed("some nodes are not ready for the closing", why="not_ready")
         authority = self._make(
             Authority, identity, root_pub=identity.dsa_public_key,
             epoch=held.epoch + 1 if held else 1, issued_at=now,

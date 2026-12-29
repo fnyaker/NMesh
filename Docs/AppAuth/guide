@@ -7,8 +7,8 @@ through `node.app_auth(app_id)`, and to external apps through the connector's
 ## The gap it fills
 
 The mesh already authenticates the **transport**: when a DATA payload reaches an
-app, its `src_id` is proven by the E2E session (ML-DSA signature + certificate
-chain, see [`Docs/Architecture/security.md`](../Architecture/security.md)). That
+app, its `src_id` is proven by the E2E session (an ML-DSA signature and a membership,
+see [`Docs/Architecture/links-and-sessions.md`](../Architecture/links-and-sessions.md)). That
 is a strong property, but it is **confined to a live session on one node**:
 
 - an app cannot **re-verify it later** (after a restart, the proof no longer

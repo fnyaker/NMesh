@@ -1,8 +1,11 @@
 # Protocol v2: invitations, encrypted links, the right to invite
 
-**Status: specification, not implemented.** Nothing in `src/` does this yet.
-What the code does today is in [`../Architecture/`](../Architecture/README.md).
-When a part of this ships, its description moves there in the same commit.
+**Status: implemented** in `src/proto2/` and four mixins of the node
+(`src/mesh/{sealing,sessions,network,invites}.py`). How the code does it is in
+[`../Architecture/links-and-sessions.md`](../Architecture/links-and-sessions.md) and
+[`../Architecture/network.md`](../Architecture/network.md). This page is the format and
+the reasons, corrected where the implementation settled something else; what it asks and
+the code does not do yet is listed in §12.
 
 It covers steps 2.1, 2.3 and 2.5 of the action plan and the invitation formats
 of 2.2. Reference vectors and the code that made them are in
@@ -11,7 +14,7 @@ reproduces them. MUST, SHOULD and MAY have their usual meaning.
 
 ## 1. What it fixes
 
-| Today | Here |
+| Version 1 | Here |
 |---|---|
 | A code is proved to nobody in particular: a machine in the middle relays the proof, joins the real network and gives the joiner a false one | Both sides prove the code inside a key exchange bound to both identities (§5, §8) |
 | The answer to a handshake can be replayed; the certificate chain and the issued certificate are not signed over | Everything each side sends is under one transcript, signed and sealed (§5) |
@@ -147,7 +150,9 @@ console MUST warn below two and MUST refuse the closing of §9.4 below two.
 - **Order.** A node keeps the `AUTHORITY` with the highest `epoch`, on disk,
   and never goes back. Same epoch, different body: keep the greater
   `H(body)` and raise an alert, because the root key signed twice (a restored
-  backup, or a theft).
+  backup, or a theft). Every tie this section leaves open between two documents about
+  one thing is settled the same way, by the greater `H(body)`, so that all nodes keep
+  the same one.
 - Before signing anything that carries an `epoch` or a `seq`, a node asks its peers
   for the highest one they hold and uses that plus one. Restored from a backup, it
   would otherwise sign what everybody ignores, while its own console shows a
@@ -209,7 +214,8 @@ node sends `MEMBER` before `AUTHORITY`.
 Provisional: `GRANT` by an authorised issuer; `ADMIT` names that grant, is
 signed by a host whose `KH` is in it, and that host is not banned;
 `ADMIT.subject` is the bearer; `admitted_at` within `GRANT` dates, ten minutes
-of tolerance either side; now before `GRANT.expires_at` + 30 days; no `MEMBER`
+of tolerance either side; now before `GRANT.expires_at` + 30 days; a `GRANT` lasting more than 30 days is void, whoever
+signed it; no `MEMBER`
 known with this `invite_id` for another subject.
 
 A provisional member has full use of the network. Its durable form is a `MEMBER`,
@@ -235,7 +241,8 @@ days is refused. From half its life the member asks any inviting node for a new
 one (`RENEW`, §4.5); it is given if the present one is still valid and the subject
 is not banned. An expired membership is not renewed: the way back is an
 invitation. Issue dates in the future are not refused, because a machine with a
-late clock must still connect.
+late clock must still connect. The price: the 400 days, and the 30 of a `GRANT`, are
+measured between two dates the issuer chose, so a bad issuer can post-date them.
 
 ### 4.4 Bans
 
@@ -244,7 +251,9 @@ wins. A subject is banned while **any** authorised issuer holds it banned. An
 issuer lifts only its own ban. The root can lift any: `LIFT` names the (issuer,
 `seq`) pairs it cancels, and cancels those and lower ones, never a later ban.
 Per subject the `LIFT` with the highest `seq` counts, so it repeats the pairs of
-the previous one that still matter. For a retired issuer, `at` is the date compared
+the previous one that still matter. The root's own ban is not named there: it lifts
+that one like any issuer, with a `BAN` of state 0, which leaves the `LIFT` room for the
+sixteen others. For a retired issuer, `at` is the date compared
 with `retired_at`; otherwise it is for display.
 
 A ban on the root is refused. One on an **active** designated node is kept without
@@ -267,7 +276,7 @@ Message `GOV` = packet type 0x36, on a sealed link (§6) or inside a session
 
 | op | Body | |
 |---|---|---|
-| 1 `HAVE` | `u8 kind ‖ u16 n ‖ n × 8 bytes` | first 8 bytes of the names held of one kind; sent when a link comes up, after a change of `AUTHORITY`, and every 10 minutes |
+| 1 `HAVE` | `u8 kind ‖ u16 n ‖ n × 8 bytes` | first 8 bytes of the names held of one kind; sent when a link comes up, after a change of `AUTHORITY`, 3 s after something new came, and every 10 minutes |
 | 2 `PUT` | `u8 kind ‖ lp(document)` | kinds 1 `AUTHORITY`, 2 `MEMBER`, 3 `BAN`, 4 `ADMIT` (two `lp`: `GRANT`, `ADMIT`; named by the `ADMIT`), 5 `LIFT`, 6 `COMMIT` |
 | 3 `RENEW` | empty | session only |
 
@@ -313,7 +322,9 @@ REFUSE= u8 5 ‖ u8 code                                             (§8.6)
 `echo` is `C`; the server MUST refuse any other value before doing any work.
 That proves the client receives at its address, so a forged UDP source cannot
 make the server send its long answer elsewhere. `expected` is the NodeID the
-client wants, or zeros; a server that is somebody else answers `REFUSE`.
+client wants, or zeros; a server that is somebody else answers `REFUSE` 2. It travels
+**in the clear**: there is no key yet, and the server must know before it does any
+work.
 
 Transcript, `L = "nmesh2 "`:
 
@@ -356,19 +367,22 @@ accord and BLAKE2b ids stay off.
 `WELCOME` = `u8 4 ‖ lp(credential update or "") ‖ if join: lp(join bundle)`,
 sent as the first sealed record. The link is up for the server when `FIN`
 passes, for the client when `WELCOME` opens. The server MUST send `WELCOME`
-before it collapses duplicate links: v1 once closed the link the answer was on.
+before it collapses duplicate links: v1 once closed the link the answer was on. A link
+on which a machine is joining is not collapsed before its `JOINED` (§8.5) either.
 
 Bounds: 10 s from `INIT` to `WELCOME`; 64 exchanges in progress per node; 10
 `INIT` per source per 10 s, a source being an IPv4 address or an IPv6 /64; 16 of
-the 64 places are kept for addresses of known members; at the ceiling, the oldest
-exchange of the source holding most of them is dropped.
+the 64 places are kept for addresses of known members, so strangers share 48; at the
+ceiling, the oldest link of the source holding most of them is dropped, silent ones
+first.
 
 **What it gives.** Confidentiality against a later quantum computer, from the
 ephemeral KEM, even if identity keys leak afterwards. Mutual authentication
 from ML-DSA over the transcript. No identity misbinding: each signature covers
 the other side's fresh material and is sealed under a key only the two hold.
-Passive observers see neither identity in v2 messages; the v1 `CHALLENGE` still
-shows the server's NodeID until §9.4, after which its source field is zero.
+Passive observers do not see the client's identity. They see the server's whenever the
+client named it in `expected`, and in the v1 `CHALLENGE` until §9.4, after which its
+source field is zero.
 
 ## 6. Sealed links
 
@@ -385,9 +399,8 @@ A frame takes the place of a packed packet in any medium. The first byte tells
 them apart, and MUST be tested before anything is parsed: a v1 packet starts with
 0x01, but `Packet.unpack` does not check it today. So the transport contract
 becomes bytes in, bytes out. Overhead is 26 bytes and a medium MUST carry 60 105
-(60 079 + 26): TCP, veil and spool do (65 535); UDP reassembles at most 60 079
-and has to be raised; `RelayedTransport` cannot, and never carries v2, since only
-v1 invitations create it.
+(60 079 + 26): TCP, veil and spool do (65 535); UDP stopped at 60 079
+and was raised to the same `MAX_FRAME`.
 
 - `seq` starts at 0 per direction and epoch and never repeats. The receiver
   keeps a window of 1024 and refuses what it has seen or what is older. The
@@ -419,7 +432,8 @@ RK_(e+1) = Extract(salt = RK_e, ikm = lp(ss) ‖ H(lp(REKEY) ‖ lp(REKEY_ACK)))
 2. On `REKEY_ACK` the client switches and MUST send a frame at once, an empty
    `LINK2` step 9 if it has nothing else.
 3. Each side erases its old receive keys 30 s after the first new-epoch frame it
-   **received**, and `RK_e` at the same moment.
+   **received**; on an ordered medium at once, since nothing older can still come.
+   `RK_e` is erased earlier, as soon as `RK_(e+1)` is derived.
 4. The client repeats the *same* `REKEY` every 5 s until answered; the server
    answers a repeated one with the same `REKEY_ACK`. A different `REKEY`, or an
    epoch that is not the next one, ends the link; a repeated `REKEY_ACK` for the
@@ -489,6 +503,8 @@ paths differ. The application limit becomes 59 999 bytes.
   waiting for one still are. This closes the replay after a restart and gives
   back forward secrecy. The price is one more exchange after a restart, and
   whatever was in flight, which v1 already did not promise.
+- **Loss.** The client repeats `INIT` six times over the wait, and `FIN` with its echoes
+  until something is heard on the session; the server repeats the same `RESP`.
 - **Repair.** Data for an unknown sid means the other end has a session this
   one lost. The node starts a new exchange towards that source if it is a member
   it knows, at most once per 30 s per source, 8 a minute per ingress link and 32 in
@@ -498,11 +514,17 @@ paths differ. The application limit becomes 59 999 bytes.
 - **Several at once.** Sessions have numbers, so a new one never overwrites a
   live one. A node sends on the one it last *received* on; completing an exchange
   counts as receiving, and the client sends an echo request right after `FIN`. At
-  most 4 per peer. Two simultaneous exchanges both succeed. A session on which
-  three echoes in a row, 10 s apart, go unanswered is dropped.
-- **Renewal**: a full new exchange after 24 h, 2²⁴ messages or 64 GiB. The old
-  one is erased 5 minutes later.
-- **Eviction** is by last reception.
+  most 4 per peer. Two simultaneous exchanges both succeed. Echoes are asked only while
+  something sent has had no answer at all: a quiet session sends nothing. A session on
+  which three in a row, 10 s apart, go unanswered is dropped.
+- **Renewal**: a full new exchange after 24 h, 2²⁴ messages or 64 GiB. The
+  client of the old session starts it, the server only if that did not come one wait
+  later. Sending on the old one stops as soon as something was heard on a newer one; it
+  is erased 5 minutes later, or one wait if that is longer. At four times a limit a
+  session is dropped.
+- **Eviction** is by last reception: beyond 4 per peer among its own, beyond 4096 in all
+  the one heard longest ago. A full table of exchanges drops the oldest *answer* of the
+  link holding most, never a call of ours.
 - **Liveness** of a routed path is the echo inside the session. A relay can no
   longer answer for the destination.
 
@@ -534,10 +556,12 @@ highest power. It corrects two wrong symbols.
 Reading: upper-case, drop spaces and hyphens, `O`→`0`, `I`/`L`→`1`; `U` or any
 other character is refused; length must be 21 or 25; correct; refuse slot 7
 ("made by a newer version"), non-zero padding, port 0 and an address that is
-unspecified, loopback, multicast or 240/4. Three wrong symbols can be
+unspecified, loopback, multicast or 240/4; refuse 25 characters whose port is 9000, so
+that one code has one spelling. Three wrong symbols can be
 "corrected" into a valid-looking code: when anything was corrected, the reader
 MUST show the corrected code and the address and wait for confirmation. A
-private address is announced as "local network only". Written in groups of four.
+private address (10/8, 100.64/10, 169.254/16, 172.16/12, 192.168/16, a list and not a
+library's idea of it) is announced as "local network only". Written in groups of four.
 
 `slot` tells the host which of its live short invitations is meant (0 to 6; so
 at most seven at once per host). It is not secret. Nothing derived from the
@@ -568,8 +592,9 @@ The reader takes what lies between `nmesh2:` and the next `;`, wherever it is in
 the pasted text, and drops white space and `>`. The first `nmesh2:`, in any case,
 is the one; between the two marks at most 8192 characters; any `=` or non-zero
 spare bit is refused.
-`_` and `/` are avoided because messaging applications eat or link them. A
-`.nmesh` file is this text after a few lines saying what it is.
+`_` and `/` are avoided because messaging applications eat or link them.
+An address of kind 0 that has a compact form (1 to 4) is refused, so one host list has
+one encoding. A `.nmesh` file is this text after a few lines saying what it is.
 
 Each host has its own `K_inv`, so a host cannot redeem the invitation at another
 one. In both forms `K_admit` stays with the inviting node and MUST NOT be sent to
@@ -598,7 +623,9 @@ The inviting node, before showing anything:
 
 No witness: a short code is refused with the reason. A long invitation marks the
 host unverified. "Local network only" is a choice the operator can make at any
-time for either form; it uses private addresses and no witness.
+time for either form; it uses private addresses and no witness. So is giving the
+addresses of the inviting machine by hand: it is then the only host, unchecked, and the
+console says that nobody checked. The first machine of a network has no other way.
 
 At least one host has to be reachable from the joiner. v1 could also invite
 through a relay or by opening two boxes at once; v2 does not. A network with no
@@ -614,12 +641,19 @@ PROBE    = u8 5 ‖ token(8) ‖ NodeID(20) ‖ lp(URI)
 PROBED   = u8 6 ‖ token(8) ‖ u8 result
 ```
 
+`PLACED` status: 0 kept, 1 clock, 2 full, 3 refused; the slot is 255 when there is none.
+`PROBED` result: 0 that identity answered, 1 nobody did, 2 somebody else did, 3 not
+tried (not a public address, too many, or not an inviting node).
+
 `PLACE` is honoured only when the session peer is the `GRANT`'s issuer and is
 authorised, the receiver is in it, for a short code the receiver is the root or an
 active designated node (it could otherwise search the 50 bits for `K_admit`), its
 lifetime is within §8.1's limit for the form, and the host's clock is within 10
-minutes of `issued_at` (status "clock" otherwise, shown to the operator).
-`WITHDRAW` only from the issuer. A host keeps at most 64 invitations.
+minutes of `issued_at` (status 1 otherwise, shown to the operator).
+`WITHDRAW` only from the issuer. A host keeps at most 64 invitations. The inviting node
+keeps 1024 of its own, 30 days past their end. One it withdrew never gets a `MEMBER`,
+even when an `ADMIT` for it is valid (a host that was off may still have let somebody
+in): that machine stays provisional and ends with it.
 
 A short invitation's `invite_id` is random and never appears in the code.
 
@@ -706,7 +740,8 @@ one hour. The secrecy of the link rests on ML-KEM, never on X25519 alone.
 `REFUSE` codes: 1 busy, 2 not the node expected, 3 no such invitation (never
 existed, expired or withdrawn), 4 already used, 5 banned, 6 not a member, 7 too
 old. 1 to 3 may be sent unsealed and are only a hint for the display: anyone on
-the path can forge them, so they never end a retry or erase anything. 4 to 7
+the path can forge them, so they never erase anything. On an ordered medium they end
+that attempt; on a datagram one they are ignored. 4 to 7
 are sent only sealed, in place of `WELCOME`, to somebody who proved the code or
 an identity. A `box_s` that does not open is shown as: "this code does not match
 this node; check it, or ask for a new one".
@@ -737,11 +772,14 @@ this node; check it, or ask for a new one".
   sessions with that node are retired when a `DATA` opens under the candidate.
   After a v1 handshake it started, a v2 node sends one echo at once, since a v1
   peer switches keys only on receiving data under the new ones.
+- In a `FOUND_NODE`, an entry without a chain is accepted when its NodeID is one the
+  receiver's own documents (or v1 certificates) know and is not banned: the link proves
+  the rest.
 - A v2 node neither creates nor accepts v1 invitations, in any role, from the
   day it is updated. Reading one, it says to make a new one. This closes the
   invitation theft at once rather than at the end.
-- Automatic chain compaction (`_serve_chain_compaction`) is off: it would hand an
-  intruder a certificate signed by the root. v1 renewal stays on. A v1 chain is at
+- Automatic chain compaction is gone: it would hand an intruder a certificate signed by
+  the root. v1 renewal stays on. A v1 chain is at
   most six certificates, as today; the join bundle leaves it out when it does not
   fit, and the joiner then reaches v1 nodes through v2 ones.
 
@@ -767,8 +805,11 @@ chain to this root are listed; they will have to be invited again.
 
 A node adopts its first `AUTHORITY` only if `ID(root_pub)` is a v1 root it trusts
 other than itself, or its own key. If it trusts **several other roots it always
-asks**, even when a single `AUTHORITY` has arrived. `nmeshctl network forget`
-undoes an adoption and returns to kind 0 while v1 is allowed.
+asks**, even when a single `AUTHORITY` has arrived. `nmeshctl network leave` undoes an
+adoption, **in both versions**: it drops the v1 anchors too, and coming back takes an
+invitation.
+
+A root that knows no v1 member when it creates its network signs it closed at once.
 
 If the root is lost, nothing replaces it: the network runs until memberships
 expire, but a new one has to be founded and every machine invited into it. The
@@ -848,3 +889,19 @@ the flag again: that is the way back.
 - No new dependency: X25519 is in `cryptography`, scrypt in the standard
   library; the generator map of CPace is about thirty lines, checked against the
   draft's vectors.
+
+## 12. Asked here, not done yet
+
+- §4.2, §9.3: before the `AUTHORITY` that removes a node, and when a `COMMIT` is
+  withdrawn, nobody waits for the peers to confirm. The documents leave in the right
+  order and that is all; the machines not reached are not named.
+- §8.6: `REFUSE` 7 is defined and shown, and never sent.
+- §9.4: the list a closing is checked against leaves out the machines known by a v1
+  certificate alone. The console shows them apart; the command line does not
+  (`BUGSVULNS.MD`, 172).
+- §9.2: a v1 revocation received later does not raise an offer to ban.
+- §10: the console does not show the epoch, nor when an inviting node last confirmed it,
+  and does not compare this machine's clock with its peers'.
+- What waits for a host or for the inviting node (`WITHDRAW`, `USED`) is kept in memory for
+  three days: a restart loses it. The joiner also presents its `ADMIT` itself, so a
+  membership does not depend on it; a withdrawal does.

@@ -28,16 +28,16 @@ The audit register lists what is still open or partly open
 - Receive loops still await their sends (52) — the one that needs a per-link
   outbound queue rather than a spawn or a shorter bound.
 - Every new link costs a ~360 kB catch-up burst each way (53).
-- `test_spool_transport` lost one message in CI: a likely cause is fixed, not
-  proven to be the one (81).
-- The link and invitation exchanges keep two weaknesses that only a new wire
-  format closes: version 2 of the protocol (160, 161).
+- Version 1 is still accepted beside version 2, and keeps its weaknesses until a
+  network closes it (160, 173).
+- A node with no neighbour does not dial its `entry_points` (171); dates in the future
+  stretch a membership (169); closing version 1 from the command line does not name the
+  machines it cuts off (172).
 - A liboqs built before the lock, or left in a cache, is reused unproven (93).
 - liboqs 0.16.0 carries two advisories in code a node never calls; fixed for
   new builds, open for libraries already built (115).
 - The container runs as root (116).
-- Partly open: the E2E session table's persistence half (2), the release fetch
-  reflection path (9), and the default DHT/session-store sizes (P20).
+- Partly open: the release fetch reflection path (9), and the default DHT/session-store sizes (P20).
 
 Separately, finding 121 leaves one remainder: a node's descriptor count is on
 no page, so the next shortage is again found by its symptom.

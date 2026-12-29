@@ -23,7 +23,7 @@ import time
 import pytest
 
 from src.app_registry import FLEET_APP_ID, AppHost, AppRegistry
-from src.apps.fleet import FleetApp, Failure, StatusReceived
+from src.apps.fleet import CommandResult, FleetApp, Failure, StatusReceived
 from src.apps.fleet_state import FleetState
 from src.apps.fleet_web import FleetBridge
 from src.crypto import CryptoIdentity
@@ -1002,6 +1002,26 @@ class TestFleetRoutes:
             await host.stop_all()
             await node.stop()
 
+    async def test_going_on_without_a_network_takes_a_plain_yes(self):
+        node, console, host, _ = await _make(enabled=True)
+        asked = []
+
+        async def provision(targets, *, alone=False, **_rest):
+            asked.append(alone)
+            return [{"host": "192.0.2.5", "ok": True}]
+        host.bridge("fleet")._app.provision_local = provision
+        try:
+            _status, token = await _login(console)
+            body = {"targets": [{"ip": "192.0.2.5"}], "username": "root"}
+            for said in ({}, {"alone": "yes"}, {"alone": True}):
+                assert (await _post(console, "/api/fleet/provision", token,
+                                    {**body, **said}))[0] == 200
+            assert asked == [False, False, True]
+        finally:
+            console.stop()
+            await host.stop_all()
+            await node.stop()
+
     async def test_local_keys_never_return_key_material(self, tmp_path):
         node, console, host, _ = await _make(enabled=True)
         try:
@@ -1155,6 +1175,22 @@ class TestOperationTracking:
             job = next(j for j in bridge.snapshot()["jobs"] if j["rid"] == rid)
             assert job == {"rid": rid, "kind": "status", "node": "aa" * 20,
                            "state": "running", "detail": "", "at": job["at"]}
+        finally:
+            bridge.stop()
+            await node.stop()
+
+    async def test_a_deployment_that_stopped_says_why_by_its_key(self):
+        """The page has a sentence for the key; the words are the other node's."""
+        node, app, bridge = await self._bridge()
+        try:
+            for why, shown in (("not_allowed", "not_allowed"), ("<b>", None)):
+                rid = await asyncio.to_thread(bridge.status, "aa" * 20)
+                bridge._on_event(CommandResult(
+                    src=NodeID(bytes.fromhex("aa" * 20)), rid=rid, kind="provision",
+                    ok=False, detail={"results": [{"host": "192.0.2.5", "ok": False,
+                                                   "error": "no", "why": why}]}))
+                job = next(j for j in bridge.snapshot()["jobs"] if j["rid"] == rid)
+                assert (job["state"], job.get("why")) == ("failed", shown)
         finally:
             bridge.stop()
             await node.stop()

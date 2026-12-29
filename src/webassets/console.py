@@ -87,7 +87,7 @@ INDEX_HTML = """<!doctype html>
         </select>
         <button id="refresh-now" class="icon sm" aria-label="Refresh now" title="Refresh now" data-i18n-attr="aria-label:console.refresh_now;title:console.refresh_now">⟳</button>
       </div>
-      <button id="palette-open" class="ghost sm">Search <span class="kbd">⌘K</span></button>
+      <button id="palette-open" class="ghost sm"><span data-i18n="common.search">Search</span> <span class="kbd">⌘K</span></button>
       <button id="theme-toggle" class="icon" aria-label="Switch theme" data-i18n-attr="aria-label:console.switch_theme"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 14.8A8.6 8.6 0 0 1 9.2 3.5a8.6 8.6 0 1 0 11.3 11.3Z"/></svg></button>
       <div class="menu-wrap more-wrap">
         <button class="icon" data-menu="more" aria-haspopup="true" aria-expanded="false"
@@ -128,7 +128,7 @@ INDEX_HTML = """<!doctype html>
         </div>
       </div>
       <article id="alerts-card" class="card" hidden>
-        <div class="card-head"><div class="grow"><h2>Wants attention
+        <div class="card-head"><div class="grow"><h2><span data-i18n="console.alerts">Wants attention</span>
           <span id="alerts-count" class="badge"></span></h2>
           <div class="sub" data-i18n="console.what_this_node_noticed_about_itself">What this node noticed about itself and about the
             machines it talks to. One line per problem, with how often</div></div>
@@ -138,8 +138,8 @@ INDEX_HTML = """<!doctype html>
       <article id="first-run" class="card" hidden>
         <div class="card-head"><div class="grow"><h2 id="first-run-title"></h2>
           <div class="sub" id="first-run-sub"></div></div></div>
-        <div class="card-body">
-          <div id="first-run-ways" class="btn-row"><button class="primary" data-go="join" data-i18n="join.title">Join a network</button>
+        <div id="first-run-ways" class="card-body">
+          <div class="btn-row"><button class="primary" data-go="join" data-i18n="join.title">Join a network</button>
             <button data-go="members" data-i18n="net.create">Create your network</button></div>
         </div>
       </article>
@@ -151,9 +151,9 @@ INDEX_HTML = """<!doctype html>
           <div class="card-body">
             <canvas id="chart" height="240" role="img" aria-label="Inbound and outbound bytes per second" data-i18n-attr="aria-label:console.inbound_and_outbound_bytes_per"></canvas>
             <div class="chart-legend small">
-              <span class="row"><i class="dot in"></i>Inbound <b id="rate-in" class="num"></b></span>
-              <span class="row"><i class="dot out"></i>Outbound <b id="rate-out" class="num"></b></span>
-              <span class="row muted">Peak <b id="chart-peak" class="num"></b></span>
+              <span class="row"><i class="dot in"></i><span data-i18n="console.metric_in">Inbound</span> <b id="rate-in" class="num"></b></span>
+              <span class="row"><i class="dot out"></i><span data-i18n="console.metric_out">Outbound</span> <b id="rate-out" class="num"></b></span>
+              <span class="row muted"><span data-i18n="console.peak">Peak</span> <b id="chart-peak" class="num"></b></span>
             </div>
           </div>
         </article>
@@ -1505,27 +1505,39 @@ function paintBroken(state){
 // One row per problem with a count, never one per occurrence — three hundred
 // refused handshakes are one sentence an operator can act on, and a page that
 // scrolled them would be a page an attacker writes.
+// The node writes its alerts in English. One about the network is known by its
+// key, which is how this page finds its own words for it.
+function alertText(alert){
+  const [family, ...rest] = String(alert.key || "").split(":"), what = rest.join(":");
+  const key = "console.alert." + (family === "listen" ? family : what);
+  const ours = alert.source === "network" && (family === "network" || family === "listen");
+  return ours && STRINGS[key] != null ? t(key, {address:plainName(what)})
+    : plainName(alert.summary || alert.key);
+}
+const ALERT_LEVELS = {error:"console.alert_error", warn:"console.alert_warning"};
 function paintAlerts(state){
   const board = state.alerts || {};
   const rows = board.alerts || [];
   $("alerts-card").hidden = rows.length === 0;
   $("alerts-count").textContent = board.unread
-    ? board.unread + " unread" : String(rows.length || "");
+    ? t("console.alerts_unread", {count:board.unread}) : String(rows.length || "");
   if(!rows.length) return;
   setHTML("alerts-list", rows.map((alert) =>
     '<div class="toolbar' + (alert.acknowledged ? " muted" : "") + '">' +
-    badge(alert.level, alert.level === "error" ? "danger" : "warn") +
-    '<span class="grow"><b>' + esc(alert.summary || alert.key) + "</b>" +
-    (alert.detail ? ' <span class="muted small">' + esc(alert.detail) +
+    badge(t(ALERT_LEVELS[alert.level] || "console.alert_warning"),
+          alert.level === "error" ? "danger" : "warn") +
+    '<span class="grow"><b>' + esc(alertText(alert)) + "</b>" +
+    (alert.detail ? ' <span class="muted small">' + esc(plainName(alert.detail)) +
       "</span>" : "") + "</span>" +
-    (alert.count > 1 ? '<span class="muted small">' + esc(alert.count) +
-      " times</span>" : "") +
+    (alert.count > 1 ? '<span class="muted small">' +
+      esc(t("console.alert_times", {count:alert.count})) + "</span>" : "") +
     '<span class="muted small">' + esc(alert.source || "") + "</span>" +
     '<span class="muted small">' + esc(fmtAgo(Date.now() / 1000 - alert.at)) +
     "</span>" +
     (alert.acknowledged ? "" : '<button data-alert-ack="' + esc(alert.key) +
-      '">Seen</button>') +
-    '<button data-alert-drop="' + esc(alert.key) + '">Dismiss</button>' +
+      '">' + esc(t("console.alert_seen")) + "</button>") +
+    '<button data-alert-drop="' + esc(alert.key) + '">' +
+    esc(t("console.alert_dismiss")) + "</button>" +
     "</div>").join(""));
 }
 document.addEventListener("click", (event) => {
@@ -1564,11 +1576,12 @@ function paintHeader(state){
   $("self-node").textContent = nodeLabel(state.id, state.pseudo);
   $("self-node").title = state.pseudo ? state.pseudo + "\n" + state.id : state.id;
   const pill = $("node-state");
-  pill.textContent = state.running ? "Running · up " + fmtDuration(state.uptime) : "Stopped";
+  pill.textContent = state.running ? t("console.pill_running", {time:fmtDuration(state.uptime)})
+    : t("console.pill_stopped");
   pill.className = "badge " + (state.running ? "ok" : "danger");
   railState(state.running ? (links ? "live" : "ok") : "danger", state.running
-    ? (links ? plural(links, "link") + " up" : "Online, not connected")
-    : "Node stopped");
+    ? (links ? t("console.rail_links", {links:plural(links, "link")}) : t("console.rail_no_link"))
+    : t("console.rail_stopped"));
   $("nav-peers").textContent = nodes || "";
   // The running version. It was declared in the markup and assigned by nothing,
   // so Settings → Updates showed an empty badge next to the one question that
@@ -1583,11 +1596,11 @@ function paintHeader(state){
   // explain an empty node any more: `paintFirstRun` puts the reason and the
   // steps in the card directly below, where they can be said properly.
   $("overview-title").textContent = nodes
-    ? "Connected to " + plural(nodes, "node")
-    : "Nothing connected";
+    ? t("console.overview_connected", {nodes:plural(nodes, "node")})
+    : t("console.overview_alone");
   $("overview-lede").textContent = nodes
-    ? "Health, throughput, and the " + plural(links, "link") + " this node has authenticated."
-    : "What this node is doing, and what it is talking to.";
+    ? t("console.overview_connected_sub", {links:plural(links, "link")})
+    : t("console.overview_alone_sub");
 }
 // The first console a node shows has nothing on it: no throughput, no peers, an
 // empty graph. That is not a fault and it is not an explanation either, and a
@@ -1602,7 +1615,8 @@ function paintFirstRun(state){
   const legend = $("map-legend-text"), alone = !(state.node_count || 0);
   const standing = (state.trust || {}).standing;
   const joined = inNetwork() || standing === "member" || standing === "root";
-  $("first-run").hidden = !alone || !NET;
+  // Members it has no link with just now are not "alone": the title says that much.
+  $("first-run").hidden = !alone || !NET || (inNetwork() && netCount("members") > 1);
   $("go-join").dataset.go = inNetwork() ? "invite" : "join";
   $("go-join").textContent = t(inNetwork() ? "invite.title" : "join.title");
   if(legend) legend.hidden = alone;
@@ -1635,19 +1649,19 @@ function paintMetrics(state){
   // The simple view keeps the four a person glances at; expert mode adds the
   // ones that only mean something to somebody who knows what a link is.
   const cards = [
-    ["Connected nodes", state.node_count || 0, "accent"],
-    ["Active links", state.link_count || 0, "only-expert"],
-    ["Known nodes", state.routing_size || 0, "only-expert"],
-    ["E2E sessions", (state.e2e_sessions || []).length, "only-expert"],
-    ["Inbound", fmtRate(state._rates.inbound), ""],
-    ["Outbound", fmtRate(state._rates.outbound), ""],
+    [t("console.metric_nodes"), state.node_count || 0, "accent"],
+    [t("console.metric_links"), state.link_count || 0, "only-expert"],
+    [t("console.metric_known"), state.routing_size || 0, "only-expert"],
+    [t("console.metric_sessions"), (state.e2e_sessions || []).length, "only-expert"],
+    [t("console.metric_in"), fmtRate(state._rates.inbound), ""],
+    [t("console.metric_out"), fmtRate(state._rates.outbound), ""],
     // Of what left this node, how much was somebody else's. Relaying is the
     // one thing a node spends bandwidth on with nothing of its own to show for
     // it, and it was indistinguishable from its own traffic in every number
     // here. CPU and memory are this **process**, not the machine.
-    ["Relayed", fmtBytes((state.total || {}).bytes_relayed || 0), "only-expert"],
-    ["CPU (this node)", load.cpu_percent == null ? "—" : Math.round(load.cpu_percent) + "%", ""],
-    ["Memory (this node)", fmtBytes(load.rss_bytes), "only-expert"],
+    [t("console.metric_relayed"), fmtBytes((state.total || {}).bytes_relayed || 0), "only-expert"],
+    [t("console.metric_cpu"), load.cpu_percent == null ? "—" : Math.round(load.cpu_percent) + "%", ""],
+    [t("console.metric_memory"), fmtBytes(load.rss_bytes), "only-expert"],
   ];
   // The cards are the shape; the numbers are written into them. Rewriting the
   // markup every two seconds replaced eight elements that had not changed —
@@ -2468,14 +2482,16 @@ async function legacyPage(kind, page){
   if(!response.ok) throw new Error("list failed");
   return response.json();
 }
-function paintPager(kind, id, redraw){
-  const page = PAGES[kind], element = $(id);
+function paintPager(page, id, redraw){
+  const element = $(id);
   const first = page.total ? page.offset + 1 : 0;
   const last = Math.min(page.total, page.offset + page.limit);
-  element.innerHTML = '<span class="grow num">' + first + "–" + last + " of " + page.total +
-    '</span><button class="sm" data-page="prev"' + (page.offset === 0 ? " disabled" : "") +
-    '>Previous</button><button class="sm" data-page="next"' +
-    (page.offset + page.limit >= page.total ? " disabled" : "") + ">Next</button>";
+  element.innerHTML = '<span class="grow num">' +
+    esc(t("console.page_of", {first, last, total:page.total})) +
+    '</span><button class="sm" data-page="prev"' + (page.offset === 0 ? " disabled" : "") + ">" +
+    esc(t("console.page_previous")) + '</button><button class="sm" data-page="next"' +
+    (page.offset + page.limit >= page.total ? " disabled" : "") + ">" +
+    esc(t("console.page_next")) + "</button>";
   element.onclick = (event) => {
     const direction = event.target.dataset.page;
     if(!direction) return;
@@ -2658,7 +2674,7 @@ async function paintNodes(kind){
               ? group.links.map((link) => linkRowHTML(link, kind, true)).join("") : "")
           : linkRowHTML(group.links[0], kind, false)).join(""), values);
     }
-    paintPager(kind, kind + "-pager", () => paintNodes(kind));
+    paintPager(PAGES[kind], kind + "-pager", () => paintNodes(kind));
   }catch(error){
     // A reply from the node we just left is not this node failing: the switch
     // has already asked for everything again, and painting an error over it
@@ -3763,7 +3779,7 @@ async function paintAppList(kind){
     }).join("") : spanRow(4, emptyHTML(
       PAGES[kind].query ? "Nothing matches that" : "No local package",
       "Find one under Apps → Find an app, and install it from its page."));
-    paintPager(kind, kind + "-pager", () => paintAppList(kind));
+    paintPager(PAGES[kind], kind + "-pager", () => paintAppList(kind));
   }catch(error){
     if(isStale(error)) return;
     body.innerHTML = spanRow(4, errorHTML("App list unavailable",

@@ -35,7 +35,7 @@ from .fleet import (
     ConsoleProxyTimeout, DockerReport,
     EnrolAnswered, EnrolRequested, Failure, FileTransferError, InviteIssued,
     LinksReceived, LogsReceived, NodeAdopted, Revoked, ScanReceived,
-    ShellClosed, ShellOpened, ShellOutput, StatusReceived,
+    ShellClosed, ShellOpened, ShellOutput, StatusReceived, clean_why,
 )
 from .fleet_state import CAP_DESCRIPTIONS, CAPABILITIES, clean_caps, effective_caps
 
@@ -292,7 +292,12 @@ class FleetBridge:
                 results = event.detail.get("results") or []
                 good = sum(1 for entry in results if entry.get("ok"))
                 detail = f"{good}/{len(results)} machine(s) installed"
-            self._finish(event.rid, "ok" if event.ok else "failed", detail)
+                for entry in results:
+                    if not entry.get("ok"):
+                        self._say("err", f"{str(entry.get('host'))[:128]}: "
+                                         f"{str(entry.get('error'))[:300]}", node_hex)
+            self._finish(event.rid, "ok" if event.ok else "failed", detail,
+                         _why_not_installed(event))
             self._say("ok" if event.ok else "err",
                       f"{event.kind} {'finished' if event.ok else 'failed'} "
                       f"on {short}…" + (f" — {detail}" if detail else ""),
@@ -357,7 +362,7 @@ class FleetBridge:
                     with self._lock:
                         self._bump()
                 return
-            self._finish(event.rid, "failed", event.error)
+            self._finish(event.rid, "failed", event.error, event.why)
             self._say("err", f"{short}…: {event.error}", node_hex)
 
     def _job(self, rid: str, kind: str, node_hex: str) -> str:
@@ -372,24 +377,26 @@ class FleetBridge:
                    "state": "running", "detail": "", "at": time.time()}
             early = self._done_early.pop(rid, None)
             if early is not None:
-                job.update(state=early[0], detail=early[1])
+                job.update(state=early[0], detail=early[1], **early[2])
             self._jobs[rid] = job
             self._bump()
         return rid
 
-    def _finish(self, rid: str, state: str, detail: str = "") -> None:
+    def _finish(self, rid: str, state: str, detail: str = "", why: str = "") -> None:
         """Close an operation. Safe in either order: an outcome that beats its
-        own registration is parked and applied when the job appears."""
+        own registration is parked and applied when the job appears. ``why`` is
+        the key of the reason, for the page to put in words."""
         if not rid:
             return
+        said = {"why": why} if why else {}
         with self._lock:
             job = self._jobs.get(rid)
             if job is None:
                 while len(self._done_early) >= MAX_JOBS:
                     self._done_early.popitem(last=False)
-                self._done_early[rid] = (state, detail[:256])
+                self._done_early[rid] = (state, detail[:256], said)
                 return
-            job.update(state=state, detail=detail[:256], at=time.time())
+            job.update(state=state, detail=detail[:256], at=time.time(), **said)
             self._bump()
 
     def _record_invite(self, node_hex: str, event) -> None:
@@ -845,16 +852,17 @@ class FleetBridge:
                 return invite
             failure = self._job_failure(rid)
             if failure is not None:
-                return {"error": failure}
+                return failure
             time.sleep(0.05)
-        return {"error": "that node did not answer"}
+        return {"error": "that node did not answer", "why": "host_silent"}
 
     def _job_failure(self, rid: str):
         with self._lock:
             job = self._jobs.get(rid)
             if job is None or job.get("state") not in ("failed", "refused"):
                 return None
-            return job.get("detail") or "refused"
+            return {"error": job.get("detail") or "refused",
+                    "why": job.get("why") or ""}
 
     def enrol(self, node_hex: str, caps, label: str = "") -> bool:
         caps = clean_caps(caps)
@@ -1304,7 +1312,7 @@ class FleetBridge:
                 return answer
             failure = self._job_failure(rid)
             if failure is not None:
-                raise DockerError(failure)
+                raise DockerError(failure["error"])
             time.sleep(0.05)
         raise DockerError("that node did not answer")
 
@@ -1322,7 +1330,7 @@ class FleetBridge:
             raise DockerError("no such operation")
         failure = self._job_failure(rid)
         if failure is not None:
-            raise DockerError(failure)
+            raise DockerError(failure["error"])
         return {"pending": True, "rid": rid}
 
     def take_docker(self, rid: str) -> dict | None:
@@ -1463,7 +1471,8 @@ class FleetBridge:
                   key_passphrase: str | None = None,
                   can_sudo: bool = True, sudo_user: str | None = None,
                   sudo_password: str | None = None, mode: str = "system",
-                  caps=None, auto_update: bool = True, options=None) -> str:
+                  caps=None, auto_update: bool = True, options=None,
+                  alone: bool = False) -> str:
         """Kick off a provisioning run on a managed node.
 
         The credential passed in from the browser is handed straight to the app
@@ -1481,7 +1490,7 @@ class FleetBridge:
             sudo_user=sudo_user, sudo_password=sudo_password, mode=mode,
             caps=caps,
             publishers=self._app.local_publishers() if auto_update else [],
-            options=options)), "provision", node_hex)
+            options=options, alone=alone)), "provision", node_hex)
 
     # -- local (this node's own LAN) --------------------------------------
 
@@ -1508,7 +1517,8 @@ class FleetBridge:
                         can_sudo: bool = True, sudo_user: str | None = None,
                         sudo_password: str | None = None,
                         mode: str = "system", caps=None,
-                        auto_update: bool = True, options=None) -> list:
+                        auto_update: bool = True, options=None,
+                        alone: bool = False) -> list:
         def on_progress(host: str, step: str) -> None:
             self._say("out", f"{host}: {step}", self.me)
 
@@ -1519,7 +1529,7 @@ class FleetBridge:
             can_sudo=can_sudo, sudo_user=sudo_user, sudo_password=sudo_password,
             mode=mode, caps=caps,
             publishers=self._app.local_publishers() if auto_update else [],
-            options=options, on_progress=on_progress), timeout=3600.0)
+            options=options, alone=alone, on_progress=on_progress), timeout=3600.0)
         ok = sum(1 for entry in results if entry.get("ok"))
         for entry in results:
             if entry.get("ok"):
@@ -1619,6 +1629,14 @@ def _describe(networks, targets=None) -> str:
     if len(networks) > 4:
         parts.append(f"+{len(networks) - 4} more")
     return ", ".join(parts)
+
+
+def _why_not_installed(event) -> str:
+    """The key of the reason a deployment left a machine untouched, if it did."""
+    if event.kind != "provision":
+        return ""
+    return next((why for entry in event.detail.get("results") or ()
+                 if not entry.get("ok") and (why := clean_why(entry.get("why")))), "")
 
 
 def _is_hex(value) -> bool:

@@ -2738,6 +2738,9 @@ def _make_handler(console: WebConsole):
                 # grant, where it lands, which apps come up. Cleaned by the app
                 # — this console decides nothing about another machine.
                 options=data.get("options"),
+                # Even a machine nothing can be invited for: said by the operator
+                # who was told it would be in no network.
+                alone=data.get("alone") is True,
             )
             if node and node != fleet.me:
                 self._fleet_json(200, {"rid": fleet.provision(node, targets, **kwargs)})

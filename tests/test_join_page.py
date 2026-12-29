@@ -37,6 +37,7 @@ const setHTML = (id, html) => { $(id).innerHTML = html; };
 const setMessage = (id, text, bad) => { $(id).textContent = text; $(id).bad = !!bad; };
 const paintLive = (id, _shape, html) => setHTML(id, html());
 const paintFirstRun = () => {};
+const paintPager = () => {};
 const badge = (text) => "[" + text + "]";
 const qrHTML = (svg) => svg;
 const fmtDuration = (seconds) => seconds + "s";
@@ -356,3 +357,88 @@ def test_an_offer_with_a_hostile_name_too():
         adopted=False, offers=[{"net": "aa", "name": HOSTILE, "mark": "ABCDEFGH"}])])
     html = out["els"]["net-offers"]["html"]
     assert "<img" not in html and "\u202e" not in html and "ABCD EFGH" in html
+
+
+# ── more machines than one answer ────────────────────────────────────────────
+
+def test_a_long_network_is_read_by_the_page_and_searched():
+    first = [_member("b")]
+    out = _run("await loadNet(); const before = $('net-find-members').hidden;"
+               "$('net-find-members').value = ' at '; $('net-find-members').on.input();"
+               "await new Promise((done) => setImmediate(done)); await 0;"
+               "return [before, $('net-find-bans').hidden, $('net-page-members').hidden];",
+               members__status=[_ok(**_net(members=first, counts={"members": 300, "bans": 1}))],
+               members__list=[_ok(rows=[_member("c", name="Attic")], total=1)])
+    assert out["out"] == [False, True, False]
+    assert ["members.list", {"of": "members", "query": "at", "offset": 0,
+                             "limit": 20}] in out["calls"]
+    assert "Attic" in out["els"]["net-members"]["html"]
+    assert "300 machine" in out["els"]["net-count"]["text"]
+
+
+def test_a_box_ticked_on_another_page_still_counts():
+    net = _net(adopted=False, known=[{"node": "b" * 40, "name": "One"}],
+               counts={"known": 25})
+    out = _run('await loadNet();'
+               '$("net-known").on.change({target:{value:"b".repeat(40), checked:true}});'
+               'NET_PAGES.known.offset = 20; await showPage(NET_PAGES.known);'
+               '$("net-known").on.change({target:{value:"c".repeat(40), checked:true}});'
+               '$("net-name").value = "Home"; $("net-backup").checked = true;'
+               'await $("net-create").on.submit({preventDefault(){}, submitter:null});',
+               members__status=[_ok(**net)], members__create=[_ok()],
+               members__list=[_ok(rows=[{"node": "c" * 40, "name": "Two"}], total=25)])
+    assert ["members.create", {"name": "Home", "members": ["b" * 40, "c" * 40]}] \
+        in out["calls"]
+
+
+def test_a_retired_inviter_is_shown_and_can_be_taken_off():
+    row = _member("b", role="retired", retired=True, name="Old desk")
+    out = _run('await loadNet(); await NET_ACTS.drop("b".repeat(64), null);',
+               members__status=[_ok(**_net(members=[row]))],
+               members__falls_with=[_ok(members=[], bans=[], counts={"members": 0, "bans": 0})],
+               members__authority=[_ok()])
+    html = out["els"]["net-members"]["html"]
+    assert "net.role_retired" in html and 'data-net-act="drop"' in html
+    assert "net.drop_ask" in out["asked"][0]["body"]
+    assert ["members.authority", {"drop": ["b" * 64], "keep": []}] in out["calls"]
+    guest = _run("await loadNet();", members__status=[
+        _ok(**_net(members=[row], is_root=False))])
+    assert 'data-net-act="drop"' not in guest["els"]["net-members"]["html"]
+
+
+def test_machines_of_version_1_are_let_in_by_whoever_may_invite():
+    net = _net(is_root=False, legacy_allowed=True, counts={"known": 1},
+               known=[{"node": "b" * 40, "name": "Attic"}])
+    out = _run('await loadNet(); await NET_ACTS.accept("b".repeat(40), null);',
+               members__status=[_ok(**net)], members__accept=[_ok()])
+    assert out["els"]["net-old-card"]["hidden"] is False
+    assert "Attic" in out["els"]["net-old"]["html"]
+    assert "net.accept_old" in out["asked"][0]["body"] and "Attic" in out["asked"][0]["body"]
+    assert ["members.accept", {"node": "b" * 40}] in out["calls"]
+    out = _run("await loadNet();", members__status=[_ok(**{**net, "may_invite": False})])
+    assert out["els"]["net-old-card"]["hidden"] is True
+
+
+# ── an address given by hand ─────────────────────────────────────────────────
+
+def test_an_address_is_sent_as_it_was_written_and_never_with_the_local_one():
+    body = ('$("invite-address").value = " 203.0.113.5:9000 ";'
+            'await makeInvitation("long", LAN, $("invite-long"));')
+    for lan, sent in (("false", "203.0.113.5:9000"), ("true", None)):
+        out = _run(body.replace("LAN", lan), invite__create=[_no("address")],
+                   invite__list=[_ok(invitations=[])])
+        params = next(p for op, p in out["calls"] if op == "invite.create")
+        assert params.get("addresses") == sent
+    assert out["els"]["invite-problem-text"]["text"].startswith("invite.why.address")
+    assert "invite.address_warning" in network.HTML
+    advanced = network.HTML.index('<details id="invite-advanced">')
+    assert advanced < network.HTML.index('id="invite-address"')
+
+
+@pytest.mark.parametrize("why, says", [
+    ("root_only", "net.why.root_only"), ("name", "net.why.name"),
+    ("no_network", "invite.why.no_network"), ("something_new", "net.refused")])
+def test_a_refusal_is_said_in_the_reader_s_language(why, says):
+    out = _run("return refusal(" + json.dumps(_no(why)) + ");")
+    assert out["out"].startswith(says)
+    assert ("in English" in out["out"]) is (says == "net.refused")

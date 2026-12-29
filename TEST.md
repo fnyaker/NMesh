@@ -30,7 +30,8 @@ failure reproduces across versions — check both when a difference matters.
 | Primitives — packet, crypto, certificates, codecs | yes | — |
 | Node, routing table, DHT, E2E sessions, handshake | yes | yes |
 | Transports — TCP, UDP, veil, spool, hole punching, MLO | yes | yes |
-| Invitations, join tickets, relayed invitation, pseudos | yes | yes |
+| Version 2 — documents, exchange, sessions, codes, joining (`test_proto2_*`, `test_v2_*`, vectors) | yes | yes |
+| Pseudos | yes | yes |
 | Hostile input — random bytes, guided fuzzing, hostile plugins | yes | — |
 | Console, control plane, HTTP server, web assets, `nmeshctl` | yes | fleet calls |
 | Connector, app API, permissions, storage, MCP | yes | yes |
@@ -78,9 +79,6 @@ intermittently, on `origin/main` too, on *different* tests each run.
 - Every port a test uses must be reserved:
   `free_port(n + 1)` when the test listens on `base + n`.
   `tests/test_integration_ports.py` refuses a shared `127.0.0.1:NNNN`.
-
-`test_spool_transport`'s CI failures have a likely cause and no proof of it
-([`BUGSVULNS.MD`](BUGSVULNS.MD), finding 81).
 
 ## The network lab
 
@@ -235,7 +233,7 @@ python -m tests.fuzz packet core_release -s 600
 ```
 
 Every parser a peer's bytes reach is a target in `tests/fuzz/targets.py`, with
-the contract its code states (“raises `TicketError`, never anything else”,
+the contract its code states (“raises `Refused`, never anything else”,
 “`None` for anything that does not check out”). Anything else it raises is a
 finding, as is a parse slower than half a second. Seeds are built by the tree's
 own encoders; a seed that fails to build fails the suite rather than leaving a

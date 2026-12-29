@@ -361,7 +361,7 @@ What each of them covers:
 | `packages.trust` `subscribe` `install` | the same decision, reached through a record |
 | `keys.*` (bar the overview) | private keys this node holds, and the passphrases over them |
 | `invite.*` | who is let into its network — a credential, not a setting |
-| `members.*` (bar `status` and `falls_with`) | who belongs to that network and who decides: signed with this node's key, binding on every member |
+| `members.*` (bar `status`, `list` and `falls_with`) | who belongs to that network and who decides: signed with this node's key, binding on every member |
 | `trust.*` | which roots it accepts, whose memberships and grudges it drops, whose word it counts |
 | `apps.permit` `grant` `forget` | what an app may do here (`grant` is `permit` under its older name) |
 | some settings of `config.save` | the same decisions under a setting's name, below |
@@ -480,7 +480,7 @@ keeps working, with one implementation behind it.
 | `transfer` | `kinds` `fetch`~ `take` `offer` `put` `commit`~ `drop` | `/api/packages/<id>/download`, `/api/app/publish`, `/api/store/publish` |
 | `join` | `read` `start` `status` | — (new) |
 | `invite` | `create`\*~ `list`\* `withdraw`\* `hosts`\* `set_hosts`\* | — (new) |
-| `members` | `status` `create`\* `adopt`\* `leave`\* `ban`\* `unban`\* `accept`\* `falls_with` `authority`\* `commit`\* `forget_commit`\* | — (new) |
+| `members` | `status` `list` `create`\* `adopt`\* `leave`\* `ban`\* `unban`\* `accept`\* `falls_with` `authority`\* `commit`\* `forget_commit`\* | — (new) |
 | `web` | `routes` `request`° | — (new) |
 
 `join.start` answers before anything was dialled: `{"ok": true, "running": true}`
@@ -519,9 +519,6 @@ list than it used to be, and each entry is outside for a reason that is not
   (24 kB) and a reply to `CONSOLE_RESP_MAX`; a 64 MB upload is not a sentence,
   and cutting it into frames would be a transport written twice. The fleet app
   already carries files to a machine you manage, and that is where it belongs.
-* **The relay and connect blocks.** 32 kB by their own ceiling
-  (`node._RELAY_BLOCK_MAX_LEN`), larger than a frame — and pasted into the
-  console of the machine you are sitting at anyway.
 * **Chat and fleet's own page surfaces.** Relayed by path, each behind a grant
   of its own: chat's with `apps`, fleet's with `full` — the one grant that
   makes a managed node a jump host. What those apps choose to expose *as

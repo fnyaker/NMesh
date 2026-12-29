@@ -4,7 +4,8 @@ The network, on the console: who is in it, letting a machine in, getting in.
 Three views of the console's Network section — Members, Invite, Join — and what
 they share: the one reading of ``members.status`` (``NET``) and the sentences for
 a refusal. The node decides everything; each reason it gives is a key
-(``invite.why.*``, ``join.why.*``) and the sentence says what to do next.
+(``net.why.*``, ``invite.why.*``, ``join.why.*``) and the sentence says what to do
+next. ``NET`` carries the first rows of each list; ``members.list`` gives the rest.
 
 Two kinds of invitation exist (``Docs/Design/protocol-v2.md`` §8): a short code
 to write down, and a long text or ``.nmesh`` file. One field takes both, and says
@@ -34,7 +35,9 @@ HTML = """
             <fieldset id="net-known-block" class="bare stack" hidden>
               <legend data-i18n="net.known">Tick the machines that are yours</legend>
               <p class="muted small" data-i18n="net.known_hint">They are already in your version 1 network. Leave out any machine you do not recognise: it will not become a member.</p>
-              <div id="net-known" class="net-rows"></div>
+              <input id="net-find-known" class="net-find" type="search" maxlength="128" autocomplete="off" spellcheck="false" hidden placeholder="Name, or start of the identifier" aria-label="Name, or start of the identifier" data-i18n-attr="placeholder:net.find;aria-label:net.find">
+            <div id="net-known" class="net-rows"></div>
+              <div id="net-page-known" class="pager" hidden></div>
             </fieldset>
             <div class="notice warn"><span id="net-backup-text"></span></div>
             <label class="check"><input id="net-backup" type="checkbox">
@@ -62,11 +65,22 @@ HTML = """
         <article id="net-members-card" class="card" hidden>
           <div class="card-head"><div class="grow"><h2 data-i18n="net.members">Members</h2>
             <div class="sub" id="net-count"></div></div></div>
-          <div class="card-body"><div id="net-members" class="net-rows"></div></div>
+          <div class="card-body"><input id="net-find-members" class="net-find" type="search" maxlength="128" autocomplete="off" spellcheck="false" hidden placeholder="Name, or start of the identifier" aria-label="Name, or start of the identifier" data-i18n-attr="placeholder:net.find;aria-label:net.find">
+            <div id="net-members" class="net-rows"></div>
+            <div id="net-page-members" class="pager" hidden></div></div>
+        </article>
+        <article id="net-old-card" class="card" hidden>
+          <div class="card-head"><div class="grow"><h2 data-i18n="net.old">Machines of version 1 not let in yet</h2>
+            <div class="sub" data-i18n="net.old_sub">They work for now, thanks to their old membership only. Accept those you recognise, or they will be cut off when version 1 is closed.</div></div></div>
+          <div class="card-body"><input id="net-find-old" class="net-find" type="search" maxlength="128" autocomplete="off" spellcheck="false" hidden placeholder="Name, or start of the identifier" aria-label="Name, or start of the identifier" data-i18n-attr="placeholder:net.find;aria-label:net.find">
+            <div id="net-old" class="net-rows"></div>
+            <div id="net-page-old" class="pager" hidden></div></div>
         </article>
         <article id="net-bans-card" class="card" hidden>
           <div class="card-head"><div class="grow"><h2 data-i18n="net.bans">Banned machines</h2></div></div>
-          <div class="card-body"><div id="net-bans" class="net-rows"></div></div>
+          <div class="card-body"><input id="net-find-bans" class="net-find" type="search" maxlength="128" autocomplete="off" spellcheck="false" hidden placeholder="Name, or start of the identifier" aria-label="Name, or start of the identifier" data-i18n-attr="placeholder:net.find;aria-label:net.find">
+            <div id="net-bans" class="net-rows"></div>
+            <div id="net-page-bans" class="pager" hidden></div></div>
         </article>
         <article id="net-upgrade" class="card" hidden>
           <div class="card-head"><div class="grow"><h2 data-i18n="net.upgrade">Finish moving to version 2</h2>
@@ -79,7 +93,9 @@ HTML = """
             <div class="btn-row"><button id="net-commit"></button><span id="net-commit-state" class="muted small"></span></div>
             <h3 data-i18n="net.step_close">3. Close version 1</h3>
             <p id="net-close-text" class="muted small"></p>
+            <input id="net-find-late" class="net-find" type="search" maxlength="128" autocomplete="off" spellcheck="false" hidden placeholder="Name, or start of the identifier" aria-label="Name, or start of the identifier" data-i18n-attr="placeholder:net.find;aria-label:net.find">
             <div id="net-not-ready" class="net-rows"></div>
+            <div id="net-page-late" class="pager" hidden></div>
             <div class="btn-row"><button id="net-close" class="danger" data-i18n="net.close_do">Close version 1</button></div>
           </div>
         </article>
@@ -149,7 +165,8 @@ HTML = """
           <div id="invite-problem" class="notice warn" role="alert" hidden>
             <div class="stack"><p id="invite-problem-text"></p>
               <div class="btn-row"><button id="invite-try-lan" data-i18n="invite.try_lan">Make one for this local network</button>
-              <button id="invite-try-long" data-i18n="invite.try_long">Make a long invitation instead</button></div></div>
+              <button id="invite-try-long" data-i18n="invite.try_long">Make a long invitation instead</button>
+              <button id="invite-try-address" data-i18n="invite.try_address">I know the address of this machine</button></div></div>
           </div>
           <article id="invite-made" class="card" tabindex="-1" hidden aria-labelledby="invite-made-title">
             <div class="card-head"><div class="grow"><h2 id="invite-made-title"></h2>
@@ -187,9 +204,18 @@ HTML = """
                 <legend data-i18n="invite.hosts">Machines that answer long invitations</legend>
                 <p class="muted small" data-i18n="invite.hosts_hint">A new machine needs one of them switched on to get in. Machines that may invite always answer.</p>
                 <div class="notice warn"><span data-i18n="invite.hosts_warning">Tick only machines you trust fully: a machine that answers could let strangers in for up to 60 days.</span></div>
+                <input id="invite-find" class="net-find" type="search" maxlength="128" autocomplete="off" spellcheck="false" hidden placeholder="Name, or start of the identifier" aria-label="Name, or start of the identifier" data-i18n-attr="placeholder:net.find;aria-label:net.find">
                 <div id="invite-hosts" class="net-rows"></div>
+                <p id="invite-hosts-more" class="muted small" hidden></p>
                 <p id="invite-hosts-msg" class="msg" role="status"></p>
               </fieldset>
+              <details id="invite-advanced"><summary data-i18n="invite.advanced">Advanced: give the address yourself</summary>
+                <div class="stack">
+                  <label class="field"><span data-i18n="invite.address">Address of this machine, seen from outside</span>
+                    <input id="invite-address" class="mono" maxlength="1000" autocomplete="off" spellcheck="false" placeholder="203.0.113.5:9000" aria-describedby="invite-address-hint">
+                    <span id="invite-address-hint" class="hint" data-i18n="invite.address_hint">Only if you opened a port on your router towards this machine and know its address on the Internet. This machine alone will let the new one in.</span></label>
+                  <div class="notice warn"><span data-i18n="invite.address_warning">Nobody checks this address. If it is wrong, the invitation is made all the same and does not work.</span></div>
+                </div></details>
             </div>
           </details>
           <article class="card">
@@ -240,12 +266,15 @@ CSS = """
 #invite-choices{grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr))}
 .net-rows .who{flex:1 1 220px;min-width:0;overflow-wrap:anywhere}
 .net-rows .who .sub{display:block;font-size:var(--fs-xs);color:var(--text-muted)}
+.net-find{width:100%;max-width:420px;margin-bottom:var(--s-3)}
 .net-mark{letter-spacing:.08em;white-space:nowrap}
 .net-mark-line{display:flex;align-items:baseline;gap:var(--s-3)}
 .net-mark-line .net-mark{font-size:var(--fs-2xl)}
 #net-title,#invite-network{overflow-wrap:anywhere}
 #join-card.over{outline:2px dashed var(--accent);outline-offset:2px}
 #join-fixed mark{background:var(--warn);color:var(--surface);border-radius:3px;padding:0 1px}
+#invite-advanced>.stack{margin-top:var(--s-3)}
+#confirm-body .field{margin-top:var(--s-3)}
 legend{padding:0;font-weight:620;margin-bottom:var(--s-2)}
 """
 
@@ -282,7 +311,9 @@ function whyText(family, why, params, spare){
 }
 function refusal(answer){
   const why = (answer.detail || {}).why;
-  if(why) return whyText("invite", why, {}, answer.error);
+  if(why) return whyText(STRINGS["invite.why." + why] != null ? "invite" : "net", why, {},
+                         answer.error);
+  if(answer.code === "failed") return t("net.why.failed");
   if(answer.code === "refused") return t("net.no_right");
   if(answer.code === "unavailable") return t("net.no_answer");
   return t("net.refused", {reason: answer.error || t("common.unknown")});
@@ -293,7 +324,7 @@ let NET_ERROR = "";
 async function loadNet(){
   try{
     const answer = await CHANNEL.ask("members.status");
-    if(answer.ok){ NET = answer.data; NET_ERROR = ""; }
+    if(answer.ok){ NET = answer.data; NET_ERROR = ""; await turnPages(); }
     else NET_ERROR = refusal(answer);
   }catch(error){
     if(isStale(error)) return;
@@ -302,7 +333,10 @@ async function loadNet(){
   paintNet();
 }
 function forgetNet(){
-  NET = null; NET_ERROR = ""; NET_IGNORED.clear();
+  NET = null; NET_ERROR = ""; NET_IGNORED.clear(); NET_TICKED.clear(); GIVEN_UP.clear();
+  for(const page of Object.values(NET_PAGES)) Object.assign(page, {query:"", offset:0, rows:null});
+  $$(".net-find").forEach((field) => { field.value = ""; });
+  $("invite-address").value = "";
   hideInvitation(); stopScan();
   JOIN_TURN += 1; JOIN_READING += 1;
   $("join-text").value = ""; $("join-fix").hidden = true; setMessage("join-read", "");
@@ -325,6 +359,53 @@ document.addEventListener("click", (event) => {
   if(go) ROUTER.go("network", go.dataset.go);
 });
 
+// ---- lists longer than a page ------------------------------------------------
+// `of` is the node's name for the list; `rows` is null while the first page, the
+// one that came with `members.status`, is the one shown.
+const NET_LIMIT = 20;
+const netPage = (of) => ({of, query:"", offset:0, limit:NET_LIMIT, total:0, rows:null});
+const NET_PAGES = {members:netPage("members"), bans:netPage("bans"), known:netPage("known"),
+                   old:netPage("known"), late:netPage("not_ready")};
+const netCount = (of) => {
+  const counts = (NET || {}).counts || {};
+  return counts[of] != null ? counts[of] : ((NET || {})[of] || []).length;
+};
+const netRows = (name) => NET_PAGES[name].rows || (NET || {})[NET_PAGES[name].of] || [];
+async function turnPage(page){
+  const {query, offset} = page;
+  if(!query && !offset){ page.rows = null; page.total = netCount(page.of); return; }
+  const answer = await CHANNEL.ask("members.list", {of:page.of, query, offset, limit:page.limit});
+  if(query !== page.query || offset !== page.offset) return;      // typed on since
+  if(!answer.ok){ setMessage("net-msg", refusal(answer), true); return; }
+  if(offset && offset >= answer.data.total){ page.offset = 0; return turnPage(page); }
+  page.rows = answer.data.rows; page.total = answer.data.total;
+}
+const turnPages = () => Promise.all(Object.values(NET_PAGES).map(turnPage));
+async function showPage(page){
+  try{ await turnPage(page); }
+  catch(error){ if(!isStale(error)) setMessage("net-msg", t("net.no_answer"), true); return; }
+  paintNet();
+}
+// The search and the pages of one list, there only when it needs them.
+function paintPages(){
+  for(const [name, page] of Object.entries(NET_PAGES)){
+    const long = netCount(page.of) > page.limit;
+    $("net-find-" + name).hidden = !long;
+    $("net-page-" + name).hidden = !long;
+    if(long) paintPager(page, "net-page-" + name, () => showPage(page));
+  }
+}
+const nobodyFound = (name) => NET_PAGES[name].query && !netRows(name).length
+  ? '<p class="muted">' + esc(t("net.find_none")) + "</p>" : "";
+for(const [name, page] of Object.entries(NET_PAGES))
+  $("net-find-" + name).addEventListener("input", debounce(() => {
+    page.query = $("net-find-" + name).value.trim(); page.offset = 0; showPage(page);
+  }, 250));
+// The field sits in a form that founds a network: Enter there is no answer to that.
+$("net-find-known").addEventListener("keydown", (event) => {
+  if(event.key === "Enter") event.preventDefault();
+});
+
 // ---- where this machine stands ---------------------------------------------
 const inNetwork = () => !!(NET && NET.adopted);
 // What is wrong with it, for the bar on every page; null when nothing is.
@@ -338,7 +419,7 @@ function netNotice(net, trust){
   if(net.banned) return {tone:"danger", go:"members", head:t("net.bar_banned")};
   if(net.membership == null && !net.legacy_allowed)
     return {tone:"danger", go:"members", head:t("net.bar_expired")};
-  const own = (net.members || []).find((row) => row.self);
+  const own = net.own || (net.members || []).find((row) => row.self);
   if(own && own.expires_at && secondsLeft(own.expires_at) <= 3 * 86400)
     return {tone:"warn", go:"members",
             head:t("net.bar_expires", {date:fmtDate(own.expires_at)})};
@@ -356,8 +437,8 @@ function paintStandingBar(){
 
 // ---- the page --------------------------------------------------------------
 const NET_IGNORED = new Set();
-const ROLE_NAMES = {root:"net.role_root", inviter:"net.role_inviter", member:"net.role_member"};
-const ROLE_ORDER = {root:0, inviter:1, member:2};
+const ROLE_NAMES = {root:"net.role_root", inviter:"net.role_inviter",
+                    retired:"net.role_retired", member:"net.role_member"};
 const act = (what, key, label, tone) =>
   '<button class="sm' + (tone ? " " + tone : "") + '" data-net-act="' + what +
   '" data-key="' + esc(key) + '">' + esc(t(label)) + "</button>";
@@ -365,19 +446,24 @@ const act = (what, key, label, tone) =>
 function memberActs(net, row){
   if(row.self || row.role === "root") return "";
   let out = "";
-  if(net.is_root && row.role === "member") out += act("designate", row.key, "net.designate");
+  const plain = row.role === "member" || row.role === "retired";
+  if(net.is_root && plain) out += act("designate", row.key, "net.designate");
   if(net.is_root && row.role === "inviter")
     out += act("retire", row.key, "net.retire") + act("remove", row.key, "net.remove", "danger");
-  if(net.may_invite && row.role === "member") out += act("ban", row.key, "net.ban", "danger");
+  if(net.is_root && row.retired) out += act("drop", row.key, "net.drop");
+  if(net.may_invite && plain) out += act("ban", row.key, "net.ban", "danger");
   return out;
 }
 function memberHTML(net, row){
   const old = net.legacy_allowed && !row.committed;
   return '<div><span class="who">' + esc(netWho(row)) +
     (row.expires_at ? '<span class="sub">' +
-      esc(t("net.until", {date:fmtDate(row.expires_at)})) + "</span>" : "") + "</span>" +
+      esc(t("net.until", {date:fmtDate(row.expires_at)})) + "</span>"
+     : row.role === "retired" ? '<span class="sub">' + esc(t("net.retired_out")) + "</span>" : "") +
+    "</span>" +
     (row.self ? badge(t("net.this_one"), "accent") : "") +
-    badge(t(ROLE_NAMES[row.role] || "common.unknown"), row.role === "member" ? "" : "info") +
+    badge(t(ROLE_NAMES[row.role] || "common.unknown"),
+          row.role === "root" || row.role === "inviter" ? "info" : "") +
     (old ? badge(t("net.v1_open"), "warn") : "") +
     memberActs(net, row) + "</div>";
 }
@@ -397,6 +483,7 @@ function paintNet(){
   $("net-elsewhere").hidden = !elsewhere;
   if(elsewhere) $("net-elsewhere-text").textContent =
     t("net.elsewhere_text", {node: shortId(net.other_root)});
+  if(net) paintPages();
   $("net-create-card").hidden = !out || elsewhere;
   if(out && !elsewhere) paintCreate(net);
   $("net-leave").hidden = !adopted;
@@ -406,23 +493,26 @@ function paintNet(){
     (out && trust.standing && trust.standing !== "none")));
   $("net-settings").hidden = !(adopted && net.is_root);
   if(!adopted){
-    ["net-unknown-card", "net-bans-card", "net-upgrade"].forEach((id) => { $(id).hidden = true; });
+    ["net-unknown-card", "net-bans-card", "net-old-card", "net-upgrade"].forEach((id) => { $(id).hidden = true; });
     return;
   }
-  const members = (net.members || []).slice().sort((a, b) =>
-    (ROLE_ORDER[a.role] - ROLE_ORDER[b.role]) || netWho(a).localeCompare(netWho(b)));
   $("net-title").textContent = plainName(net.name);
   $("net-mark").textContent = inFours(net.mark);
   $("net-role").textContent = t(net.banned ? "net.you_banned" : net.is_root ? "net.you_root"
     : net.may_invite ? "net.you_inviter" : net.membership === 2 ? "net.you_new"
     : net.membership == null ? "net.you_out" : "net.you_member");
   $("net-invite").hidden = !net.may_invite;
-  $("net-count").textContent = plural(members.length, "machine");
-  setHTML("net-members", members.map((row) => memberHTML(net, row)).join(""));
-  const bans = net.bans || [];
-  $("net-bans-card").hidden = !bans.length;
-  setHTML("net-bans", bans.map((row) => '<div><span class="who">' + esc(netWho(row)) +
-    "</span>" + (net.may_invite ? act("unban", row.key, "net.unban") : "") + "</div>").join(""));
+  $("net-count").textContent = plural(netCount("members"), "machine");
+  setHTML("net-members", netRows("members").map((row) => memberHTML(net, row)).join("") +
+    nobodyFound("members"));
+  $("net-bans-card").hidden = !netCount("bans");
+  setHTML("net-bans", netRows("bans").map((row) => '<div><span class="who">' + esc(netWho(row)) +
+    "</span>" + (net.may_invite ? act("unban", row.key, "net.unban") : "") +
+    (net.is_root && row.retired ? act("drop", row.key, "net.drop") : "") + "</div>").join("") +
+    nobodyFound("bans"));
+  $("net-old-card").hidden = !(net.may_invite && netCount("known"));
+  setHTML("net-old", netRows("old").map((row) => '<div><span class="who">' + esc(netWho(row)) +
+    "</span>" + act("accept", row.node, "net.accept") + "</div>").join("") + nobodyFound("old"));
   const unknown = net.may_invite
     ? (net.unrecognised || []).filter((row) => !NET_IGNORED.has(row.key)) : [];
   $("net-unknown-card").hidden = !unknown.length;
@@ -452,13 +542,21 @@ async function findKeyFile(){
 function paintCreate(net){
   if(NET_KEY_FILE === null) findKeyFile();
   $("net-backup-text").textContent = t("net.backup", {file: NET_KEY_FILE || "node.key"});
-  const known = net.known || [];
-  $("net-known-block").hidden = !known.length;
-  // Drawn once for one set of machines: a repaint must not lose the ticks.
-  paintLive("net-known", known.map((row) => row.node + "=" + (row.name || "")).join("|"), () =>
+  const known = netRows("known");
+  $("net-known-block").hidden = !netCount("known");
+  // Drawn once for one set of machines: a repaint must not take the focus away.
+  paintLive("net-known", JSON.stringify([NET_PAGES.known.query,
+                                         known.map((row) => [row.node, row.name])]), () =>
     known.map((row) => '<label class="check"><input type="checkbox" value="' + esc(row.node) +
-      '"><span class="who">' + esc(netWho(row)) + "</span></label>").join(""), {});
+      '"' + (NET_TICKED.has(row.node) ? " checked" : "") + '><span class="who">' +
+      esc(netWho(row)) + "</span></label>").join("") + nobodyFound("known"), {});
 }
+// The machines ticked, on every page of the list. More than one decision takes
+// can be accepted afterwards, one by one.
+const NET_TICKED = new Set(), NET_AT_ONCE = 256;
+$("net-known").addEventListener("change", (event) => {
+  NET_TICKED[event.target.checked ? "add" : "delete"](event.target.value);
+});
 $("net-create").addEventListener("submit", async (event) => {
   event.preventDefault();
   const name = $("net-name").value.trim();
@@ -468,7 +566,9 @@ $("net-create").addEventListener("submit", async (event) => {
   if(!name) return say("net.name_missing", "net-name");
   if(new TextEncoder().encode(name).length > 64) return say("net.name_long", "net-name");
   if(!$("net-backup").checked) return say("net.backup_missing", "net-backup");
-  const members = $$("#net-known input:checked").map((box) => box.value);
+  const members = [...NET_TICKED];
+  if(members.length > NET_AT_ONCE) return setMessage("net-create-msg",
+    t("net.known_most", {count: NET_AT_ONCE}), true);
   setMessage("net-create-msg", t("net.working"));
   await netDo("members.create", {name, members}, event.submitter, "net-create-msg", "net.created");
 });
@@ -496,8 +596,27 @@ async function netDo(op, params, button, where, done){
 const ask = (title, text, label, danger, extra) => confirmAction({
   title: t(title), danger, confirmLabel: t(label),
   body: "<p>" + esc(text) + "</p>" + (extra || "")});
-const findMember = (key) => [...(NET.members || []), ...(NET.bans || [])]
-  .find((row) => row.key === key) || {node:key, name:""};
+const findMember = (key) => Object.keys(NET_PAGES).flatMap(netRows)
+  .find((row) => row.key === key || row.node === key) || {node:key.slice(0, 40), name:""};
+// What only that machine vouched for falls with it: the members it let in, shown
+// first, and kept only if somebody recognises them. True once it was done.
+async function undoing(op, key, button, text){
+  const answer = await CHANNEL.ask("members.falls_with", {node:key});
+  if(!answer.ok){ setMessage("net-msg", refusal(answer), true); return; }
+  const falls = answer.data.members || [], bans = answer.data.bans || [];
+  const more = ((answer.data.counts || {}).members || 0) - falls.length;
+  const extra = (falls.length ? "<p>" + esc(t("net.remove_members")) + '</p><div class="net-rows">' +
+      falls.map((row) => '<label class="check"><input type="checkbox" data-net-keep value="' +
+        esc(row.key) + '"><span class="who">' + esc(netWho(row)) + "</span></label>").join("") +
+      "</div>" : "") +
+    (more > 0 ? "<p>" + esc(t("net.remove_more", {count: more})) + "</p>" : "") +
+    (bans.length ? "<p>" + esc(t("net.remove_bans",
+      {list: bans.map(netWho).join(", ")})) + "</p>" : "");
+  if(!await ask("net." + op, t(text, {who: netWho(findMember(key))}), "net." + op, true, extra))
+    return;
+  const keep = $$("#confirm-body [data-net-keep]:checked").map((box) => box.value);
+  return netDo("members.authority", {[op]:[key], keep}, button, "net-msg");
+}
 
 const NET_ACTS = {
   adopt: async (key, button) => {
@@ -515,23 +634,8 @@ const NET_ACTS = {
     if(await ask("net.retire", t("net.retire_ask", {who: netWho(findMember(key))}), "net.retire"))
       return netDo("members.authority", {retire:[key]}, button, "net-msg");
   },
-  // What only that machine vouched for falls with it: the members it let in,
-  // shown first, and kept only if somebody recognises them.
-  remove: async (key, button) => {
-    const answer = await CHANNEL.ask("members.falls_with", {node:key});
-    if(!answer.ok){ setMessage("net-msg", refusal(answer), true); return; }
-    const falls = answer.data.members || [], bans = answer.data.bans || [];
-    const extra = (falls.length ? "<p>" + esc(t("net.remove_members")) + '</p><div class="net-rows">' +
-        falls.map((row) => '<label class="check"><input type="checkbox" data-net-keep value="' +
-          esc(row.key) + '"><span class="who">' + esc(netWho(row)) + "</span></label>").join("") +
-        "</div>" : "") +
-      (bans.length ? "<p>" + esc(t("net.remove_bans",
-        {list: bans.map(netWho).join(", ")})) + "</p>" : "");
-    if(!await ask("net.remove", t("net.remove_ask", {who: netWho(findMember(key))}),
-                  "net.remove", true, extra)) return;
-    const keep = $$("#confirm-body [data-net-keep]:checked").map((box) => box.value);
-    return netDo("members.authority", {remove:[key], keep}, button, "net-msg");
-  },
+  remove: (key, button) => undoing("remove", key, button, "net.remove_ask"),
+  drop: (key, button) => undoing("drop", key, button, "net.drop_ask"),
   ban: async (key, button) => {
     const reasons = '<label class="field"><span data-i18n="console.reason">Reason</span>' +
       '<select id="net-ban-why">' + [[1, "net.ban_stolen"], [2, "net.ban_replaced"],
@@ -548,7 +652,9 @@ const NET_ACTS = {
       return netDo("members.unban", {node:key}, button, "net-msg");
   },
   accept: async (key, button) => {
-    if(await ask("net.accept", t("net.accept_ask", {who: inFours(key.slice(0, 16))}), "net.accept"))
+    const known = netRows("old").find((row) => row.node === key);
+    if(await ask("net.accept", known ? t("net.accept_old", {who: netWho(known)})
+                 : t("net.accept_ask", {who: inFours(key.slice(0, 16))}), "net.accept"))
       return netDo("members.accept", {node:key}, button, "net-msg");
   },
   ignore: (key) => { NET_IGNORED.add(key); paintNet(); },
@@ -583,37 +689,39 @@ $("net-invite").addEventListener("click", () => ROUTER.go("network", "invite"));
 $("net-to-join").addEventListener("click", () => ROUTER.go("network", "join"));
 
 // ---- from version 1 to version 2 -------------------------------------------
-// Machines the closing would leave behind: members that have not confirmed
-// version 2, and those known by a version 1 certificate alone (`known`).
-function notReady(net){
-  const members = new Map((net.members || []).map((row) => [row.key, row]));
-  return {late: (net.not_ready || []).map((key) =>
-            members.get(key) || {key, node:key.slice(0, 40), name:""}),
-          old: net.known || []};
-}
+// Machines the closing would leave behind: members that have not confirmed version
+// 2 (`not_ready`), and those known by a version 1 certificate alone (`known`). The
+// ones given up are held here, name and all, whatever page of the list is shown.
+const GIVEN_UP = new Map();
 function paintUpgrade(net){
   $("net-upgrade").hidden = !net.legacy_allowed;
   if(!net.legacy_allowed) return;
   $("net-commit").textContent = t(net.committed ? "net.commit_undo" : "net.commit_do");
   $("net-commit").className = net.committed ? "" : "primary";
   $("net-commit-state").textContent = net.committed ? t("net.commit_is") : "";
-  const {late, old} = notReady(net);
-  const alone = (net.inviters || 0) < 2;
+  const late = netRows("late"), alone = (net.inviters || 0) < 2;
   $("net-close-text").textContent = t(!net.is_root ? "net.close_elsewhere"
-    : alone ? "net.close_alone" : late.length || old.length ? "net.close_late" : "net.close_ready");
+    : alone ? "net.close_alone" : netCount("not_ready") ? "net.close_late"
+    : netCount("known") ? "net.close_old" : "net.close_ready");
   $("net-close").hidden = !net.is_root;
   $("net-close").disabled = alone;
-  if(!net.is_root){ setHTML("net-not-ready", ""); delete $("net-not-ready").dataset.shape; return; }
-  paintLive("net-not-ready", JSON.stringify([late, old]), () =>
+  if(!net.is_root){
+    setHTML("net-not-ready", ""); delete $("net-not-ready").dataset.shape;
+    $("net-find-late").hidden = $("net-page-late").hidden = true;
+    return;
+  }
+  paintLive("net-not-ready", JSON.stringify([NET_PAGES.late.query, late]), () =>
     late.map((row) => row.self ? '<div><span class="who">' + esc(netWho(row)) +
       '<span class="sub">' + esc(t("net.commit_first")) + "</span></span></div>"
-      : '<label class="check"><input type="checkbox" value="' + esc(row.key) +
-      '"><span class="who">' + esc(netWho(row)) + '<span class="sub">' +
-      esc(t("net.give_up")) + "</span></span></label>").join("") +
-    old.map((row) => '<div><span class="who">' + esc(netWho(row)) + '<span class="sub">' +
-      esc(t("net.old_member")) + "</span></span>" +
-      act("accept", row.node, "net.accept") + "</div>").join(""), {});
+      : '<label class="check"><input type="checkbox" value="' + esc(row.key) + '"' +
+      (GIVEN_UP.has(row.key) ? " checked" : "") + '><span class="who">' + esc(netWho(row)) +
+      '<span class="sub">' + esc(t("net.give_up")) + "</span></span></label>").join("") +
+    nobodyFound("late"), {});
 }
+$("net-not-ready").addEventListener("change", (event) => {
+  const key = event.target.value;
+  if(event.target.checked) GIVEN_UP.set(key, netWho(findMember(key))); else GIVEN_UP.delete(key);
+});
 $("net-commit").addEventListener("click", async (event) => {
   const button = event.currentTarget, on = !NET.committed;
   if(await ask(on ? "net.commit_do" : "net.commit_undo",
@@ -622,18 +730,20 @@ $("net-commit").addEventListener("click", async (event) => {
     await netDo("members.commit", {on}, button, "net-msg");
 });
 $("net-close").addEventListener("click", async (event) => {
-  const button = event.currentTarget, {late, old} = notReady(NET);
-  const given_up = $$("#net-not-ready input:checked").map((box) => box.value);
-  const left = late.filter((row) => !given_up.includes(row.key));
-  if(left.length){
-    setMessage("net-msg", t("net.close_waiting", {list: left.map(netWho).join(", ")}), true);
+  const button = event.currentTarget, late = netCount("not_ready");
+  const left = netRows("late").filter((row) => !GIVEN_UP.has(row.key)).map(netWho);
+  if(left.length || GIVEN_UP.size < late){
+    setMessage("net-msg", t("net.close_waiting",
+      {list: left.join(", ") || plural(late - GIVEN_UP.size, "machine")}), true);
     $("net-msg").scrollIntoView({block:"nearest"});
     return;
   }
-  const lost = late.concat(old).map(netWho);
+  const old = netRows("old").map(netWho), more = netCount("known") - old.length;
+  const lost = [...GIVEN_UP.values(), ...old, ...(more > 0 ? [plural(more, "machine")] : [])];
   if(await ask("net.close_do", lost.length ? t("net.close_ask_lost", {list: lost.join(", ")})
                : t("net.close_ask"), "net.close_do", true))
-    await netDo("members.authority", {legacy_allowed:false, given_up}, button, "net-msg");
+    await netDo("members.authority", {legacy_allowed:false, given_up:[...GIVEN_UP.keys()]},
+                button, "net-msg");
 });
 
 // ---- inviting --------------------------------------------------------------
@@ -656,21 +766,27 @@ function paintInvitePanel(){
   $("invite-panel").hidden = !may;
   $("invite-not-allowed").hidden = !inNetwork() || may;
   if(inNetwork() && !may){
-    const able = (NET.members || []).filter((row) => row.role !== "member").map(netWho);
+    const able = (NET.officers || NET.members || [])
+      .filter((row) => row.role === "root" || row.role === "inviter").map(netWho);
     $("invite-who").textContent = t("invite.who_can", {list: able.join(", ")});
   }
 }
 async function makeInvitation(form, lan, button){
   if(INVITING) return;
   INVITING = true;
-  const buttons = ["invite-short", "invite-long", "invite-try-lan", "invite-try-long"].map($);
+  // An address given by hand is this machine's on the Internet: it says more
+  // than "this local network only", which is another way out of the same trouble.
+  const addresses = lan ? "" : $("invite-address").value.trim();
+  const buttons = ["invite-short", "invite-long", "invite-try-lan", "invite-try-long",
+                   "invite-try-address"].map($);
   hideInvitation();
-  setMessage("invite-progress", t(lan ? "invite.making_lan" : "invite.making"));
+  setMessage("invite-progress", t(addresses ? "invite.making_address"
+    : lan ? "invite.making_lan" : "invite.making"));
   buttons.forEach((each) => { each.disabled = true; });
   button.setAttribute("aria-busy", "true");
   let problem = null;
   try{
-    const answer = await CHANNEL.ask("invite.create", {form, lan,
+    const answer = await CHANNEL.ask("invite.create", {form, lan, ...(addresses ? {addresses} : {}),
       seconds: Number($("invite-" + form + "-for").value), label: $("invite-label").value.trim()});
     if(answer.ok) showInvitation(answer.data); else problem = answer;
   }catch(error){
@@ -688,6 +804,7 @@ async function makeInvitation(form, lan, button){
 // nobody outside can reach us, a long invitation when a short one asks for more
 // than this network can prove.
 const NEEDS_REACH = ["no_host", "no_witness", "no_ipv4"];
+const NEEDS_ADDRESS = ["no_host", "no_witness", "address"];
 const LONG_HELPS = ["no_witness", "no_ipv4", "host_silent", "host_refused", "host_full", "clock"];
 function showInviteProblem(form, lan, answer){
   const why = (answer.detail || {}).why || "";
@@ -696,6 +813,7 @@ function showInviteProblem(form, lan, answer){
   $("invite-try-lan").dataset.form = form;
   $("invite-try-long").hidden = form === "long" || !LONG_HELPS.includes(why);
   $("invite-try-long").dataset.lan = lan ? "1" : "";
+  $("invite-try-address").hidden = lan || !NEEDS_ADDRESS.includes(why);
   $("invite-problem").hidden = false;
 }
 function hideInvitation(){
@@ -746,6 +864,17 @@ $("invite-try-lan").addEventListener("click", (event) =>
   makeInvitation(event.currentTarget.dataset.form, true, $("invite-" + event.currentTarget.dataset.form)));
 $("invite-try-long").addEventListener("click", (event) =>
   makeInvitation("long", !!event.currentTarget.dataset.lan, $("invite-long")));
+$("invite-try-address").addEventListener("click", () => {
+  $("invite-more").open = $("invite-advanced").open = true;
+  $("invite-lan").checked = false;
+  $("invite-address").focus();
+  $("invite-advanced").scrollIntoView({block:"nearest"});
+});
+// The two say opposite things: whoever sets one means it.
+$("invite-address").addEventListener("input", () => { $("invite-lan").checked = false; });
+$("invite-lan").addEventListener("change", () => {
+  if($("invite-lan").checked) $("invite-address").value = "";
+});
 $("invite-done").addEventListener("click", hideInvitation);
 $("invite-copy").addEventListener("click", () => MADE &&
   copyText(MADE.form === "short" ? inFours(MADE.text) : MADE.text));
@@ -799,11 +928,18 @@ $("invite-list").addEventListener("click", async (event) => {
 
 // ---- who answers a newcomer ------------------------------------------------
 async function loadHosts(){
+  const query = $("invite-find").value.trim();
   try{
-    const answer = await CHANNEL.ask("invite.hosts");
-    if(answer.ok) paintHosts(answer.data.hosts || []);
+    const answer = await CHANNEL.ask("invite.hosts", {query});
+    if(!answer.ok || query !== $("invite-find").value.trim()) return;
+    const rows = answer.data.hosts || [], more = (answer.data.total || 0) - rows.length;
+    paintHosts(rows);
+    if(more > 0) $("invite-find").hidden = false;
+    $("invite-hosts-more").hidden = !(more > 0);
+    $("invite-hosts-more").textContent = more > 0 ? t("invite.hosts_more", {count: more}) : "";
   }catch(_){}
 }
+$("invite-find").addEventListener("input", debounce(loadHosts, 250));
 function paintHosts(rows){
   setHTML("invite-hosts", rows.map((row) => '<label class="check"><input type="checkbox" value="' +
     esc(row.key) + '"' + (row.office ? " checked disabled" : row.ticked ? " checked" : "") +
@@ -822,7 +958,7 @@ $("invite-hosts").addEventListener("change", async () => {
   try{
     const answer = await CHANNEL.ask("invite.set_hosts", {keys});
     setMessage("invite-hosts-msg", answer.ok ? t("common.saved") : refusal(answer), !answer.ok);
-    if(answer.ok) paintHosts(answer.data.hosts || []); else loadHosts();
+    loadHosts();
   }catch(error){ if(!isStale(error)) setMessage("invite-hosts-msg", t("net.no_answer"), true); }
 });
 
@@ -970,7 +1106,9 @@ function showJoinEnd(state, quiet){
     esc(whyText("join", state.why, {}, state.detail)) + "</p>" +
     (tried.length ? '<details class="only-expert"><summary>' + esc(t("join.tried")) + "</summary><ul>" +
       tried.map((row) => '<li class="small">' + esc(plainName(row.uri) + " — " +
-        plainName(row.detail || row.why)) + "</li>").join("") + "</ul></details>" : "") +
+        whyText("join", row.why, {}, plainName(row.detail))) +
+        (row.detail ? ' <code class="muted">' + esc(plainName(row.detail)) + "</code>" : "") +
+        "</li>").join("") + "</ul></details>" : "") +
     "</div></div>");
 }
 $("join-result").addEventListener("click", (event) => {

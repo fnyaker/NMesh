@@ -44,6 +44,7 @@ import socket
 import ssl
 import sys
 import time
+import unicodedata
 from urllib.parse import urlsplit
 
 DEFAULT_URL = "https://127.0.0.1:8787"
@@ -272,12 +273,20 @@ def emit(value, as_json: bool) -> None:
         print(value)
 
 
+def plain(text) -> str:
+    """Words somebody else may have chosen, without what a terminal would act on
+    or a reader could not see: escapes, line breaks, marks of direction."""
+    return "".join("\ufffd" if unicodedata.category(c) in
+                   ("Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp") else c
+                   for c in str(text))
+
+
 def table(rows, columns) -> None:
     """Aligned words, no ornament (the charter's rule for terminal output)."""
     if not rows:
         print("(none)")
         return
-    cells = [[str(row.get(key, "") if row.get(key) is not None else "")
+    cells = [[plain(row.get(key, "") if row.get(key) is not None else "")
               for key, _ in columns] for row in rows]
     widths = [max(len(title), *(len(line[index]) for line in cells))
               for index, (_, title) in enumerate(columns)]
@@ -816,8 +825,8 @@ def cmd_fleet(args, console: Console) -> int:
 
 # -- the network: who is in, and how to get in --------------------------------
 
-# Every `why` of `mesh/invites.py` and `proto2/codes.py`, for whoever is in front
-# of the terminal: what happened, then what to do. `tests/test_nmeshctl.py` holds
+# Every `why` of `mesh/invites.py`, `mesh/network.py`, `proto2/codes.py` and
+# `proto2/registry.py`, for whoever is in front of the terminal: what happened, then what to do. `tests/test_nmeshctl.py` holds
 # the list to theirs.
 WHY = {
     # The text itself.
@@ -834,8 +843,8 @@ WHY = {
               "with the one you were given.",
     "character": "The code contains a character that no code has. Compare it with "
                  "the one you were given.",
-    "address": "The address in this code cannot be used. Compare it with the one "
-               "you were given, or ask for a new one.",
+    "address": "This address cannot be used. In a code you were given: compare it, "
+               "or ask for a new one. After --address: write it as 203.0.113.5:9000.",
     "confirm": "A mistake was corrected in the code. Compare it with the one you "
                "were given, then run the command again with --yes.",
     # Joining.
@@ -859,8 +868,8 @@ WHY = {
     "refused": "The other machine refused. Ask for a new invitation.",
     "too_old": "The two machines run versions of NMesh that are too far apart. "
                "Update both, then try again.",
-    "failed": "Joining stopped on an internal error. Try again; this node's log "
-              "says more: nmeshctl logs query",
+    "failed": "That did not work. Look again at how things stand (nmeshctl "
+              "members), then try again; the log says more: nmeshctl logs query",
     # Inviting.
     "form": "An invitation is short or long.",
     "no_network": "This machine belongs to no network yet. Start one with: "
@@ -887,6 +896,27 @@ WHY = {
                     "invitation. Check that it is up to date and in the network.",
     "clock": "The clocks of the two machines differ too much. Set them both right, "
              "then try again.",
+    # Deciding who is in.
+    "elsewhere": "This machine is in the version 1 network of another one. Create "
+                 "the network on that machine: this one will follow by itself.",
+    "root_only": "Only the main machine of the network, the one that started it, can "
+                 "do this. Run the command there.",
+    "root": "The main machine of the network already has every right, and cannot be "
+            "banned.",
+    "not_banned": "There is no ban of this machine's to lift. One made by another "
+                  "machine is lifted there, or on the main machine.",
+    "name": "This name cannot be used: it is empty, too long, or holds a character "
+            "nobody can see. Choose another.",
+    "changed": "The rights of that machine have changed in the meantime. Look at "
+               "them with: nmeshctl members",
+    "alone": "First let a second machine invite: nmeshctl members designate NODE",
+    "not_ready": "Some machines would be cut off: they have not confirmed version 2. "
+                 "Confirm it there (nmeshctl members commit --on), or give them up.",
+    "full": "The list is full. Take off it what is no longer needed, then try again.",
+    "unknown": "This machine is not known here. Look at the list with: nmeshctl "
+               "members",
+    "no_key": "This machine has never been met here. Switch it on, wait until it is "
+              "connected, then try again.",
 }
 INVITE_TIMEOUT = 75.0           # the node checks each address from elsewhere
 JOIN_PATIENCE = 600.0
@@ -918,7 +948,8 @@ def cmd_invite(args, console: Console) -> int:
     made = run_operation(
         console, "invite.create",
         {"form": form, "seconds": round((args.hours or 0) * 3600),
-         "lan": args.lan, "label": args.label or ""},
+         "lan": args.lan, "label": args.label or "",
+         **({"addresses": " ".join(args.address)} if args.address else {})},
         {"timeout": INVITE_TIMEOUT}, quiet=True)
     made.pop("qr_svg", None)
     if args.file:
@@ -937,10 +968,13 @@ def cmd_invite(args, console: Console) -> int:
         print(f"ok  written to {args.file}")
     else:
         print(made["text"])
-    print(f"Lets one machine into \"{made['network']}\" ({made['mark']}), until "
+    print(f"Lets one machine into \"{plain(made['network'])}\" ({made['mark']}), until "
           f"{_date(made['expires_at'])}. Keep it private.", file=sys.stderr)
     if made["lan"]:
         print("It works on this local network only.", file=sys.stderr)
+    elif args.address:
+        print("warning: nobody checked the address you gave. If it is wrong, this "
+              "invitation does not work.", file=sys.stderr)
     elif not all(host.get("checked") for host in made["hosts"]):
         print("warning: no other machine could check these addresses — it may not "
               "work from the Internet", file=sys.stderr)
@@ -976,7 +1010,7 @@ def _why_not(answer: dict) -> CtlError:
         message = (f"No code contains {answer['character']!r}. Compare it with the "
                    "one you were given.")
     if answer.get("detail"):
-        message += f"\n  detail: {answer['detail']}"
+        message += f"\n  detail: {plain(answer['detail'])}"
     return CtlError(message)
 
 
@@ -1002,7 +1036,7 @@ def cmd_join(args, console: Console) -> int:
         tried = status.get("tried") or []
         if not args.json:
             for row in tried[said:]:
-                print(f"  {row['uri']}  {str(row['why']).replace('_', ' ')}",
+                print(f"  {plain(row['uri'])}  {str(row['why']).replace('_', ' ')}",
                       file=sys.stderr)
         said = len(tried)
         if not status.get("running"):
@@ -1014,7 +1048,7 @@ def cmd_join(args, console: Console) -> int:
         return EXIT_OK if status.get("ok") else EXIT_FAILED
     if not status.get("ok"):
         raise _why_not(status)
-    print(f"ok  this machine is in the network \"{status['network']}\"")
+    print(f"ok  this machine is in the network \"{plain(status['network'])}\"")
     print(f"Its mark is {status['mark']}: the machine that invited you must show "
           "the same.")
     return EXIT_OK
@@ -1046,15 +1080,15 @@ def cmd_network(args, console: Console) -> int:
             raise CtlError("no such network was offered" if not found else
                            "several networks have that name: use the mark")
         run_operation(console, "members.adopt", {"net": found[0]["net"]}, None)
-        print(f"ok  this machine is in \"{found[0]['name']}\"")
+        print(f"ok  this machine is in \"{plain(found[0]['name'])}\"")
         return EXIT_OK
     if action == "leave":
         if not state.get("adopted"):
             raise CtlError("this machine belongs to no network")
-        confirm(f"Leave \"{state['name']}\"? Coming back takes a new invitation.",
+        confirm(f"Leave \"{plain(state['name'])}\"? Coming back takes a new invitation.",
                 args)
         run_operation(console, "members.leave", {}, None)
-        print(f"ok  this machine left \"{state['name']}\"")
+        print(f"ok  this machine left \"{plain(state['name'])}\"")
         return EXIT_OK
     if args.json:
         emit(state, True)
@@ -1062,26 +1096,56 @@ def cmd_network(args, console: Console) -> int:
     if not state.get("adopted"):
         print("This machine belongs to no network.")
         for row in state.get("offers") or []:
-            print(f"  offered: {row['name']} ({row['mark']}) — "
+            print(f"  offered: {plain(row['name'])} ({row['mark']}) — "
                   f"nmeshctl network adopt {row['mark']}")
         return EXIT_OK
-    print(f"network   {state['name']}")
+    print(f"network   {plain(state['name'])}")
     print(f"mark      {state['mark']}")
-    print(f"members   {len(state['members'])}")
+    print(f"members   {_count(state, 'members')}")
     print("this one  " + ("started the network" if state["is_root"] else
                           "may invite" if state["may_invite"] else "is a member")
           + (", and is banned" if state["banned"] else ""))
     print("protocol  " + ("1 and 2" if state["legacy_allowed"] else "2 only"))
     if state["unrecognised"]:
-        print(f"waiting   {len(state['unrecognised'])} machine(s) nobody vouches "
+        print(f"waiting   {_count(state, 'unrecognised')} machine(s) nobody vouches "
               "for — nmeshctl members")
+    if state["may_invite"] and state.get("known"):
+        print(f"version 1 {_count(state, 'known')} machine(s) not let in yet — "
+              "nmeshctl members, then: nmeshctl members accept NODE")
     return EXIT_OK
 
 
-def _machines(state: dict) -> list:
-    return (list(state.get("members") or []) + list(state.get("bans") or [])
-            + [{"key": row["key"], "node": row["key"][:40], "role": "not recognised"}
-               for row in state.get("unrecognised") or []])
+# The lists of machines a network has, and what a row of each is when the node
+# does not say. One answer carries the first rows of each: the rest is asked for.
+_LISTS = (("members", ""), ("bans", "banned"), ("unrecognised", "not recognised"),
+          ("known", "version 1 only"))
+_PAGE = 100                     # rows of one answer (`listing.MAX_LIMIT`)
+
+
+def _count(state: dict, of: str) -> int:
+    held = len(state.get(of) or [])
+    return max(held, (state.get("counts") or {}).get(of) or 0)
+
+
+def _rows(console: Console, state: dict, of: str, query: str = ""):
+    """Every row of one list, or those ``query`` finds, however many there are."""
+    rows = list(state.get(of) or [])
+    if len(rows) >= _count(state, of):
+        yield from rows
+        return
+    offset, total = 0, 1
+    while offset < total:
+        page = run_operation(console, "members.list", {
+            "of": of, "query": query, "offset": offset, "limit": _PAGE}, None)
+        yield from page["rows"]
+        offset, total = offset + _PAGE, page["total"]
+
+
+def _machines(console: Console, state: dict, query: str = "") -> list:
+    return [{**row, "key": row.get("key") or row["node"],
+             "node": row.get("node") or row["key"][:40],
+             "role": row.get("role") or role}
+            for of, role in _LISTS for row in _rows(console, state, of, query)]
 
 
 def _machine(console: Console, wanted: str) -> str:
@@ -1089,7 +1153,7 @@ def _machine(console: Console, wanted: str) -> str:
     low = (wanted or "").strip().lower()
     if _NODE_WORD.match(low):
         return low
-    found = {row["key"] for row in _machines(_network(console))
+    found = {row["key"] for row in _machines(console, _network(console), low)
              if (len(low) >= 4 and row["key"].startswith(low))
              or low and low == str(row.get("name") or "").lower()}
     if len(found) == 1:
@@ -1098,16 +1162,37 @@ def _machine(console: Console, wanted: str) -> str:
                    f"{wanted!r} names several machines — use the id")
 
 
+def _confirm_drop(console: Console, key: str, args) -> None:
+    """What only that machine vouched for goes with it: said before."""
+    falls = run_operation(console, "members.falls_with", {"node": key}, None)
+    lost = [plain(row.get("name") or row["node"]) for row in falls["members"]]
+    counts = falls.get("counts") or {}
+    if lost:
+        print(f"Only {key[:40]} let in {counts.get('members') or len(lost)} "
+              "machine(s), which will be out of the network:", file=sys.stderr)
+        for name in lost:
+            print(f"  {name}", file=sys.stderr)
+        print("To keep one: nmeshctl members accept NODE, first.", file=sys.stderr)
+    if falls["bans"]:
+        print(f"{counts.get('bans') or len(falls['bans'])} ban(s) it made will be "
+              "lifted.", file=sys.stderr)
+    confirm(f"Take {key[:40]} off the list?", args)
+
+
 def cmd_members(args, console: Console) -> int:
     if args.action == "list":
-        state = _network(console)
+        rows = _machines(console, _network(console))
+        low = (args.target or "").strip().lower()
+        rows = [row for row in rows if low in str(row.get("name") or "").lower()
+                or row["key"].startswith(low)]
         if args.json:
-            emit(_machines(state), True)
+            emit(rows, True)
             return EXIT_OK
         table([{**row, "until": _date(row.get("expires_at")),
+                "role": _ROLE_WORDS.get(row["role"], row["role"]),
                 "name": (row.get("name") or "") + (" (this one)" if row.get("self")
                                                    else "")}
-               for row in _machines(state)],
+               for row in rows],
               (("node", "MACHINE"), ("name", "NAME"), ("role", "ROLE"),
                ("until", "UNTIL")))
         return EXIT_OK
@@ -1116,12 +1201,15 @@ def cmd_members(args, console: Console) -> int:
     key = _machine(console, args.target)
     if args.action == "ban":
         confirm(f"Put {key[:40]} out of the network?", args)
+    if args.action == "drop":
+        _confirm_drop(console, key, args)
     op, params, done = {
         "ban": ("ban", {"node": key}, "is banned"),
         "unban": ("unban", {"node": key}, "is no longer banned"),
         "accept": ("accept", {"node": key}, "is a member"),
         "designate": ("authority", {"designate": [key]}, "may now invite"),
         "retire": ("authority", {"retire": [key]}, "may no longer invite"),
+        "drop": ("authority", {"drop": [key]}, "is off the list"),
     }[args.action]
     run_operation(console, "members." + op, params, None)
     print(f"ok  {key[:40]} {done}")
@@ -1143,7 +1231,10 @@ FLEET_ACTIONS = ("requests", "approve", "deny", "operators", "grant", "revoke",
                  "managed", "request", "drop", "caps")
 COMMANDS = ("login", "logout", "status", "ops", "call", "remote", "fleet", "link")
 NETWORK_ACTIONS = ("status", "create", "adopt", "rename", "leave")
-MEMBER_ACTIONS = ("list", "ban", "unban", "accept", "designate", "retire")
+MEMBER_ACTIONS = ("list", "ban", "unban", "accept", "designate", "retire", "drop")
+# The role the node gives a row, for a reader.
+_ROLE_WORDS = {"root": "main machine", "inviter": "may invite",
+               "retired": "no longer invites"}
 
 
 def is_shortcut(words: list) -> bool:
@@ -1159,7 +1250,10 @@ def is_shortcut(words: list) -> bool:
     if words[0] == "network":
         return second in ("",) + NETWORK_ACTIONS
     if words[0] == "members":
-        return second in ("", "list") or (
+        # `list` is an operation too, whose arguments have names: --of, --offset…
+        return second in ("", "list") and not any(
+            word.startswith("--") and word != "--yes" or "=" in word
+            for word in words[2:]) or (
             second in MEMBER_ACTIONS and not any(
                 word.startswith("--node") or word.startswith("node=")
                 for word in words[2:]))
@@ -1215,6 +1309,9 @@ def build_parser() -> argparse.ArgumentParser:
                              "most)")
     invite.add_argument("--lan", action="store_true",
                         help="for a machine on the same local network")
+    invite.add_argument("--address", action="append", metavar="HOST:PORT",
+                        help="where this very machine answers on the Internet, when "
+                             "no other can find out. It is not checked. Up to four")
     invite.add_argument("--label", help="a note for yourself: who it is for")
     invite.add_argument("--file", help="write the text to this new file (.nmesh)")
 
@@ -1234,7 +1331,8 @@ def build_parser() -> argparse.ArgumentParser:
     members = sub.add_parser("members", help="who is in the network")
     members.add_argument("action", nargs="?", default="list",
                          choices=MEMBER_ACTIONS)
-    members.add_argument("target", nargs="?", help="an id, its start, or a name")
+    members.add_argument("target", nargs="?", help="an id, its start, or a name; "
+                                                   "for list, what to look for")
 
     link = sub.add_parser("link", help="how one machine is spoken to")
     link.add_argument("action", choices=("forget-v2",),

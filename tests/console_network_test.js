@@ -114,6 +114,9 @@ const SCENARIOS = {
     await host.waitForFunction(() => document.querySelectorAll('#net-members .who').length === 2,
                                null, {timeout: 20000});
     await look(host, 'network'); await named(host, 'network');
+    // Two members and no link would still not be a network of one.
+    check('not alone in it', await host.evaluate(() => {
+      paintFirstRun({...STATE, node_count: 0}); return document.getElementById('first-run').hidden; }));
     // Banned, then let back.
     await host.click('[data-net-act="ban"]');
     await host.click('#confirm-ok');
