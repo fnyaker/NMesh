@@ -2,17 +2,10 @@
 
 `src/app_perms.py` · `src/data_connector.py` · `src/control/modules/apps.py`
 
-An app used to get one of two answers: everything the data connector offers — its
-own section of the mesh, a drawer, a DHT namespace, names, the node's signature on
-an assertion — for holding the connector's token, and two grants beside it
-(`logs`, `links`) that an operator ticked on the Apps page. That was enough while
-the apps were the two that ship with the node. It stops being enough the moment an
-app can **drive** the node — call the operations the console calls, or replace one
-of them — because "it holds the token" is then the whole answer to "may it restart
-this machine?".
-
-So permissions are **named**, arranged in a **tree**, **asked for** in a manifest
-and **granted by a person**.
+What an app may do is a list of **named** permissions, arranged in a **tree**,
+**asked for** in the app's manifest and **granted by a person** on the console's
+**Apps** page. Read this before you write an app that needs more than messages and
+storage, or before you grant something you are unsure of.
 
 ## The tree
 
@@ -31,8 +24,8 @@ manifest that asks for something else is told which name it got wrong.
 | `report` | normal | reporting a node that abuses it (never answered) |
 | `readstate` | sensitive | **everything below** — what the console shows, without changing any of it |
 | `readstate.node` | sensitive | version, uptime, addresses, links, known nodes, names |
-| `readstate.links` | sensitive | the links alone — a medium, a latency, an age (was the `links` grant) |
-| `readstate.logs` | sensitive | the whole log, the core's and every app's (was the `logs` grant) |
+| `readstate.links` | sensitive | the links alone — a medium, a latency, an age |
+| `readstate.logs` | sensitive | the whole log, the core's and every app's |
 | `readstate.alerts` | sensitive | the notice board |
 | `readstate.trace` | sensitive | the protocol trace |
 | `readstate.config` | sensitive | settings and transport options |
@@ -61,11 +54,9 @@ said two contradictory things, and the narrower one is kept.
 
 **Three levels, by blast radius.**
 
-- *normal* — what every connector client always had. Allowed when the manifest asks
-  for it, and for an app with **no manifest at all** (every app written before
-  manifests existed — an upgrade must not take its section away). An operator can
-  still take one back.
-- *sensitive* — reading this node's state. Off until a person grants it.
+- *normal* — allowed when the manifest asks for it, and for an app with **no
+  manifest at all**. An operator can still take one back.
+- *sensitive* — reading this node's state or the address books. Off until a person grants it.
 - *dangerous* — driving the node or replacing what it does. Off until granted, and
   the page says what it means before the switch moves.
 
@@ -111,10 +102,9 @@ An app says what it wants, and why. At install time from its package — a
 ## Who an app is: its own token
 
 A grant is held by an **app id**, so it is only as good as the proof that the
-client asking *is* that app. The connector's shared token cannot be that proof:
-it only says "a local process". So each app has **its
-own token**, derived from a secret the node keeps (`<data>/connector.secret`, mode
-0600, never sent anywhere):
+client asking *is* that app. The connector's shared token only says "a local
+process", so each app has **its own token**, derived from a secret the node keeps
+(`<data>/connector.secret`, mode 0600, never sent anywhere):
 
 ```
 token_for(app_id) = "app-" ‖ base64url(HMAC-SHA256(secret, "nmesh-app-token\0" ‖ app_id)[:24])
@@ -208,19 +198,27 @@ reply = await client.control("node.restart")    # {"ok": false, "code": "refused
 
 ## Apps that declare nothing: their page's routes
 
-Chat and fleet declare a handful of operations; most of what they do lives behind
-the routes their own pages call. Writing each again as an operation would be a
-second implementation of every one, so the routes are **read from what the browser
-is sent** (`src/app_web.py`): the bundle the console serves for the page is scanned
-for the calls it makes — `api("/api/chat/send", "POST", …)` — with the method each
-uses. What the page can do is, by construction, what is offered:
+Most of what chat, contacts and fleet do lives behind the routes their own pages
+call. Those routes are **read from what the browser is sent** (`src/app_web.py`),
+with the method each uses:
 
 - `web.routes` lists them, per app with a page that is running;
 - `web.request` calls one, exactly as listed (method and path), replayed over the
   loopback against this console under a session that exists for that one call.
 
-`web.request` **never leaves this machine** — a managed node is not a jump host,
-and this would make it one — and an app reaches it only with `control.appweb`.
+`web.request` **never leaves this machine**, and an app reaches it only with
+`control.appweb`.
+
+> **`control.appweb` is worth the whole machine.** It gives what the apps' pages
+> give a person in front of them: chat's conversations and files, the address books
+> (without `contacts.read` being granted), and, where Fleet holds the rights, a
+> terminal, files and Docker on the machines it manages, and the console passwords
+> of the machines it installed. Give it to nothing you would not seat at your
+> console.
+
+Three acts stay a person's alone and are never offered: accepting a request for
+access, changing what another node may do here, and installing on new machines
+(`/api/fleet/approve`, `/api/fleet/caps-set`, `/api/fleet/provision`).
 
 ## Modding
 
@@ -254,15 +252,15 @@ mercy of:
   `modding` back takes every hook with it at once.
 - **What says what the node is cannot be modded**: `apps.*`, `control.*`, `jobs.*`
   and `web.*`. A mod that could rewrite the catalogue or a grant could hide itself
-  from the page that exists to show it. the Developer page marks every modded
+  from the page that exists to show it. The Developer page marks every modded
   operation with the app that mods it.
 
 ## In the console
 
-*Apps → Installed*: each app's card says how many permissions it asked for and how
-many it holds; **Permissions** opens the list — only what it asked for, each with
-its level, the node's description and the app's own reason. A dangerous one asks
-for confirmation first. *Connected apps* lists every app that is not built in and
+**Apps**: each app's card says how many permissions it asked for and how many it
+holds; **Permissions** opens the list — only what it asked for, each with its level,
+the node's description and the app's own reason. A dangerous one asks for
+confirmation first. *Connected apps* lists every app that is not built in and
 declared a manifest: attached now (with its own token or only the shared one),
 installed with a `nmesh.json`, or remembered from before; it is where an app's
 connector token is read (this machine only) and where an app is forgotten.
@@ -276,8 +274,8 @@ address books, and when a person has not answered yet it shows the question the
 way a phone does: *Allow*, *Read only*, *Not now* (the last is remembered in that
 browser only).
 
-*Advanced → Developer*: every endpoint, what it does, the permission an app needs,
-and the MCP tool it becomes.
+**Advanced → Developer** (expert view): every endpoint, what it does, the permission
+an app needs, and the MCP tool it becomes.
 
 ## Control-plane operations
 
@@ -302,6 +300,4 @@ the grants a person made; beside them, `own`, the ids that ever connected with
 their own token (at most `MAX_PROVED`, the oldest first out). Bounded (`MAX_APPS` = 64; the app with no grant seen
 longest ago goes first, a built-in never). Read defensively: a corrupt file, a grant
 that is not the literal `true`, an id that is not 16 lowercase hex characters, a
-permission that does not exist — each is nothing granted, never a crash. The two
-grants of `apps.json` (`logs`, `links`) are carried over once, as they were, and
-never again after an operator changes them.
+permission that does not exist — each is nothing granted, never a crash.
