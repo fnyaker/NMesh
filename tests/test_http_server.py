@@ -11,6 +11,7 @@ import asyncio
 import pathlib
 import re
 import socket
+import time
 
 import pytest
 
@@ -214,3 +215,144 @@ class TestTheCiphersOffered:
         finally:
             console.stop()
             await node.stop()
+
+
+def _speak(sock: socket.socket, text: str) -> None:
+    sock.sendall(text.encode("ascii"))
+
+
+async def _plain_console():
+    node = MeshNode(transport_manager=make_manager())
+    console = WebConsole(node, host="127.0.0.1", port=0, use_tls=False, password=PW)
+    console.start(loop=asyncio.get_running_loop())
+    return node, console
+
+
+def _drip(sock: socket.socket, piece: bytes, seconds: float) -> bool:
+    """Send ``piece`` again and again; did the other end hang up in time?"""
+    end = time.monotonic() + seconds
+    sock.settimeout(0.05)
+    while time.monotonic() < end:
+        try:
+            sock.sendall(piece)
+            if sock.recv(4096) == b"":
+                return True
+        except TimeoutError:
+            continue
+        except OSError:
+            return True
+    return False
+
+
+class TestAClientThatSpeaksSlowly:
+    """A socket timeout starts again at every byte: one byte now and then held
+    a connection for ever, and thirty-two of them the whole address."""
+
+    async def test_a_head_that_never_ends_is_let_go(self, monkeypatch):
+        monkeypatch.setattr(webconsole, "CONNECTION_TIMEOUT", 0.6)
+        node, console = await _plain_console()
+        sock = _silent(console)
+        try:
+            _speak(sock, "GET / HTTP/1.1\r\nX-Pad: ")
+            assert await asyncio.to_thread(_drip, sock, b"a", 5.0)
+        finally:
+            sock.close()
+            console.stop()
+            await node.stop()
+
+    async def test_a_body_under_the_slowest_link_is_let_go(self, monkeypatch):
+        monkeypatch.setattr(webconsole, "CONNECTION_TIMEOUT", 0.6)
+        monkeypatch.setattr(http_server, "MIN_RATE", 100_000)
+        node, console = await _plain_console()
+        sock = _silent(console)
+        try:
+            _speak(sock, "POST /api/login HTTP/1.1\r\nHost: x\r\n"
+                         "Content-Type: application/json\r\n"
+                         "Content-Length: 4000\r\n\r\n{")
+            assert await asyncio.to_thread(_drip, sock, b" ", 5.0)
+        finally:
+            sock.close()
+            console.stop()
+            await node.stop()
+
+    async def test_a_big_body_has_the_time_its_size_needs(self, monkeypatch):
+        monkeypatch.setattr(webconsole, "CONNECTION_TIMEOUT", 0.4)
+        node, console = await _plain_console()
+        sock = _silent(console)
+        body = b'{"password":"%s"}' % PW.encode()
+        body = body + b" " * (4096 - len(body))
+
+        def ask() -> bytes:
+            _speak(sock, "POST /api/login HTTP/1.1\r\nHost: x\r\n"
+                         "Content-Type: application/json\r\n"
+                         f"Content-Length: {len(body)}\r\n\r\n")
+            for at in range(0, len(body), 512):         # 0.8 s in all
+                sock.sendall(body[at:at + 512])
+                time.sleep(0.1)
+            sock.settimeout(5)
+            return sock.recv(4096)
+        try:
+            assert (await asyncio.to_thread(ask)).startswith(b"HTTP/1.1 200")
+        finally:
+            sock.close()
+            console.stop()
+            await node.stop()
+
+
+class TestRoomForTheNextOne:
+    async def test_the_longest_silent_gives_its_place(self, monkeypatch):
+        monkeypatch.setattr(http_server, "MAX_PER_ADDRESS", 3)
+        monkeypatch.setattr(http_server, "IDLE_BEFORE_YIELD", 0.2)
+        node, console = await _plain_console()
+        held = [_silent(console) for _ in range(3)]
+        try:
+            await asyncio.sleep(0.5)
+            status, *_ = await asyncio.to_thread(_request, console, "GET", "/")
+            assert status == 200
+            assert await asyncio.to_thread(_closed_within, held[0], 2.0)
+        finally:
+            for sock in held:
+                sock.close()
+            console.stop()
+            await node.stop()
+
+    async def test_one_that_has_just_come_keeps_it(self, monkeypatch):
+        monkeypatch.setattr(http_server, "MAX_PER_ADDRESS", 2)
+        node, console = await _plain_console()
+        held = [_silent(console) for _ in range(2)]
+        try:
+            await asyncio.sleep(0.2)
+            extra = _silent(console)
+            assert await asyncio.to_thread(_closed_within, extra, 2.0)
+            extra.close()
+            assert not await asyncio.to_thread(_closed_within, held[0], 0.3)
+        finally:
+            for sock in held:
+                sock.close()
+            console.stop()
+            await node.stop()
+
+
+class TestIPv6:
+    async def test_the_console_answers_there(self):
+        if not _has_ipv6():
+            pytest.skip("no IPv6 loopback on this machine")
+        node = MeshNode(transport_manager=make_manager())
+        console = WebConsole(node, host="::1", port=0, use_tls=False, password=PW)
+        console.start(loop=asyncio.get_running_loop())
+        try:
+            assert console.url == f"http://[::1]:{console.port}"
+            status, *_ = await asyncio.to_thread(_request, console, "GET", "/")
+            assert status == 200
+        finally:
+            console.stop()
+            await node.stop()
+
+
+def _has_ipv6() -> bool:
+    try:
+        with socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as probe:
+            probe.bind(("::1", 0))
+        return True
+    except OSError:
+        return False
