@@ -2951,6 +2951,16 @@ the code, and each looked right from reading it.
   Stop, rename aside, create, start, wait `SETTLE`; on any failure the new one
   is deleted and the old one renamed back and restarted. Removing first turns a
   bad image into an outage.
+- **…and cancelling is a failure too.** Only `DockerError` triggered the way
+  back; the app stopping raises `CancelledError`, which left the old container
+  stopped under `…-nmesh-old-…` and nothing under its name. The way back now runs
+  on anything, shielded, and at the next start for a node that was killed. Read
+  what holds the name from the daemon first: a create that was cancelled may
+  still have happened.
+- **A node in a container can be asked to update itself.** `/etc/hostname`,
+  `/etc/hosts` and `/etc/resolv.conf` in `/proc/self/mountinfo` name the container
+  a process is in — only those three: on a Docker *host*, other mounts carry other
+  containers' ids, and with `network_mode: host` the hostname is the machine's.
 - **`docker` on the PATH is not compose.** The CLI is very often installed
   without the compose plugin; `compose_available()` answered from
   `shutil.which("docker")` and offered updates that then failed. Compose is

@@ -916,6 +916,26 @@ image id, is `pinned` and left alone; one that another container shares a networ
 with (`network_mode: container:…`) is refused, because recreating it alone would
 strand its partner.
 
+**Being interrupted puts it back too.** An update cancelled half way (the app
+turned off, the node stopping) does what a failed one does. A node killed outright
+cannot, so `fleet_stacks.recover()`, called once when the app starts, looks for
+containers named `<name>-nmesh-old-<id>` — the id being the container's own is what
+proves the name was given here — whose replacement does not exist, or was created
+and never started, and puts them back. A `-stopped` at the end marks one that was
+not running: it gets its name back and is not started. Where the replacement ran,
+the old one is only left over and is not touched.
+
+**A node never does this to itself.** A node running in a container that can reach
+the daemon would stop its own program before the replacement exists, and
+`restart: unless-stopped` does not bring back what was stopped on purpose. Its own
+container is recognised from the files the runtime mounts into it
+(`/proc/self/mountinfo`), its cgroup, or, when neither names it, its hostname
+against each container's description. Recreating it is refused, and so is anything
+but *start* on its compose project, updating it, or deploying another file under
+its name. Update it from the machine: `docker compose pull && docker compose up
+-d`. A stack that a connected Portainer owns is not concerned: Portainer does the
+work, and survives it.
+
 ### Checking for updates
 
 `check` asks, for each image reference the machine's containers use (at most
