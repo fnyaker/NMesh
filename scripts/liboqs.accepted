@@ -7,3 +7,5 @@
 # GHSA id               why a node cannot reach it
 GHSA-xv6c-h66p-6mfq  LMS/HSS signing; LMS is not compiled (build_liboqs.sh builds ML-KEM-768 and ML-DSA-65 only) and no node calls OQS_SIG_STFL_*. Fixed in 0.17.0.
 GHSA-wh5q-mpc8-67wf  LMS/HSS verification; LMS is not compiled (build_liboqs.sh builds ML-KEM-768 and ML-DSA-65 only) and no node calls OQS_SIG_STFL_*. Fixed in 0.17.0.
+GHSA-4v62-6gqr-8xw7  SLH-DSA verification; SLH-DSA is not compiled (build_liboqs.sh builds ML-KEM-768 and ML-DSA-65 only) and no node verifies with it.
+GHSA-454p-339c-wp9p  CROSS verification; CROSS is not compiled (build_liboqs.sh builds ML-KEM-768 and ML-DSA-65 only) and no node verifies with it.

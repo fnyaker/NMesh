@@ -20,7 +20,7 @@ may still be an adversary.
 - **53 — low — Every new link costs a ~360 kB catch-up burst each way (open)** — open
 - **81 — low — `test_spool_transport::test_bidirectional_over_directory` lost one message, once** — believed fixed, not proven
 - **93 — medium — A liboqs built before the lock, or left in a cache, is reused unproven** — open
-- **115 — medium — liboqs 0.16.0 carries two advisories, in code a node never calls** — fixed for new builds; open for libraries already built
+- **115 — medium — liboqs 0.16.0 carries four advisories, in code a node never calls** — fixed for new builds; open for libraries already built
 - **116 — low — The container runs as root** — open
 - **143 — high — No abuse report made by an app through the connector ever reaches the node** — open
 - **144 — medium — Fleet takes update output and installation progress from a node other than the one asked** — open
@@ -374,7 +374,7 @@ happens is a decision.
 
 ---
 
-## 115 — medium — liboqs 0.16.0 carries two advisories, in code a node never calls
+## 115 — medium — liboqs 0.16.0 carries four advisories, in code a node never calls
 
 > **Status — fixed for new builds; open for libraries already built.** Tests:
 > `tests/test_liboqs_lock.py` (`TestWhatIsCompiled`),
@@ -398,6 +398,11 @@ ML-KEM-768 and ML-DSA-65 (`OQS_MINIMAL_BUILD`), with LMS, XMSS and the hazardous
 signing off by name: 26 MB of library becomes 600 KB, and the unit suite passes
 on it. `audit.yml` now reads liboqs's advisories against the lock every week;
 these two are listed in `scripts/liboqs.accepted` with that reason.
+
+**Two more since** (2026-12) — GHSA-4v62-6gqr-8xw7 (SLH-DSA verification) and
+GHSA-454p-339c-wp9p (CROSS verification), both out-of-bounds reads. Neither
+algorithm is compiled any more, so they are listed with the same reason. A
+library built before that change still holds them, unreachable like the rest.
 
 **Still open** — a library a host built before this change (`start.sh` reuses
 one whose stamp matches the lock) keeps its LMS code until the lock moves; it
@@ -797,7 +802,7 @@ Open. None of them costs a node its identity or its membership.
 | 112 | medium | The image scanner held the Docker socket on a runner about to push | fixed |
 | 113 | medium | A release published an image no test and no scan had seen | fixed |
 | 114 | low | The base image every test ran in was never traced to a build | fixed |
-| 115 | medium | liboqs 0.16.0 carries two advisories, in code a node never calls | fixed for new builds; open for libraries already built |
+| 115 | medium | liboqs 0.16.0 carries four advisories, in code a node never calls | fixed for new builds; open for libraries already built |
 | 116 | low | The container runs as root | open |
 | 117 | high | Fleet never recognised a Portainer stack, and updating one through Portainer erased its environment | fixed |
 | 118 | medium | A stack update was reported failed after 25 seconds while it went on running | fixed |
