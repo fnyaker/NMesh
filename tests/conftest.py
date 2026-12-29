@@ -280,6 +280,9 @@ def _remote_shell_in(argv) -> str | None:
     if not words:
         return None
     program = os.path.basename(words[0])
+    # It reads public keys and signs in nowhere; its last word is its target.
+    if program == "ssh-keyscan" and _is_address(words[-1]) and _stays_here(words[-1]):
+        return None
     if program in _REMOTE_SHELLS:
         return program
     if program in _WRAPPERS:
