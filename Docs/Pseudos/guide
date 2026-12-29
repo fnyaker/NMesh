@@ -33,7 +33,7 @@ it is `alice`.
 
 ## Choosing one
 
-**In the console:** Settings → Identity → *What this node is called*. Type it,
+**In the console:** Settings → *Name of this machine*. Type it,
 press Save. It takes effect immediately — the node signs a new claim and tells
 the mesh — and the node keeps it across a restart on its own (see *Names are
 kept across a restart*). When the node was started from a configuration file the
@@ -81,7 +81,7 @@ misbehaving, and cuts the link if it keeps happening. See
 
 ## Finding somebody
 
-Settings → Identity → *Find a node by name*. Type as much as you know:
+Machines → *Find a machine by name*. Type as much as you know:
 
 - `alice ada` — an exact match ranks first;
 - `ali` — anything starting with it;

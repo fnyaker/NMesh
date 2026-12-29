@@ -23,19 +23,16 @@ may still be an adversary.
 - **115 — medium — liboqs 0.16.0 carries four advisories, in code a node never calls** — fixed for new builds; open for libraries already built
 - **116 — low — The container runs as root** — open
 - **143 — high — No abuse report made by an app through the connector ever reaches the node** — open
-- **144 — medium — Fleet takes update output and installation progress from a node other than the one asked** — open
-- **145 — low — A chat receipt is believed whoever sent it** — open
 - **160 — high — An end-to-end answer can be replayed as a link handshake answer** — open
 - **161 — high — An invitation can be relayed by a machine in the middle** — open
 - **162 — medium — A far end that vanishes is noticed after about 80 seconds** — open
 - **163 — low — An expired member that has issued certificates reads as a root** — open
-- **164 — low — Fleet hides why an invitation could not be made** — open
 - **165 — low — Reading the networks through `ip` or `ifconfig` blocks the loop** — open
 - **166 — low — A manual connect block does not list the public UDP address STUN found** — open
 - **167 — low — A shared-directory peer known before the update is not dialled again** — open
 - **P20 — 128 MiB of DHT and 16 MiB of session store are large defaults** — partly fixed
 
-20 of 176 findings are open or partly open.
+17 of 176 findings are open or partly open.
 
 ## Open findings in full
 
@@ -453,19 +450,6 @@ that has never run, against honest peers of 0.4.123 and before whose large files
 still overflow that allowance. It is to be decided with the rework of the
 sanctions, not slipped into a repair release.
 
-## 144 — medium — Fleet takes update output and installation progress from a node other than the one asked
-
-`FleetApp._on_update_output` and `_on_provision_progress` match the request id
-and not the sender. A managed node that learned another's request id could write
-into that output, or plant a provisioning record. Read in the code, not
-reproduced; the id is random and travels end-to-end encrypted.
-
-## 145 — low — A chat receipt is believed whoever sent it
-
-`ChatBridge._apply_receipt` looks the message up by id and does not compare the
-sender with the conversation. Whoever knows a message id can mark it delivered
-or read. Read in the code, not reproduced.
-
 ---
 
 ## 160 — high — An end-to-end answer can be replayed as a link handshake answer
@@ -529,13 +513,6 @@ out but which invited others is reported as a root, so it is not told that it ha
 expired and `_require_membership` lets it go on inviting.
 
 ---
-
-## 164 — low — Fleet hides why an invitation could not be made
-
-> **Status — open.**
-
-**Where** — `_issue_invitation` in `src/apps/fleet.py` drops the reason the node
-gives, so the page shows a general failure.
 
 ---
 
@@ -653,36 +630,39 @@ the order they were found in; severity is stated per entry as above.
 
 ---
 
-# Found by the test bench (2026-12-29)
-
-Open, held by a strict expected failure that the fix must unmark. The others are
-fixed: 151, 156 and 157 in the index.
-
-- **high — Approving a Fleet request with only an unknown right grants all of
-  it.** The bridge reduces the list to `[]`, which the app reads as "nothing
-  said". `tests/test_refusals_apps.py::TestApprovingFromTheConsole`.
-
 # Found while repairing installation and updates (2026-12-29)
 
 Open. None of them costs a node its identity or its membership.
 
-- **medium — A stale console tab puts old settings back.** The settings page
-  sends every field, not the ones that changed. Open it in two tabs, save a
-  change in one, then save the other: the first change is undone.
-- **medium — Fleet can stop the node's own container.** Updating or removing its
-  own stack is refused, but the single-container action (`fleet_docker.act`)
-  does not make that check: press Stop on the container the node runs in and
-  the machine leaves the mesh.
 - **low — A write of `node.certs` or of the pseudonym book that fails is not
   tried again** until something else changes, and nothing says so. Fill the
   disk, join, free the disk, stop the node with `SIGKILL`.
-- **low — The console listens on IPv4 only.** `console_host = ::1` is reported
-  and retried, never opened.
 - **low — Enrolling a machine already in the ledger resets its log policy**, and
   a full ledger drops the approved request without showing why
   (`fleet_state.add_managed`, `approve_enrolment`).
 - **low — A mount point with a space in its name is missing from Fleet's disk
   status.**
+
+# Found while rebuilding the interface and the apps (2026-12-29)
+
+Open.
+
+- **medium — A contradiction between two package records cannot be verified by
+  somebody else.** `PackageBook` files them as `KIND_RELEASE`, which
+  `equivocation.verify` reads as a release of the core: it answers `None`.
+  Harmless while proofs stay on the node that saw them.
+- **medium — An app that stops reading grows without limit.**
+  `ConnectorClient._inbox` has no ceiling. Read in the code, not reproduced.
+- **low — `fleet_docker._clean_env` and `_clean_mounts` drop a bad entry without
+  a word.** Ask `deploy` for a volume to `no-slash`: the container starts
+  without it. The Fleet page refuses such a line; another caller is not told.
+- **low — A package download is measured after it is whole in memory**, so the
+  only ceiling on the way is the node's 512 MiB (`fetch_app`, `fetch_package`).
+- **low — `transfer.fetch` that runs out of time leaves its download running.**
+- **low — The chat history is rewritten whole for every message and receipt**,
+  on the event loop: a long history makes each message dearer.
+- **low — More than 64 followed logs or link views drop the oldest silently**
+  (`fleet.MAX_INFLIGHT`).
 
 ## Index of every finding
 
@@ -823,8 +803,8 @@ Open. None of them costs a node its identity or its membership.
 | 141 | medium | The console accepted a cookie-borne `POST` from another service on the same host | fixed |
 | 142 | medium | `NMESH_CONSOLE_PASSWORD` was inherited by every program the node started | fixed, except the update preflight in `updater.py` |
 | 143 | high | No abuse report made by an app through the connector ever reaches the node | open |
-| 144 | medium | Fleet takes update output and installation progress from a node other than the one asked | open |
-| 145 | low | A chat receipt is believed whoever sent it | open |
+| 144 | medium | Fleet takes update output and installation progress from a node other than the one asked | fixed |
+| 145 | low | A chat receipt is believed whoever sent it | fixed |
 | 150 | critical | A chain was accepted from anybody who had seen it, on all four handshakes | fixed: `verify_chain_of` (`tests/test_refusals_handshake.py`) |
 | 151 | critical | A host could plant another network's root in the node it invited | fixed: `_chain_holds` (`tests/test_refusals_handshake.py`) |
 | 152 | high | Any member could cut any node off with a revocation of its own | fixed: `reaches` / `known` (`tests/test_node_breaches.py`) |
@@ -839,7 +819,7 @@ Open. None of them costs a node its identity or its membership.
 | 161 | high | An invitation can be relayed by a machine in the middle | open |
 | 162 | medium | A far end that vanishes is noticed after about 80 seconds | open |
 | 163 | low | An expired member that has issued certificates reads as a root | open |
-| 164 | low | Fleet hides why an invitation could not be made | open |
+| 164 | low | Fleet hides why an invitation could not be made | fixed |
 | 165 | low | Reading the networks through `ip` or `ifconfig` blocks the loop | open |
 | 166 | low | A manual connect block does not list the public UDP address STUN found | open |
 | 167 | low | A shared-directory peer known before the update is not dialled again | open |

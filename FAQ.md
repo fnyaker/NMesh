@@ -147,7 +147,7 @@ a relay.
 
 ### Two nodes cannot see each other although the addresses look right
 
-Open the peer's details (**Network → Peers → Details**): the **Addresses** table
+Open the peer's details (**Machines → the machine's name**): the **Addresses** table
 says what each address did — `in-use`, `timeout`, `refused`, `untried` — with
 the reason and the duration. That is nearly always enough to tell "firewall"
 from "wrong address" from "never tried".
@@ -157,7 +157,7 @@ from "wrong address" from "never tried".
 Look at **jitter** and **loss** in the same view, and the transport's own
 counters below them: on UDP, *retransmits* climbing while the RTT looks fine is
 the signature of a path losing packets. The expanded map (click the map on
-Overview) turns those links amber.
+Home) turns those links amber.
 
 ### The console says "Offline" although the machine has internet
 

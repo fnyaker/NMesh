@@ -246,7 +246,7 @@ per operator; a fifth pushes the oldest out and ends it.
 
 In the console, a node that granted it appears in the context selector with no
 "password needed" mark, and switching to it asks for nothing. Once in, the
-ordinary **Settings → Password** page is right there: set a password you know,
+ordinary **Settings → Console password** page is right there: set a password you know,
 and take the right back if you would rather have the two keys again.
 
 ### `apps` and `full` — the apps, and then everything

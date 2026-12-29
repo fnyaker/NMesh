@@ -193,7 +193,7 @@ may do are refused to every app origin, whatever it holds. An app with
 **Internal only, by default.** The connector listens on the loopback (or a Unix
 socket, 0600). Nothing here is reachable from the network unless an app puts it
 there — which is exactly what the MCP app does, deliberately and behind its own
-token ([`../Apps/mcp`](../Apps/mcp)). The **Apps → Internal API** page lists every
+token ([`../Apps/mcp`](../Apps/mcp)). The **Advanced → Developer** page lists every
 endpoint with the permission an app needs for it, the same list the MCP app's tools
 come from.
 
@@ -254,7 +254,7 @@ mercy of:
   `modding` back takes every hook with it at once.
 - **What says what the node is cannot be modded**: `apps.*`, `control.*`, `jobs.*`
   and `web.*`. A mod that could rewrite the catalogue or a grant could hide itself
-  from the page that exists to show it. The Internal API page marks every modded
+  from the page that exists to show it. the Developer page marks every modded
   operation with the app that mods it.
 
 ## In the console
@@ -276,7 +276,7 @@ address books, and when a person has not answered yet it shows the question the
 way a phone does: *Allow*, *Read only*, *Not now* (the last is remembered in that
 browser only).
 
-*Apps → Internal API*: every endpoint, what it does, the permission an app needs,
+*Advanced → Developer*: every endpoint, what it does, the permission an app needs,
 and the MCP tool it becomes.
 
 ## Control-plane operations

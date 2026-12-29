@@ -618,7 +618,7 @@ never fleet's. An app reaches `web.request` only with `control.appweb`.
 
 `apps.api` answers every operation this node exposes — the plane's, the apps',
 and the page routes — with how it is reached, the permission an app needs, any app
-modding it, and the MCP tool it becomes. It is what *Apps → Internal API* shows and
+modding it, and the MCP tool it becomes. It is what *Advanced → Developer* shows and
 the same derivation the MCP app's tools come from (`Docs/Apps/mcp`), so the two
 cannot disagree.
 

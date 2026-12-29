@@ -94,7 +94,7 @@ check the signed version would be decoration.
 
 ## Publishing
 
-Console → **Settings → Updates → Publish this node's code**, or:
+Console → **Advanced → Publishing → Publish this machine's program**, or:
 
 ```python
 info = await node.publish_release(notes="what changed")
@@ -128,7 +128,7 @@ replicates both, which is where work that needs the network belongs.
 
 ## Finding a package
 
-Console → **Settings → Updates → From the mesh**, or **Apps → Find an app**, or
+Console → **Advanced → Publishing → Updates from the network**, or **Apps → Find an app**, or
 any node's details page. Three entry points, one view
 ([`src/webassets/packages.py`](../../src/webassets/packages.py)), and one shape
 of answer.
@@ -434,7 +434,7 @@ the node sign under an identity the file does not carry. Signing picks one by id
 in the publish form; the file's passphrase is asked for at that moment and kept
 nowhere.
 
-Both directions are visible in **Settings → Updates**: the keys held here, the
+Both directions are visible in **Advanced → Publishing**: the keys held here, the
 offers made from here and still standing, and the offers waiting for an answer.
 Accepting asks for a passphrase and a confirmation; refusing is one click and
 tells the sender nothing beyond the offer lapsing.
@@ -617,7 +617,7 @@ real update from ever landing.
 
 ## When this node goes looking
 
-Three settings in `nmesh.conf`, all editable from **Settings → Configuration**:
+Three settings in `nmesh.conf`, all editable from **Advanced → Configuration**:
 
 | Setting | Default | What it decides |
 |---|---|---|

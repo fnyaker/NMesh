@@ -143,7 +143,7 @@ a neighbour a year on) close it:
   certificate from a stranger authenticates nothing anyway (it anchors on a root
   we do not trust), but absorbing one would let any node fill our own bounded
   slot list.
-- `node.trust_status()` puts it on the console (Network → Membership): standing,
+- `node.trust_status()` puts it on the console (Advanced → Trust): standing,
   countdown, issuer, anchor, chain length. A deadline an operator can act on
   rather than a fault they diagnose afterwards.
 - **`standing` is one word for the whole answer**, computed there so nothing
@@ -1093,7 +1093,7 @@ dozen tests, and nothing anywhere names the test.
 Both handlers now call `_refuse_handshake(packet, reason)`. It changes nothing
 on the wire — no reply, no side effect, the packet is still dropped — and
 records the reason for the operator (`node.handshake_refusals()`, shown in the
-console under Network → Reachability). Counted **per reason, never per peer**:
+console under Advanced → Network). Counted **per reason, never per peer**:
 the reasons are this file's own words, so nothing a peer sends can grow the
 store, and `_REFUSALS_KEPT` bounds it regardless. The most recent id refused
 under each reason is kept, which is a fixed 20 bytes.

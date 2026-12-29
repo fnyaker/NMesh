@@ -176,7 +176,7 @@ Every rejection in `_handle_handshake` and `_handle_handshake_ack` was a bare
 made a mesh that would not connect unreadable. Both handlers now call
 `_refuse_handshake(packet, reason)`, which counts the reason (never the peer —
 the vocabulary is ours, so nothing a peer sends can grow the store) and shows it
-in the console under **Network → Reachability → Refused handshakes**.
+in the console under **Advanced → Network → Refused connections**.
 
 Start there. "The certificate chain reaches no root we trust" and "no
 certificate chain was presented" are the two that mean the two nodes are not in
@@ -1178,7 +1178,7 @@ Three stacked causes, all three fixed:
    resets the backoff.
 
 Before/after on two joined nodes at rest: **3036 kbit/s → 2.1 kbit/s**. Found
-with `src/trace.py` (Settings → Protocol trace), locked down by
+with `src/trace.py` (Advanced → Diagnostics), locked down by
 `tests/integration/test_idle_chatter.py` — which includes a "discovery still
 works" test, because a bound must not switch off what it protects.
 
@@ -1883,7 +1883,7 @@ Every one of these showed an empty log or a log that stopped, and none raised.
   grows.
 
 And the one that was not a bug but a gap: the node's own log had a control plane
-and **no page**. Settings → Logs is that page; it was verified in Chromium against
+and **no page**. Advanced → Diagnostics is that page; it was verified in Chromium against
 a node writing lines, not only in the suite.
 
 ## The console's pages: what a repaint quietly destroys

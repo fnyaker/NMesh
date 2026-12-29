@@ -127,7 +127,7 @@ a refused value is reported on the banner and left at its default — a node tha
 refuses to start because a timeout was mistyped is a worse outcome than a node
 running on its default.
 
-The console (Network → Reachability) renders the form **from the declaration**,
+The console (Advanced → Network) renders the form **from the declaration**,
 applies first and writes afterwards: a value the transport refuses never reaches
 the file, or the next startup would refuse it in turn with nobody at the
 keyboard to read why.

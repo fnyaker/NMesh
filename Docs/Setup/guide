@@ -214,7 +214,7 @@ pseudo = Alice Ada
 `pseudo` is validated exactly as the network validates it, so a name the mesh
 would reject is reported here instead of leaving a node running unnamed — see
 [`Docs/Pseudos/guide`](../Pseudos/guide). It is also editable live from the
-console (Settings → Identity), which writes it back to this file.
+console (Settings → Name of this machine), which writes it back to this file.
 
 **When other nodes cannot reach this one.** A node finds its own addresses, and
 announces a public one once another node has dialled it back. In a container it
@@ -301,7 +301,7 @@ incomprehensible file is reported and then set aside, never fatal** — a node
 that refuses to start is a worse outcome than a node on its defaults. The
 problems appear at startup *and* in the console.
 
-Editing from the console: **Settings → Configuration**. The form is built from
+Editing from the console: **Advanced → Configuration**. The form is built from
 what the node declares, never from a list hard-coded in the page — a setting
 added on the node side appears by itself, and a setting the node refuses to
 expose cannot be invented from the browser. Most settings apply to the running
@@ -319,7 +319,7 @@ directions: what is chosen afterwards on the Apps page is kept across restarts
 until the setting moves again. `stun = false` means no packet to a STUN server
 at all, the keepalive of a punched mapping (`punch_keepalive`) included.
 
-**Network → Reachability** writes the same file: hole punching (`no_punch`), the
+**Advanced → Network** writes the same file: hole punching (`no_punch`), the
 NAT keepalive, LAN discovery, UDP (`udp`, `no_udp`), and the addresses listened
 on. The first TCP address is `listen`; removing it sets `no_listen` rather than
 losing it. Every other address goes in `also_listen`, URIs separated by spaces:
@@ -382,7 +382,7 @@ spool.poll_interval = 0.5
 The file carries them **as text and does not validate them**: the medium is the
 only thing that knows what it takes. At startup they are distributed before
 anything listens or dials; a refused value or an unknown scheme comes out as
-`Config warn` and stays at its default. In the console: **Network → Reachability**,
+`Config warn` and stays at its default. In the console: **Advanced → Network**,
 one panel per transport, rendered from what the transport declares. See
 [`Docs/Architecture/transports.md`](../Architecture/transports.md).
 
@@ -837,7 +837,7 @@ milliseconds on each bundled link — which is cheap on Ethernet and expensive o
 a battery, so nothing here is on by default.
 
 Which **media** may be bundled is *not* set here: it is a checkbox per transport
-(`tcp.mlo`, `udp.mlo`, under Network → Reachability, or `tcp.mlo = true` in this
+(`tcp.mlo`, `udp.mlo`, under Advanced → Network, or `tcp.mlo = true` in this
 file), because only the operator knows what a probe ten times a second costs on
 that medium. A transport that does not offer the option at all — the spool, a
 USB stick carried on foot — can never be bundled.

@@ -127,7 +127,7 @@ work out whether its caller is at the keyboard.
 `app_api.operation(name, doc, params, changes=…, permission="contacts.read")`
 says which permission an **app** caller needs; without it the call is the read or
 the change of the apps it always was. The name is kept in the declaration (it
-travels in the catalogue, so the Internal API page shows it) but is **not**
+travels in the catalogue, so the Developer page shows it) but is **not**
 carried by `declare_all`, which is what an app outside the node declares: a
 permission is the node's to name, not a thing a package states about itself.
 

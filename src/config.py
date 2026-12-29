@@ -737,7 +737,7 @@ def language(path: str | None) -> str:
 _HEADER = """\
 # NMesh — node configuration.
 #
-# Written by install.sh and by the web console (Settings → Configuration).
+# Written by install.sh and by the web console (Advanced → Configuration).
 # Command-line flags still win over anything set here. Saved from the console,
 # most settings apply to the running node at once; the console marks the ones
 # that wait for a restart.
@@ -783,7 +783,7 @@ def render(values: dict) -> str:
     transports = values.get("transports") or {}
     if transports:
         out.append("\n# Transport settings. Each medium declares its own; the "
-                   "console\n# (Network → Reachability) renders and validates them.")
+                   "console\n# (Advanced → Network) renders and validates them.")
         for scheme in sorted(transports):
             fields = transports[scheme] or {}
             for name in sorted(fields):

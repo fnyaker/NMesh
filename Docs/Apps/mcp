@@ -87,7 +87,7 @@ ask. Anything else is `-32601`.
 
 ## Connecting a client
 
-*Apps → Internal API → Show the client configuration* prints it, token included:
+*Advanced → Developer → Show the client configuration* prints it, token included:
 
 ```json
 {

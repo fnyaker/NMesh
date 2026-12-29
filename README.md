@@ -138,7 +138,7 @@ identity key is unreadable by any other account on the machine. Use
 | from a checkout (`./start.sh`) | the current directory | `./nmesh.conf` | `./data` |
 
 The configuration file carries **every launch option**. The installer writes it
-and the console edits it (**Settings → Configuration**) — no more opening a
+and the console edits it (**Advanced → Configuration**) — no more opening a
 systemd unit to change a port. It survives updates and reinstalls.
 
 ```bash
@@ -185,7 +185,7 @@ for a dedicated machine.
 A node is identified by its id — twenty bytes from its signing key, unique and
 impossible to choose. Beside it sits a **pseudo**: a name you pick, change
 whenever you like, and see everywhere the node appears (console, chat, fleet).
-Set it in **Settings → Identity**, with `--pseudo`, or in `nmesh.conf`.
+Set it in **Settings → Name of this machine**, with `--pseudo`, or in `nmesh.conf`.
 
 A pseudo is a label, never an identity — names are not unique and decide
 nothing, so the id is always shown with them. What is guaranteed is that nobody
@@ -200,20 +200,22 @@ of its prefixes.
 
 ## Web console
 
-A **responsive** management interface (four sections: Overview, Network, Apps,
-Settings):
+A **responsive** management interface in four screens, plus an *Advanced* one
+that stays hidden until somebody asks for it:
 
-- Overview: local status, live throughput (chart), a **clickable mesh map**
-  (click a node to open its details; click the map itself for a bigger one you
-  can pan and zoom), the table of active peers (direction, session, RTT, bytes).
-- Network: peers and known nodes, reachability, one block per transport (what
-  is bound, what it carries, what it takes), and how to add a node.
-- Apps: installed apps, and **finding one by name**. There is no store: a store
-  is a list, and a list is a thing to flood. You ask for a name and signed
-  records come back.
-- Settings: this node's name and a search for other nodes' names, updates,
-  console password, this browser's preferences, the startup configuration file,
-  diagnostics.
+- **Home**: one sentence of state with the one useful thing to do next, whether
+  other machines can reach this one and why, what wants attention, and the map.
+- **Machines**: who this machine is connected to, a sheet for each (message,
+  manage, test, forget), and *Add a machine*.
+- **Apps**: installed apps and what each may do, and **finding one by name**.
+  There is no store: a store is a list, and a list is a thing to flood. You ask
+  for a name and signed records come back.
+- **Settings**: one page — name, language, theme, energy, password, updates,
+  restart.
+- **Advanced**: network and transports, trust, publishing and keys, the
+  configuration file, diagnostics, and what a developer needs.
+
+A strip says *You are acting on …* whenever the page drives another machine.
 
 → [`Docs/WebConsole/guide`](Docs/WebConsole/guide)
 
