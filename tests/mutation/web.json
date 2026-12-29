@@ -309,5 +309,129 @@
     "tests": [
       "tests/test_settings_rights.py"
     ]
+  },
+  {
+    "id": "C13-streams",
+    "what": "One browser's tabs may hold every change stream again.",
+    "file": "src/webconsole.py",
+    "old": "                other.given_up = True\n",
+    "new": "                pass\n",
+    "tests": [
+      "tests/test_webconsole.py::TestTheChangeStream::test_one_browser_too_many_tabs_gives_up_its_oldest"
+    ]
+  },
+  {
+    "id": "C13-terminals",
+    "what": "One browser's terminals may hold every waiting read again.",
+    "file": "src/webconsole.py",
+    "old": "                    or mine >= _MAX_SHELL_HOLDS_PER_SESSION):",
+    "new": "                    ):",
+    "tests": [
+      "tests/test_webconsole.py::TestTheChangeStream::test_terminals_of_one_browser_leave_room_for_another"
+    ]
+  },
+  {
+    "id": "S24-head",
+    "what": "A request head may arrive one byte at a time for ever.",
+    "file": "src/http_server.py",
+    "old": "            if left <= 0:\n                raise TimeoutError(\"the request took too long to arrive\")\n            patience = left if patience is None else min(patience, left)\n",
+    "new": "",
+    "tests": [
+      "tests/test_http_server.py::TestAClientThatSpeaksSlowly::test_a_head_that_never_ends_is_let_go",
+      "tests/test_http_server.py::TestAClientThatSpeaksSlowly::test_a_body_under_the_slowest_link_is_let_go"
+    ]
+  },
+  {
+    "id": "S24-room",
+    "what": "A silent connection keeps its place against a new one.",
+    "file": "src/http_server.py",
+    "old": "            if now - since < IDLE_BEFORE_YIELD:\n                return None ",
+    "new": "            if True:\n                return None ",
+    "tests": [
+      "tests/test_http_server.py::TestRoomForTheNextOne::test_the_longest_silent_gives_its_place"
+    ]
+  },
+  {
+    "id": "S24-downloads",
+    "what": "Any number of apps may be brought into memory at once.",
+    "file": "src/webconsole.py",
+    "old": "_MAX_FETCHES = 2 ",
+    "new": "_MAX_FETCHES = 99 ",
+    "tests": [
+      "tests/test_webconsole.py::TestApps::test_downloads_at_once_are_few"
+    ]
+  },
+  {
+    "id": "S24-download-size",
+    "what": "An app of any size is encoded whole into one answer.",
+    "file": "src/webconsole.py",
+    "old": "            if sum(map(len, files.values())) > _MAX_DOWNLOAD:",
+    "new": "            if False:",
+    "tests": [
+      "tests/test_webconsole.py::TestApps::test_one_too_big_for_a_page_is_said_to_be"
+    ]
+  },
+  {
+    "id": "C10-discard",
+    "what": "A refused upload is cut off instead of answered.",
+    "file": "src/webconsole.py",
+    "old": "            self.wfile.flush()\n            self.discard_body()\n",
+    "new": "            self.wfile.flush()\n",
+    "tests": [
+      "tests/test_webconsole.py::TestHardening::test_a_whole_file_too_big_still_hears_why"
+    ]
+  },
+  {
+    "id": "C10-noted",
+    "what": "A failure is answered and written down nowhere.",
+    "file": "src/control/causes.py",
+    "old": "    cause = cause_of(exc)\n    faults.note(where, exc)\n",
+    "new": "    cause = cause_of(exc)\n",
+    "tests": [
+      "tests/test_causes.py::TestTheControlPlane::test_a_modules_failure_is_explained_and_noted",
+      "tests/test_causes.py::TestTheConsole::test_a_500_says_why_and_is_written_down"
+    ]
+  },
+  {
+    "id": "stale-tab",
+    "what": "A page may put back a setting that changed since it read it.",
+    "file": "src/control/modules/settings.py",
+    "old": "                moved = revisions.moved_since(revision, before, asked)\n",
+    "new": "                moved = []\n",
+    "tests": [
+      "tests/test_settings_in_force.py::TestTwoTabs::test_the_setting_that_moved_is_refused",
+      "tests/test_settings_in_force.py::TestTwoTabs::test_two_saves_at_once_cannot_both_be_current"
+    ]
+  },
+  {
+    "id": "stale-tab-old",
+    "what": "A page from before revisions may put every old value back.",
+    "file": "src/control/modules/settings.py",
+    "old": "            moved = self._replaced.put_back(sent, before, merged)\n",
+    "new": "            moved = []\n",
+    "tests": [
+      "tests/test_settings_in_force.py::TestAPageFromBeforeRevisions::test_its_whole_form_cannot_put_the_old_values_back",
+      "tests/test_settings_in_force.py::TestAPageFromBeforeRevisions::test_nor_after_a_change_made_outside_the_console"
+    ]
+  },
+  {
+    "id": "C14-fixed",
+    "what": "A setting the command line gives is accepted and changes nothing.",
+    "file": "src/control/modules/settings.py",
+    "old": "                asked.append(name)\n",
+    "new": "                pass\n",
+    "tests": [
+      "tests/test_settings_in_force.py::TestWhatTheCommandLineFixes::test_a_change_is_refused_with_the_reason"
+    ]
+  },
+  {
+    "id": "C14-clear-password",
+    "what": "The console may be opened to the network without TLS from its own form.",
+    "file": "src/control/modules/settings.py",
+    "old": "            and host not in _LOOPBACK):",
+    "new": "            and False):",
+    "tests": [
+      "tests/test_config_live.py"
+    ]
   }
 ]

@@ -310,5 +310,65 @@
     "tests": [
       "tests/test_alerts.py::TestAnAppFillsOnlyItsOwnPlaces"
     ]
+  },
+  {
+    "id": "TC4",
+    "what": "The memory of who spent their allowance grows with every identity.",
+    "file": "src/app_guard.py",
+    "old": "            while len(spent) >= max(1, self._limits[kind].max_senders):\n                spent.popitem(last=False)\n",
+    "new": "",
+    "tests": [
+      "tests/test_app_guard.py::TestTheMemoryOfWhoSpentTheirs"
+    ]
+  },
+  {
+    "id": "E13-node",
+    "what": "A drawer value over 70 KB cuts the app's connection.",
+    "file": "src/data_connector.py",
+    "old": "larger={_STORE_PUT: _MAX_STORE_FRAME}",
+    "new": "larger={}",
+    "tests": [
+      "tests/test_data_connector.py::TestLocalStore::test_the_largest_value_the_drawer_takes_goes_through"
+    ]
+  },
+  {
+    "id": "E13-others",
+    "what": "The larger limit applies to every frame.",
+    "file": "src/data_connector.py",
+    "old": "    if length > larger.get(ftype, limit):\n        raise ValueError(\"frame length out of bounds\")\n",
+    "new": "",
+    "tests": [
+      "tests/test_data_connector.py::TestLocalStore::test_only_a_drawer_value_may_be_that_long"
+    ]
+  },
+  {
+    "id": "E13-old-node",
+    "what": "A node from before is sent a value it hangs up on.",
+    "file": "src/data_connector.py",
+    "old": "len(reason) >= _LEN.size else _OLD_MAX_VALUE)",
+    "new": "len(reason) >= _LEN.size else MAX_VALUE)",
+    "tests": [
+      "tests/test_data_connector.py::TestLocalStore::test_a_node_from_before_is_not_sent_what_it_hangs_up_on"
+    ]
+  },
+  {
+    "id": "M22-proxy",
+    "what": "The MCP bridge hands its token to a proxy named in the environment.",
+    "file": "scripts/nmesh_mcp_stdio.py",
+    "old": "urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)",
+    "new": "urllib.request.build_opener(_NoRedirect)",
+    "tests": [
+      "tests/test_mcp.py::TestWhereTheTokenGoes::test_a_proxy_in_the_environment_never_sees_it"
+    ]
+  },
+  {
+    "id": "M22-redirect",
+    "what": "The MCP bridge follows a redirection with its token.",
+    "file": "scripts/nmesh_mcp_stdio.py",
+    "old": "ProxyHandler({}), _NoRedirect)",
+    "new": "ProxyHandler({}))",
+    "tests": [
+      "tests/test_mcp.py::TestWhereTheTokenGoes::test_a_redirection_is_not_followed"
+    ]
   }
 ]
