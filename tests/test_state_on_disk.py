@@ -276,7 +276,7 @@ class TestIdentity:
         path = str(tmp_path / "node.key")
         CryptoIdentity().save(path)
         identity = CryptoIdentity.load(path)
-        os.chmod(path, 0o644)
+        os.chmod(path, 0o640)
         disk.fills_up()
         identity.save(path)                          # what every start does
         assert os.stat(path).st_mode & 0o777 == 0o600
