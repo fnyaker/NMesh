@@ -304,7 +304,7 @@ class AppAPI:
             except AppAPIError:
                 raise
             except Exception as exc:
-                raise AppAPIError(f"{app}.{name} failed: {type(exc).__name__}") from None
+                raise AppAPIError(f"{app}.{name} failed") from exc
             return result if isinstance(result, dict) else {"result": result}
         handler = getattr(bridge, "api_" + name, None)
         if not callable(handler):
@@ -315,8 +315,10 @@ class AppAPI:
         except AppAPIError:
             raise
         except Exception as exc:
-            # An app that throws must not hand its internals to the caller.
-            raise AppAPIError(f"{app}.{name} failed: {type(exc).__name__}") from None
+            # An app that throws must not hand its internals to the caller:
+            # what it means is for whoever answers a person to say, from the
+            # cause (`src/control/causes.py`).
+            raise AppAPIError(f"{app}.{name} failed") from exc
         return result if isinstance(result, dict) else {"result": result}
 
 

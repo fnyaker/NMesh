@@ -433,5 +433,35 @@
     "tests": [
       "tests/test_config_live.py"
     ]
+  },
+  {
+    "id": "S24-serving",
+    "what": "A connection being served is closed for a new one, as if idle.",
+    "file": "src/http_server.py",
+    "old": "        with self._held_lock:\n            self._waiting.pop(connection, None)\n\n    def _yielding",
+    "new": "        pass\n\n    def _yielding",
+    "tests": [
+      "tests/test_http_server.py::TestRoomForTheNextOne::test_one_being_served_is_never_the_one_to_go"
+    ]
+  },
+  {
+    "id": "S24-slow-reader",
+    "what": "A client that sips at an answer holds its connection for ever.",
+    "file": "src/http_server.py",
+    "old": "                raise TimeoutError(\"the client reads too slowly\")\n",
+    "new": "                pass\n",
+    "tests": [
+      "tests/test_http_server.py::TestRoomForTheNextOne::test_an_answer_nobody_reads_is_given_up"
+    ]
+  },
+  {
+    "id": "C14-refused-live",
+    "what": "A setting the node refused is written down as if it ran.",
+    "file": "src/control/modules/settings.py",
+    "old": "                remember.pop(name, None)\n",
+    "new": "                pass\n",
+    "tests": [
+      "tests/test_settings_in_force.py::TestWhatTheNodeWillNotTake::test_it_is_not_remembered_as_if_it_ran"
+    ]
   }
 ]

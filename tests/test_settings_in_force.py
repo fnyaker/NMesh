@@ -150,6 +150,36 @@ class TestWhatTheCommandLineFixes:
             == node_config.defaults()["leaf_size"]
 
 
+    async def test_moved_from_another_page_it_holds_until_the_next_start(
+            self, node, path):
+        channel = _channel(node, path, {"transport_balance": 50},
+                           ("transport_balance",))
+        reply = await _do(channel, "network.balance", value=80)
+        assert reply["ok"] and reply["result"]["persisted"] is False
+        assert "transport_balance" in reply["result"]["note"]
+        assert "transport_balance" not in node_config.load(path)[0]
+        shown = await _get(channel)
+        assert next(row["value"] for row in shown["settings"]
+                    if row["name"] == "transport_balance") == 80
+
+
+class TestWhatTheNodeWillNotTake:
+    async def test_it_is_not_remembered_as_if_it_ran(self, node, path, monkeypatch):
+        def refuse(*_args, **_kwargs):
+            raise ValueError("not on this machine")
+        monkeypatch.setattr(node, "set_transport_balance", refuse)
+        channel = _channel(node, path)
+        reply = await _save(channel, {"transport_balance": 80, "mlo_always": True})
+        assert reply["ok"], reply
+        assert reply["result"]["applied"] == ["mlo_always"]
+        assert reply["result"]["problems"] \
+            == ["transport_balance: not on this machine"]
+        stored = node_config.load(path)[0]
+        assert stored["mlo_always"] is True
+        assert stored["transport_balance"] \
+            == node_config.defaults()["transport_balance"]
+
+
 class TestTwoTabs:
     async def test_the_setting_that_moved_is_refused(self, node, path):
         channel = _channel(node, path)

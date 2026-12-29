@@ -8,9 +8,11 @@ tests are written from what an unauthenticated client can do, not from the code
 that handles it — connect and be silent, connect in numbers, hang up mid-request.
 """
 import asyncio
+import http.server
 import pathlib
 import re
 import socket
+import threading
 import time
 
 import pytest
@@ -344,6 +346,70 @@ class TestRoomForTheNextOne:
                 sock.close()
             console.stop()
             await node.stop()
+
+
+    async def test_one_being_served_is_never_the_one_to_go(self, monkeypatch):
+        """A page's change stream is quiet for long, and is not idle."""
+        monkeypatch.setattr(http_server, "MAX_PER_ADDRESS", 1)
+        monkeypatch.setattr(http_server, "IDLE_BEFORE_YIELD", 0.0)
+        node, console = await _plain_console()
+        sock = _silent(console)
+        try:
+            token = console._issue_token()
+            _speak(sock, "GET /api/events HTTP/1.1\r\nHost: x\r\n"
+                         f"Authorization: Bearer {token}\r\n\r\n")
+            sock.settimeout(5)
+            got = b""
+            while b"event: ready" not in got:
+                got += await asyncio.to_thread(sock.recv, 4096)
+            extra = _silent(console)
+            assert await asyncio.to_thread(_closed_within, extra, 2.0)
+            extra.close()
+            node._note_change("links")
+            while b"event: change" not in got:
+                piece = await asyncio.to_thread(sock.recv, 4096)
+                assert piece
+                got += piece
+        finally:
+            sock.close()
+            console.stop()
+            await node.stop()
+
+    async def test_an_answer_nobody_reads_is_given_up(self, monkeypatch):
+        monkeypatch.setattr(http_server, "MIN_RATE", 10 ** 9)
+        gone = threading.Event()
+
+        class Big(http.server.BaseHTTPRequestHandler):
+            timeout = 0.5
+
+            def do_GET(self):
+                try:
+                    self.wfile.write(bytes(50_000_000))
+                except TimeoutError as exc:
+                    assert "too slowly" in str(exc)
+                    gone.set()
+                    raise
+
+            def log_message(self, *_args):
+                pass
+        server = HardenedServer(("127.0.0.1", 0), Big)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        sock = socket.create_connection(server.server_address, timeout=5)
+        try:
+            _speak(sock, "GET / HTTP/1.0\r\n\r\n")
+
+            def sip():
+                # Never silent for the socket's timeout, never fast either.
+                while not gone.is_set() and time.monotonic() < end:
+                    sock.recv(256 * 1024)
+                    time.sleep(0.02)
+            end = time.monotonic() + 10
+            await asyncio.to_thread(sip)
+            assert gone.is_set()
+        finally:
+            sock.close()
+            server.shutdown()
+            server.server_close()
 
 
 class TestIPv6:

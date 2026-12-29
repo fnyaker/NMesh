@@ -370,5 +370,25 @@
     "tests": [
       "tests/test_mcp.py::TestWhereTheTokenGoes::test_a_redirection_is_not_followed"
     ]
+  },
+  {
+    "id": "E13-answer",
+    "what": "An app's answer over the frame limit has the node hang up on it.",
+    "file": "src/data_connector.py",
+    "old": "            if len(blob) + 1 > _MAX_FRAME:",
+    "new": "            if False:",
+    "tests": [
+      "tests/test_app_connector.py::TestAnAppsOwnApi::test_an_app_that_breaks_is_said_to_and_stays"
+    ]
+  },
+  {
+    "id": "E13-question",
+    "what": "A request over the frame limit is sent, and ends the connection.",
+    "file": "src/data_connector.py",
+    "old": "            self._fits(req_body)\n",
+    "new": "            pass\n",
+    "tests": [
+      "tests/test_app_connector.py::TestAnAppsOwnApi::test_an_app_that_breaks_is_said_to_and_stays"
+    ]
   }
 ]

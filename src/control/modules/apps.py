@@ -38,6 +38,7 @@ import os
 from ... import app_api
 from ... import app_perms
 from ...app_registry import GRANTS
+from ..causes import refusal
 from ..errors import ControlError
 from ..params import param
 from ..plane import Origin, app_of, carries_apps, operation
@@ -157,7 +158,10 @@ class AppsModule:
         except app_api.AppAPIError as exc:
             # The app's own refusal, in this plane's vocabulary. It is the
             # caller's mistake by construction: the app API refuses exactly
-            # what was not declared, or what would not coerce.
+            # what was not declared, or what would not coerce. With a cause, it
+            # is the app that broke.
+            if exc.__cause__ is not None:
+                raise refusal(exc.__cause__, f"app operation {app}.{op}") from None
             raise ControlError("bad_request", str(exc)) from None
         except Exception:
             raise ControlError("unavailable", "the app is unavailable") from None

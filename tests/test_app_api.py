@@ -222,7 +222,8 @@ class TestDispatch:
             api.call("demo", "boom", {})
         message = str(caught.value)
         assert "secret internal detail" not in message
-        assert "RuntimeError" in message
+        assert message == "demo.boom failed"
+        assert isinstance(caught.value.__cause__, RuntimeError)
 
     def test_a_declared_operation_with_no_handler_says_so(self, api):
         with pytest.raises(AppAPIError):
