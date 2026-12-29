@@ -485,7 +485,7 @@
     "one": "{count} von {total} Berechtigungen erteilt",
     "other": "{count} von {total} Berechtigungen erteilt"
   },
-  "console.also_ask_the_network_for_this_exact": "Auch im Netzwerk nach genau diesem Namen suchen",
+  "console.also_ask_the_network_for_this_exact": "Auch im Netzwerk nach diesem Namen suchen",
   "console.an_app_needs": "Eine App braucht",
   "console.anchor_dropped": "Ihm wird nicht mehr vertraut.",
   "console.anchored_on": "Verankert bei",
@@ -2574,7 +2574,7 @@
   "power_text.4": "Im Ruhezustand werden Verbindungen alle 25 Sekunden getestet. Updates werden bei Benutzung stündlich gesucht. Ungenutzte Verbindungen werden nach acht Minuten geschlossen.",
   "power_text.5": "Etwas ruhiger als die übliche Einstellung. Updates werden jede halbe Stunde gesucht, ungenutzte Verbindungen nach zehn Minuten geschlossen.",
   "power_text.6": "Die übliche Einstellung. Verbindungen werden alle 15 bis 20 Sekunden getestet, Updates alle fünf Minuten gesucht. Ungenutzte Verbindungen werden nach zehn Minuten geschlossen.",
-  "power_text.7": "Verbindungen werden alle zehn Sekunden getestet, und eine laufende wechselt zu einer schnelleren Adresse desselben Rechners, wenn es eine gibt. Ungenutzte Verbindungen bleiben zwanzig Minuten.",
+  "power_text.7": "Verbindungen werden alle zehn Sekunden getestet. Ungenutzte Verbindungen bleiben zwanzig Minuten.",
   "power_text.8": "Zwei Verbindungen zum selben Rechner bleiben gebündelt, auch wenn niemand diesen benutzt, und sind sofort bereit. Ungenutzte Verbindungen bleiben eine halbe Stunde.",
   "power_text.9": "Verbindungen werden im Ruhezustand alle fünf Sekunden getestet, bei Nutzung bis zu zwanzigmal pro Sekunde. Updates werden alle zwei Minuten gesucht. Ungenutzte Verbindungen bleiben eine Stunde.",
   "setting.abuse_halflife": "Zeit, bis ein Verstoß halb so viel zählt (Sekunden)",

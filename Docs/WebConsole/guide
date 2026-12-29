@@ -294,7 +294,7 @@ POST /api/control     Authorization: Bearer <token>
 `control.catalogue` lists the operations with their arguments; `nmeshctl ops` prints them. With
 `X-NMesh-Node: <id>` the same request goes to a machine this one manages: the HTTP status then
 speaks of this console, the answer of that machine. What exists, who may ask, and the older routes kept for
-older consoles: [`../Architecture/control-plane.md`](../Architecture/control-plane.md#what-is-on-the-plane-and-what-is-not-yet).
+older consoles: [`../Architecture/control-plane.md`](../Architecture/control-plane.md#what-is-on-the-plane-and-what-is-not).
 
 What stays outside it:
 

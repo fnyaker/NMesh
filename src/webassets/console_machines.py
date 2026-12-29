@@ -48,7 +48,7 @@ HTML = """      <div data-sub="list" class="stack">
             <div class="toolbar">
               <label class="field grow"><span data-i18n="fleet.name">Name</span>
                 <input id="pseudo-search" type="search" autocomplete="off" spellcheck="false"></label>
-              <button id="pseudo-wide" data-i18n="console.ask_the_network" title="Also search the network for this exact name" data-i18n-attr="title:console.also_ask_the_network_for_this_exact">Search the network</button></div>
+              <button id="pseudo-wide" data-i18n="console.ask_the_network" title="Also search the network for this name" data-i18n-attr="title:console.also_ask_the_network_for_this_exact">Search the network</button></div>
             <div class="table-wrap"><table class="rows">
               <thead><tr><th data-i18n="fleet.name">Name</th><th data-i18n="fleet.node_id">Machine id</th><th></th></tr></thead>
               <tbody id="pseudo-results"></tbody></table></div>

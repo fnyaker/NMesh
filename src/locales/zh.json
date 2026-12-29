@@ -481,7 +481,7 @@
   "console.allowed_of_asked": {
     "other": "共 {total} 项权限，已允许 {count} 项"
   },
-  "console.also_ask_the_network_for_this_exact": "同时在网络中搜索这个完整名称",
+  "console.also_ask_the_network_for_this_exact": "同时在网络中搜索这个名称",
   "console.an_app_needs": "应用需要",
   "console.anchor_dropped": "已不再信任。",
   "console.anchored_on": "锚定于",
@@ -2520,7 +2520,7 @@
   "power_text.4": "空闲时每 25 秒测试一次链路。使用本机时每小时检查一次更新。闲置链路八分钟后关闭。",
   "power_text.5": "活动比通常设置略少。每半小时检查一次更新，闲置链路十分钟后关闭。",
   "power_text.6": "通常设置。每 15 到 20 秒测试一次链路，每五分钟检查一次更新。闲置链路十分钟后关闭。",
-  "power_text.7": "每十秒测试一次链路；若同一台机器有更快的地址，正在使用的链路会切换过去。闲置链路保留二十分钟。",
+  "power_text.7": "每十秒测试一次链路。闲置链路保留二十分钟。",
   "power_text.8": "即使无人使用本机，到同一台机器的两条链路也保持合并，随时可用。闲置链路保留半小时。",
   "power_text.9": "空闲时每五秒测试一次链路，使用时每秒最多二十次。每两分钟检查一次更新。闲置链路保留一小时。",
   "setting.abuse_halflife": "违规权重减半所需时间（秒）",

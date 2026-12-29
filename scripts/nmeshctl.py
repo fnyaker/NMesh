@@ -1887,5 +1887,18 @@ def main(argv=None) -> int:
         return EXIT_FAILED
 
 
+def _run() -> int:
+    """`main`, for a shell: `nmeshctl ops | head` closes the pipe before the end,
+    which is the reader's right and no failure of ours."""
+    try:
+        code = main()
+        sys.stdout.flush()
+        return code
+    except BrokenPipeError:
+        # Python flushes stdout once more on its way out.
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        return EXIT_FAILED
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(_run())

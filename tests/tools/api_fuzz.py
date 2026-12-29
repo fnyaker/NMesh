@@ -125,7 +125,7 @@ def main() -> int:
     args = ap.parse_args()
     rnd = random.Random(args.seed)
     client = Client(args.base)
-    table = routes(args.routes) + [("POST", "/api/control"), ("POST", "/api/trust"),
+    table = routes(args.routes) + [("POST", "/api/control"), ("POST", "/api/password"),
                                    ("POST", "/api/logout-not")]
     findings: list[str] = []
 

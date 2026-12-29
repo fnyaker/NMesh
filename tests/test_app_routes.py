@@ -35,4 +35,4 @@ def test_a_program_is_not_offered_what_a_person_must_answer():
     offered = {route["path"] for route in _WebSurface(Console()).routes()[0]["routes"]}
     assert "/api/fleet/deny" in offered
     assert not offered & {"/api/fleet/approve", "/api/fleet/caps-set",
-                          "/api/fleet/provision"}
+                          "/api/fleet/provision", "/api/fleet/password"}

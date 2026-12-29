@@ -485,7 +485,7 @@
     "one": "{count} autorisation accordée sur {total}",
     "other": "{count} autorisations accordées sur {total}"
   },
-  "console.also_ask_the_network_for_this_exact": "Chercher aussi ce nom exact sur le réseau",
+  "console.also_ask_the_network_for_this_exact": "Chercher aussi ce nom sur le réseau",
   "console.an_app_needs": "Ce dont une app a besoin",
   "console.anchor_dropped": "Elle n'est plus de confiance.",
   "console.anchored_on": "Ancrée sur",
@@ -2574,7 +2574,7 @@
   "power_text.4": "Au repos, les liens sont testés toutes les 25 secondes. Les mises à jour sont cherchées toutes les heures quand la machine est utilisée. Les liens inutilisés se ferment après huit minutes.",
   "power_text.5": "Un peu plus calme que le réglage habituel. Les mises à jour sont cherchées toutes les demi-heures, et les liens inutilisés se ferment après dix minutes.",
   "power_text.6": "Le réglage habituel. Les liens sont testés toutes les 15 à 20 secondes et les mises à jour cherchées toutes les cinq minutes. Les liens inutilisés se ferment après dix minutes.",
-  "power_text.7": "Les liens sont testés toutes les dix secondes, et un lien en cours passe à une adresse plus rapide de la même machine s'il y en a une. Les liens inutilisés sont gardés vingt minutes.",
+  "power_text.7": "Les liens sont testés toutes les dix secondes. Les liens inutilisés sont gardés vingt minutes.",
   "power_text.8": "Deux liens vers la même machine restent combinés même quand personne n'utilise celle-ci, prêts dès que quelque chose passe. Les liens inutilisés sont gardés une demi-heure.",
   "power_text.9": "Les liens sont testés toutes les cinq secondes au repos, et jusqu'à vingt fois par seconde en activité. Les mises à jour sont cherchées toutes les deux minutes. Les liens inutilisés sont gardés une heure.",
   "setting.abuse_halflife": "Temps pour qu'une faute perde la moitié de son poids (secondes)",

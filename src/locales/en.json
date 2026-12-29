@@ -485,7 +485,7 @@
     "one": "{count} permission of {total} allowed",
     "other": "{count} permissions of {total} allowed"
   },
-  "console.also_ask_the_network_for_this_exact": "Also search the network for this exact name",
+  "console.also_ask_the_network_for_this_exact": "Also search the network for this name",
   "console.an_app_needs": "An app needs",
   "console.anchor_dropped": "It is no longer trusted.",
   "console.anchored_on": "Anchored on",
@@ -2574,7 +2574,7 @@
   "power_text.4": "Connections are tested every 25 seconds at rest. Updates are looked for every hour while the machine is used. Unused connections close after eight minutes.",
   "power_text.5": "A little quieter than the usual setting. Updates are looked for every half hour, and unused connections close after ten minutes.",
   "power_text.6": "The usual setting. Connections are tested every 15 to 20 seconds and updates are looked for every five minutes. Unused connections close after ten minutes.",
-  "power_text.7": "Connections are tested every ten seconds, and one in use moves to a faster address of the same machine when there is one. Unused connections are kept for twenty minutes.",
+  "power_text.7": "Connections are tested every ten seconds. Unused connections are kept for twenty minutes.",
   "power_text.8": "Two connections to the same machine stay combined even while nobody uses this one, ready the moment something moves. Unused connections are kept for half an hour.",
   "power_text.9": "Connections are tested every five seconds at rest, and up to twenty times a second in use. Updates are looked for every two minutes. Unused connections are kept for an hour.",
   "setting.abuse_halflife": "Time for a fault to lose half its weight (seconds)",

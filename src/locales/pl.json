@@ -493,7 +493,7 @@
     "many": "Przyznano {count} uprawnień z {total}",
     "other": "Przyznano {count} uprawnienia z {total}"
   },
-  "console.also_ask_the_network_for_this_exact": "Szukaj też w sieci dokładnie tej nazwy",
+  "console.also_ask_the_network_for_this_exact": "Szukaj też w sieci tej nazwy",
   "console.an_app_needs": "Aplikacja potrzebuje",
   "console.anchor_dropped": "Nie jest już zaufana.",
   "console.anchored_on": "Zakotwiczone w",
@@ -2682,7 +2682,7 @@
   "power_text.4": "W spoczynku połączenia są sprawdzane co 25 sekund. Aktualizacje są szukane co godzinę, gdy komputer jest używany. Nieużywane połączenia są zamykane po ośmiu minutach.",
   "power_text.5": "Nieco spokojniej niż zwykle. Aktualizacje są szukane co pół godziny, a nieużywane połączenia są zamykane po dziesięciu minutach.",
   "power_text.6": "Zwykłe ustawienie. Połączenia są sprawdzane co 15–20 sekund, a aktualizacje są szukane co pięć minut. Nieużywane połączenia są zamykane po dziesięciu minutach.",
-  "power_text.7": "Połączenia są sprawdzane co dziesięć sekund, a używane przechodzi na szybszy adres tego samego komputera, jeśli taki jest. Nieużywane połączenia są zachowywane przez dwadzieścia minut.",
+  "power_text.7": "Połączenia są sprawdzane co dziesięć sekund. Nieużywane połączenia są zachowywane przez dwadzieścia minut.",
   "power_text.8": "Dwa połączenia z tym samym komputerem współpracują nawet wtedy, gdy nikt nie używa tego komputera, i są od razu gotowe. Nieużywane połączenia są zachowywane przez pół godziny.",
   "power_text.9": "Połączenia są sprawdzane co pięć sekund w spoczynku i do dwudziestu razy na sekundę w użyciu. Aktualizacje są szukane co dwie minuty. Nieużywane połączenia są zachowywane przez godzinę.",
   "setting.abuse_halflife": "Czas, po którym naruszenie traci połowę wagi (sekundy)",

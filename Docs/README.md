@@ -86,6 +86,7 @@ Each is a usage guide, not a description of internals.
 | [`Apps/chat`](Apps/chat) | The chat app, voice messages, the social layer, calls. |
 | [`Apps/contacts`](Apps/contacts) | The contacts app and its permission. |
 | [`Apps/fleet`](Apps/fleet) | Remote management, grants, SSH, Docker, files, terminal. |
+| [`Apps/fleet-internals`](Apps/fleet-internals) | How Fleet works: protocol, bounds, storage, SSH. |
 | [`Apps/mcp`](Apps/mcp) | The node's operations as MCP tools. |
 | [`I18n/guide`](I18n/guide) | Languages, catalogues, `t()`, adding a language. |
 | [`Pseudos/guide`](Pseudos/guide) | Names: what a pseudo is, and what it is not. |

@@ -1473,10 +1473,8 @@ happened to be in flight. Three tests in `test_chat.py` and three in
 `test_pseudo_dir.py` had been sharing 19170-19172 that way for a while.
 
 > **A convention nobody can check is a convention that has already been
-> broken.** `tests/test_integration_ports.py` maps every literal
-> `127.0.0.1:<port>`, and every bare 19xxx call argument, to the test function that
-> encloses it and refuses a port
-> claimed twice — and it lives in the **fast** suite, because a guard you only
+> broken.** `tests/test_integration_ports.py` refuses any port written as a
+> number in an integration test, and it lives in the **fast** suite, because a guard you only
 > run alongside the thing it guards is one CI tells you about.
 
 Two more ways to the same collision:
@@ -1498,8 +1496,8 @@ The suite runs in parallel (`pytest-xdist`, `-n auto`, configured in
 
 - **Fixed ports = a collision between workers.** A *fixture* shared by several
   tests must bind an **ephemeral** port (`:0`) and then read the port back (see
-  the TCP/UDP fixtures in `tests/test_*_transport.py`). One fixed port for one
-  unique test is fine; a shared fixed port is not.
+  the TCP/UDP fixtures in `tests/test_*_transport.py`). An integration test takes
+  its port from `tests.integration.free_port()`, which checks TCP and UDP.
 - **A broadcast, or any well-known port, is shared with the host.** Workers hear each
   other, and a developer machine that runs a real NMesh node answers too: the test
   then fails for the host, not for the code. Patch the port to a free one per test;
@@ -3026,7 +3024,7 @@ something else from outside.
 ## Docker: who owns a stack, and what an update must keep
 
 The fleet app's Docker panel (`src/apps/fleet_stacks.py`, `fleet_portainer.py`;
-the whole mechanism is in `Docs/Apps/fleet`, "Docker"). Each trap below was in
+the whole mechanism is in `Docs/Apps/fleet-internals`, "Docker"). Each trap below was in
 the code, and each looked right from reading it.
 
 - **Portainer labels nothing of its own.** The first version recognised a

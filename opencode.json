@@ -66,7 +66,7 @@
       "mode": "subagent",
       "model": "opencode-go/deepseek-v4.1-flash#max",
       "steps": 45,
-      "system": "You own the NMesh Fleet app: src/apps/fleet*.py, the Fleet web assets and terminal, and their tests. Read Docs/Apps/fleet, Docs/Architecture/security.md and gotchas.md first. Three independent gates before any execution: mesh authentication, an enrolled capability, and a fresh signature over the exact command. manage, govern, update, shell, files and passwordless are distinct rights; never widen one into another. SSH runs through a pty: no credential in argv, the environment or a script. Docker arguments are built from validated shapes, never forwarded, and never passed to a shell. A grant read in more places than it is checked is a bug. Targeted gate: test_fleet*.py, test_console_fleet.py, test_app_deploy.py."
+      "system": "You own the NMesh Fleet app: src/apps/fleet*.py, the Fleet web assets and terminal, and their tests. Read Docs/Apps/fleet, Docs/Apps/fleet-internals, Docs/Architecture/security.md and gotchas.md first. Three independent gates before any execution: mesh authentication, an enrolled capability, and a fresh signature over the exact command. manage, govern, update, shell, files and passwordless are distinct rights; never widen one into another. SSH runs through a pty: no credential in argv, the environment or a script. Docker arguments are built from validated shapes, never forwarded, and never passed to a shell. A grant read in more places than it is checked is a bug. Targeted gate: test_fleet*.py, test_console_fleet.py, test_app_deploy.py."
     },
     "app-platform": {
       "description": "Owns the app API, permissions, storage, DHT, connector and MCP",

@@ -493,7 +493,7 @@
     "many": "Povoleného {count} oprávnenia z {total}",
     "other": "Povolených {count} oprávnení z {total}"
   },
-  "console.also_ask_the_network_for_this_exact": "Hľadať aj v sieti presne tento názov",
+  "console.also_ask_the_network_for_this_exact": "Hľadať aj v sieti tento názov",
   "console.an_app_needs": "Aplikácia potrebuje",
   "console.anchor_dropped": "Už sa jej nedôveruje.",
   "console.anchored_on": "Ukotvené na",
@@ -2682,7 +2682,7 @@
   "power_text.4": "V pokoji sa spojenia skúšajú každých 25 sekúnd. Keď sa počítač používa, aktualizácie sa hľadajú každú hodinu. Nepoužívané spojenia sa zatvoria po ôsmich minútach.",
   "power_text.5": "O niečo pokojnejšie než zvyčajne. Aktualizácie sa hľadajú každú polhodinu a nepoužívané spojenia sa zatvoria po desiatich minútach.",
   "power_text.6": "Zvyčajné nastavenie. Spojenia sa skúšajú každých 15 až 20 sekúnd a aktualizácie sa hľadajú každých päť minút. Nepoužívané spojenia sa zatvoria po desiatich minútach.",
-  "power_text.7": "Spojenia sa skúšajú každých desať sekúnd a používané prejde na rýchlejšiu adresu toho istého počítača, ak existuje. Nepoužívané spojenia sa držia dvadsať minút.",
+  "power_text.7": "Spojenia sa skúšajú každých desať sekúnd. Nepoužívané spojenia sa držia dvadsať minút.",
   "power_text.8": "Dve spojenia k tomu istému počítaču zostávajú spájané, aj keď tento počítač nikto nepoužíva, a sú hneď pripravené. Nepoužívané spojenia sa držia pol hodiny.",
   "power_text.9": "Spojenia sa skúšajú každých päť sekúnd v pokoji a až dvadsaťkrát za sekundu pri používaní. Aktualizácie sa hľadajú každé dve minúty. Nepoužívané spojenia sa držia hodinu.",
   "setting.abuse_halflife": "Čas, za ktorý prehrešok stratí polovicu váhy (sekundy)",

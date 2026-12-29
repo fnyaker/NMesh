@@ -359,10 +359,10 @@ class _WebSurface:
     _BUNDLES = {"/chat": ("CHAT_JS",), "/contacts": ("CONTACTS_JS",), "/fleet": ("FLEET_JS", "TERM_JS")}
 
     # What a program is not offered although the page does it: giving a right
-    # over this machine, and installing on another with a password, are answers
-    # a person gives in front of the page.
+    # over this machine, installing on another with a password, and reading the
+    # password an installed machine made up, are for a person in front of the page.
     PERSON_ONLY = frozenset({"/api/fleet/approve", "/api/fleet/caps-set",
-                             "/api/fleet/provision"})
+                             "/api/fleet/provision", "/api/fleet/password"})
 
     def __init__(self, console) -> None:
         self._console = console
