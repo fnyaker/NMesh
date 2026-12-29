@@ -54,12 +54,17 @@ their package is signed (see `Docs/AppStore/guide`).
 
 ## Protocol
 
-Length-prefixed frames (`uint32` big-endian) covering `type(1) | body`.
+Length-prefixed frames (`uint32` big-endian) covering `type(1) | body`. A frame is
+at most 70 000 bytes, `STORE_PUT` alone up to what a drawer value and its key
+take (256 KiB and a little); one longer closes the connection. The client
+library refuses such a call with `ValueError` instead of sending it, and reads
+what the node said at `AUTH_OK` (`client.max_value`): a node to 0.4.124 says
+nothing there and hangs up past 70 000 bytes.
 
 | Direction | Type | Body | Effect |
 |------|------|-------|-------|
 | →    | `AUTH` (0x01)       | `app_id(8) + token (utf-8)` | authenticates + declares the section |
-| ←    | `AUTH_OK` (0x81)    | —                           | authenticated |
+| ←    | `AUTH_OK` (0x81)    | `max_value(4)`; empty to 0.4.124 | authenticated; the largest `STORE_PUT` value this node takes |
 | ←    | `AUTH_FAIL` (0x82)  | empty, or a reason (utf-8)  | invalid token/section, connection closed. The reason is given only to a client whose token is good: that app id needs its own |
 | →    | `SEND` (0x02)       | `target_id(20) + payload`   | `send_data(target, app_id ‖ payload)` |
 | →    | `WHOAMI` (0x03)     | —                           | asks for our node id |

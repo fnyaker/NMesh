@@ -69,7 +69,7 @@ The `ConnectorClient` exposes the drawer of **its own** section (the `app_id`
 given at `AUTH`):
 
 ```python
-await client.store_put("key", b"value")   # -> bool
+await client.store_put("key", b"value")   # -> bool; ValueError past client.max_value
 await client.store_get("key")              # -> bytes | None
 await client.store_delete("key")           # -> bool
 await client.store_list()                   # -> [keys...]
@@ -88,10 +88,11 @@ frame, it is deduced from the session:
 | `STORE_OK`    | node→client | `ok(1)` (the PUT/DEL answer) |
 | `STORE_KEYS`  | node→client | a JSON array of keys (the LIST answer) |
 
-Note: a value sent **through the connector** is bounded by the connector's frame
-cap (~70 KB), reached before `MAX_VALUE`. Built-in apps, which call
-`node.app_store_*` directly, are bounded only by `MAX_VALUE`. The `STORE_LIST`
-answer is capped at one frame: a drawer with a very large number of keys must
+A value sent **through the connector** may be as large as one stored directly:
+`MAX_VALUE`, 256 KiB. Past it, or with a key over its limit, the client raises
+`ValueError` before anything is sent — a larger thing is split over several
+keys. A node to 0.4.124 cut the connection past 70 000 bytes; the client knows
+which it is talking to (`client.max_value`). The `STORE_LIST` answer is capped at one frame: a drawer with a very large number of keys must
 keep its own index in a value.
 
 ## Wiring

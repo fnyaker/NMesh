@@ -33,7 +33,9 @@ declared argument is an optional mapping and a `null` there is refused.
 Two things are machinery rather than tools: listing (`control.*`) and jobs
 (`jobs.*`). An operation that runs as a job — an install, a lookup across the
 network — is one tool: the server starts the job and polls it to its end
-(`CALL_CEILING`, ten minutes), so the model sees one call and one answer.
+(`CALL_CEILING`, ten minutes), so the model sees one call and one answer. A job
+that outlasts that is not lost: the answer names it, and `jobs_poll` — the one
+operation of the two groups that is offered as a tool — says how it ended.
 
 Each tool carries its declaration as a JSON schema (a `choice` is an `enum`, a
 `count` has its `maximum`, a node id its pattern), whether it changes state
@@ -109,7 +111,9 @@ NMESH_MCP_URL=http://127.0.0.1:8790/mcp NMESH_MCP_TOKEN=mcp-… \
 
 `NMESH_MCP_URL` must be an `http://` or `https://` address with a host; the
 bridge refuses anything else before reading a line, since the token goes
-wherever it points.
+wherever it points. For the same reason it uses no proxy, whatever
+`http_proxy` says — a proxy is handed the whole request, token included, even
+for this machine's own address — and follows no redirection.
 
 ## App API
 

@@ -94,6 +94,15 @@ reply     {"v": 1, "id": "7f3a", "ok": true,  "result": {…}}
   `{"rejected": ["console_port: …"]}` is. `config.save` also refuses there an
   address it just failed to open (`settings.address_problems`): it blocks, so it
   runs in the caller's thread, never on the loop.
+* **A failure is translated once** (`src/control/causes.py`). Whatever an
+  operation did not foresee — a port taken, a disk full, no answer in time —
+  becomes a sentence with a cause and a gesture, `detail.cause` holds the stable
+  word a page translates from (`port_taken`, `address_not_here`,
+  `not_permitted`, `disk_full`, `too_slow`, `unexpected`…: the keys of
+  `SENTENCES`), and the exception itself goes to the node's log through
+  `faults.note`. Never its text, which describes this machine, and never its
+  class name. A module raises its own sentences through `Context.run(…,
+  mistakes=…, elsewhere=…)`; it does not spell an exception.
 * Decoding is hostile-input first: a size cap **on the bytes** before parsing, a
   type check on every field, a bound on every string, and no recursion of our
   own — the *parser* recurses, so a frame of nothing but brackets is refused by
@@ -377,6 +386,34 @@ is asked for the permission that names the decision instead: `control.updates`
 for the first three, `control.trust` for the gossip. `launch` and the other
 file-only settings are nobody's to write from here, whatever they hold.
 
+**What the settings page is told beside the values** (`config.get`):
+
+| Field | What it says |
+|---|---|
+| `restart_needed` | the settings the file holds and the running node does not follow. Also in `node.state`, so it is asked of the node and a page that reloads still shows it. Emptied by a restart, or by putting the value back (`src/control/in_force.py`: the values this process runs with, compared with the file) |
+| `fixed_by_launch` | the settings the command line gives. They win over the file at every start, so they are shown as they are, `editable: false`, never wait for a restart, and a save that changes one is a `conflict` with `detail.fixed_by_launch` |
+| `revision` | an opaque digest of what was read, to hand back as `config.save`'s `revision` |
+
+**Two pages, one file** (`src/control/revision.py`). A `config.save` that
+carries a `revision` is refused as `conflict` when one of the settings it
+*changes* has moved since: `detail.conflicts` is `[{name, value}]` with the
+value now in the file, `detail.revision` the one to try again with. Nothing is
+written then; settings nobody else touched go through. A digest per setting
+rather than a counter: it names what moved, needs no memory, and outlives a
+restart. One save at a time, from the look to the write.
+Without a `revision`, a caller that names most of the form is a page from
+0.4.123 or before, which sends every field back: it is refused where it would
+put back a value this process has seen replaced. The limit of that: what was
+replaced before the last restart is not known. A caller naming a setting or two
+(`nmeshctl config save`) means it, and is taken at its word. A page sends
+`revision` only when `config.get` gave one — an older node refuses an argument
+it did not declare.
+
+**`reachable`** in `node.state` is `{"ok": true|false|null, "why": code}` — can
+another node open a connection to this one? Read off the same snapshot as the
+details under it (`modules/node.py:reachable`, which lists the codes). `null`
+is "nothing says": a listener nobody has tried is not a closed door.
+
 **The older routes outside the plane ask for the same.** `/api/relay/invite` and
 `/api/connect/accept` hand out a way into the network, `/api/app/publish` and
 `/api/store/publish` sign in the node's name; the relay reaches them by path, so
@@ -444,7 +481,8 @@ differently depending on who asked.
 waits. Calling it **from** that loop is refused immediately with a sentence
 naming the fix, because waiting there is a freeze that reads as "the console is
 slow" and says nothing about where it is. `Context.ask` is the same call phrased
-in the plane's vocabulary (a node that is stopping or slow is `unavailable`), and
+in the plane's vocabulary (a node that is stopping or slow is `unavailable`; a
+call that ran out of time says it may still be going on), and
 every module goes through it so that "the node is stopping" reads the same
 whichever operation the operator happened to press.
 

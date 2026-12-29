@@ -160,6 +160,13 @@ the stream answers from the start of this run: everything it has noted is news
 to that page. It used to be clamped to "now", which answered *nothing moved*
 about a node that had just rebuilt every link it has.
 
+**One browser holds two streams at most** (16 in all). Many tabs used to take
+every one of them, and with the terminals' held reads every connection an address
+may have, for everybody. One too many lets the oldest go: it is told `retry:
+15000` and asks again a quarter of a minute later, its page on its timer
+meanwhile; anything else that cuts a stream is `retry: 3000`. A terminal's held
+reads are shared the same way: three to a browser session.
+
 The page does not rely on that alone. Whenever the stream comes back after
 having been down, it repaints every view once and re-reads the moving numbers
 (`EVENTS.dropped`): what moved during the gap was told to nobody. And a stream
@@ -667,12 +674,19 @@ new medium appears here with no change to the console. See
 ## Every route answers
 
 `do_GET` and `do_POST` both run through `_answering`, which turns any unhandled
-exception into **500** with a fixed sentence. Without it an exception unwinds
+exception into an answer: **503** when something ran out of time, else **500**,
+with what the failure means and what to do about it, its stable `cause`
+(`src/control/causes.py`), and the exception in the node's log. Without it an exception unwinds
 through `handle_one_request`, which sends no status and closes the socket: a
 page sees a dropped connection rather than an error, and whatever spinner it
-drew stays on screen for ever. The text is fixed on purpose — an exception's
-message is this machine's internals, and some routes answer before anybody has
-proved anything.
+drew stays on screen for ever. The exception's own text never travels — it is
+this machine's internals, and some routes answer before anybody has proved
+anything.
+
+A body past its limit is answered **413** `{error, cause: "too_big", limit}`,
+and what is still coming is read and thrown away for ten seconds at most:
+closing at once resets the connection under a client still sending, which then
+reports a network failure instead of the answer.
 
 The page side is the same rule: `PACKAGES.ask` returns a failure rather than
 throwing, so a fetch that dies draws an error card instead of leaving a
@@ -753,6 +767,11 @@ skeleton. A spinner with no end is a bug report nobody can act on.
   take every slot), and a client that hangs up
   mid-request is not written to stderr (one traceback of about 1.4 kB per
   connection, for whoever cared to reset them).
+  Silence is not the only way to hold a place: the head of a request has 30 s in
+  all, its body and an answer on its way out that plus what they take at 2 KiB/s,
+  and where the connections are full the one that has asked for nothing the
+  longest (two seconds at least) is closed for the new one. The address may be
+  an IPv6 one (`::1`, `::`).
 - The HTTP server runs in a dedicated thread and **marshals** every interaction
   with the node onto the asyncio loop: the node's state is never touched outside
   the loop's thread.
@@ -832,7 +851,7 @@ now answers `{"error": …}` with the same status.
 | POST    | `/api/trust/accept-change` | `{node}` — "that was me": clears one entry of *Noticed, not judged* and the history behind it (the peer's profile, an issuer's admission rate, and the rule's charge) |
 | POST    | `/api/trust/witness` | `{node, remove?}` — counts a node's abuse reports as if we had seen it ourselves |
 | POST    | `/api/app/publish` | `{name, version, files:{path:b64}}` → `{app_id}`. The older spelling, answering for **this** node only: the console publishes through `transfer` now, which follows the context and is not capped by what one HTTP body may be |
-| POST    | `/api/app/fetch`   | `{app_id}` → `{name, version, files:{path:b64}}` |
+| POST    | `/api/app/fetch`   | `{app_id}` → `{name, version, files:{path:b64}}`. Two downloads at once (**503** past them), 64 MiB at most (**413**), stopped once nobody waits for it |
 | GET     | `/api/store`       | the local view: `{catalog, installed}` — `store.overview`, annotated by the node so a page renders rather than re-derives |
 | POST    | `/api/store/publish` | `{name, version, notes?, files:{path:b64}}` — publishes and files it under its name. Older spelling, as above (`transfer`, kind `release`) |
 | POST    | `/api/store/install` / `update` / `uninstall` | `{app_id}` — `store.*`, and these **do** travel: an app is not the node's own program, so managing a machine includes managing its apps |
@@ -896,7 +915,7 @@ now answers `{"error": …}` with the same status.
 | POST    | `/api/update/apply` | `{version, confirm}` — installs that **exact** version; a mismatch with what GitHub offers is refused, and a branch that moved past it is refused again when its tree arrives — `releases.apply`, local only |
 | POST    | `/api/restart`   | `{confirm:true}` — restarts the node: it exits when a supervisor will start it again, and otherwise re-execs itself. **409** with the reason when neither is possible — `node.restart`, and under a remote context it is the *managed* node that restarts |
 | GET     | `/api/config`    | the node's settings: current values, editable or not, problems in the file — `config.get` |
-| POST    | `/api/config`    | `{settings:{…}}` — applies the changed live settings to the running node, then writes the file; answers `applied` (in force now), `pending` (wait for a restart) and `problems` (what the node would not take). One refused value applies and writes **nothing**, and the refusal names which — `config.save`. `config.profile {step}` (1–10) applies one step of the energy bar the same way. A value may not span two lines or carry a control character: the file is one `name = value` per line, so a line break in one would write a *second setting* rather than a longer value. From a remote console, the settings that decide what the node trusts or who can reach its console need `govern` (**403**, naming them) |
+| POST    | `/api/config`    | `{settings:{…}, revision?}` — applies the changed live settings to the running node, then writes the file; answers `applied` (in force now), `pending` (wait for a restart) and `problems` (what the node would not take). One refused value applies and writes **nothing**, and the refusal names which — `config.save`. `config.profile {step}` (1–10) applies one step of the energy bar the same way. A value may not span two lines or carry a control character: the file is one `name = value` per line, so a line break in one would write a *second setting* rather than a longer value. From a remote console, the settings that decide what the node trusts or who can reach its console need `govern` (**403**, naming them) |
 | GET     | `/api/trace`     | `?events=1` → state + totals per message type (and the events) — `trace.status` |
 | POST    | `/api/trace`     | `{action:start\|stop\|clear, seconds?, events?}` — requested bounds are **capped**, never obeyed (the trace owns the ceiling; the plane clamps to that same constant) — `trace.set` |
 | GET     | `/api/trace/export` | the whole trace as JSON (download) — `trace.export`, which is what the page now calls, so the download follows the node being driven |
@@ -1231,7 +1250,14 @@ answers for a value nobody touched, nor puts back one edited elsewhere since the
 form was read. Saving applies the live settings that *changed* to the running
 node first and writes the file second (`config.save` answers `applied`,
 `pending` and `problems`), so the page can say exactly what is in force and
-what waits. Applying is grouped where the values only make sense together — the
+what waits. `restart_needed` keeps saying it, here and in `/api/state`, until a
+restart: a page that reloads has not forgotten. A setting given on the command
+line (`fixed_by_launch`) is shown and refused; one changed elsewhere since this
+page read it is refused too, by name, rather than put back
+([`../Architecture/control-plane.md`](../Architecture/control-plane.md)). An
+address is opened once before it is accepted — the console's, the node's own and
+any added `tcp://` one — and serving the console without TLS is accepted for the
+loopback address only. Applying is grouped where the values only make sense together — the
 four keepalive bounds move in one call, because `mlo.clamp_bounds` sorts them
 and moving them one at a time would clamp each against its old neighbours — and
 what the node actually took (bounds sorted into shape) is what the file

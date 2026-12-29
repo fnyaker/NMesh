@@ -3206,3 +3206,19 @@ the code, and each looked right from reading it.
 - **A coroutine handed to a loop that is not there.** `ChatBridge._run` closes
   the coroutine when the loop is `None`; left unawaited it warned at exit and
   hid the real refusal.
+- **A socket timeout is not a deadline.** It starts again at every byte, so a
+  byte every twenty seconds held a console connection for ever.
+  `src/http_server.py` keeps a deadline beside it, and every handler gets it
+  from the server rather than by remembering to.
+- **Answering and closing resets the connection.** Closed with unread bytes in
+  its buffer, a socket sends a reset, and the client, still writing, never sees
+  the 413 it was sent. Read what is left first, for a bounded time
+  (`discard_body`).
+- **`SSLSocket.shutdown` from another thread** takes the TLS state away from the
+  one that is reading. To cut a connection somebody else is serving, call
+  `socket.socket.shutdown(connection, SHUT_RDWR)`.
+- **`str(TimeoutError())` is empty**, and `type(exc).__name__` is not a sentence.
+  What a person reads about a failure comes from `src/control/causes.py`.
+- **Comparing a save with the file does not say what waits for a restart.** It
+  answers for that save alone: reload the page and it is forgotten. The question
+  is about this process, so `src/control/in_force.py` keeps what it runs with.
