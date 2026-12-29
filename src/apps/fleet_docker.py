@@ -34,6 +34,8 @@ import socket
 import tarfile
 from urllib.parse import quote
 
+from .fleet_report import is_literal_address
+
 # -- bounds -----------------------------------------------------------------
 # Every one of these bounds something an operator, or the daemon, can grow.
 DEFAULT_SOCKET = "/var/run/docker.sock"
@@ -137,32 +139,55 @@ def _clean_ports(raw) -> tuple[dict, dict]:
     """`[{host, container, proto}]` → the two shapes the Engine API wants."""
     exposed: dict = {}
     bindings: dict = {}
-    if not isinstance(raw, list):
+    if raw is None:
         return exposed, bindings
-    for entry in raw[:MAX_PORTS]:
+    if not isinstance(raw, list):
+        raise _bad_port("the list of ports is not readable")
+    if len(raw) > MAX_PORTS:
+        raise _bad_port(f"a container is given {MAX_PORTS} ports at most here")
+    for entry in raw:
         if not isinstance(entry, dict):
-            continue
-        try:
-            container = int(entry.get("container"))
-            host = int(entry.get("host"))
-        except (TypeError, ValueError):
-            continue
-        if not (1 <= container <= 65535 and 0 <= host <= 65535):
-            continue
-        proto = entry.get("proto") if entry.get("proto") in ("tcp", "udp") else "tcp"
+            raise _bad_port("a port is written host:container")
+        container = _port(entry.get("container"), 1)
+        host = _port(entry.get("host"), 0)
+        if container is None or host is None:
+            raise _bad_port("a port is a number from 1 to 65535: "
+                            f"{_said(entry.get('host'))}:"
+                            f"{_said(entry.get('container'))}")
+        proto = entry.get("proto") or "tcp"
+        if proto not in ("tcp", "udp"):
+            raise _bad_port(f"a port is tcp or udp, not {_said(proto)}")
+        bind = {"HostPort": str(host)}
+        address = entry.get("address")
+        # Left out, a bad address would open the port on *every* one of them.
+        if address not in (None, ""):
+            if not is_literal_address(address):
+                raise _bad_port(f"{_said(address)} is not an address a port "
+                                f"can be opened on")
+            bind["HostIp"] = address
         key = f"{container}/{proto}"
         exposed[key] = {}
-        address = entry.get("address")
-        bind = {"HostPort": str(host)}
-        if isinstance(address, str) and _is_plain_host(address):
-            bind["HostIp"] = address
-        bindings[key] = [bind]
+        held = bindings.setdefault(key, [])
+        if bind not in held:
+            held.append(bind)
     return exposed, bindings
 
 
-def _is_plain_host(value: str) -> bool:
-    return bool(value) and len(value) <= 45 and all(
-        ch.isalnum() or ch in ".:-" for ch in value)
+def _bad_port(message: str) -> DockerError:
+    return DockerError(message, "bad_port")
+
+
+def _said(value) -> str:
+    return str("" if value is None else value)[:64]
+
+
+def _port(value, lowest: int) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, (int, str)):
+        return None
+    text = str(value).strip()
+    if not re.fullmatch(r"[0-9]{1,5}", text):
+        return None
+    return int(text) if lowest <= int(text) <= 65535 else None
 
 
 def _clean_mounts(raw) -> list[str]:

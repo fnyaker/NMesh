@@ -63,9 +63,10 @@ from .webassets import (NODE_HTML, NODE_JS, NODE_CSS,
                         TERM_HTML, TERM_JS, TERM_CSS)
 from .webassets.ui import FAVICON_SVG, THEME_JS
 from .apps.fleet import (console_path_refusal as fleet_console_refusal,
-                         FileTransferError as FleetFileError)
+                         FileTransferError as FleetFileError, ShellInputError)
 from .apps.fleet_docker import DockerError
 from .apps.fleet_provision import ProvisionError
+from .apps.fleet_ssh import SshError
 from . import console_feed
 from . import faults
 from .http_server import CONNECTION_TIMEOUT, HardenedServer
@@ -340,7 +341,8 @@ _MAX_SHELL_HOLDS_PER_SESSION = 3    # with the two streams, one connection stays
 # than forwarded whole: a body passed straight through is every field the far
 # side does not know about, and there is no list of those to reason about.
 _DOCKER_ARGS = ("id", "action", "tail", "image", "spec", "stack", "compose",
-                "url", "token", "fingerprint", "clear", "portainer", "rid")
+                "url", "token", "fingerprint", "clear", "portainer", "rid",
+                "replace")
 
 
 class _Stream:
@@ -993,7 +995,12 @@ class WebConsole:
             # status meant, so a page reads one shape of answer whatever went
             # wrong. `unauthorized` here is *that* node's session, never ours —
             # which is why this never travels as an HTTP 401 to the page.
-            note = _parse_json(payload) or {}
+            note = _parse_json(payload)
+            note = note if isinstance(note, dict) else {}
+            if (note.get("v") == control.frame.VERSION and note.get("ok") is False
+                    and isinstance(note.get("code"), str)):
+                return payload           # the far plane's own refusal: its
+                #                          `detail` and `id` are for the page
             message = note.get("error") if isinstance(note.get("error"), str) else ""
             return control.encode({
                 "v": 1, "id": "", "ok": False,
@@ -2708,7 +2715,9 @@ def _make_handler(console: WebConsole):
             self._json(200, {
                 "me": console._node.id.raw.hex(),
                 "available": fleet is not None,
-                "targets": fleet.remote_targets() if fleet is not None else [],
+                # A session over there belongs to the sign-in that opened it.
+                "targets": fleet.remote_targets(self._session_token() or "")
+                if fleet is not None else [],
             })
 
         def _handle_invite_issuers(self) -> None:
@@ -2770,6 +2779,13 @@ def _make_handler(console: WebConsole):
                                    or "that request was refused")[:200]
             self._json(status, answer)
 
+        def _fleet_refused(self, status: int, exc) -> None:
+            """What a refusal says to a person, and its ``code`` to the page."""
+            answer = {"error": causes.phrase(exc, self._place())}
+            if exc.code:
+                answer["code"] = exc.code
+            self._fleet_json(status, answer)
+
         def _handle_fleet_post(self, path: str, data) -> None:
             fleet = console._fleet
             data = data or {}
@@ -2824,7 +2840,7 @@ def _make_handler(console: WebConsole):
                 elif action == "update":
                     self._fleet_json(200, {"rid": fleet.update(node)})
                 elif action == "password":
-                    # Read once: the bridge forgets it as it hands it over.
+                    # Readable for ten minutes from the first time, then gone.
                     entry = fleet.take_password(str(node))
                     if entry is None:
                         self._fleet_json(404, {"error": "no password waiting for that node"})
@@ -2927,15 +2943,18 @@ def _make_handler(console: WebConsole):
             except DockerError as exc:
                 # The far node refused, or has no docker. Not this console
                 # failing, and an operator has to be able to tell them apart.
-                self._fleet_json(502, {"error": causes.phrase(exc, self._place())})
+                self._fleet_refused(502, exc)
             except FleetFileError as exc:
                 # The far node refused, or never answered. Not this console
                 # failing, and an operator has to be able to tell them apart.
-                self._fleet_json(502, {"error": causes.phrase(exc, self._place())})
-            except ProvisionError as exc:
+                self._fleet_refused(502, exc)
+            except (ProvisionError, SshError) as exc:
                 # Refused before anything was sent: no right chosen, no way to
-                # root, nothing to push.
-                self._fleet_json(400, {"error": causes.phrase(exc, self._place())})
+                # root, nothing to push, a login that cannot be used.
+                self._fleet_refused(400, exc)
+            except ShellInputError as exc:
+                self._fleet_json(413, {"error": causes.phrase(exc, self._place()),
+                                       "code": "input_too_long"})
             except ValueError:
                 self._fleet_json(400, {"error": "bad request"})
             except Exception as exc:            # noqa: BLE001 — answered
@@ -2968,9 +2987,14 @@ def _make_handler(console: WebConsole):
             is a way of pointing at several of them at once from here."""
             operation = str(data.get("op") or "")[:16]
             if operation == "set":
-                entry = fleet.set_group(data.get("group"), data.get("nodes"))
+                entry = fleet.set_group(data.get("group"), data.get("nodes"),
+                                        create=data.get("create") is True)
                 self._fleet_json(200 if entry else 400,
-                           entry or {"error": "that group name is not usable"})
+                                 entry or {"error": fleet.refusal()})
+            elif operation == "rename":
+                entry = fleet.rename_group(data.get("group"), data.get("to"))
+                self._fleet_json(200 if entry else 400,
+                                 entry or {"error": fleet.refusal()})
             elif operation == "remove":
                 ok = fleet.remove_group(data.get("group"))
                 self._fleet_json(200 if ok else 404, {"ok": bool(ok)},
@@ -2996,7 +3020,8 @@ def _make_handler(console: WebConsole):
                 self._fleet_json(400, {"error": "a name is required"})
                 return
             self._fleet_json(200, fleet.files_upload(
-                node, str(data.get("path") or "")[:4096], name, raw))
+                node, str(data.get("path") or "")[:4096], name, raw,
+                overwrite=data.get("overwrite") is True))
 
         def _handle_provision(self, fleet, node: str, data) -> None:
             """Start a provisioning run.

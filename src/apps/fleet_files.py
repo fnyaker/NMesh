@@ -52,7 +52,13 @@ UPLOAD_IDLE = 300.0               # an abandoned upload is reaped
 
 
 class FileError(Exception):
-    """Anything that stops a file operation, phrased for the operator."""
+    """Anything that stops a file operation, phrased for the operator.
+
+    ``code`` names one a page can act on."""
+
+    def __init__(self, message: str = "", code: str = "") -> None:
+        super().__init__(message)
+        self.code = code
 
 
 def home() -> str:
@@ -228,7 +234,7 @@ def _mode_for(path: str) -> int:
     return 0o644
 
 
-_TAKEN = "a file with that name is already there"
+TAKEN = "a file with that name is already there"
 
 
 class Upload:
@@ -253,7 +259,7 @@ class Upload:
         self.path = os.path.join(directory, name)
         self.overwrite = overwrite
         if not overwrite and os.path.lexists(self.path):
-            raise FileError(_TAKEN)      # now, not after the whole transfer
+            raise FileError(TAKEN, "file_exists")      # now, not after the whole transfer
         self.temp = os.path.join(directory,
                                  f".{name[:80]}.nmesh-part-{secrets.token_hex(6)}")
         try:
@@ -300,7 +306,7 @@ class Upload:
                 self._place_if_free()
         except FileExistsError:
             self.abort()
-            raise FileError(_TAKEN) from None
+            raise FileError(TAKEN, "file_exists") from None
         except OSError as exc:
             self.abort()
             raise FileError(f"cannot put the file in place "

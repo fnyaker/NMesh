@@ -85,7 +85,11 @@ INSTALL_SCRIPT = "deploy.sh"          # phase two, in the staging directory
 
 
 class ProvisionError(Exception):
-    pass
+    """An installation that cannot start. ``code`` names one a page can act on."""
+
+    def __init__(self, message: str = "", code: str = "") -> None:
+        super().__init__(message)
+        self.code = code
 
 
 # ---------------------------------------------------------------------------
@@ -693,7 +697,7 @@ async def provision_host(host: str, creds: SshCredentials, *,
     except SshError as exc:
         result["error"], result["code"] = str(exc), exc.code
         result["output"] = list(tail)
-        if exc.code == "host_key_unconfirmed":
+        if exc.code in ("host_key_unconfirmed", "host_key_changed"):
             try:
                 result["keys"] = await fleet_ssh.host_key_fingerprints(host, port)
             except Exception:

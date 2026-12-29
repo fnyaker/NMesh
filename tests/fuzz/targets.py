@@ -286,7 +286,9 @@ def _fleet_report(data: bytes):
         return
     kept = [fleet_report.clean_status(document.get("status")),
             fleet_report.clean_scan_hosts(document.get("hosts")),
-            fleet_report.clean_networks(document.get("networks"))]
+            fleet_report.clean_networks(document.get("networks")),
+            fleet_report.clean_results(document.get("results")),
+            fleet_report.clean_code(document.get("code"))]
     kept += [fleet_report.clean_docker(op, document) for op in fleet._DOCKER_OPS]
     json.dumps(kept, allow_nan=False)
 
@@ -297,6 +299,10 @@ def _fleet_report_seeds():
                 "hosts": [{"ip": "192.0.2.5", "port": 22, "banner": "SSH-2.0",
                            "keys": [{"type": "ed25519", "line": "x", "fingerprint": "y"}]}],
                 "networks": [{"cidr": "192.0.2.0/24", "scan": "192.0.2.0/24", "hosts": 254}],
+                "code": "host_key_changed",
+                "results": [{"host": "192.0.2.5", "ok": False, "output": ["x"],
+                             "code": "host_key_changed", "steps": ["staged"],
+                             "keys": [{"type": "ed25519", "line": "x"}]}],
                 "items": [{"name": "bridge", "attached": 2, "tags": ["a:1"], "size": 1.5,
                            "services": [{"service": "web"}], "ports": ["80/tcp"]}],
                 "info": {"engine": True, "containers": {"ab": "current"},

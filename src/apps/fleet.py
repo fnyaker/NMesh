@@ -69,8 +69,8 @@ from ..node_id import NodeID
 from . import (fleet_console, fleet_docker, fleet_files, fleet_host,
                fleet_outbox, fleet_portainer, fleet_provision,
                fleet_requests, fleet_ssh, fleet_stacks)
-from .fleet_report import (clean_docker, clean_networks,
-                           clean_scan_hosts as _clean_scan_hosts, clean_status,
+from .fleet_report import (clean_code, clean_docker, clean_networks,
+                           clean_results, clean_scan_hosts as _clean_scan_hosts, clean_status,
                            clean_texts, count,
                            is_literal_address as _is_literal_address)
 from .fleet_state import (CAPABILITIES, FleetState, _is_node_hex, clean_caps,
@@ -443,7 +443,9 @@ class Failure:
     src: NodeID
     rid: str
     error: str
-    # "no_answer" when nobody refused anything: the machine said nothing.
+    # A word for a page to act on. "no_answer" is ours, when nobody refused
+    # anything: the machine said nothing. Every other is that machine's, cleaned
+    # (`fleet_report.clean_code`), and empty from one too old to give any.
     code: str = ""
 
 
@@ -992,8 +994,14 @@ class FleetApp:
             kind=fleet_outbox.STREAM if stream else fleet_outbox.KEPT,
             need=_CAP_OF_STANDING_ANSWER.get(kind, ""), dropped=dropped)
 
-    def _fail(self, target: NodeID, rid: str, error: str) -> None:
-        self._reply(target, ERROR, {"rid": rid, "error": error[:256]})
+    def _fail(self, target: NodeID, rid: str, error: str,
+              code: str | None = "") -> None:
+        """``code`` names the refusal for a page to act on; the sentence says it
+        to a person, and is all an older operator reads."""
+        document = {"rid": rid, "error": error[:256]}
+        if code:
+            document["code"] = code
+        self._reply(target, ERROR, document)
 
     def _refuse(self, target: NodeID, rid: str, error: str) -> None:
         """Say no to something nothing was done for. Apart from :meth:`_fail`
@@ -2577,7 +2585,7 @@ class FleetApp:
         try:
             data = await _DOCKER_OPS[op](self, src, rid, document)
         except fleet_docker.DockerError as exc:
-            self._fail(src, rid, str(exc)[:256])
+            self._fail(src, rid, str(exc)[:256], exc.code)
             return
         except asyncio.CancelledError:
             raise
@@ -2751,7 +2759,8 @@ class FleetApp:
             done["through"] = "portainer"
             return {"info": done}
         return {"info": await fleet_stacks.deploy(
-            name[0], document.get("compose"), root=self._state_dir)}
+            name[0], document.get("compose"), root=self._state_dir,
+            replace=document.get("replace") is True)}
 
     async def _docker_portainer_set(self, _src, rid, document) -> dict:
         """Record (or forget) where this machine's Portainer is.
@@ -3222,10 +3231,10 @@ class FleetApp:
             "final": bool(final), "overwrite": bool(overwrite),
             "data": base64.b64encode(data).decode("ascii")})
 
-    def _fail_file(self, rid: str, message: str) -> None:
+    def _fail_file(self, rid: str, message: str, code: str = "") -> None:
         future = self._file_calls.pop(rid, None)
         if future is not None and not future.done():
-            future.set_exception(FileTransferError(message))
+            future.set_exception(FileTransferError(message, code))
 
     def _on_file_request(self, src: NodeID, principal, document: dict) -> None:
         """Agent side: one file operation, for an operator granted ``shell``."""
@@ -3260,7 +3269,7 @@ class FleetApp:
         except fleet_host.HostBusy as exc:
             self._fail(src, rid, str(exc))
         except fleet_files.FileError as exc:
-            self._fail(src, rid, str(exc))
+            self._fail(src, rid, str(exc), exc.code)
         except Exception:                       # noqa: BLE001 — never crash a handler
             self._fail(src, rid, "that operation failed on this machine")
 
@@ -3522,7 +3531,8 @@ class FleetApp:
             self._fail(src, rid, "no NMesh tree to push from this node")
             return
         if not fleet_ssh.ssh_available():
-            self._fail(src, rid, "no ssh client on this node")
+            self._fail(src, rid, "no ssh client on this node",
+                       "ssh_client_missing")
             return
         self._spawn(self._run_provision(src, rid, document), peer=src)
 
@@ -3536,7 +3546,7 @@ class FleetApp:
             # sends an empty list for a selection it could not read.
             caps = _provision_caps(document.get("caps"))
         except fleet_provision.ProvisionError as exc:
-            self._fail(src, rid, str(exc))
+            self._fail(src, rid, str(exc), exc.code)
             return
         try:
             creds = fleet_ssh.SshCredentials(
@@ -3549,7 +3559,7 @@ class FleetApp:
                 sudo_user=document.get("sudo_user"),
                 sudo_password=document.get("sudo_password"))
         except fleet_ssh.SshError as exc:
-            self._fail(src, rid, str(exc))
+            self._fail(src, rid, str(exc), exc.code)
             return
         mode = "user" if document.get("mode") == "user" else "system"
         if mode == "system" and not creds.has_elevation:
@@ -3560,7 +3570,7 @@ class FleetApp:
         try:
             payload = fleet_provision.build_payload(self._repo_root)
         except fleet_provision.ProvisionError as exc:
-            self._fail(src, rid, str(exc))
+            self._fail(src, rid, str(exc), exc.code)
             return
 
         options = fleet_provision.clean_install_options(document.get("options"))
@@ -3696,9 +3706,7 @@ class FleetApp:
         asked = self._claim_inflight(src, document, "provision")
         if not asked:
             return
-        results = document.get("results")
-        results = [r for r in results if isinstance(r, dict)][:64] \
-            if isinstance(results, list) else []
+        results = clean_results(document.get("results"))
         for entry in results:
             if entry.get("ok"):
                 self._expect(asked, entry.get("host"), entry.get("token_digest"))
@@ -3829,10 +3837,11 @@ class FleetApp:
         if rid in self._console_calls or rid in self._session_calls:
             self._fail_console(rid, message or "refused")
             return
+        code = clean_code(document.get("code"))
         if rid in self._file_calls:
-            self._fail_file(rid, message or "refused")
+            self._fail_file(rid, message or "refused", code)
             return
-        self._emit(Failure(src, rid, message))
+        self._emit(Failure(src, rid, message, code))
 
 
 class FileTransferError(Exception):
@@ -3840,7 +3849,11 @@ class FileTransferError(Exception):
 
     Distinct from the node refusing it: "permission denied over there" and
     "that node never answered" are different facts, and an operator acts on
-    them differently."""
+    them differently. ``code`` names one a page can act on."""
+
+    def __init__(self, message: str = "", code: str = "") -> None:
+        super().__init__(message)
+        self.code = code
 
 
 class ShellInputError(Exception):
@@ -3965,7 +3978,7 @@ def _file_name(value) -> str:
     try:
         return fleet_files.clean_name(value)
     except fleet_files.FileError as exc:
-        raise FileTransferError(str(exc)) from None
+        raise FileTransferError(str(exc), exc.code) from None
 
 
 def _key_material(value) -> str | None:
