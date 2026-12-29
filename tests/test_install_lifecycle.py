@@ -119,6 +119,10 @@ class Machine:
             args = (*args, "--no-docker", "--no-allow-update")
         kwargs = {}
         if IS_ROOT and not self.as_root:
+            # What the test put there is this user's too, or nothing in it could
+            # be deleted and every "it is still there" would be true for free.
+            for path in [self.home, *self.home.rglob("*")]:
+                os.lchown(path, self.user.pw_uid, self.user.pw_gid)
             kwargs = {"user": self.user.pw_uid, "group": self.user.pw_gid,
                       "extra_groups": []}
         result = subprocess.run(

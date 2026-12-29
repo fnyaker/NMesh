@@ -930,12 +930,14 @@ class TestTheGuardComesFirst:
             assert self._start(tree).returncode != 0
         assert "PREVIOUS" in self._start(tree).stdout
 
-    def test_a_venv_that_does_not_run_is_not_the_last_word(self, tmp_path):
+    @pytest.mark.parametrize("answer", [
+        "exit 127", 'case "$*" in *boot_guard*) exit 5;; esac'])
+    def test_a_venv_that_does_not_run_is_not_the_last_word(self, tmp_path, answer):
         tree = self._tree(tmp_path, START.read_text().replace(
             "# ── colours", "exit 7\n# ── colours", 1))
         python = tree / ".venv" / "bin" / "python"
         python.parent.mkdir(parents=True)
-        python.write_text("#!/bin/sh\nexit 127\n")
+        python.write_text(f"#!/bin/sh\n{answer}\n")
         python.chmod(0o755)
         assert self._start(tree).returncode == 7
         assert self._boots(tree) == 1
