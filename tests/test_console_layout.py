@@ -61,8 +61,8 @@ class TestNumbersDoNotMoveThePage:
         """A card that appears and disappears with what just happened must not
         push the graph up and down."""
         html = webassets.console.INDEX_HTML
-        overview = html.split('data-panel="overview"', 1)[1].split("</section>", 1)[0]
-        assert overview.index('id="chart"') < overview.index('id="feed-card"')
+        screen = html.split('data-sub="diagnostics"', 1)[1]
+        assert screen.index('id="chart"') < screen.index('id="feed-card"')
 
 
 GRAPH_SUITE = r"""
@@ -106,7 +106,7 @@ def test_the_chart_labels_its_lines():
     body = webassets.console.CONSOLE_PAGE_JS
     chart = body.split("function drawChart(){", 1)[1].split("\n}\n", 1)[0]
     assert "fillText(labels[index]" in chart
-    assert '"now"' in chart
+    assert 't("console.now")' in chart
 
 
 class TestTheSpeedTestShowsWhatItMeasured:
@@ -152,31 +152,31 @@ class TestExpertMode:
         assert html.count("data-expert-toggle") >= 3
 
     def test_the_simple_view_hides_the_numbers_the_bar_is_made_of(self):
+        """They are under Advanced, a tab the simple view does not list, and the
+        bar's own card shows them only to an expert."""
         html = webassets.console.INDEX_HTML
-        mlo = re.split(r"<h2[^>]*>Multi-link operation</h2>", html, 1)[0].rsplit("<article", 1)[1]
-        assert "only-expert" in mlo
-        transports = re.split(r"<h2[^>]*>Transports</h2>", html, 1)[0].rsplit("<article", 1)[1]
-        assert "only-expert" in transports
-        config = re.split(r"<h2[^>]*>Configuration file</h2>", html, 1)[0].rsplit("<article", 1)[1]
-        assert "only-expert" in config
+        advanced = html.split('data-panel="advanced"', 1)[1].split("</section>", 1)[0]
+        for title in ("Multi-link operation", "Transports", "Configuration file"):
+            assert re.search(r"<h2[^>]*>%s</h2>" % title, advanced), title
+            assert len(re.findall(r"<h2[^>]*>%s</h2>" % title, html)) == 1, title
+        assert re.search(r'class="[^"]*expert-tab[^"]*"[^>]*data-tab="advanced"', html)
         power = html.split('id="power-card"', 1)[1].split("</article>", 1)[0]
-        assert "only-expert" not in power.split('id="power-values"', 1)[0]
+        assert 'id="power-values" class="kv only-expert"' in power
 
 
 class TestTheEnergyBar:
-    def test_ten_steps_and_an_adaptive_mode_that_says_it_is_not_here_yet(self):
+    def test_ten_steps_and_nothing_that_cannot_be_used(self):
+        """The bar stood beside a second one, greyed out and marked "soon"."""
         html = webassets.console.INDEX_HTML
         power = html.split('id="power-card"', 1)[1].split("</article>", 1)[0]
         assert 'id="power-step" type="range" min="1" max="10" step="1"' in power
-        adaptive = power.split('data-power-panel="adaptive"', 1)[1]
-        assert 'min="1" max="5"' in adaptive and "disabled" in adaptive
-        assert "Soon" in power
+        assert "disabled" not in power and power.count('type="range"') == 1
 
     def test_the_bar_applies_through_the_plane_and_rereads_the_node(self):
         js = webassets.console.CONSOLE_PAGE_JS
         handler = js.split('$("power-step").addEventListener("change"', 1)[1].split("\n});\n", 1)[0]
-        assert 'CHANNEL.ask("config.profile", {step})' in handler
-        assert "await loadConfig()" in handler
+        assert '"config.profile", {step}' in handler
+        assert "await loadChoices()" in handler
 
     def test_the_card_is_not_offered_by_a_node_that_cannot_do_it(self):
         js = webassets.console.CONSOLE_PAGE_JS

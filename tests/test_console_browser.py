@@ -18,6 +18,7 @@ from src.transports.manager import TransportManager
 from src.transports.registry import register_all
 
 SUITE = pathlib.Path(__file__).with_name("console_browser_test.js")
+DRIVEN = SUITE.with_name("console_driven_test.js")
 PW = "correct-horse-battery-staple"
 
 
@@ -27,8 +28,20 @@ def _free_udp_port() -> int:
         return sock.getsockname()[1]
 
 
-@pytest.mark.parametrize("scenario", ["tabs", "udp", "listeners", "config", "login"])
+@pytest.mark.parametrize("scenario", ["tabs", "moved", "adding", "udp", "listeners", "config", "login"])
 async def test_in_a_browser(scenario, tmp_path):
+    await _run(SUITE, scenario, tmp_path)
+
+
+@pytest.mark.parametrize("scenario", [
+    "hostile", "left", "named", "build", "standing", "refused", "revision",
+    "returning", "readings", "small", "hidden"])
+async def test_driving_another_machine(scenario, tmp_path):
+    """The same page, over answers a machine being managed may send."""
+    await _run(DRIVEN, scenario, tmp_path)
+
+
+async def _run(suite, scenario, tmp_path):
     env = await asyncio.to_thread(browser_env)
     config = tmp_path / "nmesh.conf"
     config.write_text("# nothing set: every value is its default\n")
@@ -45,7 +58,7 @@ async def test_in_a_browser(scenario, tmp_path):
                 await node.add_listen(f"tcp://127.0.0.1:{port}")
         result = await asyncio.to_thread(
             subprocess.run,
-            [NODE, str(SUITE), scenario, f"http://127.0.0.1:{console.port}/",
+            [NODE, str(suite), scenario, f"http://127.0.0.1:{console.port}/",
              PW, str(_free_udp_port())],
             capture_output=True, text=True, env=env, timeout=100)
         assert result.returncode == 0, result.stdout[-6000:] + result.stderr[-2000:]
