@@ -729,6 +729,22 @@ class TestARootInstall:
         for path in self.prefix.rglob("*"):
             assert not path.is_file() or path.read_bytes() != b"precious", path
 
+    def test_the_library_of_the_version_to_go_back_to_is_still_found(self, make):
+        """A shared library is a chain of links; without it, going back is to a
+        version that cannot start."""
+        machine = self._old(make)
+        lib = self.prefix / "_oqs" / "lib"
+        lib.mkdir(parents=True, exist_ok=True)
+        (lib / "liboqs.so.0.16.0").write_text("library")
+        (lib / "liboqs.so.9").symlink_to("liboqs.so.0.16.0")
+        (lib / "liboqs.so").symlink_to("liboqs.so.9")
+        for name, target in (("up", ".."), ("out", "../../../x"), ("far", "/etc/passwd")):
+            (lib / name).symlink_to(target)
+        machine.give(self.prefix)
+        machine.install(*self.flags)
+        assert (lib / "liboqs.so").read_text() == "library"
+        assert sorted(os.listdir(lib)) == ["liboqs.so", "liboqs.so.0.16.0", "liboqs.so.9"]
+
     def test_state_inside_the_program_is_not_followed_as_root(self, make):
         """`--data <prefix>/data`: the account can swap its state for a link, and
         the directory around it becoming root's does not make that link root's."""

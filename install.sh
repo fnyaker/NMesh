@@ -458,7 +458,7 @@ moved_by_others() {
 }
 
 # Make the install directory root's. What an older install left was the node's to
-# write: its program is taken over with every link in it dropped, and anything
+# write: its program is taken over with every link out of it dropped, and anything
 # already bearing a name root is about to trust is somebody's trap.
 take_program() {
     local entry path
@@ -475,7 +475,12 @@ take_program() {
         find "$path" -path "$DATA" -prune -o -exec chown -h 0:0 {} + || return 1
         case "$entry" in
             .venv|.venv.old) ;;             # its links are how it finds Python
-            *) find "$path" -path "$DATA" -prune -o -type l -exec rm -f {} +;;
+            # A link to a name beside it leads nowhere else, and is how a library
+            # (liboqs.so -> liboqs.so.9) is found by the version to go back to.
+            *) find "$path" -path "$DATA" -prune -o -type l -exec sh -c '
+                   for link; do case "$(readlink "$link")" in
+                       */*|.|..|"") rm -f "$link";;
+                   esac; done' sh {} +;;
         esac
         find "$path" -path "$DATA" -prune -o ! -type l -exec chmod go-w,go+rX {} + || return 1
     done

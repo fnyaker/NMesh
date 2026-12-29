@@ -73,8 +73,8 @@
     "id": "install-planted-links",
     "what": "Links the node left in its program are kept for root to read through.",
     "file": "install.sh",
-    "old": "-o -type l -exec rm -f {} +;;",
-    "new": "-o -type l -exec true {} +;;",
+    "old": "*/*|.|..|\"\") rm -f \"$link\";;",
+    "new": "*/*|.|..|\"\") ;;",
     "tests": [
       "tests/test_install_lifecycle.py::TestARootInstall::test_its_links_lead_root_nowhere"
     ]
