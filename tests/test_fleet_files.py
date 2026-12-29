@@ -227,16 +227,59 @@ class TestUploads:
 
     def test_it_replaces_what_was_there(self, tmp_path):
         (tmp_path / "report.bin").write_bytes(b"old")
-        upload = ff.Upload(str(tmp_path), "report.bin")
+        upload = ff.Upload(str(tmp_path), "report.bin", overwrite=True)
         upload.write(0, b"new")
         upload.finish()
         assert (tmp_path / "report.bin").read_bytes() == b"new"
+
+    def test_a_name_that_is_taken_is_refused_before_a_byte_moves(self, tmp_path):
+        (tmp_path / "report.bin").write_bytes(b"old")
+        with pytest.raises(ff.FileError, match="already there"):
+            ff.Upload(str(tmp_path), "report.bin")
+        assert [p.name for p in tmp_path.iterdir()] == ["report.bin"]
+
+    @pytest.mark.parametrize("links", [True, False])
+    def test_a_file_that_appears_during_the_transfer_stays(self, tmp_path,
+                                                            monkeypatch, links):
+        if not links:                    # a FAT stick has none
+            def link(*_paths):
+                raise PermissionError("no links here")
+            monkeypatch.setattr(os, "link", link)
+        upload = ff.Upload(str(tmp_path), "report.bin")
+        upload.write(0, b"new")
+        (tmp_path / "report.bin").write_bytes(b"theirs")
+        with pytest.raises(ff.FileError, match="already there"):
+            upload.finish()
+        assert (tmp_path / "report.bin").read_bytes() == b"theirs"
+        assert [p.name for p in tmp_path.iterdir()] == ["report.bin"]
+
+    @pytest.mark.parametrize("links", [True, False])
+    def test_a_free_name_is_taken(self, tmp_path, monkeypatch, links):
+        if not links:
+            def link(*_paths):
+                raise PermissionError("no links here")
+            monkeypatch.setattr(os, "link", link)
+        upload = ff.Upload(str(tmp_path), "report.bin")
+        upload.write(0, b"new")
+        upload.finish()
+        assert [p.name for p in tmp_path.iterdir()] == ["report.bin"]
+
+    def test_a_disk_that_takes_part_of_a_slice_gets_the_rest(self, tmp_path,
+                                                             monkeypatch):
+        """`write` may take less than it was given; the rest used to be lost in
+        silence, in a file then announced as whole."""
+        real = os.write
+        monkeypatch.setattr(os, "write", lambda fd, data: real(fd, data[:3]))
+        upload = ff.Upload(str(tmp_path), "report.bin")
+        upload.write(0, b"0123456789")
+        upload.finish()
+        assert (tmp_path / "report.bin").read_bytes() == b"0123456789"
 
     def test_a_replaced_file_keeps_its_permissions(self, tmp_path):
         secret = tmp_path / "id_ed25519"
         secret.write_bytes(b"old")
         os.chmod(secret, 0o600)
-        upload = ff.Upload(str(tmp_path), "id_ed25519")
+        upload = ff.Upload(str(tmp_path), "id_ed25519", overwrite=True)
         upload.write(0, b"new")
         upload.finish()
         assert stat.S_IMODE(secret.stat().st_mode) == 0o600
@@ -245,7 +288,7 @@ class TestUploads:
         tool = tmp_path / "tool"
         tool.write_bytes(b"old")
         os.chmod(tool, 0o4755)
-        upload = ff.Upload(str(tmp_path), "tool")
+        upload = ff.Upload(str(tmp_path), "tool", overwrite=True)
         upload.write(0, b"new")
         upload.finish()
         assert stat.S_IMODE(tool.stat().st_mode) == 0o755

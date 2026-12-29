@@ -960,6 +960,27 @@ class TestFiles:
         # And the temporary is gone.
         assert [p.name for p in tmp_path.iterdir()] == ["up.bin"]
 
+    @pytest.mark.parametrize("said,after", [
+        (False, b"old"), (True, b"new"),
+        (None, b"new"),        # an operator from before the flag: it had asked
+    ])
+    async def test_a_file_already_there_goes_only_when_told(
+            self, operator, agent, tmp_path, said, after):
+        (tmp_path / "up.bin").write_bytes(b"old")
+        await self._granted(operator, agent)
+        document = {"path": str(tmp_path), "name": "up.bin", "uid": "u1",
+                    "offset": 0, "final": True,
+                    "data": base64.b64encode(b"new").decode()}
+        if said is not None:
+            document["overwrite"] = said
+        try:
+            await self._run(operator, agent,
+                            operator.app.file_op(agent.id, "write", document))
+        except fleet.FileTransferError as refused:
+            assert said is False and "already there" in str(refused)
+        assert (tmp_path / "up.bin").read_bytes() == after
+        assert [p.name for p in tmp_path.iterdir()] == ["up.bin"]
+
     async def test_a_slice_out_of_order_ends_the_upload(self, operator, agent,
                                                         tmp_path):
         await self._granted(operator, agent)
@@ -980,7 +1001,10 @@ class TestFiles:
         await agent.app.set_operator_capabilities(operator.id.raw.hex(),
                                                   ["status"])
         assert agent.app._uploads == {}
-        assert list(tmp_path.iterdir()) == []
+        # Dropped in a thread of its own (`fleet_host.discard`): wait for it.
+        async with asyncio.timeout(5):
+            while list(tmp_path.iterdir()):
+                await asyncio.sleep(0.01)
 
     async def test_the_agent_bounds_operations_in_flight(self, operator, agent,
                                                          tmp_path):
@@ -1479,8 +1503,7 @@ class TestDockerPlane:
         """Which is why nothing streams progress on this plane: `_on_docker_reply`
         claims the request id and forgets it, so a progress frame would consume
         the very id the result has to come back under."""
-        rid = "cc" * 8
-        operator.app._inflight[rid] = (agent.id, "docker", 0.0, "volumes")
+        rid = operator.app._new_rid(agent.id, "docker", op="volumes")
         operator.app._on_docker_reply(agent.id, {"rid": rid, "op": "volumes",
                                                  "items": [{"name": "one"}]})
         operator.app._on_docker_reply(agent.id, {"rid": rid, "op": "volumes",
@@ -1793,7 +1816,7 @@ class TestWhatAnInstalledMachineGrants:
             await operator.app.request_provision(
                 agent.id, targets=[{"ip": "192.0.2.5"}], username="bob",
                 password="x", caps=ticked)
-        assert operator.take_sent() == [] and operator.app._inflight == {}
+        assert operator.take_sent() == [] and len(operator.app._inflight) == 0
 
     async def _delegated(self, operator, **caps):
         """An operator of another version, writing the frame itself."""

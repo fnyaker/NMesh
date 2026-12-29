@@ -75,14 +75,17 @@ CAP_DESCRIPTIONS = {
     "links": "read which nodes this one is connected to, and follow it live",
     "update": "run the system package manager's upgrade",
     "scan": "sweep this machine's LAN for SSH hosts",
-    "provision": "install NMesh on machines on this LAN",
-    "shell": "open an interactive shell as this node's user",
+    "provision": "install NMesh on machines on this LAN (equivalent to full "
+                 "control of this machine)",
+    "shell": "open an interactive shell as this node's user, and its files "
+             "(equivalent to full control of this machine)",
     # Root, said plainly. A process that can talk to the docker socket can start
     # a privileged container bind-mounting `/`, which is the machine — so this
     # is not "manage containers", it is "be root here", and the description has
     # to say the thing an operator is actually agreeing to.
     "docker": "drive this machine's docker: containers, images and stacks "
-              "(equivalent to root — the docker socket is)",
+              "(equivalent to full control of this machine — the docker socket "
+              "is root)",
     # Not a second way in: the operator still has to type this node's console
     # password. The grant opens the channel; the password opens the session.
     "manage": "drive this node's web console remotely (its console password is "
@@ -121,10 +124,37 @@ CAP_DESCRIPTIONS = {
             "if at this machine, and the nodes this one manages through it",
 }
 
+# The three levels a page offers, and the rights each one ticks. The names on the
+# wire and in the ledger stay the fourteen above: a level is a way of choosing
+# them, never something granted.
+LEVELS = {
+    "see": ("status", "logs", "links"),
+    "maintain": ("status", "logs", "links", "invite", "update", "scan", "manage"),
+    "full": (FULL,),
+}
+# The level a right is really worth, whatever its name suggests. A shell, the
+# docker socket and pushing a program over SSH are the machine; so is deciding
+# whose signed code it runs.
+CAP_LEVEL = {
+    **{cap: "maintain" for cap in CAPABILITIES},
+    **{cap: "see" for cap in LEVELS["see"]},
+    **{cap: "full" for cap in ("shell", "docker", "provision", "govern", FULL)},
+}
+
 MAX_OPERATORS = 64
 MAX_MANAGED = 4096
 MAX_PENDING = 256                 # our own requests awaiting an answer
 MAX_PENDING_IN = 32               # strangers' requests awaiting a human here
+# Of which strangers of one sort may hold: those linked to this node directly,
+# and those who are not. Identities are free, so either sort can be flooded; it
+# then costs the other nothing, and a node we deal with already is never kept out.
+MAX_STRANGERS = MAX_PENDING_IN // 2
+PENDING_HOLD = 600.0              # a stranger's request is safe from others this long
+MAX_NOTICES = 256                 # endings kept to be said again
+NOTICE_TTL = 30 * 86400
+MAX_PASSWORDS = 32                # generated console passwords kept to be read
+PASSWORD_TTL = 30 * 86400         # unread this long, a password is given up
+PASSWORD_GRACE = 600.0            # and this long after it was first read
 MAX_PROVISION_RECORDS = 512
 MAX_LABEL = 128
 MAX_UPDATE_STACKS = 32            # stacks one node's Update may also bring up
@@ -142,6 +172,8 @@ _STATE_FORMAT = 2                 # its mark: an older version writes it without
 _COPY_BUDGET = 120 * 1024         # well under the 200 KiB older versions cut at
 _LEFT_OUT_KEY = "fleet-left-out"  # what that copy had no room for
 _STATUS_KEY = "fleet-status"      # last reports: rebuildable, so kept apart
+_NOTICES_KEY = "fleet-notices"    # endings a machine may not have heard yet
+_PASSWORDS_KEY = "fleet-passwords"  # generated console passwords nobody has read
 _STATUS_BUDGET = 200 * 1024
 _STATUS_ENTRY_MAX = 8 * 1024
 _STATUS_SAVE_EVERY = 60.0         # seconds; a report must not cost a disk write
@@ -164,6 +196,14 @@ _COPY_ORDER = ("ssh_keys", "operators", "managed", "groups", "pending_out",
 # the relation's own entry when an older version hands the copy back.
 _PROOFS = ("proof", "grant", "status")
 PENDING_TTL = 7 * 86400           # an unanswered request expires after a week
+# What an ending still has left to say once part of it no longer holds:
+# "operator" — that node may act here again, "managed" — we may act there, or are
+# asking to.
+_NOTICE_LEFT = {
+    "operator": {"revoke": "gave-up", "ended": ""},
+    "managed": {"revoke": "ended", "gave-up": "", "withdrawn": ""},
+}
+NOTICES = ("revoke", "ended", "gave-up", "withdrawn")
 
 
 def effective_caps(caps) -> list[str]:
@@ -264,6 +304,12 @@ class FleetState:
         # keep. A decision an operator made, so it is persisted here beside the
         # grants; what is *collected* is memory only (`fleet_logs.LogArchive`).
         self._log_defaults: dict = _clean_log_entry({})
+        # Node -> {"kind", "at", "told"}: an ending to say again. Beside the
+        # ledger and not in it: it grants nothing, and older versions ignore it.
+        self._notices: dict[str, dict] = {}
+        # Node -> the console password it generated, until somebody read it.
+        self._passwords: dict[str, dict] = {}
+        self._turned_away = 0                    # requests there was no room for
         self._version = 0
         self._written: dict[str, bytes] = {}     # drawer key -> digest stored
         self._unsaved: set[str] = set()          # rows changed and not yet stored
@@ -365,6 +411,8 @@ class FleetState:
             # What an earlier version saved is what that machine sent, as sent.
             entry["status"] = clean_status(entry.get("status"))
         self._expire_pending()
+        self._load_notices()
+        self._load_passwords()
         for key in (_STATE_KEY, _LEFT_OUT_KEY):
             try:
                 self._copy[key] = self._store.get(key) or b""
@@ -589,6 +637,7 @@ class FleetState:
                 return None
             self._operators[node_hex] = entry
             self._pending_in.pop(node_hex, None)
+            self._settle_notice(node_hex, "operator")
             self._save()
             return dict(entry, id=node_hex)
 
@@ -628,6 +677,165 @@ class FleetState:
                 self._save()
             return gone
 
+    # -- endings a machine may not have heard ------------------------------
+    #
+    # A machine that was off when it was cut off went on showing buttons that no
+    # longer worked — or, worse for whoever sits at it, went on obeying somebody
+    # who had left. The ending is kept, and said again until it is heard
+    # (`FleetApp._tell_notices`).
+
+    def add_notice(self, node_hex: str, kind: str) -> None:
+        if kind not in NOTICES or not _is_node_hex(node_hex):
+            return
+        with self._lock:
+            held = (self._notices.pop(node_hex, None) or {}).get("kind")
+            if held == "revoke" or (held and held != kind
+                                    and "ended" in (held, kind)):
+                kind = "revoke"         # each says one half; this says both
+            while len(self._notices) >= MAX_NOTICES:
+                self._notices.pop(next(iter(self._notices)))
+            self._notices[node_hex] = {"kind": kind, "at": time.time(),
+                                       "told": False}
+            self._save_notices()
+
+    def notices(self) -> dict[str, str]:
+        """Node -> what it still has to be told."""
+        with self._lock:
+            now = time.time()
+            late = [node for node, entry in self._notices.items()
+                    if now - entry["at"] > NOTICE_TTL]
+            for node in late:
+                del self._notices[node]
+            if late:
+                self._save_notices()
+            return {node: entry["kind"] for node, entry in self._notices.items()
+                    if not entry["told"]}
+
+    def notice(self, node_hex: str) -> str:
+        with self._lock:
+            entry = self._notices.get(node_hex)
+            return entry["kind"] if entry and not entry["told"] else ""
+
+    def notice_told(self, node_hex: str) -> None:
+        """That machine heard it. A request taken back is remembered all the
+        same: a version that cannot take one back may still accept it."""
+        with self._lock:
+            entry = self._notices.get(node_hex)
+            if entry is None:
+                return
+            if entry["kind"] == "withdrawn":
+                entry["told"] = True
+            else:
+                del self._notices[node_hex]
+            self._save_notices()
+
+    def withdrawn(self, node_hex: str) -> bool:
+        with self._lock:
+            entry = self._notices.get(node_hex)
+            return entry is not None and entry["kind"] == "withdrawn"
+
+    def _settle_notice(self, node_hex: str, side: str) -> None:
+        """A relation made again on one side: an ending said now would undo it."""
+        entry = self._notices.get(node_hex)
+        left = _NOTICE_LEFT[side].get(entry["kind"]) if entry else None
+        if left is None:
+            return
+        if left:
+            entry["kind"] = left
+        else:
+            del self._notices[node_hex]
+        self._save_notices()
+
+    def _save_notices(self) -> None:
+        self._version += 1
+        if self._store is not None and not self._put(_NOTICES_KEY,
+                                                     _dumps(self._notices)):
+            self._report(f"the endings to say again are not saved: {self._refusal}")
+
+    def _load_notices(self) -> None:
+        _found, held = self._read_json(_NOTICES_KEY)
+        for node, entry in list((held or {}).items())[:MAX_NOTICES]:
+            if (_is_node_hex(node) and isinstance(entry, dict)
+                    and entry.get("kind") in NOTICES):
+                self._notices[node] = {"kind": entry["kind"],
+                                       "at": _number(entry.get("at")),
+                                       "told": entry.get("told") is True}
+        for node in list(self._notices):
+            # Made again meanwhile, by a version that knows nothing of this.
+            if node in self._operators:
+                self._settle_notice(node, "operator")
+            if node in self._managed or node in self._pending_out:
+                self._settle_notice(node, "managed")
+
+    # -- console passwords machines we installed generated ------------------
+    #
+    # Nobody else is ever told one, so losing it means reinstalling: it is kept
+    # in the encrypted drawer until it is read, and a little after, because an
+    # answer can be lost with the tab that asked for it.
+
+    def add_password(self, node_hex: str, password: str, *, host: str = "",
+                     label: str = "") -> None:
+        with self._lock:
+            self._passwords.pop(node_hex, None)
+            while len(self._passwords) >= MAX_PASSWORDS:
+                self._passwords.pop(next(iter(self._passwords)))
+            self._passwords[node_hex] = {
+                "at": time.time(), "read_at": 0.0, "host": str(host)[:128],
+                "label": clean_label(label), "password": password}
+            self._save_passwords()
+
+    def passwords(self) -> list[dict]:
+        """Which machines have one — never the password itself."""
+        with self._lock:
+            self._expire_passwords()
+            return [{"node": node, "at": entry["at"], "read_at": entry["read_at"],
+                     "host": entry["host"], "label": entry["label"]}
+                    for node, entry in self._passwords.items()]
+
+    def read_password(self, node_hex: str) -> dict | None:
+        with self._lock:
+            self._expire_passwords()
+            entry = self._passwords.get(node_hex)
+            if entry is None:
+                return None
+            if not entry["read_at"]:
+                entry["read_at"] = time.time()
+                self._save_passwords()
+            return dict(entry, node=node_hex,
+                        forget_at=entry["read_at"] + PASSWORD_GRACE)
+
+    def _expire_passwords(self) -> None:
+        now = time.time()
+        gone = [node for node, entry in self._passwords.items()
+                if (entry["read_at"] and not
+                    0 <= now - entry["read_at"] <= PASSWORD_GRACE)
+                or now - entry["at"] > PASSWORD_TTL]
+        for node in gone:
+            del self._passwords[node]
+        if gone:
+            self._save_passwords()
+
+    def _save_passwords(self) -> None:
+        self._version += 1
+        if self._store is None:
+            return
+        if not self._passwords:
+            self._erase(_PASSWORDS_KEY)
+        elif not self._put(_PASSWORDS_KEY, _dumps(self._passwords)):
+            self._report(f"a console password is not saved: {self._refusal}")
+
+    def _load_passwords(self) -> None:
+        _found, held = self._read_json(_PASSWORDS_KEY)
+        for node, entry in list((held or {}).items())[:MAX_PASSWORDS]:
+            if (_is_node_hex(node) and isinstance(entry, dict)
+                    and isinstance(entry.get("password"), str)):
+                self._passwords[node] = {
+                    "at": _number(entry.get("at")),
+                    "read_at": _number(entry.get("read_at")),
+                    "host": str(entry.get("host") or "")[:128],
+                    "label": clean_label(entry.get("label")),
+                    "password": entry["password"]}
+
     # -- managed (whom we may manage) -------------------------------------
 
     def managed(self) -> list[dict]:
@@ -665,6 +873,7 @@ class FleetState:
                 return None
             self._managed[node_hex] = entry
             self._pending_out.pop(node_hex, None)
+            self._settle_notice(node_hex, "managed")
             self._save()
             return dict(entry, id=node_hex)
 
@@ -773,10 +982,15 @@ class FleetState:
             return [node for node in (entry.get("nodes") or [])
                     if node in self._managed] if entry else []
 
-    def set_group(self, name, nodes) -> dict | None:
-        """Create a group, or replace what is in one."""
+    def set_group(self, name, nodes, *, create: bool = False) -> dict | None:
+        """Create a group, or replace what is in one.
+
+        ``create`` is somebody naming a *new* group: a name already taken is
+        then refused, where it used to empty the group of that name without a
+        word. ``None`` leaves everything as it was; :attr:`refusal` says why."""
         clean = clean_group(name)
         if not clean:
+            self._refusal = "that group name is not usable"
             return None
         members = []
         if isinstance(nodes, (list, tuple, set)):
@@ -784,7 +998,11 @@ class FleetState:
                 if _is_node_hex(node) and node not in members:
                     members.append(node)
         with self._lock:
+            if create and clean in self._groups:
+                self._refusal = "there is already a group with that name"
+                return None
             if clean not in self._groups and len(self._groups) >= MAX_GROUPS:
+                self._refusal = f"this console keeps {MAX_GROUPS} groups at most"
                 return None
             entry = {"nodes": members,
                      "at": (self._groups.get(clean) or {}).get("at") or time.time()}
@@ -793,6 +1011,24 @@ class FleetState:
             self._groups[clean] = entry
             self._save()
             return {"name": clean, "nodes": list(members), "at": entry["at"]}
+
+    def rename_group(self, name, new_name) -> dict | None:
+        """Give a group another name, in one step: made under the new name
+        before it leaves the old one, so a refusal loses nothing."""
+        old, new = clean_group(name), clean_group(new_name)
+        with self._lock:
+            held = self._groups.get(old)
+            if held is None:
+                self._refusal = "there is no such group"
+                return None
+            if old == new:
+                return {"name": old, "nodes": list(held["nodes"]), "at": held["at"]}
+            entry = self.set_group(new, held["nodes"], create=True)
+            if entry is not None:
+                self._groups[new]["at"] = entry["at"] = held["at"]
+                del self._groups[old]
+                self._save(("groups", new))
+            return entry
 
     def remove_group(self, name) -> bool:
         clean = clean_group(name)
@@ -882,24 +1118,27 @@ class FleetState:
 
     def add_pending_in(self, node_hex: str, public_key: bytes, *,
                        caps: list[str], label: str, proof: bytes,
-                       have: list[str] | None = None) -> dict | None:
+                       have: list[str] | None = None,
+                       near: bool = False) -> dict | None:
         """Park an incoming enrolment request until a human decides.
 
         Re-requesting only refreshes the existing entry: a peer cannot fill the
-        queue by asking repeatedly, and the queue is capped besides. An operator
-        we already trust is not kept waiting by strangers who filled it."""
+        queue by asking repeatedly, and the queue is capped besides. A new
+        identity costs nothing, so the cap alone let a few dozen of them keep
+        everybody else out for a week. ``near`` is a node linked to this one
+        directly: near and far strangers have places of their own, and in each a
+        request that has waited :data:`PENDING_HOLD` gives way to a new one. A
+        node we have a relation with is not kept waiting by either."""
         caps = clean_caps(caps)
         if not caps or not _is_node_hex(node_hex):
             return None
         with self._lock:
             self._expire_pending()
-            if (node_hex not in self._pending_in
-                    and len(self._pending_in) >= MAX_PENDING_IN):
-                stranger = next((key for key in self._pending_in
-                                 if key not in self._operators), None)
-                if node_hex not in self._operators or stranger is None:
-                    return None
-                self._pending_in.pop(stranger)
+            if node_hex not in self._pending_in and not self._make_way(
+                    self._known(node_hex), near):
+                self._turned_away += 1
+                self._version += 1
+                return None
             entry = {
                 "pub": public_key.hex(),
                 "caps": caps,
@@ -908,11 +1147,44 @@ class FleetState:
                 "have": clean_caps(have),
                 "label": clean_label(label),
                 "at": time.time(),
+                # Asking again does not start it over, or a stranger could hold
+                # a place for ever by asking every few minutes.
+                "since": _number((self._pending_in.get(node_hex) or {}).get("since"))
+                         or time.time(),
+                "near": near,
                 "proof": _b64(proof),
             }
             self._pending_in[node_hex] = entry
             self._save(("pending_in", node_hex))
             return dict(entry, id=node_hex)
+
+    def _known(self, node_hex: str) -> bool:
+        return node_hex in self._operators or node_hex in self._managed
+
+    def _make_way(self, known: bool, near: bool) -> bool:
+        """Find one more place in the queue of requests, or say there is none."""
+        strangers = [key for key in self._pending_in if not self._known(key)]
+        if known:
+            if len(self._pending_in) < MAX_PENDING_IN:
+                return True
+            gives_way = strangers[:1]
+        else:
+            alike = [key for key in strangers
+                     if bool(self._pending_in[key].get("near")) == near]
+            if len(alike) < MAX_STRANGERS and len(self._pending_in) < MAX_PENDING_IN:
+                return True
+            gives_way = [key for key in alike
+                         if time.time() - _number(self._pending_in[key].get("since"))
+                         > PENDING_HOLD][:1]
+        for key in gives_way:
+            self._pending_in.pop(key)
+        return bool(gives_way)
+
+    def turned_away(self) -> int:
+        """Requests this node had no room for since it started, so that whoever
+        reads the queue knows it is not all of them."""
+        with self._lock:
+            return self._turned_away
 
     def take_pending_in(self, node_hex: str) -> dict | None:
         with self._lock:
@@ -933,6 +1205,7 @@ class FleetState:
                 return None
             entry = {"caps": caps, "label": clean_label(label), "at": time.time()}
             self._pending_out[node_hex] = entry
+            self._settle_notice(node_hex, "managed")
             self._save(("pending_out", node_hex))
             return dict(entry, id=node_hex)
 

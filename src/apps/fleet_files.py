@@ -228,6 +228,9 @@ def _mode_for(path: str) -> int:
     return 0o644
 
 
+_TAKEN = "a file with that name is already there"
+
+
 class Upload:
     """A file arriving in slices, held in a temporary file until it is whole.
 
@@ -239,13 +242,18 @@ class Upload:
     abandoned. Out-of-order writes into a file being assembled is how a
     truncated download ends up looking like a complete one."""
 
-    __slots__ = ("path", "temp", "handle", "written", "started", "last_active")
+    __slots__ = ("path", "temp", "handle", "written", "started", "last_active",
+                 "overwrite")
 
-    def __init__(self, directory: str, name: str) -> None:
+    def __init__(self, directory: str, name: str, *,
+                 overwrite: bool = False) -> None:
         name = clean_name(name)
         if not os.path.isdir(directory):
             raise FileError(f"{directory} is not a directory")
         self.path = os.path.join(directory, name)
+        self.overwrite = overwrite
+        if not overwrite and os.path.lexists(self.path):
+            raise FileError(_TAKEN)      # now, not after the whole transfer
         self.temp = os.path.join(directory,
                                  f".{name[:80]}.nmesh-part-{secrets.token_hex(6)}")
         try:
@@ -267,7 +275,9 @@ class Upload:
             self.abort()
             raise FileError("that file is too large to transfer this way")
         try:
-            os.write(self.handle, data)
+            left = memoryview(data)
+            while left:                  # a disk filling up takes part of it
+                left = left[os.write(self.handle, left):]
         except OSError as exc:
             self.abort()
             raise FileError(f"cannot write there ({exc.strerror or exc})") from None
@@ -276,20 +286,41 @@ class Upload:
         return self.written
 
     def finish(self) -> dict:
-        """Put the assembled file in place, replacing what was there."""
+        """Put the assembled file in place. What was there is replaced only when
+        ``overwrite`` says so."""
         try:
             os.close(self.handle)
         except OSError:
             pass
         try:
             os.chmod(self.temp, _mode_for(self.path))
-            os.replace(self.temp, self.path)
+            if self.overwrite:
+                os.replace(self.temp, self.path)
+            else:
+                self._place_if_free()
+        except FileExistsError:
+            self.abort()
+            raise FileError(_TAKEN) from None
         except OSError as exc:
             self.abort()
             raise FileError(f"cannot put the file in place "
                             f"({exc.strerror or exc})") from None
         return {"path": self.path, "name": os.path.basename(self.path),
                 "size": self.written}
+
+    def _place_if_free(self) -> None:
+        """A link refuses a name that is taken, in one step; a rename would
+        replace a file that appeared during the transfer."""
+        try:
+            os.link(self.temp, self.path)
+        except FileExistsError:
+            raise
+        except OSError:                  # a filesystem with no hard links
+            if os.path.lexists(self.path):
+                raise FileExistsError from None
+            os.replace(self.temp, self.path)
+        else:
+            os.unlink(self.temp)
 
     def abort(self) -> None:
         try:

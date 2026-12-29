@@ -201,7 +201,7 @@ class TestTheTwoRefusals:
     async def test_a_machine_that_granted_nothing_answers_nothing(self):
         operator, agent = await _linked_pair(19338)
         try:
-            await operator.app.request_links(agent.id)
+            await operator.app.follow_links(agent.id)
             failure = await operator.wait_for(Failure)
             assert "not authorised" in failure.error
         finally:
@@ -215,7 +215,7 @@ class TestTheTwoRefusals:
         operator, agent = await _linked_pair(19339, grants=False)
         try:
             await _enrol(operator, agent, ["links"])
-            await operator.app.request_links(agent.id)
+            await operator.app.follow_links(agent.id)
             failure = await operator.wait_for(Failure)
             assert "granted its fleet app" in failure.error
         finally:
