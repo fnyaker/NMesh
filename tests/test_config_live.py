@@ -354,7 +354,7 @@ class TestAnAddressIsTriedBeforeItIsSaved:
 
     async def test_a_busy_udp_port_is_refused_unless_udp_is_off(self, saving):
         with socket.socket(type=socket.SOCK_DGRAM) as busy:
-            busy.bind(("0.0.0.0", 0))
+            busy.bind(("127.0.0.1", 0))
             port = busy.getsockname()[1]
             (why,) = await saving(udp=port)
             assert why.startswith(f"udp: {port}")
@@ -373,7 +373,7 @@ class TestAnAddressIsTriedBeforeItIsSaved:
 
     async def test_a_listener_turned_off_leaves_its_port(self, saving):
         with socket.socket() as free:
-            free.bind(("0.0.0.0", 0))
+            free.bind(("127.0.0.1", 0))
             port = free.getsockname()[1]
         # Held by this node until the restart, and let go of then.
         await saving.node.start([f"tcp://0.0.0.0:{port}"])
@@ -384,7 +384,7 @@ class TestAnAddressIsTriedBeforeItIsSaved:
 
     async def test_a_busy_or_foreign_listening_address_is_refused(self, saving):
         with socket.socket() as busy:
-            busy.bind(("0.0.0.0", 0)); busy.listen()
+            busy.bind(("127.0.0.1", 0)); busy.listen()
             port = busy.getsockname()[1]
             (why,) = await saving(listen=f"0.0.0.0:{port}")
             assert why.startswith(f"listen: {port}") and "another program" in why

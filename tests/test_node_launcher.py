@@ -280,7 +280,7 @@ class TestNothingHereStopsTheMesh:
             [{"h": "a" * 64, "until": time.time() + 600, "made": "yesterday"}]))
         with socket.socket() as tcp, socket.socket(type=socket.SOCK_DGRAM) as udp:
             tcp.bind(("127.0.0.1", 0)); tcp.listen()
-            udp.bind(("0.0.0.0", 0))
+            udp.bind(("127.0.0.1", 0))
             busy, busy_udp = tcp.getsockname()[1], udp.getsockname()[1]
             conf = (f"console_port = {busy}\nno_udp = false\nudp = {busy_udp}\n"
                     f"connector_port = {busy}\nlaunch = /nonexistent/program\n")
@@ -517,7 +517,7 @@ class TestUdpRetry:
             self, launcher):
         node = MeshNode(transport_manager=make_manager())
         with socket.socket(type=socket.SOCK_DGRAM) as busy:
-            busy.bind(("0.0.0.0", 0))
+            busy.bind(("127.0.0.1", 0))
             port = busy.getsockname()[1]
             await launcher._start_udp(node, port)
             assert node.udp_port() is None and node.listen_failures()
