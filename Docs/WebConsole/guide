@@ -293,8 +293,7 @@ POST /api/control     Authorization: Bearer <token>
 
 `control.catalogue` lists the operations with their arguments; `nmeshctl ops` prints them. With
 `X-NMesh-Node: <id>` the same request goes to a machine this one manages: the HTTP status then
-speaks of this console, the answer of that machine. What exists, who may ask, and the older routes kept for
-older consoles: [`../Architecture/control-plane.md`](../Architecture/control-plane.md#what-is-on-the-plane-and-what-is-not).
+speaks of this console, the answer of that machine. What exists and who may ask: [`../Architecture/control-plane.md`](../Architecture/control-plane.md#what-is-on-the-plane-and-what-is-not).
 
 What stays outside it:
 
@@ -306,7 +305,8 @@ What stays outside it:
 | `GET /api/events` | a `text/event-stream` that names what moved, never the values. This machine only (**409** otherwise). Two for one browser, 16 in all |
 | `/api/remote/…` | the sessions this console holds on other machines. Never relayed |
 | `/api/chat/…`, `/api/contacts/…`, `/api/fleet/…` | the apps' own pages. **404** while the app is off |
-| `/api/app/…`, `/api/store/publish`, `/api/packages/<id>/download` | whole files. Always this machine; the console itself uses the `transfer.*` operations |
+| `POST /api/app/fetch`, `GET /api/store/installed` | a file fetched from another node for *Advanced → Developer*; the installed apps |
+| `GET /api/state`, `GET /api/app-api`, `POST /api/app-call` | the same as `node.state`, `apps.catalogue` and `apps.call`, kept for scripts and monitoring |
 
 A token lives in memory for an hour after its last use. Too large a body is **413**, with the
 `limit`.

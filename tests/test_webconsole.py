@@ -196,7 +196,7 @@ class TestAuth:
         Asked of every route the console names, under both methods."""
         paths = set(re.findall(r'"(/api/[a-z/_-]+[a-z])"',
                                pathlib.Path(webconsole.__file__).read_text()))
-        assert len(paths) > 40 and "/api/session" in paths
+        assert len(paths) > 30 and "/api/session" in paths
         node, console = await _make_console()
         minted = []
         console.issue_session_for_grant = lambda: minted.append(1) or "t" * 64
