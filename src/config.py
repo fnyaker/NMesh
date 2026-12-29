@@ -141,6 +141,63 @@ def _as_veil_listen(raw: str) -> str:
     return _as_listen(value)
 
 
+# A DNS name: labels of letters, digits and dashes. An IP address is checked as
+# one before this is ever asked.
+_NAME_RE = re.compile(r"\A(?=.{1,253}\Z)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+                      r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*\Z")
+MAX_PUBLIC_ADDRESSES = 8
+
+
+def _as_public_address(raw: str) -> str:
+    """Where other nodes reach this one: ``host`` or ``host:port``, several
+    separated by commas. Returned in one canonical spelling.
+
+    Refused here rather than announced and found wrong by every node of the
+    mesh: an address that is nobody's (loopback, unspecified, multicast,
+    link-local) and a dotted number that is not an address."""
+    import ipaddress
+    out: list[str] = []
+    for item in raw.split(","):
+        item = item.strip()
+        if not item:
+            continue
+        host, port = item, ""
+        if item.startswith("["):
+            host, bracket, port = item[1:].partition("]")
+            if not bracket or (port and not port.startswith(":")):
+                raise ConfigError(f"'{item[:60]}': expected [address]:port")
+            has_port, port = bool(port), port[1:]
+        else:
+            has_port = item.count(":") == 1
+            if has_port:
+                host, port = item.split(":")
+        if has_port and not (port.isascii() and port.isdigit()
+                             and 1 <= int(port) <= 65535):
+            raise ConfigError("port must be between 1 and 65535")
+        try:
+            address = ipaddress.ip_address(host)
+        except ValueError:
+            if (item.startswith("[") or not _NAME_RE.match(host)
+                    or host.rsplit(".", 1)[-1].isdigit()
+                    or host.lower() == "localhost"):
+                raise ConfigError(f"'{item[:60]}' is not an address or a host "
+                                  "name") from None
+            text = host.lower()
+        else:
+            if (address.is_loopback or address.is_unspecified
+                    or address.is_multicast or address.is_link_local
+                    or address == ipaddress.ip_address("255.255.255.255")
+                    or getattr(address, "scope_id", None)):
+                raise ConfigError(f"{host}: no other node can reach that")
+            text = f"[{address}]" if has_port and address.version == 6 else str(address)
+        text += f":{int(port)}" if has_port else ""
+        if text not in out:
+            out.append(text)
+    if len(out) > MAX_PUBLIC_ADDRESSES:
+        raise ConfigError(f"at most {MAX_PUBLIC_ADDRESSES} addresses")
+    return ", ".join(out)
+
+
 def _as_host(raw: str) -> str:
     value = raw.strip()
     if not _HOST_RE.match(value):
@@ -327,6 +384,12 @@ def _as_path(raw: str):
 SETTINGS = {
     "listen":          (_as_listen, "0.0.0.0:9000", True,
                         "TCP address the node listens on (host:port)"),
+    "public_address":  (_as_public_address, "", True,
+                        "Address other nodes reach this one at, when it cannot "
+                        "see it itself (Docker, port forwarding): host or "
+                        "host:port, several separated by commas. A port is the "
+                        "one the outside sees for TCP; without one, each "
+                        "listener keeps its own"),
     "udp":             (_as_port, 9001, True,
                         "UDP port used for NAT hole punching"),
     "no_udp":          (_as_bool, False, True,

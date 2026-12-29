@@ -95,15 +95,15 @@
     "old": "        if claimed_id != NodeID(packet.src_id):",
     "new": "        if False:",
     "tests": [
-      "tests/test_refusals_handshake.py::TestTheIdentity::test_an_id_that_is_not_the_key_presented_is_refused"
+      "tests/test_refusals_handshake.py::TestTheIdentity::test_a_member_signing_as_another_is_refused"
     ]
   },
   {
     "id": "handshake-chain",
     "what": "A link HANDSHAKE's chain is no longer verified.",
     "file": "src/node.py",
-    "old": "            anchor = self._cert_store.verify_chain(chain)\n            if anchor is None:",
-    "new": "            anchor = self._cert_store.verify_chain(chain)\n            if False:",
+    "old": "            anchor = self._cert_store.verify_chain_of(claimed_id, chain)\n            if anchor is None:",
+    "new": "            anchor = self._cert_store.verify_chain_of(claimed_id, chain)\n            if False:",
     "tests": [
       "tests/test_refusals_handshake.py::TestTheChain::test_one_that_does_not_hold_is_refused"
     ]
@@ -134,8 +134,8 @@
     "id": "handshake-ack-chain",
     "what": "A HANDSHAKE_ACK's chain is no longer verified.",
     "file": "src/node.py",
-    "old": "            anchor = self._cert_store.verify_chain(server_chain)\n            if anchor is None:",
-    "new": "            anchor = self._cert_store.verify_chain(server_chain)\n            if False:",
+    "old": "            anchor = self._cert_store.verify_chain_of(server_id, server_chain)\n            if anchor is None:",
+    "new": "            anchor = self._cert_store.verify_chain_of(server_id, server_chain)\n            if False:",
     "tests": [
       "tests/test_refusals_handshake.py::TestTheChain::test_one_that_does_not_hold_is_refused"
     ]
@@ -185,8 +185,8 @@
     "id": "e2e-chain",
     "what": "An E2E_HANDSHAKE's chain is no longer verified.",
     "file": "src/node.py",
-    "old": "        if self._cert_store.verify_chain(cert_chain) is None:\n            return\n        if not self._identity.verify(nonce + kem_pub",
-    "new": "        if not self._identity.verify(nonce + kem_pub",
+    "old": "        if self._cert_store.verify_chain_of(src, cert_chain) is None:\n            return\n        self._e2e_pending_nonce.pop(src, None)\n",
+    "new": "        self._e2e_pending_nonce.pop(src, None)\n",
     "tests": [
       "tests/test_refusals_handshake.py::TestTheChain::test_one_that_does_not_hold_is_refused"
     ]
@@ -216,8 +216,8 @@
     "id": "e2e-ack-chain",
     "what": "An E2E_HANDSHAKE_ACK's chain is no longer verified.",
     "file": "src/node.py",
-    "old": "        if self._cert_store.verify_chain(cert_chain) is None:\n            return\n        if not self._identity.verify(nonce + ciphertext",
-    "new": "        if not self._identity.verify(nonce + ciphertext",
+    "old": "        if self._cert_store.verify_chain_of(src, cert_chain) is None:\n            return\n        self._e2e_drop_attempts(src)\n",
+    "new": "        self._e2e_drop_attempts(src)\n",
     "tests": [
       "tests/test_refusals_handshake.py::TestTheChain::test_one_that_does_not_hold_is_refused"
     ]
@@ -240,16 +240,6 @@
     "new": "            anchor = self._cert_store.verify_chain(entry.cert_chain)\n            if False:",
     "tests": [
       "tests/test_refusals_handshake.py::TestTheChain::test_one_that_does_not_hold_is_refused"
-    ]
-  },
-  {
-    "id": "invite-node-lockout",
-    "what": "A wrong invitation code is not counted node-wide.",
-    "file": "src/node.py",
-    "old": "            self._invite.record_failure()\n",
-    "new": "",
-    "tests": [
-      "tests/test_refusals_handshake.py::TestGuessingAnInvitation::test_failures_on_separate_links_lock_the_next_one"
     ]
   },
   {
@@ -277,8 +267,8 @@
     "id": "revocation-enforced",
     "what": "A revocation heard from the network cuts nothing.",
     "file": "src/node.py",
-    "old": "        self._enforce_revocation(parsed[\"subject_id\"])\n",
-    "new": "",
+    "old": "        if store.get_chain_to_root(subject) is None:\n            self._enforce_revocation(subject)\n        else:",
+    "new": "        if store.get_chain_to_root(subject) is not None:",
     "tests": [
       "tests/test_refusals_network.py::TestARevocationHeardFromTheNetwork::test_its_issuer_s_ends_everything_it_held"
     ]
@@ -310,15 +300,14 @@
     "old": "        held = self._revoked.get((cert.issuer_id.raw, cert.subject_id.raw))\n",
     "new": "        held = self.revocation_for(cert.subject_id)\n",
     "tests": [
-      "tests/test_refusals_network.py::TestARevocationHeardFromTheNetwork::test_somebody_else_s_does_not_void_the_chain",
-      "tests/test_revocation.py::TestOnTheWire::test_we_cannot_revoke_somebody_else_s_member"
+      "tests/test_refusals_network.py::TestARevocationHeardFromTheNetwork::test_somebody_else_s_does_not_void_the_chain"
     ]
   },
   {
     "id": "reconnect-revoked",
     "what": "A node whose membership was taken back is dialled again.",
     "file": "src/node.py",
-    "old": "        if self._cert_store.revocation_for(node_id) is not None:\n            return                      # its issuer took the membership back\n",
+    "old": "        if self._cert_store.is_disowned(node_id):\n            return                      # its issuer took the membership back\n",
     "new": "",
     "tests": [
       "tests/test_reconnect.py::TestAMembershipTakenBackEndsIt::test_a_revoked_node_is_never_enrolled"
@@ -402,8 +391,8 @@
     "id": "reach-ack-failure",
     "what": "A failed dial-back counts as proof of being reachable.",
     "file": "src/node.py",
-    "old": "        if not ok or not scheme or peer.authenticated_id is None:",
-    "new": "        if not scheme or peer.authenticated_id is None:",
+    "old": "        if not ok:\n            # It says nothing about any other",
+    "new": "        if False:\n            # It says nothing about any other",
     "tests": [
       "tests/test_ipv6_autonat.py::TestAutoNAT::test_ack_failure_does_not_confirm"
     ]
@@ -436,6 +425,196 @@
     "new": "        if packet.payload:",
     "tests": [
       "tests/test_fuzz.py::TestNodeHandlerFuzz::test_handle_packet_never_raises"
+    ]
+  },
+  {
+    "id": "chain-holder",
+    "what": "A chain need not belong to the node presenting it.",
+    "file": "src/cert_store.py",
+    "old": "if not chain or chain[0].subject_id != holder:",
+    "new": "if not chain:",
+    "tests": [
+      "tests/test_refusals_handshake.py::TestTheChain::test_somebody_else_s_is_refused"
+    ]
+  },
+  {
+    "id": "revocation-stranger-gossip",
+    "what": "A stranger's revocation is passed on.",
+    "file": "src/node.py",
+    "old": "        if parsed[\"known\"]:\n",
+    "new": "        if True:\n",
+    "tests": [
+      "tests/test_node_breaches.py::TestARevocationIsOnlyWorthWhatItTakesBack::test_a_stranger_s_goes_no_further"
+    ]
+  },
+  {
+    "id": "revocation-link-only",
+    "what": "A revocation leaves the link it voids when the node has another membership.",
+    "file": "src/node.py",
+    "old": "        else:\n            for peer in stale:",
+    "new": "        else:\n            for peer in ():",
+    "tests": [
+      "tests/test_node_breaches.py::TestARevocationIsOnlyWorthWhatItTakesBack::test_another_membership_keeps_the_node_and_not_the_link"
+    ]
+  },
+  {
+    "id": "revocation-table-strangers",
+    "what": "Strangers' revocations have no ceiling of their own.",
+    "file": "src/cert_store.py",
+    "old": "        while strangers and (len(strangers) > self._max_stranger_revocations\n                             or len(self._revoked) > self._max_revocations):",
+    "new": "        while strangers and len(self._revoked) > self._max_revocations:",
+    "tests": [
+      "tests/test_node_breaches.py::TestTheRevocationTable::test_strangers_have_a_small_share_and_spend_only_that"
+    ]
+  },
+  {
+    "id": "renew-revoked",
+    "what": "A revoked certificate is renewed.",
+    "file": "src/node.py",
+    "old": "        if self._cert_store.is_revoked(cert):\n            return          # we took",
+    "new": "        if False:\n            return          # we took",
+    "tests": [
+      "tests/test_node_breaches.py::TestAMembershipTakenBackIsNotGivenAgain::test_by_renewing_the_certificate_that_was_revoked"
+    ]
+  },
+  {
+    "id": "compact-revoked",
+    "what": "A revoked member gets a fresh certificate by asking for a shorter chain.",
+    "file": "src/node.py",
+    "old": "        if self._cert_store.took_back(self._id, member):",
+    "new": "        if False:",
+    "tests": [
+      "tests/test_node_breaches.py::TestAMembershipTakenBackIsNotGivenAgain::test_by_asking_for_a_shorter_chain"
+    ]
+  },
+  {
+    "id": "unauth-per-source",
+    "what": "One address may hold every unauthenticated place.",
+    "file": "src/node.py",
+    "old": "        if (len(held.get(source, ())) >= _MAX_UNAUTH_PER_SOURCE\n",
+    "new": "        if (False\n",
+    "tests": [
+      "tests/test_node_breaches.py::TestTheDoor::test_one_address_does_not_keep_others_out"
+    ]
+  },
+  {
+    "id": "spool-from-gossip",
+    "what": "An address on this disk is dialled because a peer named it.",
+    "file": "src/node.py",
+    "old": "        if not self._may_dial(node_id, uri):",
+    "new": "        if False:",
+    "tests": [
+      "tests/test_node_breaches.py::TestAnAddressTheNetworkNames::test_a_spool_makes_nothing_on_this_disk"
+    ]
+  },
+  {
+    "id": "punch-per-port",
+    "what": "Raw punch datagrams are counted per port.",
+    "file": "src/node.py",
+    "old": "        key = (source_key(addr[0])\n               or str(addr[0])",
+    "new": "        key = (None\n               or str(addr)",
+    "tests": [
+      "tests/test_node_breaches.py::TestPunching::test_changing_port_buys_nothing"
+    ]
+  },
+  {
+    "id": "e2e-rate",
+    "what": "End-to-end handshakes are verified without limit.",
+    "file": "src/node.py",
+    "old": "        if not self._e2e_handshake_allowed(peer, src):\n            return\n",
+    "new": "",
+    "tests": [
+      "tests/test_node_breaches.py::TestAnEndToEndHandshakeIsCheapToRefuse::test_one_sender_is_bounded_and_the_next_is_served"
+    ]
+  },
+  {
+    "id": "packet-version",
+    "what": "A packet of another version is read as ours.",
+    "file": "src/packet.py",
+    "old": "        if version != 1:",
+    "new": "        if False:",
+    "tests": [
+      "tests/test_node_breaches.py::TestTheVersionByte::test_another_protocol_s_frame_is_not_read_as_ours"
+    ]
+  },
+  {
+    "id": "unproven-path",
+    "what": "A first hop nobody answered through leads.",
+    "file": "src/node.py",
+    "old": "        if all(path.unproven() for path in self._paths.live(target)):",
+    "new": "        if False:",
+    "tests": [
+      "tests/test_unproven_path.py::test_a_path_nobody_answered_on_does_not"
+    ]
+  },
+  {
+    "id": "invite-spent",
+    "what": "An invitation outlives the join that used it.",
+    "file": "src/invite.py",
+    "old": "        self._codes.pop(code, None)\n",
+    "new": "        pass\n",
+    "tests": [
+      "tests/test_invitation_lifecycle.py"
+    ]
+  },
+  {
+    "id": "revocation-reaches",
+    "what": "A revocation is acted on whoever signed it.",
+    "file": "src/node.py",
+    "old": "        if not reaches:\n            return\n",
+    "new": "",
+    "tests": [
+      "tests/test_node_breaches.py::TestARevocationIsOnlyWorthWhatItTakesBack::test_a_member_s_word_about_a_node_we_cannot_place_changes_nothing"
+    ]
+  },
+  {
+    "id": "spool-order",
+    "what": "Two records of a shared-directory link reach the file in either order.",
+    "file": "src/transports/spool.py",
+    "old": "        async with self._writing:\n",
+    "new": "        if True:\n",
+    "tests": [
+      "tests/test_spool.py::TestSpoolTransport::test_a_slow_write_is_not_overtaken_by_the_next"
+    ]
+  },
+  {
+    "id": "spool-close-under-write",
+    "what": "A shared-directory link closes its file under a write in progress.",
+    "file": "src/transports/spool.py",
+    "old": "        if self._writing.locked():\n",
+    "new": "        if False:\n",
+    "tests": [
+      "tests/test_spool.py::TestSpoolTransport::test_closing_waits_for_no_write_and_cuts_none"
+    ]
+  },
+  {
+    "id": "membership-on-disk",
+    "what": "A membership just received waits for the debounce before it is written.",
+    "file": "src/node.py",
+    "old": "            await self._keep_membership()\n",
+    "new": "            self._note_cert_change()\n",
+    "tests": [
+      "tests/test_membership_on_disk.py::test_the_membership_is_on_disk_when_the_join_succeeds"
+    ]
+  },
+  {
+    "id": "certs-write-retry",
+    "what": "Certificates whose write failed are taken for written.",
+    "file": "src/node.py",
+    "old": "                self._certs_dirty = self._write_failed = True\n",
+    "new": "                pass\n",
+    "tests": [
+      "tests/test_membership_on_disk.py::test_a_write_that_failed_is_tried_again"
+    ]
+  },
+  {
+    "id": "kem-exact-length",
+    "what": "A ciphertext of the wrong size is padded and opened.",
+    "file": "src/crypto.py",
+    "old": "        if len(ciphertext) != _KEM_CIPHERTEXT:\n",
+    "new": "        if False:\n",
+    "tests": [
+      "tests/test_crypto.py::TestExactLengths::test_a_short_ciphertext_opens_nothing"
     ]
   }
 ]

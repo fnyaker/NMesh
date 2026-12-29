@@ -14,13 +14,14 @@ from __future__ import annotations
 
 import functools
 import json
+import socket
 import struct
 import time
 import zlib
 
 from src import (accusation, app_auth, app_package, app_perms, console_feed,
-                 core_release, features, join_ticket, key_share, lan_discovery,
-                 pkg_dir, pseudo_dir, revocation, stop_relay, stun)
+                 core_release, features, invite, join_ticket, key_share, lan_discovery,
+                 own_addresses, pkg_dir, pseudo_dir, revocation, stop_relay, stun)
 from src.apps import call, fleet_provision
 from src.cert import Certificate
 from src.control import frame
@@ -28,7 +29,7 @@ from src.crypto import CryptoIdentity
 from src.mesh import codecs
 from src.node_id import NodeID
 from src.packet import Packet, PacketError
-from src.transports import bundle, spool
+from src.transports import bundle, resolve, spool
 
 from .engine import Target
 
@@ -284,6 +285,12 @@ def _app_perms(data: bytes):
     app_perms.parse_manifest(document)
 
 
+def _reach_seeds():
+    return [lambda: own_addresses.encode_reach_answer("tcp", True, 9000, "192.0.2.1"),
+            lambda: own_addresses.encode_reach_answer("udp", False, 1, "2001:db8::1"),
+            lambda: b"\x03\x01tcp"]
+
+
 def _stun_seeds():
     txn = b"\x11" * 12
     attr = struct.pack("!HHBBH", stun._STUN_ATTR_XOR_MAPPED_ADDR, 8, 0, 1,
@@ -322,6 +329,27 @@ def _console_have(data: bytes):
     console_feed.parse_have(data.decode("utf-8", "replace"))
 
 
+def _address_seeds():
+    return [lambda: b"192.0.2.1:9000", lambda: b"[2001:db8::1]:9001",
+            lambda: b"[fe80::1%2]:9001", lambda: b"[::ffff:192.0.2.1]:80",
+            lambda: b"node.example:443"]
+
+
+def _address(data: bytes):
+    """An address a peer names, up to the point where a datagram is sent to it:
+    whatever `numeric` lets through, the socket call must be able to encode."""
+    text = data.decode("utf-8", "surrogateescape")
+    host, _, port = text.rpartition(":")
+    number = int(port) if port.lstrip("-").isdecimal() and len(port) < 40 else port
+    known = resolve.numeric(host.strip("[]"), number)
+    if known is not None:
+        family, sockaddr = known
+        socket.inet_pton(family, sockaddr[0])
+        struct.pack("!H", sockaddr[1])
+        resolve.source_key(resolve.canonical(sockaddr)[0])
+    resolve.host_port(text)
+
+
 TARGETS = [
     # The core: what any peer, authenticated or not, can put on a link.
     Target("packet", lambda d: Packet.unpack(d), (PacketError,), _seeds(_packet_seeds)),
@@ -333,7 +361,10 @@ TARGETS = [
     Target("chain", codecs._decode_chain, (ValueError,), _seeds(_chain_seeds),
            max_len=16384),
     Target("addresses", codecs._decode_addresses, (ValueError,), _seeds(_addresses_seeds)),
+    Target("transport_address", _address, (ValueError,), _seeds(_address_seeds)),
     Target("entries", _decode_entries, (ValueError,), _seeds(_entries_seeds)),
+    Target("invite_refusal", invite.refusal_text, (),
+           _seeds(lambda: [lambda: bytes([1, invite.WHY_TAKEN])])),
     Target("seek", codecs._decode_seek, (), _seeds(_seek_seeds)),
     Target("punch", _decode_punch, (), _seeds(_punch_seeds)),
     Target("cert_hints", _decode_hints, (), _seeds(_hints_seeds)),
@@ -365,6 +396,7 @@ TARGETS = [
     Target("preauth", _preauth, (), _seeds(_preauth_seeds)),
     Target("app_permissions", _app_perms, (app_perms.ManifestError,),
            _seeds(_permission_seeds)),
+    Target("reach_answer", own_addresses.decode_reach_answer, (), _seeds(_reach_seeds)),
     Target("stun", _stun_parse, (), _seeds(_stun_seeds)),
     Target("lan_answer", lan_discovery._decode_answer, (), _seeds(_lan_seeds)),
     Target("call_header", call.decode_header, (), _seeds(_call_seeds)),

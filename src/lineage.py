@@ -62,6 +62,15 @@ class Lineage:
         return [subject for subject, chain in self._by_subject.items()
                 if ancestor in chain]
 
+    def vouched(self, issuer: bytes, subject: bytes) -> bool:
+        """Did ``issuer`` stand above ``subject`` on a chain we recorded? Asked
+        before a revocation is passed on: the signature says who speaks, not
+        that they ever had a say about this member."""
+        if issuer in self.ancestors(subject):
+            return True
+        return any(subject in chain and issuer in chain[chain.index(subject):]
+                   for chain in self._by_subject.values())
+
     def forget(self, subject: bytes) -> None:
         self._by_subject.pop(subject, None)
 

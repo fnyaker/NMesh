@@ -9,6 +9,9 @@
 # still has its effect: whichever was decided last wins.
 #
 #   NMESH_LISTEN          mesh TCP listen addr     (default 0.0.0.0:9000)
+#   NMESH_PUBLIC_ADDRESS  address(es) other nodes reach this one at, host or
+#                           host:port, comma separated (optional; a container
+#                           cannot see the machine's own address)
 #   NMESH_CONSOLE_HOST    web console bind host    (default 0.0.0.0)
 #   NMESH_CONSOLE_PORT    web console port         (default 8787)
 #   NMESH_CONSOLE_PASSWORD  console password of the first start (optional; read
@@ -51,10 +54,12 @@ fi
 
 if ! python "$APP/scripts/nmesh_config.py" "$NMESH_CONFIG" --seed \
         "listen=$LISTEN" "console-host=$CONSOLE_HOST" "console-port=$CONSOLE_PORT" \
+        "public-address=$NMESH_PUBLIC_ADDRESS" \
         "connector-port=$NMESH_CONNECTOR_PORT" "spool=$NMESH_SPOOL" \
         "fleet=$FLEET" "no-tls=$NO_TLS"; then
     # Nowhere to keep them (a read-only volume): say them on the command line.
     set -- --listen "$LISTEN" --console-host "$CONSOLE_HOST" --console-port "$CONSOLE_PORT" "$@"
+    [ -n "$NMESH_PUBLIC_ADDRESS" ] && set -- --public-address "$NMESH_PUBLIC_ADDRESS" "$@"
     [ -n "$NMESH_CONNECTOR_PORT" ] && set -- --connector-port "$NMESH_CONNECTOR_PORT" "$@"
     [ -n "$NMESH_SPOOL" ] && set -- --spool "$NMESH_SPOOL" "$@"
     [ "$FLEET" = true ] && set -- --fleet "$@"

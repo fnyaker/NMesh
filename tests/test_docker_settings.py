@@ -193,3 +193,12 @@ class TestYesNoOptions:
                                     capture_output=True, text=True, timeout=30)
             assert result.returncode == 0 and result.stdout == "--other=1\n"
             assert config.load(str(path))[0]["fleet"] is expected
+
+
+def test_the_public_address_reaches_the_settings(tmp_path):
+    """Said to the container, kept in the file, and changed by saying another."""
+    box = Container(tmp_path)
+    for address in ("203.0.113.10", "203.0.113.11:9100"):
+        box.start(NMESH_PUBLIC_ADDRESS=address)
+        values, problems = config.load(box.config_path)
+        assert values["public_address"] == address and not problems

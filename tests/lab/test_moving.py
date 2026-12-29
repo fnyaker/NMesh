@@ -38,7 +38,6 @@ def test_a_node_killed_outright_comes_back_as_itself(lab):
 
 @pytest.mark.parametrize("away, absent", [(3, False), (40, True)],
                          ids=["next-door", "a-walk-and-one-node-off"])
-@pytest.mark.xfail(strict=True, reason="K13/K14/I22: a new network does not wake reconnection")
 def test_a_laptop_that_changes_wifi_is_back_within_ten_seconds(lab, away, absent):
     nodes, _home, laptop = _joined(lab)
     for node in nodes:
@@ -52,7 +51,6 @@ def test_a_laptop_that_changes_wifi_is_back_within_ten_seconds(lab, away, absent
     until(lambda: laptop.reaches(nodes[0], timeout=3), 10, "the laptop is back")
 
 
-@pytest.mark.xfail(strict=True, reason="K17/S40: a slow name server freezes the node")
 def test_a_slow_name_server_does_not_freeze_the_node(lab):
     lab.slow_names()
     server = lab.public("server").start()
@@ -68,8 +66,7 @@ def test_a_slow_name_server_does_not_freeze_the_node(lab):
     assert slowest < 2, f"the console took {slowest:.1f} s to answer"
 
 
-@pytest.mark.parametrize("how", ["SIGTERM", pytest.param("SIGKILL", marks=pytest.mark.xfail(
-    strict=True, reason="I25/E11: a membership is not on disk when the join succeeds"))])
+@pytest.mark.parametrize("how", ["SIGTERM", "SIGKILL"])
 def test_a_machine_stopped_just_after_joining_is_still_a_member(lab, how):
     server, laptop = lab.public("server").start(), lab.laptop("laptop", lab.box("home")).start()
     laptop.join(server.code())

@@ -32,6 +32,10 @@ Layout, and why each file is here:
     docstring says what the medium is *for* and what it cannot do, before any
     code.
 
+``resolve.py``
+    Names to numbers, off the event loop, and the checks on an address before a
+    socket is given it. For the media that run over IP.
+
 ``bundle.py``
     Store-and-forward primitives — the file container for a medium that is
     physically carried. Not a transport (it does not speak ``BaseTransport``);

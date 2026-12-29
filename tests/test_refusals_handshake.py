@@ -10,8 +10,7 @@ import os
 
 import pytest
 
-from src import invite as invite_module
-from src.invite import _LOCKOUT_TTL, _MAX_FAILURES, compute_response
+from src.invite import compute_response
 from src.node import (HANDSHAKE_ACK, INVITE, INVITE_ACK, _ACK_ACCEPTED,
                       _ACK_REJECTED, _BROADCAST_ID, _encode_handshake_ack,
                       _split_handshake)
@@ -87,6 +86,14 @@ class TestTheIdentity:
                                        world.member_chain, src=world.member.id)
         assert sent.untouched
 
+    @every_signed_carrier
+    async def test_a_member_signing_as_another_is_refused(self, world, carrier):
+        """Everything it shows is its own and holds. Only the id in the header
+        is somebody else's, so only that comparison can refuse it."""
+        sent = await carrier().deliver(world, world.member, world.member_chain,
+                                       src=world.third.id)
+        assert sent.untouched
+
     async def test_an_entry_carrying_another_node_s_chain_is_refused(self, world):
         """TD9. The chain is good and is not the entry's: believed, it would
         file the member's key under an id of the sender's choosing."""
@@ -102,8 +109,6 @@ class TestTheChain:
         sent = await carrier().deliver(world, world.member, make(world))
         assert sent.untouched
 
-    @pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
-        "T4: a certificate chain is not bound to the node presenting it"))
     @every_signed_carrier
     @pytest.mark.parametrize("borrowed", [
         pytest.param(lambda w: w.member_chain, id="a member's chain"),
@@ -159,21 +164,14 @@ class TestTheAnswerToAnInvitation:
         assert not node._cert_store.is_root(world.root.id)
         assert [r["reason"] for r in node.handshake_refusals()] == [reason]
 
-    @pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
-        "T4: the chain answering an invitation is not bound to the host"))
     async def test_it_cannot_plant_a_root_that_is_not_the_host_s(self, world):
         node, _peer = await self._join(world, chain=[world.stranger.own_cert()])
         assert not node._cert_store.is_root(world.stranger.id)
 
 
 class TestGuessingAnInvitation:
-    """The lockout is node-wide: dropping the link must not buy fresh tries."""
-
-    @pytest.fixture
-    def clock(self, monkeypatch):
-        now = [1_000_000.0]
-        monkeypatch.setattr(invite_module, "time", lambda: now[0])
-        return now
+    """What wrong codes cost, and whom: `test_invitation_limits.py` holds the
+    limits themselves. Here, that nobody pays for somebody else's guesses."""
 
     @staticmethod
     async def _present(node, code: str) -> bool:
@@ -189,44 +187,10 @@ class TestGuessingAnInvitation:
                            else _ACK_REJECTED]
         return peer.invite_accepted
 
-    async def test_failures_on_separate_links_lock_the_next_one(self, clock):
+    async def test_wrong_codes_are_refused_and_lock_nobody_else(self):
         node, _fake = await make_node()
         code = node._invite.generate_code(ttl=3600)
-        for _ in range(_MAX_FAILURES):
-            assert not await self._present(node, "not the code")
-        assert not await self._present(node, code)
-        assert node._invite.has_code()       # refused, and not spent
-        await node.stop()
-
-    async def test_one_failure_fewer_locks_nobody(self, clock):
-        node, _fake = await make_node()
-        code = node._invite.generate_code(ttl=3600)
-        for _ in range(_MAX_FAILURES - 1):
+        for _ in range(12):
             assert not await self._present(node, "not the code")
         assert await self._present(node, code)
-        assert not node._invite.has_code()
         await node.stop()
-
-    async def test_the_lock_ends(self, clock):
-        node, _fake = await make_node()
-        code = node._invite.generate_code(ttl=3600)
-        for _ in range(_MAX_FAILURES):
-            await self._present(node, "not the code")
-        clock[0] += _LOCKOUT_TTL + 1
-        assert await self._present(node, code)
-        await node.stop()
-
-    @pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
-        "T8: a good code presented during the lockout counts as a failure and "
-        "starts the lockout again"))
-    async def test_a_good_code_during_the_lock_does_not_extend_it(self, clock):
-        node, _fake = await make_node()
-        code = node._invite.generate_code(ttl=3600)
-        for _ in range(_MAX_FAILURES):
-            await self._present(node, "not the code")
-        clock[0] += _LOCKOUT_TTL / 2
-        await self._present(node, code)
-        clock[0] += _LOCKOUT_TTL / 2 + 1     # the original lock is over
-        accepted = await self._present(node, code)
-        await node.stop()
-        assert accepted

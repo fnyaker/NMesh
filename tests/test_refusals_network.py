@@ -41,8 +41,8 @@ EFFECTS = {
     PING: (lambda w: _NO_ADDRESSES,
            lambda node, peer, w: any(p.type == PONG
                                      for p in peer.transport.sent)),
-    OBSERVED_ADDR: (lambda w: b"198.51.100.77",
-                    lambda node, peer, w: "198.51.100.77" in node._extra_addrs),
+    OBSERVED_ADDR: (lambda w: b"93.184.216.77",
+                    lambda node, peer, w: node._own.knows("93.184.216.77")),
     PUNCH_RELAY: (lambda w: _encode_punch_relay(
                       w.third.id.raw, "198.51.100.9:40001", "203.0.113.7"),
                   _effect_punch),
@@ -129,8 +129,6 @@ class TestARevocationHeardFromTheNetwork:
         assert held.keeps()["chain"]
         await held.node.stop()
 
-    @pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
-        "T5: a revocation is enforced whoever signed it"))
     @pytest.mark.parametrize("author", ["stranger", "third", "relay"])
     @pytest.mark.parametrize("what", HELD)
     async def test_somebody_else_s_takes_nothing(self, world, what, author):

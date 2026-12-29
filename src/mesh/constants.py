@@ -219,6 +219,12 @@ _MAX_KEY_OFFERS      = 8
 _PSEUDO_SYNC_MAX     = 128      # claims pushed at a peer when it authenticates
 _REVOKE_RATE_WINDOW  = 10.0     # seconds
 _REVOKE_RATE_MAX     = 64       # revocations one link may gossip at us per window
+# End-to-end handshakes: each costs several post-quantum operations. Per link,
+# wide enough for a hub whose whole mesh re-keys at once; per claimed sender on
+# that link, so that one does not spend the allowance of the others behind it.
+_E2E_RATE_WINDOW     = 10.0
+_E2E_RATE_MAX        = 128
+_E2E_RATE_PER_SENDER = 8
 _REVOKE_SYNC_MAX     = 256      # revocations pushed at a peer when it authenticates
 _ABUSE_RATE_WINDOW   = 10.0     # seconds
 _ABUSE_RATE_MAX      = 32       # accusations one link may gossip at us per window
@@ -243,7 +249,26 @@ _BEHAVIOUR_NOTICES   = 64       # findings held for the operator, never scored
 # pushing certificates at us must not be able to grow this one.
 _CERT_ARRIVALS_MAX   = 4096
 _MAX_DETACHED        = 64       # fire-and-forget tasks alive at once
+# Closing a link is not one of those: it is never refused, since a refused close
+# leaves a socket nobody owns and a far end that thinks it is linked. What
+# bounds it is that each close ends within this many seconds and that no new
+# link is accepted while `_MAX_PEERS` of them are pending.
+_LINK_CLOSE_TIMEOUT  = 10.0
+# What peers say our address is: one slot each, this many peers.
 _MAX_EXTRA_ADDRS = 8
+# An address we were told stops counting this long after it was last said.
+_OWN_ADDR_TTL    = 6 * 3600.0
+# One peer may send us off to re-check our addressing this often, however many
+# addresses it invents: each check is a request to services outside the mesh.
+_OWN_ADDR_NEWS_GAP = 600.0
+_CONFIGURED_ADDRS_MAX = 8      # addresses the `public_address` setting may name
+_PROOFS_MAX      = 32          # (scheme, port, family, address) proved at once
+_PROOF_DENIALS   = 2           # networks that must fail before a proof is withdrawn
+# A listener that would not start is tried again: the usual cause is the process
+# this one replaces, still letting go of the port.
+_LISTEN_RETRY_MIN = 5.0
+_LISTEN_RETRY_MAX = 60.0
+_LISTEN_FAILURES_MAX = 16      # failed listeners remembered, each with its reason
 _ROUTABLE_TYPES  = {DATA, E2E_HANDSHAKE, E2E_HANDSHAKE_ACK, ECHO_REQUEST, ECHO_REPLY,
                     FIND_NODE, FOUND_NODE, FIND_VALUE, FOUND_VALUE, STORE,
                     DIR_STORE, DIR_FIND, DIR_FOUND,
@@ -267,6 +292,9 @@ _MAX_PEERS             = 128    # open links, not distinct nodes: a node may hol
 # never be able to crowd out the ones that have: a full `_peers` also stops
 # `_dial_uri` dialling, so the node cannot re-join the mesh it was pushed out of.
 _MAX_UNAUTH_PEERS      = 32
+# …and how many of them one address (an IPv6 /64) may hold. Past it, that
+# address's oldest makes room for its newest, and nobody else's does.
+_MAX_UNAUTH_PER_SOURCE = 16
 # How long a link has to finish its handshake before the sweep above cuts it.
 # Generous: a relayed join crosses the mesh, and a slow medium is the normal
 # case here, not the exception.
@@ -444,6 +472,10 @@ _E2E_RETRY_INTERVAL = 5.0
 # state dirty; one task writes. Anything shorter and a burst of handshakes is
 # back to one full serialise-and-fsync each.
 _STATE_WRITE_INTERVAL = 2.0
+_STATE_RETRY_INTERVAL = 60.0     # …after a write the disk refused
+# Addresses learnt in flight ask for a write at once, then at most this often:
+# they arrive on probes and on routing answers, so a peer sets their pace.
+_ADDRESS_SAVE_INTERVAL = 10.0
 # Responder-side E2E re-key candidates (see _handle_e2e_handshake): when a valid
 # handshake arrives for a peer we ALREADY have a session with, answering naively
 # would overwrite the live session while the initiator (which keeps no matching
@@ -524,7 +556,14 @@ _RECONNECT_FIRST_DELAY    = 0.5    # a socket still closing is not dialled
 _RECONNECT_BACKOFF_MAX    = 15.0
 _RECONNECT_WINDOW         = 120.0  # how long one identity is chased at this rate
 _RECONNECT_NODES_TRACKED  = 16
-_RECONNECT_MAX_IN_FLIGHT  = 4      # dials this loop may hold open at once
+_RECONNECT_MAX_IN_FLIGHT  = 8      # nodes this loop may be dialling at once
+# Right after this machine changed network, for this long: addresses are tried
+# in the order that makes sense from the new one, and none of them holds up the
+# next for more than the shorter time. The old network's private addresses
+# answer nothing here, and one full `_RETRY_DIAL_TIMEOUT` spent on each is what
+# a person waits for.
+_NETWORK_SETTLE           = 15.0
+_NETWORK_SETTLE_DIAL      = 3.0
 # A pass leaves whatever the in-flight cap did not reach still due, so the wait
 # it computes can be zero. The floor is what keeps that from spinning.
 _RECONNECT_MIN_TICK       = 0.25
@@ -604,6 +643,10 @@ _PATH_FLOOR               = 1.0    # shortest gap between two passes
 _PATH_IDLE_MAX            = 300.0  # ceiling on a wait nothing is expected to end
 _DIAL_LOG_NODES           = 128    # nodes whose address outcomes we remember
 _DIAL_LOG_ADDRESSES       = 8      # addresses remembered per node
+# Of a node's eight addresses: how many may be ones we proved ourselves, and how
+# many are kept for what others say of it (see `RoutingTable.add`).
+_ADDRESSES_VERIFIED_MAX   = 4
+_ADDRESSES_HEARD_RESERVE  = 2
 # Re-dialling addresses that went quiet. The *interval* is a per-transport
 # setting (`retry_interval`, 0 = off) — a medium that costs a coin cell per dial
 # and one that costs a TCP SYN have no business sharing a number. What is fixed
@@ -634,7 +677,7 @@ _RETRY_DIAL_TIMEOUT       = 8.0
 _RECOVERY_TIMEOUT         = _RETRY_DIAL_TIMEOUT * _DIAL_LOG_ADDRESSES
 # Proving our own public address instead of guessing it.
 #
-# `_extra_addrs` holds IPs somebody reported seeing us at — an HTTPS probe, a
+# `OwnAddresses` holds IPs somebody reported seeing us at — an HTTPS probe, a
 # peer's `OBSERVED_ADDR`, a STUN reflexive address — and `advertised_uris`
 # paired each of them with the **local listener port**. That is not an address.
 # It is a claim that the NAT in front of this machine forwards that port, made
@@ -666,6 +709,9 @@ _AUTONAT_RETRY_MIN        = 30.0   # …then backing off per round that proved n
 _AUTONAT_RETRY_MAX        = 900.0
 _AUTONAT_REFRESH          = 1800.0 # a confirmation is re-proved this often
 _AUTONAT_IDLE_MAX         = 300.0  # ceiling on a wait nothing is expected to end
+_AUTONAT_ASKED_MAX        = 64     # peers whose last turn at being asked we remember
+# A proof nobody renews dies. Two refreshes: one round may find nobody to ask.
+_PROOF_TTL                = 2 * _AUTONAT_REFRESH
 # Distinct refusal reasons remembered. The vocabulary is this file's own, so
 # the bound is a formality — it is here so that adding a reason can never turn
 # a counter into a leak.
@@ -811,6 +857,9 @@ _PUNCH_REQ_MAX            = 32
 _PUNCH_DGRAM_WINDOW       = 10.0
 _PUNCH_DGRAM_MAX          = 64
 _PUNCH_DGRAM_TRACKED      = 256
+# …and over every address together, since an address costs nothing to forge.
+# An address we are punching towards is outside it.
+_PUNCH_DGRAM_TOTAL        = 512
 
 # Invite blocks (base64 join bundles: advertised URIs + invite code)
 _JOIN_BLOCK_MAX_LEN  = 8192   # base64 length cap before decode
@@ -823,6 +872,10 @@ _JOIN_TRY_TIMEOUT    = 6.0    # per-URI connect + session wait
 _SEEK_TAG          = b"NMESH-INVITE-SEEK-v1"  # domain separation for the token
 _SEEK_MAX_PAYLOAD  = 8192      # cert + token, bounded before any parse
 _SEEK_MAX_FUTURE   = 3600.0    # exp accepted at most this far ahead (replay window)
+# How wrong two honest clocks may be about each other. A relay adds it to what
+# it accepts; an inviter also keeps this far inside `_SEEK_MAX_FUTURE`, because
+# a relay from before this refuses a second past it and says nothing.
+_SEEK_CLOCK_SKEW   = 300.0
 _SEEK_TTL          = 16        # max hops a seek travels
 # …and what an *unauthenticated* link's seek is worth. One packet handed to the
 # edge of the mesh was carried by up to _SEEK_TTL authenticated links, by
@@ -862,13 +915,33 @@ _REACH_PENDING_MAX    = 64
 # with the relay, and the ticket carries an identity and a seed.
 _SHORT_SEEK_LEN    = 40        # exp(8) | h_code(32) — nothing else fits in it
 _OFFER_MAX         = 256       # rendezvous offers one node holds for others
+_OFFER_PER_ISSUER  = 16        # …of which one inviter may hold this many
 _OFFER_RATE_MAX    = 8         # offers one peer may leave us per window
+_OFFER_ANSWER_LEN  = 33        # status(1) | h_code(32) — a relay's answer to one
+_OFFER_ANSWER_WAIT = 2.0       # seconds an inviter waits for that answer
 _SHORT_SEEK_GAP    = 2.0       # seconds between two forwards of one rendezvous
 _RELAY_INVITE_TTL  = 300       # relay-invite block lifetime, seconds (== code TTL)
 _RELAY_BLOCK_MAX_LEN = 32768   # v3 block cap (carries an ML-DSA key + signature)
 _RELAY_JOIN_TIMEOUT = 12.0     # per-relay attempt: seek + tunnelled handshake
 _RELAY_TRIES       = 3         # relays a ticket's rendezvous is offered to
 _MAX_RELAY_PEERS   = 64        # bounded virtual (relayed) peer table
+# A virtual link to a joiner that has not authenticated by then is dropped. Well
+# past `_RELAY_JOIN_TIMEOUT`, after which the joiner itself has given up.
+_RELAY_INVITE_DEADLINE = 30.0
+# How long a join from a ticket is waited for before the caller is told it is
+# still running. Under the 15 s a control operation may take from a distance.
+_JOIN_ANSWER_WITHIN = 12.0
+
+# Invitation codes (`invite.py`). Every limit is on whoever is presenting them.
+_INVITE_MAX_TTL    = 3 * 3600  # a provisioned machine installs before it joins
+_INVITE_CODES_MAX  = 256       # codes live at once
+_INVITE_HOLD_GRACE = 300.0     # seconds a reserved code outlives its window
+_INVITE_LINK_FAILURES   = 3    # wrong answers before one link is ignored…
+_INVITE_SOURCE_FAILURES = 10   # …and before one address (or one relay) is
+_INVITE_SOURCE_WINDOW   = 60.0 # seconds, from the first of them
+_INVITE_SOURCES_MAX     = 1024 # sources tracked
+_INVITE_SLOW_AFTER = 64        # wrong answers in a window, all sources together…
+_INVITE_SLOW_DELAY = 0.5       # …past which each answer waits this long
 _RELAY_QUEUE_MAX   = 32        # packets a relayed tunnel may hold undelivered
 
 # Hole punching
@@ -878,6 +951,9 @@ _PUNCH_TIMEOUT         = 10.0  # overall hole-punch attempt timeout
 _PUNCH_MAX_PENDING     = 16    # max concurrent hole-punch attempts
 _PUNCH_MAX_RETRIES     = 3     # max retries per target
 _PUNCH_MAX_RELAYS      = 3     # relays asked per punch attempt
+# How long a dial waits for a punched link. The probes are over long before; the
+# rest of a recovery budget spent waiting is a slot no other node can use.
+_PUNCH_WAIT            = 10.0
 # The initiator opens the punched link by sending a keepalive frame the
 # responder's accept path turns into a challenge. UDP can drop that datagram
 # (a loaded receiver's buffer overflows), and a single loss strands the whole
@@ -891,6 +967,27 @@ _PUNCH_KEEPALIVE_INTERVAL = 20.0  # NAT mapping refresh for the UDP listener
 # milliseconds; anything much later is not an answer to our question.
 _STUN_PENDING_TTL         = 15.0
 _STUN_PENDING_MAX         = 8
+# Names looked up by the transports (`transports/resolve.py`). A lookup cannot
+# be cancelled, only walked away from, so what a few dead names can hold is
+# bounded by how many run at once. An answer is cut too: a name may come from a
+# peer, and its owner decides how many addresses it has.
+DNS_TIMEOUT       = 5.0
+DNS_LOOKUPS_MAX   = 32
+DNS_ADDRESSES_MAX = 8
+# A UDP dial's opening datagram creates the link on the far side, and nothing
+# acknowledges it: losing it used to lose the connection. Sent again after each
+# of these waits until the far end answers, then left to the ordinary keepalive.
+UDP_OPENING_WAITS = (0.2, 0.4, 0.8, 1.6, 3.2)
+# A UDP listener whose socket the system took away opens it again: the first
+# wait, doubled up to the second.
+UDP_REOPEN_FIRST = 0.05
+UDP_REOPEN_MAX   = 30.0
+# Connections to a veil listener that have not proved the key, in all and per
+# source (an IPv4 address, an IPv6 /64). Past either, the oldest of the source
+# holding the most is let go: the global bound alone let one machine shut out
+# everybody else.
+VEIL_SILENT_MAX            = 128
+VEIL_SILENT_PER_SOURCE_MAX = 16
 # Manual (out-of-band) hole punching: open a NAT mapping toward a peer whose
 # public UDP endpoint an operator supplies by hand — no relay needed.
 _HOLE_OPEN_MAGIC    = b"NHOL"  # ignored by the receiver; only opens our mapping
@@ -910,6 +1007,13 @@ _CONN_BLOCK_VERSION = 2
 
 
 __all__ = [
+    "_ADDRESSES_HEARD_RESERVE",
+    "_ADDRESSES_VERIFIED_MAX",
+    "_ADDRESS_SAVE_INTERVAL",
+    "_LINK_CLOSE_TIMEOUT",
+    "_NETWORK_SETTLE",
+    "_NETWORK_SETTLE_DIAL",
+    "_PUNCH_WAIT",
     "_ABUSE_RATE_MAX",
     "_ABUSE_RATE_WINDOW",
     "_ACCUSE_MIN_GAP",
@@ -926,6 +1030,7 @@ __all__ = [
     "_ADDR_STEER_PROBES",
     "_ANNOUNCE_FANOUT",
     "_AUTH_POLL_INTERVAL",
+    "_AUTONAT_ASKED_MAX",
     "_AUTONAT_FIRST",
     "_AUTONAT_IDLE_MAX",
     "_AUTONAT_REFRESH",
@@ -949,6 +1054,7 @@ __all__ = [
     "_CERT_RENEW_TICK",
     "_CERT_RENEW_TRACKED",
     "_CERT_RENEW_WINDOW",
+    "_CONFIGURED_ADDRS_MAX",
     "_CONN_BLOCK_VERSION",
     "_CONN_HOLE_SUSTAIN",
     "_DEAD_LINK_PROBES",
@@ -999,6 +1105,16 @@ __all__ = [
     "_HOLE_OPEN_INTERVAL",
     "_HOLE_OPEN_MAGIC",
     "_HS_HEADER",
+    "_INVITE_CODES_MAX",
+    "_INVITE_HOLD_GRACE",
+    "_INVITE_LINK_FAILURES",
+    "_INVITE_MAX_TTL",
+    "_INVITE_SLOW_AFTER",
+    "_INVITE_SLOW_DELAY",
+    "_INVITE_SOURCES_MAX",
+    "_INVITE_SOURCE_FAILURES",
+    "_INVITE_SOURCE_WINDOW",
+    "_JOIN_ANSWER_WITHIN",
     "_JOIN_BLOCK_MAX_LEN",
     "_JOIN_BLOCK_MAX_URIS",
     "_JOIN_TRY_TIMEOUT",
@@ -1016,6 +1132,9 @@ __all__ = [
     "_LATENCY_HALF_MS",
     "_LINK_KEEPALIVE_INTERVAL",
     "_LINK_NOTES_PER_MINUTE",
+    "_LISTEN_FAILURES_MAX",
+    "_LISTEN_RETRY_MAX",
+    "_LISTEN_RETRY_MIN",
     "_LOG_THROTTLE",
     "_LOG_THROTTLE_TRACKED",
     "_LOOP_LAG_WARN",
@@ -1041,6 +1160,11 @@ __all__ = [
     "_MAX_PENDING_TARGETS",
     "_MAX_RELAY_PEERS",
     "_MAX_UNAUTH_PEERS",
+    "_MAX_UNAUTH_PER_SOURCE",
+    "_E2E_RATE_WINDOW",
+    "_E2E_RATE_MAX",
+    "_E2E_RATE_PER_SENDER",
+    "_PUNCH_DGRAM_TOTAL",
     "_MLO_AWAKE_TTL",
     "_MLO_DIAL_FLOOR",
     "_MLO_DIAL_IDLE_MAX",
@@ -1063,8 +1187,16 @@ __all__ = [
     "_LEAF_SIZE",
     "_LEAF_GIVE_UP",
     "_LINK_IDLE_SECONDS",
+    "_OWN_ADDR_NEWS_GAP",
+    "_OWN_ADDR_TTL",
+    "_OFFER_ANSWER_LEN",
+    "_OFFER_ANSWER_WAIT",
+    "_OFFER_PER_ISSUER",
     "_PEER_WANTS_TTL",
     "_IDLE_CLOSED_MAX",
+    "_PROOFS_MAX",
+    "_PROOF_DENIALS",
+    "_PROOF_TTL",
     "_PRUNE_PER_SWEEP",
     "_FINGER_LINKS",
     "_FINGER_DIALS",
@@ -1077,6 +1209,7 @@ __all__ = [
     "_PATH_IDLE_MAX",
     "_PATH_PROBES_PER_PASS",
     "_PATH_PROBE_INTERVAL",
+    "_RELAY_INVITE_DEADLINE",
     "_ROUTE_HOLD_DEFAULT",
     "_ROUTE_HOLD_MAX",
     "_ROUTE_LEADS_TRACKED",
@@ -1179,6 +1312,7 @@ __all__ = [
     "_ROUTE_HINT_MAX",
     "_ROUTE_HINT_TTL",
     "_ROUTE_SEND_FANOUT",
+    "_SEEK_CLOCK_SKEW",
     "_SEEK_FANOUT",
     "_SEEK_MAX_FUTURE",
     "_SEEK_MAX_PAYLOAD",
@@ -1204,6 +1338,7 @@ __all__ = [
     "_SPEED_PROBE_TIMEOUT",
     "_SPEED_QUEUE_SLACK_MS",
     "_SPEED_WINDOW",
+    "_STATE_RETRY_INTERVAL",
     "_STATE_WRITE_INTERVAL",
     "_STORE_RATE_MAX",
     "_STOP_RELAY_TTL",

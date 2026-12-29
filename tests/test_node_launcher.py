@@ -235,7 +235,7 @@ class TestNothingHereStopsTheMesh:
                 node.up()
                 said = node.output
                 assert f"cannot open 127.0.0.1:{busy}" in said
-                assert f"UDP port {busy_udp} could not be opened" in said
+                assert f"NOT LISTENING : udp://0.0.0.0:{busy_udp}" in said
                 assert f"data connector cannot open port {busy}" in said
                 assert "Could not launch /nonexistent/program" in said
                 assert "nmesh_password.py" in said and "locked" in said
@@ -439,8 +439,8 @@ class TestUdpRetry:
         with socket.socket(type=socket.SOCK_DGRAM) as busy:
             busy.bind(("0.0.0.0", 0))
             port = busy.getsockname()[1]
-            with pytest.raises(OSError):
-                await launcher._start_udp(node, port)
+            await launcher._start_udp(node, port)
+            assert node.udp_port() is None and node.listen_failures()
         await launcher._start_udp(node, port)
         assert node.udp_port() == port
         await node.stop()

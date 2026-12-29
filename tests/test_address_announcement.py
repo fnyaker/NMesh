@@ -15,7 +15,7 @@ from src.mesh.codecs import _decode_addresses_at
 from src.node import MeshNode, PING, _decode_conn_block
 from tests.conftest import make_manager, make_node
 
-LOCAL = ["10.8.0.2", "fd00:db8::1", "10.1.2.3", "100.64.0.1"] + [
+LOCAL = ["10.8.0.2", "10.9.8.7", "10.1.2.3", "100.64.0.1"] + [
     f"172.{n}.0.1" for n in range(17, 29)]
 
 

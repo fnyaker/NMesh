@@ -205,7 +205,8 @@ a full disk, no compiler for liboqs).
 
 It joins after installing its dependencies, which can take several minutes on a
 small machine (building liboqs). Its invitation lives far longer than a
-hand-typed code, precisely for that. The **Activity** tab shows where the
+hand-typed code, precisely for that, and a machine that cannot reach the mesh
+keeps trying until it runs out (3 hours). The **Activity** tab shows where the
 deployment has got to.
 
 ---

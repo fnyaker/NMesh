@@ -1,8 +1,10 @@
 import asyncio
 import struct
-from .contract import BaseTransport, BaseServer, LinkBusy, option
+from .contract import (BaseTransport, BaseServer, LinkBusy, ListenError,
+                       listen_error, option)
+from .resolve import REUSE_ADDRESS, host_port, literal, resolve
 from ..packet import Packet
-from ..ip_utils import split_host_port, wait_closed_bounded
+from ..ip_utils import wait_closed_bounded
 
 _FRAME = struct.Struct('!H')
 _READ_TIMEOUT = 60.0
@@ -71,13 +73,17 @@ def _kernel_view(sock) -> dict:
     return out
 
 
-def _host_port(address: str) -> tuple[str, int]:
-    """Parse host:port (IPv6-safe). Raises ValueError on malformed input."""
-    hp = split_host_port(address)
-    if hp is None:
-        raise ValueError(f"invalid address: {address!r}")
-    host, port = hp
-    return host, int(port)
+async def _open_server(accept, address: str) -> asyncio.Server:
+    """Listen on ``address``, on every address its host names, or raise
+    :class:`ListenError` holding nothing."""
+    host, port = host_port(address, listening=True)
+    try:
+        found = await resolve(host, port)
+        return await asyncio.start_server(
+            accept, [literal(sockaddr) for _family, sockaddr in found], port,
+            reuse_address=REUSE_ADDRESS)
+    except OSError as exc:
+        raise listen_error(address, exc) from exc
 
 
 class TCPTransport(BaseTransport):
@@ -191,18 +197,34 @@ class TCPTransport(BaseTransport):
         return socket.AF_UNSPEC
 
     async def connect(self, address: str) -> None:
-        host, port = _host_port(address)
+        host, port = host_port(address)
         source = self.setting("source_address") or None
+        family = self._family()
         # asyncio.timeout (not wait_for): cancellation must propagate, and a
         # hanging dial must raise TimeoutError, not linger (see gotchas 3b).
         async with asyncio.timeout(self.setting("connect_timeout")):
-            self._reader, self._writer = await asyncio.open_connection(
-                host, port, family=self._family(),
-                local_addr=(source, 0) if source else None)
+            found = await resolve(host, port, family=family)
+            bind = {}
+            if source:
+                bind = dict(reversed(await resolve(source, 0)))
+                found = [entry for entry in found if entry[0] in bind]
+                if not found:
+                    raise ConnectionError(
+                        f"no address of {host!r} can be reached from {source}")
+            last: OSError | None = None
+            for kind, sockaddr in found:
+                try:
+                    self._reader, self._writer = await asyncio.open_connection(
+                        literal(sockaddr), port, family=kind,
+                        local_addr=(literal(bind[kind]), 0) if source else None)
+                    break
+                except OSError as exc:
+                    last = last or exc
+            else:
+                raise last
         self._apply_nodelay()
 
     async def listen(self, address: str) -> None:
-        host, port = _host_port(address)
         connected = asyncio.Event()
 
         async def _accept(reader, writer):
@@ -212,7 +234,7 @@ class TCPTransport(BaseTransport):
             if self.on_connect is not None:
                 await self.on_connect()
 
-        self._server = await asyncio.start_server(_accept, host, port, reuse_address=True)
+        self._server = await _open_server(_accept, address)
         await connected.wait()
 
     async def send(self, packet: Packet) -> None:
@@ -398,14 +420,15 @@ class TCPServer(BaseServer):
         self._server: asyncio.Server | None = None
 
     async def listen(self, address: str) -> None:
-        host, port = _host_port(address)
+        if self._server is not None:
+            raise ListenError(address, "this server is already listening")
 
         async def _accept(reader, writer):
             transport = TCPTransport._from_accepted(reader, writer)
             if self.on_new_connection is not None:
                 await self.on_new_connection(transport)
 
-        self._server = await asyncio.start_server(_accept, host, port, reuse_address=True)
+        self._server = await _open_server(_accept, address)
 
     def reachability(self, uri: str, ctx: dict) -> list[dict]:
         from ..ip_utils import ip_reachability
@@ -415,6 +438,7 @@ class TCPServer(BaseServer):
             "tcp" in ctx.get("public_schemes", ()))
 
     async def close(self) -> None:
-        if self._server:
-            self._server.close()
-            await wait_closed_bounded(self._server)
+        server, self._server = self._server, None
+        if server is not None:
+            server.close()
+            await wait_closed_bounded(server)

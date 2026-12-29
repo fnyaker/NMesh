@@ -9,6 +9,7 @@ advertise (one per local address, plus any externally-discovered address).
 from __future__ import annotations
 
 import asyncio
+import errno
 import ipaddress
 import socket
 import threading
@@ -87,6 +88,34 @@ def is_wildcard(host: str) -> bool:
     return host in _WILDCARD
 
 
+def listen_families(host: str) -> tuple:
+    """The address families a listener bound to ``host`` answers on.
+
+    ``0.0.0.0`` is every IPv4 address and no IPv6 one, and ``::`` the reverse:
+    asyncio opens an IPv6 stream socket with ``IPV6_V6ONLY``. A UDP socket on
+    ``::`` may take IPv4 as well, and saying less than that costs an address
+    where saying more costs whoever dials it a timeout."""
+    if host == "0.0.0.0":
+        return (4,)
+    if host == "::":
+        return (6,)
+    try:
+        return (ipaddress.ip_address(host).version,)
+    except ValueError:
+        return (4, 6)               # empty, or a name: both
+
+
+def _in_families(ips, families) -> list[str]:
+    out = []
+    for ip in ips:
+        try:
+            if ipaddress.ip_address(ip.split("%", 1)[0]).version in families:
+                out.append(ip)
+        except ValueError:
+            continue
+    return out
+
+
 def local_ip_addresses(include_loopback: bool = False) -> list[str]:
     """Best-effort list of the host's own IP addresses (v4 and v6).
 
@@ -95,8 +124,21 @@ def local_ip_addresses(include_loopback: bool = False) -> list[str]:
     (`MeshNode._lan_relay_addrs` keeps eight) keeps: sorted alone, a host on
     ``192.168.x`` with Docker put its eleven ``172.x`` bridges ahead of the one
     address its neighbours could reach, and dropped that one past the cap."""
-    primary: list[str] = []
     addrs: set[str] = set()
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None):
+            addrs.add(info[4][0])
+    except OSError:
+        pass
+    return _own_addresses(route_addresses(), addrs, include_loopback)
+
+
+def route_addresses() -> list[str]:
+    """The addresses the default routes leave from, IPv4 then IPv6.
+
+    Four system calls, no name lookup and no packet: cheap enough to ask every
+    few seconds, which is how a change of network is noticed."""
+    primary: list[str] = []
     for family, probe in ((socket.AF_INET, ("8.8.8.8", 80)),
                           (socket.AF_INET6, ("2001:4860:4860::8888", 80))):
         try:
@@ -108,23 +150,145 @@ def local_ip_addresses(include_loopback: bool = False) -> list[str]:
                 s.close()
         except OSError:
             pass
-    try:
-        for info in socket.getaddrinfo(socket.gethostname(), None):
-            addrs.add(info[4][0])
-    except OSError:
-        pass
+    return primary
 
+
+def _own_addresses(primary: list[str], named: set[str],
+                   include_loopback: bool = False) -> list[str]:
     def keep(a: str) -> bool:
         if include_loopback:
             return True
         return not (a.startswith("127.") or a == "::1")
 
     out: list[str] = []
-    for a in primary + sorted({a.split("%", 1)[0] for a in addrs}):
+    for a in primary + sorted({a.split("%", 1)[0] for a in named}):
         a = a.split("%", 1)[0]  # drop scope id
         if keep(a) and a not in out:
             out.append(a)
     return out
+
+
+# What our own host name last resolved to, for the moments it cannot.
+_named_addresses: set[str] = set()
+
+
+async def probe_local_ip_addresses(timeout: float = 2.0) -> list[str]:
+    """`local_ip_addresses` for the event loop.
+
+    Resolving our own host name goes to a DNS server on many machines, and a
+    slow one held the whole node for as long as it took. A lookup that does not
+    answer leaves what it said last, minus what this machine no longer holds —
+    a slow resolver must not read as a change of network."""
+    global _named_addresses
+    try:
+        infos = await bounded_getaddrinfo(socket.gethostname(), 0,
+                                          timeout=timeout)
+        _named_addresses = {info[4][0] for info in infos}
+    except (OSError, asyncio.TimeoutError, UnicodeError):
+        _named_addresses = {a for a in _named_addresses if is_local_address(a)}
+    return _own_addresses(route_addresses(), _named_addresses)
+
+
+def _literal(host: str | None):
+    """The IP address written in ``host``, or ``None`` for a name or nothing.
+
+    A name must never get past here: the callers hand it to a socket call,
+    which would resolve it, on the event loop."""
+    try:
+        ip = ipaddress.ip_address((host or "").split("%", 1)[0])
+    except ValueError:
+        return None
+    return getattr(ip, "ipv4_mapped", None) or ip
+
+
+def _uri_host(uri: str | None) -> str | None:
+    parsed = _validate_uri(uri) if uri else None
+    hp = split_host_port(parsed[1]) if parsed is not None else None
+    return hp[0] if hp else None
+
+
+def is_network_bound(uri: str) -> bool:
+    """Does this address only mean something on the network it was met on?
+
+    A literal that is not globally routable. A name, or a medium that is not
+    addressed by IP, is not ours to judge: false."""
+    ip = _literal(_uri_host(uri))
+    return ip is not None and not ip.is_global
+
+
+def is_local_address(host: str) -> bool:
+    """Does an interface of this machine still hold this address?
+
+    Asked by binding to it, which needs no list of interfaces and no lookup.
+    Only a plain "no such address here" counts as no; anything else (and a
+    link-local address, which needs a zone we do not have) is yes."""
+    ip = _literal(host)
+    if ip is None or ip.is_link_local:
+        return True
+    family = socket.AF_INET6 if ip.version == 6 else socket.AF_INET
+    try:
+        with socket.socket(family, socket.SOCK_DGRAM) as probe:
+            probe.bind((str(ip), 0))
+    except OSError as exc:
+        return exc.errno not in (errno.EADDRNOTAVAIL,
+                                 getattr(errno, "WSAEADDRNOTAVAIL", None))
+    return True
+
+
+def _source_towards(host: str | None) -> str | None:
+    """The address this machine would send from to reach ``host``, if any."""
+    ip = _literal(host)
+    if ip is None or ip.is_link_local:
+        return None
+    family = socket.AF_INET6 if ip.version == 6 else socket.AF_INET
+    try:
+        with socket.socket(family, socket.SOCK_DGRAM) as probe:
+            probe.connect((str(ip), 9))   # picks the route; sends nothing
+            return probe.getsockname()[0].split("%", 1)[0]
+    except OSError:
+        return None
+
+
+def link_source(endpoints: dict) -> str | None:
+    """The address of ours a link runs from, or ``None`` where that means
+    nothing. A socket bound to every address has none of its own: what counts is
+    where its packets to that far end leave from."""
+    local = _literal(_uri_host(endpoints.get("local")))
+    if local is None:
+        return None
+    if local.is_unspecified:
+        return _source_towards(_uri_host(endpoints.get("remote")))
+    return str(local)
+
+
+def link_stranded(source: str | None, endpoints: dict) -> bool:
+    """Has the address a link ran from (`link_source`, when it came up) gone?
+
+    Then its packets go nowhere, or arrive from an address the far end does not
+    know. No answer is not a yes: a link that may still work is left alone."""
+    if source is None:
+        return False
+    if not is_local_address(source):
+        return True
+    local = _literal(_uri_host(endpoints.get("local")))
+    if local is None or not local.is_unspecified:
+        return False
+    now = _source_towards(_uri_host(endpoints.get("remote")))
+    return now is not None and now != source
+
+
+def on_a_network_of(uri: str, local_ips: list[str]) -> bool:
+    """Could a private address be on a network we stand on? Judged on the /24
+    (or /64) around each address of ours: good enough to order dials by, not to
+    refuse one."""
+    ip = _literal(_uri_host(uri))
+    if ip is None or ip.is_global:
+        return True
+    prefix = 24 if ip.version == 4 else 64
+    around = ipaddress.ip_network(f"{ip}/{prefix}", strict=False)
+    return any((mine := _literal(own)) is not None
+               and mine.version == ip.version and mine in around
+               for own in local_ips)
 
 
 # Interface / network enumeration
@@ -320,8 +484,9 @@ def _networks_from_guess() -> list[dict]:
 def expand_listen_uri(uri: str, local_ips: list[str], extra: list[str] = ()) -> list[str]:
     """Expand a listen URI into advertisable URIs.
 
-    A wildcard host becomes one URI per local address (plus ``extra``, e.g. a
-    discovered public address). A concrete host is returned unchanged.
+    A wildcard host becomes one URI per local address **of the families it
+    listens on** (plus ``extra``, e.g. a discovered public address). A concrete
+    host is returned unchanged.
 
     Only `advertisable_ips`: a peer handed ``tcp://[fe80::…]`` can only fail
     to connect — once per address, and a host running containers has one per
@@ -338,7 +503,8 @@ def expand_listen_uri(uri: str, local_ips: list[str], extra: list[str] = ()) -> 
         return [uri]
     out: list[str] = []
     seen: set[str] = set()
-    for ip in advertisable_ips(list(local_ips) + list(extra)):
+    for ip in _in_families(advertisable_ips(list(local_ips) + list(extra)),
+                           listen_families(host)):
         u = f"{scheme}://{_fmt_host(ip)}:{port}"
         if u not in seen:
             seen.add(u)
@@ -410,9 +576,11 @@ def is_global_ip(ip: str) -> bool:
     came from off our own networks (`node._off_our_networks`). One answer, so
     "public" cannot mean two things one module apart."""
     try:
-        return ipaddress.ip_address(ip).is_global
+        address = ipaddress.ip_address(ip)
     except ValueError:
         return False
+    # The standard library counts multicast as global; it is nobody's address.
+    return address.is_global and not address.is_multicast
 
 
 # The private spelling the rest of this module already used.
@@ -462,6 +630,16 @@ def ip_reachability(scheme: str, uri: str, local_ips: list[str],
         except ValueError:
             local_ips = []
     anchor = next((a for a in public_addrs if _is_global_ip(a)), "")
+    # An address the listener does not answer on is nobody's way in, and a
+    # loopback listener has none at all.
+    families = listen_families(bound)
+    local_ips = _in_families(local_ips, families)
+    public_addrs = _in_families(public_addrs, families)
+    try:
+        if ipaddress.ip_address(bound).is_loopback:
+            public_addrs = []
+    except ValueError:
+        pass
     out: list[dict] = []
     seen: set[tuple[str, str]] = set()
 

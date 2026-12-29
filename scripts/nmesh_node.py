@@ -230,8 +230,9 @@ def _release_publishers(node) -> list:
 # A provisioned machine redeems its invitation only after installing its
 # dependencies, which on a small box can take far longer than the 5 minutes a
 # hand-typed code lives. This one is single-use, delivered over an authenticated
-# SSH channel to one machine, and deleted after use — so a longer window is the
-# right trade, and it is bounded by `invite._MAX_TTL`.
+# SSH channel to one machine, and deleted once used or expired — so a longer
+# window is the right trade, and it is bounded by `_INVITE_MAX_TTL`. It never
+# leaves with a relay, which would hold it for an hour at most.
 PROVISION_INVITE_TTL = 3 * 3600
 
 
@@ -260,20 +261,36 @@ async def _mesh_invitation(node, ttl=None, ticket=False) -> dict:
             "ticket": "", "expires_at": time.time() + window, "ttl": window}
 
 
+# The first attempts come quickly — a cable, a router still starting — and then
+# one every quarter of an hour until the invitation runs out.
+ADOPT_RETRY_FIRST = 15.0
+ADOPT_RETRY_MAX = 900.0
+
+
 async def _join_mesh(node, preauth) -> bool:
     """Redeem the invitation left by the provisioner, and wait for the session.
 
-    ``join`` returning is not proof of anything: the handshake that issues our
-    certificate completes afterwards. We wait for a live session before saying
-    we joined, and we try each advertised address in turn — the provisioner may
-    advertise several and only the LAN one is reachable from here."""
-    for uri in preauth.get("join_uris") or []:
+    Opening the link is not proof of anything: the handshake that issues our
+    certificate completes afterwards, and `console_join` answers once it has. We
+    try each advertised address in turn — the provisioner may advertise several
+    and only the LAN one is reachable from here.
+
+    A machine that is already a member got its certificate on an earlier try, so
+    what it needs is a link and not the code, which that try used up."""
+    if node.trust_status()["standing"] == "member":
         try:
-            await node.join(uri, preauth.get("join_code") or "")
             await node.wait_for_session(timeout=30.0)
             return True
         except Exception:
-            continue          # unreachable address, or a code already redeemed
+            pass              # nobody it knows answers: try the invitation
+    for uri in preauth.get("join_uris") or []:
+        try:
+            outcome = await node.console_join(uri, preauth.get("join_code") or "",
+                                              timeout=30.0)
+            if outcome.get("ok"):
+                return True
+        except Exception:
+            continue          # an address this build cannot even dial
     return False
 
 
@@ -296,46 +313,75 @@ def _pin_publishers(node, preauth) -> int:
     return pinned
 
 
-async def _adopt_operator(node, host, preauth, path,
-                          console_password: str | None = None) -> None:
-    """First start after provisioning: accept the operator's publishers, join
-    the mesh they named, adopt them as an operator, prove which provisioning run
-    we came from — handing them the console password generated on this start,
-    if there is one — and delete the pre-authorisation.
+def _preauth_expired(preauth, path, started: float) -> bool:
+    """Has the invitation in this file run out?
 
-    The file is removed whatever happens. It is single-use by construction — the
-    operator only honours the token once — so keeping it around after the
-    attempt would leave a stale secret on disk for no benefit. Except when the
-    node is told to stop in the middle: that was not an attempt, and a machine
-    nobody sits at would never be adopted."""
-    interrupted = False
+    Two clocks, because a small box may have none that is right: how long this
+    process has been trying, and how old the file says it is."""
+    if time.monotonic() - started > PROVISION_INVITE_TTL:
+        return True
+    issued = preauth.get("issued_at") or 0
+    if not issued:
+        try:
+            issued = os.path.getmtime(path)
+        except OSError:
+            return True       # no file left to keep
+    return time.time() - issued > PROVISION_INVITE_TTL
+
+
+def _delete_preauth(path) -> None:
     try:
-        pinned = _pin_publishers(node, preauth)
-        if pinned:
-            print(f"  Updates       : accepting releases from {pinned} "
-                  f"publisher(s) named by the operator")
-        joined = await _join_mesh(node, preauth)
-        if not joined:
-            # Claiming would go nowhere with no route to anyone. Say so plainly
-            # rather than leaving a machine that looks provisioned and is not.
-            print("  Fleet         : could not join the mesh — not adopted")
-            return
+        os.unlink(path)
+    except OSError:
+        pass
+
+
+async def _adopt_operator(node, host, preauth, path,
+                          console_password: str | None = None) -> bool:
+    """One attempt at the first start after provisioning: join the mesh the
+    operator named, adopt them, and prove which provisioning run we came from —
+    handing them the console password generated on this start, if there is one.
+
+    Returns whether it is over. The pre-authorisation is deleted then and not
+    before: it holds the only invitation this machine will ever be given, and a
+    first attempt fails for reasons as small as a cable."""
+    try:
+        if not await _join_mesh(node, preauth):
+            # Claiming would go nowhere with no route to anyone.
+            print("  Fleet         : could not join the mesh yet — not adopted")
+            return False
         app = host.app("fleet")
-        if app is not None:
-            await app.claim_preauth(preauth, console_password)
-            print(f"  Fleet         : joined the mesh and adopted operator "
-                  f"{preauth['operator_id'].hex()[:16]}…")
+        if app is None:
+            print("  Fleet         : joined the mesh, but the fleet app is not "
+                  "running — not adopted yet")
+            return False
+        adopted = await app.claim_preauth(preauth, console_password)
     except Exception as exc:
         print(f"  Fleet         : pre-authorisation failed ({type(exc).__name__})")
-    except asyncio.CancelledError:
-        interrupted = True
-        raise
-    finally:
-        if not interrupted:
-            try:
-                os.unlink(path)
-            except OSError:
-                pass
+        return False
+    _delete_preauth(path)
+    print(f"  Fleet         : joined the mesh and adopted operator "
+          f"{preauth['operator_id'].hex()[:16]}…" if adopted else
+          "  Fleet         : joined the mesh, but the pre-authorisation grants "
+          "nothing — not adopted")
+    return True
+
+
+async def _keep_adopting(node, host, preauth, path,
+                         console_password: str | None, started: float) -> None:
+    """Try again, less and less often, until it works or the invitation is dead.
+
+    At least one attempt has been made by the time this runs, so a clock that is
+    wrong costs the retries and never the first try."""
+    wait = ADOPT_RETRY_FIRST
+    while not _preauth_expired(preauth, path, started):
+        await asyncio.sleep(wait)
+        wait = min(wait * 2, ADOPT_RETRY_MAX)
+        if await _adopt_operator(node, host, preauth, path, console_password):
+            return
+    _delete_preauth(path)
+    print("  Fleet         : the invitation expired before this machine could "
+          "join — install it again, or invite it by hand", flush=True)
 
 
 def _apply_transport_settings(manager, values: dict) -> list:
@@ -769,16 +815,6 @@ async def _open_or_retry(node, shutdown, key, what, opened) -> bool:
     return False
 
 
-async def _start_udp(node, port: int) -> None:
-    try:
-        await node.start_udp(port)
-    except BaseException:
-        # `start_udp` keeps the listener it could not bind, and would answer
-        # every later call with "already listening".
-        await node.stop_udp()
-        raise
-
-
 _LOOPBACK = ("127.0.0.1", "localhost", "::1")
 _ANYWHERE = ("", "0.0.0.0", "::")
 
@@ -865,6 +901,29 @@ class ConsoleKeeper:
             _warn_operator(self.node, "launcher.console", summary, detail)
 
 
+def _listener_lines(node) -> list:
+    """What the node listens on, as it answers itself — never what it was asked
+    to. A port that was taken left this banner saying "listening" over a machine
+    nobody could reach."""
+    lines = [f"  Listening     : {uri}" for uri in node.listening_uris()]
+    if not lines:
+        lines.append("  Listening     : nothing — this node can call others, "
+                     "nobody can call it")
+    for row in node.listen_failures():
+        again = "will try again" if row["retrying"] else "will not try again"
+        lines.append(f"  NOT LISTENING : {row['uri']} — {row['reason']} ({again})")
+    return lines
+
+
+async def _start_udp(node, port: int) -> None:
+    """A UDP port somebody else holds is a missing listener, not a node that
+    does not start. The node keeps the reason and goes on trying."""
+    try:
+        await node.start_udp(port, keep_trying=True)
+    except Exception:           # noqa: BLE001 — recorded by the node, see above
+        pass
+
+
 async def main() -> None:
     fd_limit.raise_soft_limit()
     ap = argparse.ArgumentParser()
@@ -874,6 +933,10 @@ async def main() -> None:
                     help=f"configuration file (default: {config.FILENAME} next "
                          "to the install, or $NMESH_CONFIG)")
     ap.add_argument("--listen", default=None, help="node TCP listen addr")
+    ap.add_argument("--public-address", default=None, metavar="HOST[:PORT]",
+                    help="address other nodes reach this one at, when it cannot "
+                         "see it itself (Docker, port forwarding); several "
+                         "separated by commas")
     ap.add_argument("--udp", default=None, type=int,
                     help="UDP listen port for hole punching (default 9001)")
     ap.add_argument("--no-udp", action="store_true", default=None,
@@ -1020,6 +1083,13 @@ async def _run(args, settled, shutdown) -> None:
     # other address in this project uses, so it gets typed here too. Accept it
     # rather than building "tcp://tcp://…", which binds but prints an address
     # nobody can connect to.
+    if args.public_address:
+        # A flag has not been through the file's parser.
+        try:
+            node.set_public_addresses(
+                config.validate("public_address", args.public_address))
+        except config.ConfigError as exc:
+            config_problems.append(f"public_address — {exc} — ignored")
     listen_addr = args.listen.removeprefix("tcp://")
     listen_uris = [f"tcp://{listen_addr}"]
     if args.spool:
@@ -1033,16 +1103,11 @@ async def _run(args, settled, shutdown) -> None:
     if not args.stun:
         _forbid_stun(node)
     await node.start(listen_uris)
-    # `start` goes on without an address it could not listen on, and says nothing.
-    for uri in listen_uris:
-        if uri not in node._addresses:
-            await _open_or_retry(node, shutdown, f"launcher.listen:{uri}", uri,
-                                 lambda uri=uri: node.add_listen(uri))
+    # What it could not listen on, it keeps the reason of and tries again.
     # Discover public IP before printing so advertised URIs include it
     pub_ip = await node.discover_public_ip()
     if args.udp is not None and not args.no_udp:
-        await _open_or_retry(node, shutdown, "launcher.udp", f"UDP port {args.udp}",
-                             lambda: _start_udp(node, args.udp))
+        await _start_udp(node, args.udp)
         if args.punch_keepalive:
             node.console_set_punch_keepalive(True)
     if args.transport_balance is not None:
@@ -1067,7 +1132,8 @@ async def _run(args, settled, shutdown) -> None:
                               slow_min_ms=args.keepalive_slow_min_ms,
                               slow_max_ms=args.keepalive_slow_max_ms)
     if args.lan_discovery:
-        await node.start_lan_discovery()
+        await _open_or_retry(node, shutdown, "launcher.lan", "LAN discovery",
+                             node.start_lan_discovery)
 
     # A data connector backs every built-in app and any --launch'd apps. When
     # only the built-ins need it, bind an ephemeral loopback port;
@@ -1170,11 +1236,22 @@ async def _run(args, settled, shutdown) -> None:
     _settle_the_trial(node)
 
     if preauth is not None and host is not None:
-        await _adopt_operator(node, host, preauth, preauth_path,
-                              console.generated_password if console else None)
+        started = time.monotonic()
+        password = console.generated_password if console else None
+        # The publishers first, and once, whatever the mesh does next.
+        pinned = _pin_publishers(node, preauth)
+        if pinned:
+            print(f"  Updates       : accepting releases from {pinned} "
+                  f"publisher(s) named by the operator")
+        if not await _adopt_operator(node, host, preauth, preauth_path,
+                                     password):
+            shutdown.background.add(asyncio.ensure_future(_keep_adopting(
+                node, host, preauth, preauth_path, password, started)))
 
     print("=" * 60)
-    print(f"  NMesh node    : {node.id.raw.hex()[:16]}…  listening tcp://{listen_addr}")
+    print(f"  NMesh node    : {node.id.raw.hex()[:16]}…")
+    for line in _listener_lines(node):
+        print(line)
     print(f"  Config        : {config_path}")
     # An ignored configuration file is how a node ends up running settings
     # nobody chose. Say it here, where the operator is already looking, not in a
@@ -1188,12 +1265,6 @@ async def _run(args, settled, shutdown) -> None:
         print(f"  Public IP     : {pub_ip}   (self-discovered)")
     for uri in node.advertised_uris():
         print(f"  Advertised    : {uri}")
-    if args.veil and f"veil://{args.veil.removeprefix('veil://')}" in listen_uris:
-        print(f"  Veil link     : veil://{args.veil.removeprefix('veil://')}   (no fixed bytes on the wire)")
-    if args.spool:
-        print(f"  Spool link    : spool://{args.spool}   (store-and-forward)")
-    if args.udp is not None and not args.no_udp and node.udp_port():
-        print(f"  UDP listener  : udp://0.0.0.0:{args.udp}   (NAT hole punching)")
     if console is not None:
         _print_console(args, console, host)
     if connector is not None:

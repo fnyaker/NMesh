@@ -63,7 +63,7 @@ from .apps.fleet_docker import DockerError
 from . import console_feed
 from . import faults
 from .http_server import CONNECTION_TIMEOUT, HardenedServer
-from .http_headers import SECURITY_HEADERS
+from .http_headers import SECURITY_HEADERS, headers_for
 from .apps.fleet_console import (APPS_HEADER, FULL_HEADER, GOVERN_HEADER,
                                  REPLAY_HEADER)
 
@@ -1179,7 +1179,7 @@ def _make_handler(console: WebConsole):
             self.send_response(code)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(body)))
-            for k, v in SECURITY_HEADERS.items():
+            for k, v in headers_for(self.path).items():
                 self.send_header(k, v)
             for k, v in (extra_headers or []):
                 self.send_header(k, v)
@@ -1879,7 +1879,9 @@ def _make_handler(console: WebConsole):
             if path == "/api/join/block":
                 data = _parse_json(body) or {}
                 self._from_plane("join.use_block",
-                                 {"block": data.get("block") or ""})
+                                 # A block is long enough to come wrapped.
+                                 {"block": "".join(
+                                     str(data.get("block") or "").split())})
                 return
             if path == "/api/punch":
                 data = _parse_json(body) or {}

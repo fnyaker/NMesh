@@ -348,7 +348,8 @@ class TestRendezvousOffer:
         link = await _authed_peer_to(
             relay, NodeID.from_public_key(inviter.dsa_public_key))
         relay._handle_invite_offer(link, _offer_from(inviter, "abc1234567", _exp()))
-        assert _h_code("abc1234567") in relay._offers
+        assert list(relay._offers) == [
+            (link.authenticated_id.raw, _h_code("abc1234567"))]
 
     async def test_an_offer_from_an_unauthenticated_link_is_dropped(self):
         relay, _ = await make_node()
@@ -455,7 +456,7 @@ class TestShortSeek:
 
     async def test_an_expired_one_is_dropped_and_forgotten(self):
         relay, inviter_id, link = await self._relay_holding()
-        relay._offers[_h_code("abc1234567")]["exp"] = int(time.time()) - 5
+        relay._offers[(inviter_id.raw, _h_code("abc1234567"))]["exp"] = int(time.time()) - 5
         await relay._handle_invite_seek(
             await _ingress(relay),
             _short_seek(b"\x09" * 20, inviter_id, "abc1234567", _exp()))
@@ -490,7 +491,7 @@ class TestShortSeek:
                             _exp(300 + step)))
         assert len([p for p in link.transport.sent if p.type == INVITE_SEEK]) == 1
         # …and it opens again once the gap has passed.
-        relay._offers[_h_code("abc1234567")]["last"] -= _SHORT_SEEK_GAP + 1
+        relay._offers[(inviter_id.raw, _h_code("abc1234567"))]["last"] -= _SHORT_SEEK_GAP + 1
         await relay._handle_invite_seek(
             ingress, _short_seek(b"\x09" * 20, inviter_id, "abc1234567", _exp(999)))
         assert len([p for p in link.transport.sent if p.type == INVITE_SEEK]) == 2

@@ -26,6 +26,12 @@ services:
       NMESH_LISTEN: "0.0.0.0:9000"
       NMESH_CONSOLE_HOST: "0.0.0.0"   # inside the container; see `ports` below
       NMESH_CONSOLE_PORT: "8787"
+      # The address other nodes reach this machine at. A container only sees its
+      # own bridge address, so say it here if this node is to be invited to or
+      # joined directly: the server's public IP or name, or its LAN address on a
+      # home network. If the outside sees another TCP port than 9000, add it
+      # (host:port). Several are separated by commas.
+      # NMESH_PUBLIC_ADDRESS: "203.0.113.10"
       # Dashboard password. Easiest: uncomment the next line and set your own
       # before the first start. It only creates the password; afterwards change it
       # in the console, or if it is lost:

@@ -449,8 +449,12 @@ keeps working, with one implementation behind it.
 | `keys` | `overview` `create`\*~ `adopt`\*~ `offer`\*~ `accept`\*~ `refuse`\* `forget`\* | `/api/keys`, `/api/keys/*` |
 | `store` | `overview` `list` `install` `update` `uninstall` | `/api/store`, `/api/store/catalog`, `/api/store/installed`, `/api/store/install|update|uninstall` |
 | `transfer` | `kinds` `fetch`~ `take` `offer` `put` `commit`~ `drop` | `/api/packages/<id>/download`, `/api/app/publish`, `/api/store/publish` |
-| `join` | `network` `invite`\* `ticket`\* `block`\* `use_block` | `/api/join`, `/api/invite`, `/api/ticket`, `/api/invite/block`, `/api/join/block` |
+| `join` | `network` `invite`\* `ticket`\* `block`\* `use_block` `status` | `/api/join`, `/api/invite`, `/api/ticket`, `/api/invite/block`, `/api/join/block` |
 | `web` | `routes` `request`° | — (new) |
+
+`join.network` and `join.use_block` may answer `{"pending": true}`: the join is
+still running and `join.status` says how it ends. That is neither a success nor
+a failure, and a page must not report either one.
 
 `\*` needs the fleet's `govern` capability as well as `manage`. `~` travels as a
 **job** — `jobs.start` hands back a ticket, `jobs.poll` answers what became of

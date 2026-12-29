@@ -292,8 +292,6 @@ class TestOnTheWire:
         finally:
             await node.stop()
 
-    @pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
-        "T5: a revocation is enforced whoever signed it, ourselves included"))
     async def test_trying_to_does_not_cut_it_off(self):
         node, member_id, _chain = await self._node_with_somebody_else_s_member()
         try:

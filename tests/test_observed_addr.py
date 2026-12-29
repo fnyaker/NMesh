@@ -28,15 +28,15 @@ class TestObservedAddr:
     async def test_valid_ip_recorded(self):
         node, _ = await make_node()
         peer = await _authed(node)
-        await node._handle_packet(peer, _observed(peer, b"198.51.100.7"))
-        assert "198.51.100.7" in node._extra_addrs
+        await node._handle_packet(peer, _observed(peer, b"93.184.216.7"))
+        assert "93.184.216.7" in node._own.external()
         await node.stop()
 
     async def test_ipv6_recorded(self):
         node, _ = await make_node()
         peer = await _authed(node)
-        await node._handle_packet(peer, _observed(peer, b"2001:db8::1234"))
-        assert "2001:db8::1234" in node._extra_addrs
+        await node._handle_packet(peer, _observed(peer, b"2606:2800:220:1::1234"))
+        assert "2606:2800:220:1::1234" in node._own.external()
         await node.stop()
 
     async def test_garbage_ignored(self):
@@ -44,7 +44,7 @@ class TestObservedAddr:
         peer = await _authed(node)
         await node._handle_packet(peer, _observed(peer, b"not-an-ip"))
         await node._handle_packet(peer, _observed(peer, b"\xff\xfe\x00"))
-        assert node._extra_addrs == []
+        assert node._own.external() == []
         await node.stop()
 
     async def test_unauthenticated_ignored(self):
@@ -52,15 +52,21 @@ class TestObservedAddr:
         peer = node._peers[0]              # authenticated_id is None
         pkt = Packet.create(OBSERVED_ADDR, os.urandom(20), b"\xff" * 20, b"203.0.113.1")
         await node._handle_packet(peer, pkt)
-        assert node._extra_addrs == []     # DIRECT type dropped before the handler
+        assert node._own.external() == []     # DIRECT type dropped before the handler
         await node.stop()
 
     async def test_bounded(self):
+        """One slot per peer, and a bounded number of peers. The first eight
+        addresses used to win for good, and one peer could send all eight."""
         node, _ = await make_node()
         peer = await _authed(node)
-        for i in range(_MAX_EXTRA_ADDRS + 5):
-            await node._handle_packet(peer, _observed(peer, f"198.51.100.{i}".encode()))
-        assert len(node._extra_addrs) == _MAX_EXTRA_ADDRS
+        for i in range(1, 6):
+            await node._handle_packet(peer, _observed(peer, f"93.184.216.{i}".encode()))
+        assert node._own.external() == ["93.184.216.5"]
+        for i in range(10, 10 + _MAX_EXTRA_ADDRS + 5):
+            peer.authenticated_id = NodeID(os.urandom(20))
+            await node._handle_packet(peer, _observed(peer, f"93.184.216.{i}".encode()))
+        assert len(node._own.external()) == _MAX_EXTRA_ADDRS
         await node.stop()
 
     async def test_feeds_advertised_once_the_listener_is_proved(self):
@@ -73,9 +79,11 @@ class TestObservedAddr:
         peer = await _authed(node)
         node._addresses = ["tcp://0.0.0.0:9000"]
         node._local_ips = []
-        await node._handle_packet(peer, _observed(peer, b"198.51.100.7"))
-        assert "198.51.100.7" in node._extra_addrs      # learned…
+        await node._handle_packet(peer, _observed(peer, b"93.184.216.7"))
+        assert "93.184.216.7" in node._own.external()      # learned…
         assert node.advertised_uris() == []             # …but not claimed
         node._note_public_scheme("tcp")
-        assert "tcp://198.51.100.7:9000" in node.advertised_uris()
+        assert node.advertised_uris() == []             # one peer's word only
+        node._own.learn("93.184.216.7", "http")         # …which a probe confirms
+        assert "tcp://93.184.216.7:9000" in node.advertised_uris()
         await node.stop()
