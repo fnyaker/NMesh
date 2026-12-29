@@ -191,9 +191,6 @@ class InstalledApps:
             return None
         return os.path.join(self._apps_dir, app_id_hex)
 
-    def is_installed(self, app_id_hex: str) -> bool:
-        return app_id_hex in self._apps
-
     def record(self, meta: dict) -> bool:
         """Insert/replace an installed-app record. Refuses a *new* app once the
         cap is reached (an update to an existing one always goes through)."""

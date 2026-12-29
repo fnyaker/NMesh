@@ -236,10 +236,6 @@ class AppRegistry:
     def known(self, name: str) -> bool:
         return name in _BY_NAME
 
-    def is_installed(self, name: str) -> bool:
-        with self._lock:
-            return bool(self._state.get(name, {}).get("installed"))
-
     def is_enabled(self, name: str) -> bool:
         """Enabled *and* installed — an uninstalled app never runs."""
         with self._lock:
