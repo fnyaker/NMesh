@@ -594,14 +594,14 @@ const NODEVIEW = {
       // What this console *collects* from it, which is a different sentence
       // from what it is allowed to ask of it.
       if(fleet.logs) lines.push('<li class="only-expert">' + icon("gauge") +
-        "<span>" + this.logsHTML(fleet.logs) + "</span></li>");
+        "<span>" + this.logsSentence(fleet.logs) + "</span></li>");
     }
     return lines.length ? '<ul class="nv-rel">' + lines.join("") + "</ul>" : "";
   },
 
   // One control and what it holds. A policy this page has never heard of still
   // renders, because the list comes back with the answer.
-  logsHTML(logs){
+  logsSentence(logs){
     const words = {always: t("node.log_always"), active: t("node.log_while_open"),
                    never: t("node.log_never")};
     const said = (name) => Object.prototype.hasOwnProperty.call(words, name) ? words[name] : name;
