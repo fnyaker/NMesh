@@ -119,12 +119,15 @@ const SCENARIOS = {
     for(const [old, part] of [['settings/updates', 'update'], ['settings/security', 'password']]){
       await at(page, '#home');
       await at(page, '#' + old);
-      await page.waitForTimeout(400);
-      check('#' + old + ' shows its part', await page.evaluate((name) => {
+      const inView = (name) => {
         const box = document.querySelector('[data-panel="settings"] [data-part="' + name + '"]')
           .getBoundingClientRect();
         return box.top >= 0 && box.top < innerHeight;
-      }, part));
+      };
+      // The page glides there: a fixed wait looks at it on its way.
+      await page.waitForFunction(inView, part, {timeout: 5000}).catch(() => {});
+      await page.waitForTimeout(400);
+      check('#' + old + ' shows its part', await page.evaluate(inView, part));
     }
     // The simple view does not list Advanced, and an address to it still works.
     await page.evaluate(() => EXPERT.set(false));
