@@ -23,6 +23,7 @@ from src.transport_manager import TransportManager
 from src.tcp_transport import TCPTransport, TCPServer
 from tests.conftest import make_node, FakeTransport
 from tests.integration import free_port
+from tests.network_kit import join
 
 
 def _tcp_mgr() -> TransportManager:
@@ -53,23 +54,12 @@ class TestIPv6Preference:
         assert _uri_preference("tcp://10.0.0.1:1") == 1
         assert _uri_preference("garbage") == 1
 
-    async def test_valid_candidates_are_ipv6_first(self):
-        node, _ = await make_node()   # "fake" scheme
-        # fake scheme is supported; ordering still applies by host family
-        node._transport_manager.register  # noqa: keep ref
-        got = node._valid_candidate_uris(
-            ["fake://10.0.0.1:1", "fake://[2a01::9]:1"])
-        assert got[0] == "fake://[2a01::9]:1"
-
-
 class TestAutoNAT:
     async def test_dial_back_confirms_reachable(self):
         base = free_port()
         A, P = MeshNode(_tcp_mgr()), MeshNode(_tcp_mgr())
         await A.start([f"tcp://127.0.0.1:{base}"])
-        await P.join(f"tcp://127.0.0.1:{base}", A.generate_invite())
-        await asyncio.wait_for(P.wait_for_session(10), 15)
-        await asyncio.wait_for(A.wait_for_session(10), 15)
+        await join(P, A, f"tcp://127.0.0.1:{base}")
         try:
             A._inbound_schemes.clear()          # isolate AutoNAT from passive signal
             assert A.relay_capable() is False

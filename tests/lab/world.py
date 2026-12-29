@@ -5,7 +5,7 @@
         home = lab.box("home")
         laptop = lab.laptop("laptop", home)
         for m in (a, b, laptop): m.start()
-        b.join(a.ticket())
+        b.join(a.code())
 
 Every machine is a Linux network namespace with its own addresses and firewall,
 running the real launcher and answering on its real HTTPS console. The whole lab
@@ -34,7 +34,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 PASSWORD = "lab-password-1234"
 PORT = 9000
 _NET = "93.184.216"
-_GATEWAY, _STUN = f"{_NET}.1", f"{_NET}.5"
+_GATEWAY, _STUN = f"{_NET}.1", (f"{_NET}.5", f"{_NET}.6")
 _STUN_NAMES = ("stun.l.google.com", "stun1.l.google.com", "stun2.l.google.com")
 _TOOLS = ("unshare", "ip", "iptables", "mount")
 
@@ -161,9 +161,11 @@ class Lab:
     def _lay_the_internet(self) -> None:
         self._namespace("internet")
         self.run("sysctl -qw net.ipv4.ip_forward=1", "internet")
-        self.run(f"ip addr add {_STUN}/32 dev lo", "internet")
-        self.call("stun", machine="internet", address=_STUN, port=19302)
-        names = "127.0.0.1 localhost\n" + "".join(f"{_STUN} {n}\n" for n in _STUN_NAMES)
+        for address in _STUN:
+            self.run(f"ip addr add {address}/32 dev lo", "internet")
+            self.call("stun", machine="internet", address=address, port=19302)
+        names = "127.0.0.1 localhost\n" + "".join(
+            f"{address} {name}\n" for address, name in zip(itertools.cycle(_STUN), _STUN_NAMES))
         for name, text in (("hosts", names), ("resolv.conf", "")):
             path = self.directory / name
             path.write_text(text)
@@ -197,11 +199,13 @@ class Lab:
         self.machines[name] = machine
         return machine
 
-    def box(self, name: str, symmetric: bool = False) -> "Box":
+    def box(self, name: str, symmetric: bool = False, lenient: bool = False) -> "Box":
         """A home router: it translates addresses and lets nothing in unasked.
 
         *symmetric* gives every conversation a new public port, as many mobile
-        networks do; an ordinary box keeps the port when it can."""
+        networks do; an ordinary box keeps the port when it can. *lenient* lets an
+        address that was written to answer the node's UDP port from any port of
+        its own, which Linux boxes do not and many others do."""
         box = Box(self, name, f"{_NET}.{next(self._hosts)}", f"192.168.{next(self._homes)}")
         self._namespace(name)
         self._to_the_internet(name, box.address)
@@ -216,6 +220,10 @@ class Lab:
             self.run(f"iptables -A {chain} -i eth0 -m conntrack --ctstate "
                      "ESTABLISHED,RELATED -j ACCEPT", name)
             self.run(f"iptables -A {chain} -i eth0 -j DROP", name)
+        if lenient:
+            self.run("iptables -t mangle -A FORWARD -o eth0 -p udp "
+                     "-m recent --name written --rdest --set", name)
+            box.answers = ("-m recent --name written --rsource --rcheck --seconds 60",)
         return box
 
     def laptop(self, name: str, box: "Box") -> "Machine":
@@ -227,21 +235,22 @@ class Lab:
         return machine
 
     def network(self, count: int = 4, **start) -> list["Machine"]:
-        """*count* public nodes, each admitted by the first with a typed code."""
+        """*count* public nodes, each admitted by the first with a typed code. One
+        alone starts its network all the same."""
         machines = [self.public(f"n{index + 1}") for index in range(count)]
         for machine in machines:
             machine.launch(**start)
         for machine in machines:
             machine.ready()
-        first = machines[0]
-        for machine in machines[1:]:
-            machine.join(first.code())
+        invitations = [machines[0].code() for _ in range(max(1, count - 1))]
+        for machine, invitation in zip(machines[1:], invitations):
+            machine.join(invitation)
         for machine in machines:
             machine.linked(count - 1)
         # A membership reaches the disk some seconds after the join; a scenario
         # about a network that has been running starts from there.
-        until(lambda: all((m.data / "node.certs").exists() and (m.data / "node.sessions").exists()
-                          for m in machines), 60, "every node saved its membership")
+        until(lambda: all(m.remembers() for m in machines), 60,
+              "every node saved its membership")
         return machines
 
 
@@ -249,14 +258,18 @@ class Box:
     def __init__(self, lab: Lab, name: str, address: str, lan: str) -> None:
         self.lab, self.name, self.address, self.lan = lab, name, address, lan
         self.guests = itertools.count(10)
+        self.answers: tuple[str, ...] = ()      # who a *lenient* one lets in
 
     def forward(self, machine: "Machine", port: int = PORT) -> None:
         """The port opened by hand on the box's own page."""
-        for protocol, number in (("tcp", port), ("udp", port + 1)):
-            self.lab.run(f"iptables -t nat -A PREROUTING -i eth0 -p {protocol} --dport {number} "
-                         f"-j DNAT --to-destination {machine.address}", self.name)
-            self.lab.run(f"iptables -I FORWARD -i eth0 -d {machine.address} -p {protocol} "
-                         f"--dport {number} -j ACCEPT", self.name)
+        self._let_in(machine, "tcp", port)
+        self._let_in(machine, "udp", port + 1)
+
+    def _let_in(self, machine: "Machine", protocol: str, port: int, only: str = "") -> None:
+        self.lab.run(f"iptables -t nat -A PREROUTING -i eth0 -p {protocol} --dport {port} "
+                     f"{only} -j DNAT --to-destination {machine.address}", self.name)
+        self.lab.run(f"iptables -I FORWARD -i eth0 -d {machine.address} -p {protocol} "
+                     f"--dport {port} {only} -j ACCEPT", self.name)
 
     def restart(self) -> None:
         """Forget every open conversation, as a rebooted box does."""
@@ -279,6 +292,7 @@ class Machine:
         self._cables = itertools.count(1)
         self._token = self.known_id = ""       # known_id: for when it is off
         self._launch: dict = {}
+        self._old = False                      # a program without protocol 2
 
     def __repr__(self) -> str:
         return f"<{self.name} {self.address}>"
@@ -295,6 +309,8 @@ class Machine:
         self.lab.run(f"ip addr add {self.address}/24 dev eth0", self.name)
         self.lab.run("ip link set eth0 up", self.name)
         self.lab.run(f"ip route add default via {box.lan}.1", self.name)
+        for only in box.answers:
+            box._let_in(self, "udp", PORT + 1, only)
 
     def unplug(self) -> None:
         """No network at all: the Wi-Fi switched off."""
@@ -323,6 +339,7 @@ class Machine:
             f"{self.name} is already running"
         self._launch = {"arguments": arguments, "tree": tree, "python": python, "env": env}
         tree = pathlib.Path(tree or ROOT)
+        self._old = not (tree / "src" / "proto2").is_dir()
         self._token = ""
         self.pid = self.lab.call(
             "spawn", machine=self.name, log=str(self.log), cwd=str(tree),
@@ -380,6 +397,13 @@ class Machine:
         assert status == 200, f"{self.name}: {method} {path} -> {status} {answer}"
         return answer
 
+    def control(self, operation: str, **params) -> dict:
+        """One operation of the control plane; it must be accepted."""
+        answer = self.post("/api/control", {"v": 1, "id": "lab", "op": operation,
+                                            "params": params})
+        assert answer.get("ok"), f"{self.name}: {operation} -> {answer}"
+        return answer["result"]
+
     def login(self) -> bool:
         status, answer = self.ask("POST", "/api/login", {"password": PASSWORD})
         if status == 200:
@@ -404,24 +428,44 @@ class Machine:
 
     # ── what people do with it ───────────────────────────────────────────────
 
-    def ticket(self, **options) -> dict:
-        """The one-string invitation, with the addresses it was made from."""
-        return self.post("/api/ticket", {"ttl": 600, **options})
+    def code(self) -> str | dict:
+        """An invitation to type: the short code. The address is given, so that a
+        machine alone, whose address nobody else could check, makes one too."""
+        if self._old:
+            return {"uri": f"tcp://{self.address}:{PORT}",
+                    "code": self.post("/api/invite")["code"]}
+        return self.invite("short", addresses=f"tcp://{self.address}:{PORT}")["text"]
 
-    def code(self) -> dict:
-        """A typed code, and the address somebody would type with it."""
-        return {"uri": f"tcp://{self.address}:{PORT}", "code": self.post("/api/invite")["code"]}
+    def ticket(self) -> str:
+        """An invitation to paste: the long one, with the hosts the node chose."""
+        return self.invite("long")["text"]
 
-    def join(self, invitation: dict) -> dict:
+    def invite(self, form: str, **options) -> dict:
+        """What `invite.create` answers. A machine in no network starts one."""
+        if not self.control("members.status")["adopted"]:
+            self.control("members.create", name="Lab")
+        return self.control("invite.create", form=form, **options)
+
+    def join(self, invitation: str | dict) -> dict:
         """Use what `ticket` or `code` returned; the join must succeed."""
-        status, answer = self.try_to_join(invitation)
-        assert status == 200 and answer.get("ok"), \
-            f"{self.name} was not admitted: {status} {answer}\n{self.tail()}"
+        answer = self.try_to_join(invitation)
+        assert answer.get("ok"), f"{self.name} was not admitted: {answer}\n{self.tail()}"
         return answer
 
-    def try_to_join(self, invitation: dict) -> tuple[int, dict]:
-        wanted = ("ticket",) if "ticket" in invitation else ("uri", "code")
-        return self.ask("POST", "/api/join", {key: invitation[key] for key in wanted})
+    def try_to_join(self, invitation: str | dict) -> dict:
+        """How it ended: `ok`, or `why` not."""
+        if self._old:
+            return dict(self.ask("POST", "/api/join", invitation)[1])
+        started = self.control("join.start", text=invitation)
+        if not started["ok"]:
+            return started
+        return until(lambda: (now := self.control("join.status")) and not now["running"]
+                     and now, 90, f"{self.name} has an answer to its invitation")
+
+    def remembers(self) -> bool:
+        """Its membership is on its disk."""
+        return all((self.data / name).exists() for name in (
+            ("node.certs", "node.sessions") if self._old else ("node.network",)))
 
     def linked(self, count: int = 1, timeout: float = 45) -> None:
         """Wait for *count* neighbours it has authenticated."""
@@ -432,6 +476,12 @@ class Machine:
         """The nodes it holds an authenticated link to, now."""
         return {peer["authenticated_id"] for peer in self.state["peers"]
                 if peer["authenticated_id"] and peer["has_session"]}
+
+    def media(self, other: "Machine") -> set[str]:
+        """The kinds of direct link it holds to *other*: {"udp"}, or none."""
+        return {peer["transport"] for peer in self.state["peers"]
+                if peer["authenticated_id"] == (other.known_id or other.id)
+                and peer["has_session"]}
 
     def reaches(self, other: "Machine", timeout: float = 5) -> bool:
         """A question sent to *other* through the mesh, and its answer back: a

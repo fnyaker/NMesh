@@ -181,7 +181,7 @@ permission book what that origin may call:
 
 The scope is the module's (`app_perms.MODULE_SCOPE`): `node` and `pseudo` are
 `node`; `config` and `transports` are `config`; `trace`, `logs`, `alerts` read as
-themselves and write as `diagnostics`; `trust` and `join` are `trust`; `keys`,
+themselves and write as `diagnostics`; `trust`, `members`, `invite` and `join` are `trust`; `keys`,
 `releases`, `packages`, `store`, `transfer` are `updates`; `web` reads as `apps`
 and writes as `appweb`. A module that is not mapped is reachable by no app, and
 `tests/test_app_perms.py` fails the day the plane grows one.

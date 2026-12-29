@@ -37,6 +37,7 @@ from .fleet import (
     LinksReceived, LogsReceived, NodeAdopted, Revoked, ScanReceived,
     ShellClosed, ShellOpened, ShellOutput, StatusReceived,
 )
+from .fleet_report import clean_code
 from .fleet_state import (CAP_DESCRIPTIONS, CAP_LEVEL, CAPABILITIES, LEVELS,
                           clean_caps, effective_caps)
 
@@ -55,10 +56,10 @@ _DOCKER_WAIT = 25.0
 _DOCKER_SLOW = ("pull", "deploy", "deploy_stack", "check", "recreate")
 _DOCKER_ACTS = ("act", "pull", "deploy", "stack", "deploy_stack", "recreate",
                 "portainer")
-# How long a caller waits for a managed node to answer with an invitation. A
-# mesh hop and one signature, not a job: long enough for a slow path, short
-# enough that a page is never left hanging on a node that went away.
-_INVITE_WAIT = 20.0
+# How long a caller waits for a managed node to answer with an invitation. That
+# node has its address checked from elsewhere before it shows a code, which can
+# take a minute; past it, it went away.
+_INVITE_WAIT = 80.0
 
 
 def _dump(document) -> bytes:
@@ -298,7 +299,8 @@ class FleetBridge:
                 detail = f"{good}/{len(results)} machine(s) installed"
                 self._say_failures(results, node_hex)
                 self._keep_results(event.rid, results)
-            self._finish(event.rid, "ok" if event.ok else "failed", detail)
+            self._finish(event.rid, "ok" if event.ok else "failed", detail,
+                         _why_not_installed(event))
             self._say("ok" if event.ok else "err",
                       f"{event.kind} {'finished' if event.ok else 'failed'} "
                       f"on {short}…" + (f" — {detail}" if detail else ""),
@@ -323,8 +325,8 @@ class FleetBridge:
             self._finish(event.rid, "ok", "invitation issued")
             # What it is worth, never what it is: the code goes to the dialog
             # that asked for it and nowhere else.
-            self._say("ok", f"{short}… issued an invitation to its mesh, valid "
-                            f"{_window(event.ttl)}", node_hex)
+            self._say("ok", f"{short}… issued an invitation to its network, valid "
+                            f"{_window(event.expires_at - time.time())}", node_hex)
         elif isinstance(event, DockerReport):
             with self._lock:
                 while len(self._docker) >= MAX_DOCKER_ANSWERS:
@@ -408,7 +410,8 @@ class FleetBridge:
     def _finish(self, rid: str, state: str, detail: str = "",
                 why: str = "") -> None:
         """Close an operation. Safe in either order: an outcome that beats its
-        own registration is parked and applied when the job appears."""
+        own registration is parked and applied when the job appears. ``why`` is
+        the key of the reason, for the page to put in words."""
         if not rid:
             return
         with self._lock:
@@ -425,8 +428,8 @@ class FleetBridge:
         """What became of each machine of one installation, for the page that
         asked: which key to compare, what to type again. What the machines
         printed goes to the activity log; it is too long for every snapshot."""
-        kept = [{key: entry[key] for key in
-                 ("host", "label", "ok", "status", "error", "code", "keys")}
+        kept = [{key: entry.get(key) for key in
+                 ("host", "label", "ok", "status", "error", "code", "why", "keys")}
                 for entry in results]
         with self._lock:
             job = self._jobs.get(rid)
@@ -454,20 +457,18 @@ class FleetBridge:
         Once, because the snapshot is polled: an SVG re-encoded on every poll is
         the same picture paid for again and again."""
         svg = ""
-        if event.ticket:
-            try:
-                from .. import qr
-                svg = qr.svg_for(event.ticket)
-            except Exception:
-                svg = ""            # a ticket without a picture is still a ticket
+        try:
+            from .. import qr
+            svg = qr.svg_for(event.text)
+        except Exception:           # that node's text, not ours: no picture
+            pass
         with self._lock:
             while len(self._invites) >= MAX_INVITES:
                 self._invites.popitem(last=False)
             self._invites[event.rid] = {
                 "node": node_hex, "at": time.time(), "rid": event.rid,
-                "uris": list(event.uris), "code": event.code,
-                "ticket": event.ticket, "qr_svg": svg,
-                "expires_at": event.expires_at, "ttl": event.ttl,
+                "text": event.text, "form": event.form, "qr_svg": svg,
+                "expires_at": event.expires_at,
             }
             self._bump()
 
@@ -761,9 +762,8 @@ class FleetBridge:
         app_api.operation(
             "invite", "Have a node we manage mint an invitation to its mesh",
             [app_api.param("node", "node"),
-             app_api.param("ttl", "count", required=False, default=0,
-                           help="seconds it stays live; 0 takes the default"),
-             app_api.param("ticket", "flag", required=False, default=False)],
+             app_api.param("form", "text", required=False, default="short",
+                           help="short, a code to type, or long, a text to send")],
             changes=True),
     )
 
@@ -895,7 +895,7 @@ class FleetBridge:
     def api_request(self, node: str, caps) -> dict:
         return {"sent": bool(self.request_caps(node, caps))}
 
-    def api_invite(self, node: str, ttl=0, ticket=False) -> dict:
+    def api_invite(self, node: str, form: str = "short") -> dict:
         """Ask, then wait for the answer to come back over the mesh.
 
         The other operations here return "sent" because a human on the far side
@@ -904,7 +904,7 @@ class FleetBridge:
         nothing to show. So the call waits for the reply it caused — bounded,
         and identified by the request id, so a reply to somebody else's ask can
         never be handed back here."""
-        rid = self.invite(node, ttl or None, bool(ticket))
+        rid = self.invite(node, form)
         deadline = time.monotonic() + _INVITE_WAIT
         while time.monotonic() < deadline:
             invite = self.take_invite(node, rid)
@@ -912,7 +912,7 @@ class FleetBridge:
                 return invite
             failure = self._job_failure(rid)
             if failure is not None:
-                return {"error": failure[0], "code": failure[1]}
+                return {"error": failure[0], "code": failure[1], "why": failure[1]}
             time.sleep(0.05)
         return {"error": "that node did not answer", "code": "no_answer"}
 
@@ -995,22 +995,6 @@ class FleetBridge:
             for entry in sorted(self._app.state.managed(),
                                 key=lambda item: item.get("label") or item["id"])
             if "manage" in effective_caps(entry.get("caps"))
-        ]
-
-    def invite_issuers(self) -> list:
-        """Nodes that granted us ``invite`` — who else can let somebody in.
-
-        The point of the `invite` capability is that the node which will
-        *honour* a code is the node that mints it. So an operator inviting
-        somebody into a mesh they reach through another machine should be
-        choosing that machine here, rather than handing out a code for a node
-        the joiner may have no route to."""
-        return [
-            {"id": entry["id"], "label": entry.get("label") or "",
-             "pseudo": self._name_of(entry["id"])}
-            for entry in sorted(self._app.state.managed(),
-                                key=lambda item: item.get("label") or item["id"])
-            if "invite" in effective_caps(entry.get("caps"))
         ]
 
     def remote_connect(self, session: str, node_hex: str,
@@ -1447,9 +1431,9 @@ class FleetBridge:
         with self._lock:
             return self._docker.pop(str(rid), None)
 
-    def invite(self, node_hex: str, ttl=None, ticket: bool = False) -> str:
+    def invite(self, node_hex: str, form: str = "short") -> str:
         return self._job(self._call(self._app.request_invite(
-            self._node(node_hex), ttl=ttl, ticket=ticket)), "invite", node_hex)
+            self._node(node_hex), form=form)), "invite", node_hex)
 
     def scan(self, node_hex: str, targets=None) -> str:
         return self._job(self._call(self._app.request_scan(
@@ -1606,7 +1590,7 @@ class FleetBridge:
                   can_sudo: bool = True, sudo_user: str | None = None,
                   sudo_password: str | None = None, mode: str = "system",
                   caps=None, auto_update: bool = True, options=None,
-                  join_uris=None, join_code: str | None = None) -> str:
+                  alone: bool = False) -> str:
         """Kick off a provisioning run on a managed node.
 
         The credential passed in from the browser is handed straight to the app
@@ -1624,8 +1608,7 @@ class FleetBridge:
             sudo_user=sudo_user, sudo_password=sudo_password, mode=mode,
             caps=caps,
             publishers=self._app.local_publishers() if auto_update else [],
-            options=options,
-            join_uris=join_uris, join_code=join_code)), "provision", node_hex)
+            options=options, alone=alone)), "provision", node_hex)
 
     # -- local (this node's own LAN) --------------------------------------
 
@@ -1653,7 +1636,7 @@ class FleetBridge:
                         sudo_password: str | None = None,
                         mode: str = "system", caps=None,
                         auto_update: bool = True, options=None,
-                        join_uris=None, join_code: str | None = None) -> list:
+                        alone: bool = False) -> list:
         def on_progress(host: str, step: str) -> None:
             self._say("out", f"{host}: {step}", self.me)
 
@@ -1664,9 +1647,7 @@ class FleetBridge:
             can_sudo=can_sudo, sudo_user=sudo_user, sudo_password=sudo_password,
             mode=mode, caps=caps,
             publishers=self._app.local_publishers() if auto_update else [],
-            options=options,
-            join_uris=join_uris, join_code=join_code,
-            on_progress=on_progress), timeout=3600.0)
+            options=options, alone=alone, on_progress=on_progress), timeout=3600.0)
         ok = sum(1 for entry in results if entry.get("ok"))
         self._say_failures(results, self.me)
         self._say("ok" if ok == len(results) else "err",
@@ -1765,6 +1746,14 @@ def _describe(networks, targets=None) -> str:
     if len(networks) > 4:
         parts.append(f"+{len(networks) - 4} more")
     return ", ".join(parts)
+
+
+def _why_not_installed(event) -> str:
+    """The key of the reason a deployment left a machine untouched, if it did."""
+    if event.kind != "provision":
+        return ""
+    return next((why for entry in event.detail.get("results") or ()
+                 if not entry.get("ok") and (why := clean_code(entry.get("why")))), "")
 
 
 def _is_hex(value) -> bool:

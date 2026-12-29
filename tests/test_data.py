@@ -1,3 +1,4 @@
+"""Application data over sessions of version 1."""
 import asyncio
 import os
 import pytest
@@ -6,23 +7,14 @@ from src.node_id import NodeID
 from src.crypto import SessionKey
 from src.packet import Packet
 from tests.conftest import FakeTransport, make_node
+from tests.network_kit import v1_link
 
 
 async def make_connected_pair() -> tuple[MeshNode, FakeTransport, MeshNode, FakeTransport]:
     """Two nodes with a direct peer session AND pre-shared E2E sessions."""
     node_a, fake_a = await make_node()
     node_b, fake_b = await make_node()
-    shared_challenge = os.urandom(32)
-    node_b._peers[0].invite_accepted = True
-    node_b._peers[0].pending_challenge = shared_challenge
-    node_a._peers[0].joined_by_invite = True
-    node_a._peers[0].received_challenge = shared_challenge
-    await node_a.initiate_handshake(node_a._peers[0])
-    fake_b.inject(fake_a.sent[-1])
-    await asyncio.sleep(0.1)
-    ack = next(p for p in fake_b.sent if p.type == 0x09)
-    fake_a.inject(ack)
-    await asyncio.sleep(0.1)
+    await v1_link(node_a, fake_a, node_b, fake_b)
     # Pre-share an E2E session so tests can send DATA without going through
     # the full E2E handshake (that is covered by test_e2e.py).
     shared_secret = os.urandom(32)

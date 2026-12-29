@@ -7,12 +7,10 @@ before UDP's, so cutting by position kept TCP only: a node listening on both
 never announced a UDP address, and its join blocks gave the host nothing to
 punch towards (seen live: 32 advertised, the eight on the wire all TCP).
 """
-import base64
-import json
 
 from src.ip_utils import announcement_order
 from src.mesh.codecs import _decode_addresses_at
-from src.node import MeshNode, PING, _decode_conn_block
+from src.node import MeshNode, PING
 from tests.conftest import make_manager, make_node
 
 LOCAL = ["10.8.0.2", "10.9.8.7", "10.1.2.3", "100.64.0.1"] + [
@@ -70,13 +68,6 @@ class TestWhatLeavesTheNode:
         assert "udp://10.8.0.2:9001" in addresses
         assert "tcp://10.8.0.2:9000" in addresses
         assert not any(a.startswith("tcp://172.") for a in addresses)
-
-    def test_a_join_block_lists_udp_endpoints(self):
-        node = _crowded(MeshNode(transport_manager=make_manager()))
-        uris = _decode_conn_block(node.console_connect_request(), "req")["uris"]
-        assert any(u.startswith("udp://") for u in uris)
-        invite = json.loads(base64.b64decode(node.console_invite_block()))
-        assert any(u.startswith("udp://") for u in invite["uris"])
 
     def test_the_console_still_shows_everything(self):
         node = _crowded(MeshNode(transport_manager=make_manager()))

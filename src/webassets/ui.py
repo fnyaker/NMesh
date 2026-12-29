@@ -410,7 +410,7 @@ details.card[open]>summary{border-bottom:1px solid var(--border)}
 .segmented button:hover{background:var(--surface-3);color:var(--text)}
 .segmented button[aria-selected="true"]{background:var(--surface);color:var(--text);
   box-shadow:var(--shadow-1)}
-.subnav{display:flex;gap:var(--s-1);border-bottom:1px solid var(--border);overflow-x:auto}
+.subnav{display:flex;flex-wrap:wrap;gap:0 var(--s-1);border-bottom:1px solid var(--border)}
 .subnav button{border:0;background:transparent;border-radius:0;color:var(--text-muted);
   min-height:38px;padding:0 var(--s-3);border-bottom:2px solid transparent;margin-bottom:-1px}
 .subnav button:hover{background:transparent;color:var(--text);border-color:var(--border-strong)}
@@ -445,7 +445,7 @@ tbody tr[data-clickable]{cursor:pointer}
 /* The first console a node shows is empty by definition, and an empty page
    explains nothing. What goes there is instructions, so they are numbered and
    left-aligned rather than centred like an ordinary empty state. */
-.steps{margin:0;padding-left:var(--s-5);display:flex;flex-direction:column;
+.steps{margin:0;list-style:decimal;padding-left:var(--s-5);display:flex;flex-direction:column;
   gap:var(--s-2);color:var(--text-muted);font-size:var(--fs-sm);max-width:76ch}
 .steps li{padding-left:var(--s-1)}
 .steps li::marker{color:var(--text);font-weight:620}
@@ -649,6 +649,9 @@ code.inline{font-family:var(--mono);font-size:.92em;background:var(--surface-2);
 .bare{border:0;padding:0;margin:0;min-width:0}
 /* A QR always sits on white, in either theme: a scanner reads contrast, not
    taste, and an inverted code is a code nothing can read. */
+/* A short code: big enough to copy by hand, in the groups it is printed in. */
+.invite-code{font-size:clamp(22px,5.5vw,34px);font-weight:640;line-height:1.35;
+  letter-spacing:.06em;overflow-wrap:break-word;user-select:all}
 .qr-holder{display:flex;justify-content:center;padding:var(--s-4);
   border-radius:var(--r-md);background:#fff;border:1px solid var(--border)}
 .qr-holder:empty{display:none}
@@ -760,7 +763,6 @@ SHELL = """
   border-bottom:1px solid var(--border);font-size:var(--fs-sm)}
 .standing-bar.warn{background:var(--warn-soft);color:var(--warn)}
 .standing-bar b{font-weight:600}
-.standing-bar .what{font-weight:400;opacity:.9}
 .standing-bar button{margin-left:auto;flex:none}
 .shell.remote .mark{background:var(--warn);color:var(--warn-soft)}
 .ctx-pick{display:flex;align-items:center;gap:var(--s-2);min-width:0}
@@ -1402,23 +1404,6 @@ const CONTEXT = {
       }
     }catch(_){}
     this.set("", "");
-  },
-
-  // A refusal that may mean the session is gone: handed back only when this
-  // console says it is. One question at a time, and none on a failed read —
-  // that says nothing about the other machine.
-  checking: false,
-  async recheck(reason){
-    if(this.checking) return;
-    this.checking = true;
-    const at = this.epoch;
-    try{
-      const {ok, data} = await apiJson("/api/remote/targets");
-      if(!ok || this.epoch !== at) return;
-      const target = (data.targets || []).find((entry) => entry.id === this.node);
-      if(!target || !target.connected) this.lost(reason);
-    }catch(_){}
-    finally{ this.checking = false; }
   },
 
   paint(){

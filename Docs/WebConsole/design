@@ -341,8 +341,9 @@ SCREENS["advanced/network"] = {paint, enter, live, leave, forget}
 
 Anything typed, opened or shown that belongs to one machine and is not redrawn by
 a screen is marked `data-forget` in the markup, so a switch empties it. The
-invitation block is one file (`console_join.py`) that nothing else reaches into,
-except by the ids it carries.
+network, its invitations and joining are one file (`network.py`), mounted in three
+places; the rest reads `NET` and the few functions above its *the page* line, never its
+fields.
 
 ## The channel (`channel.JS`)
 

@@ -48,7 +48,7 @@ const CONFIG_POSITIVE = new Set(["no_udp", "no_chat", "no_tls", "no_listen", "no
 const CONFIG_ELSEWHERE = {
   language: ["settings", "language"], pseudo: ["settings", "name"],
   update_check_minutes: ["advanced", "publishing"], update_when_active: ["advanced", "publishing"],
-  dynamic_address: ["advanced", "network"], transport_balance: ["advanced", "network"],
+  transport_balance: ["advanced", "network"],
 };
 
 const configInputValue = (setting, input) => setting.kind !== "bool" ? input.value

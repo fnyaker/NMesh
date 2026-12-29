@@ -236,6 +236,112 @@ def is_local_address(host: str) -> bool:
     return True
 
 
+# Reserved for documentation: they lead nowhere, and the tests stand on them.
+_NOWHERE = tuple(ipaddress.ip_network(net) for net in (
+    "192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24", "2001:db8::/32"))
+_SHARED = ipaddress.ip_network("100.64.0.0/10")
+# Ports below 1024 a mesh node plausibly answers on: the two every firewall lets
+# out. The rest are other people's mail, shells and name servers, where a node
+# made to knock is a node reported for scanning.
+_LOW_PORTS = frozenset((80, 443))
+
+
+def port_worth_dialling(port: int) -> bool:
+    """No node has a reason to listen lower, and other services do."""
+    return port in _LOW_PORTS or 1024 <= port <= 65535
+# Ends of names that mean something on one network only.
+_LOCAL_NAMES = frozenset(("localhost", "local", "localdomain", "internal",
+                          "intranet", "lan", "home", "corp", "private", "arpa"))
+
+
+def gossip_networks(local_ips: list[str]) -> list[str]:
+    """The networks this machine stands on, as `gossip_address_ok` wants them:
+    the attached IPv4 ones, and the /64 around each private IPv6 of ours. A
+    tunnel gives its address alone, with no network around it: what is meant is
+    the shared range where that is what it is in, and the /24 elsewhere."""
+    out = [entry["cidr"] for entry in local_networks()]
+    known = [ipaddress.ip_network(cidr) for cidr in out]
+    for own in local_ips:
+        ip = _literal(own)
+        if (ip is not None and ip.version == 4 and not ip.is_global
+                and not (ip.is_loopback or ip.is_link_local)
+                and not any(ip in network for network in known)):
+            out.append(str(_SHARED) if ip in _SHARED
+                       else str(ipaddress.ip_network(f"{ip}/24", strict=False)))
+        if ip is not None and ip.version == 6 and ip.is_private and not (
+                ip.is_loopback or ip.is_link_local):
+            out.append(str(ipaddress.ip_network(f"{ip}/64", strict=False)))
+    return out
+
+
+def gossip_address_ok(uri: str, our_networks) -> bool:
+    """May an address a *peer* named be kept and dialled?
+
+    Whoever names an address chooses where this node knocks, from inside its
+    own network: a router's page, a service on loopback, a third party. So an
+    address on the internet passes; a private, shared (CGNAT) or loopback one
+    only inside ``our_networks`` (CIDR strings), since elsewhere it is not the
+    node that was meant; what is no single host never does.
+
+    A port below 1024 is refused, but for 80 and 443. An operator who listens on
+    another still gives it in an invitation, which nobody filters.
+
+    A name passes when it can be a public one, because an operator may announce
+    one (``public_address``). It proves nothing until it is looked up:
+    `transports.resolve.pinned` does that, once, and asks here again. An address
+    that is not ``host:port`` is not one of IP: a medium without it has its own
+    say (`DIAL_FROM_GOSSIP`), and ours refuse to dial it."""
+    parsed = _validate_uri(uri) if isinstance(uri, str) else None
+    if parsed is None:
+        return False
+    parts = split_host_port(parsed[1])
+    if parts is None or not (parts[1].isascii() and parts[1].isdigit()):
+        return True
+    host, port = parts
+    if len(port) > 5 or not port_worth_dialling(int(port)):
+        return False
+    ip = _literal(host)
+    if ip is None:
+        return _maybe_public_name(host)
+    if ("%" in host or ip.is_unspecified or ip.is_multicast or ip.is_link_local
+            or ip.is_reserved or (ip.version == 4 and ip.packed[0] == 0)):
+        return False
+    for own in our_networks:
+        try:
+            network = ipaddress.ip_network(own, strict=False)
+        except ValueError:
+            continue
+        if ip in network:
+            return network.num_addresses <= 2 or ip not in (
+                network.network_address, network.broadcast_address)
+    return (ip.is_global and not getattr(ip, "is_site_local", False)
+            or any(ip in network for network in _NOWHERE))
+
+
+def is_named(uri: str) -> bool:
+    """Is its host a name, to be looked up before it is anywhere?"""
+    parts = split_host_port(uri.partition("://")[2])
+    return (parts is not None and parts[1].isascii() and parts[1].isdigit()
+            and _literal(parts[0]) is None)
+
+
+def is_loopback_uri(uri: str) -> bool:
+    parts = split_host_port(uri.partition("://")[2])
+    ip = _literal(parts[0]) if parts is not None else None
+    return ip is not None and ip.is_loopback
+
+
+def _maybe_public_name(host: str) -> bool:
+    """Two labels or more, the last one a word and not one of a local network's.
+    ``127.1`` and ``0x7f000001`` are addresses to a resolver, and no names."""
+    labels = host.lower().rstrip(".").split(".")
+    return (len(labels) > 1 and len(host) <= 253 and host.isascii()
+            and all(0 < len(label) <= 63 and label.replace("-", "a").isalnum()
+                    for label in labels)
+            and not labels[-1].isdigit() and not labels[-1].startswith("0x")
+            and labels[-1] not in _LOCAL_NAMES)
+
+
 def _source_towards(host: str | None) -> str | None:
     """The address this machine would send from to reach ``host``, if any."""
     ip = _literal(host)
@@ -668,3 +774,20 @@ def ip_reachability(scheme: str, uri: str, local_ips: list[str],
         else:
             add(ip, "lan", anchor)
     return out
+
+
+def source_key(remote_ip: str | None) -> bytes | None:
+    """What attempts from one address are counted against.
+
+    An IPv6 /64 is one source: it is what a single customer is handed, and
+    counting single addresses would give each of them 2^64 fresh budgets."""
+    try:
+        address = ipaddress.ip_address(str(remote_ip).split("%", 1)[0])
+    except ValueError:
+        return None
+    if address.version == 6:
+        mapped = address.ipv4_mapped
+        if mapped is None:
+            return b"net6:" + address.packed[:8]
+        address = mapped
+    return b"ip:" + address.packed

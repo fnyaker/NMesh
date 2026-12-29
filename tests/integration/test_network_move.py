@@ -13,10 +13,13 @@ import pytest
 from src import MeshNode, ip_utils
 from src import node as node_module
 from src.crypto import CryptoIdentity
+from src.mesh.links import LOST
 from src.node_id import NodeID
 from src.tcp_transport import TCPServer, TCPTransport
 from src.transport_manager import TransportManager
+from tests.conftest import owe
 from tests.integration import free_port
+from tests.network_kit import join
 
 pytestmark = pytest.mark.xdist_group("network_move")
 
@@ -64,15 +67,13 @@ async def test_back_in_under_ten_seconds(monkeypatch):
     await home.start([f"tcp://127.0.0.1:{port}"])
     await laptop.start([])
     try:
-        await laptop.join(f"tcp://127.0.0.1:{port}", home.generate_invite())
-        await laptop.wait_for_session(timeout=20)
+        await join(laptop, home, f"tcp://127.0.0.1:{port}")
         before = laptop._link_to(home.id)
 
         pub = CryptoIdentity().dsa_public_key
         absent = NodeID.from_public_key(pub)
         laptop._routing.add(absent, silent, pub)
-        now = time.monotonic()
-        laptop._reconnect[absent] = (9, now + 290.0, now - 1.0)
+        owe(laptop, absent, LOST, attempts=9, due_in=290.0, urgent=False)
 
         gone, started = True, time.monotonic()
         where[:] = [AWAY]
@@ -86,7 +87,7 @@ async def test_back_in_under_ten_seconds(monkeypatch):
                 gone = False              # the new address is a good one
             await asyncio.sleep(0.02)
         assert _back()
-        assert absent in laptop._reconnect
+        assert laptop._link_book.wants(absent, LOST)
         # Dialled and proved: nobody else's word takes this address away.
         assert laptop._routing.get(home.id).verified == (f"tcp://127.0.0.1:{port}",)
     finally:

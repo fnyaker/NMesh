@@ -169,10 +169,9 @@ _LIST_MAX_QUERY = listing.MAX_QUERY
 # near-instant (idle cost is one cheap select wakeup per interval).
 _SHUTDOWN_POLL = 0.02
 # The older routes that do outside the plane what an operation needing `govern`
-# does on it — letting somebody into this node's network, signing something in
-# its name — and so ask for the same grant (`_post`).
+# does on it — signing something in its name — and so ask for the same grant
+# (`_post`).
 _GOVERN_ROUTES = frozenset({
-    "/api/relay/invite", "/api/connect/accept",
     "/api/app/publish", "/api/store/publish"})
 
 
@@ -988,8 +987,9 @@ class WebConsole:
         def relay(node_hex: str, frame: bytes) -> bytes:
             fleet = self._fleet
             if fleet is None:
-                raise control.ControlError("conflict",
-                                           "the fleet app is not running")
+                raise control.ControlError(
+                    "conflict", "the fleet app is not running",
+                    {"no_session": True})
             if then and "full" not in fleet.granted(node_hex):
                 raise control.ControlError(
                     "refused", "reaching on through that node needs the full "
@@ -1010,10 +1010,13 @@ class WebConsole:
                 return payload           # the far plane's own refusal: its
                 #                          `detail` and `id` are for the page
             message = note.get("error") if isinstance(note.get("error"), str) else ""
+            code = _CODE_BY_STATUS.get(int(status), "failed")
+            # A `conflict` is also an ordinary answer of a node that is there
+            # ("nobody can reach us"); this one means there is no session.
             return control.encode({
-                "v": 1, "id": "", "ok": False,
-                "code": _CODE_BY_STATUS.get(int(status), "failed"),
-                "error": message or "that node could not be reached"})
+                "v": 1, "id": "", "ok": False, "code": code,
+                "error": message or "that node could not be reached",
+                "detail": {"no_session": True} if code == "conflict" else {}})
         return relay
 
     # -- restarting --------------------------------------------------------
@@ -1708,9 +1711,6 @@ def _make_handler(console: WebConsole):
             if path == "/api/remote/targets":
                 self._handle_remote_targets()
                 return
-            if path == "/api/invite/issuers":
-                self._handle_invite_issuers()
-                return
             if path == "/api/session":
                 # The caller's own session: whether it outlives a restart and
                 # until when, and the lasting ones this console holds. Labels
@@ -2020,9 +2020,6 @@ def _make_handler(console: WebConsole):
                            extra_headers=[_clear_cookie_header(
                                console.cookie_name, console._use_tls)])
                 return
-            if path == "/api/invite":
-                self._from_plane("join.invite")
-                return
             if path == "/api/trust":
                 data = _parse_json(body) or {}
                 self._from_plane("trust.add", {"cert": data.get("cert_hex", "")})
@@ -2038,19 +2035,6 @@ def _make_handler(console: WebConsole):
                 if action == "witness":
                     params["remove"] = bool(data.get("remove"))
                 self._from_plane("trust." + action, params)
-                return
-            if path == "/api/ticket":
-                data = _parse_json(body) or {}
-                self._from_plane("join.ticket", {"ttl": _number(data.get("ttl"))})
-                return
-            if path == "/api/join":
-                data = _parse_json(body) or {}
-                # A ticket is the same join, with the address and the code
-                # travelling together; the operation decodes it.
-                self._from_plane("join.network", {
-                    "uri": data.get("uri") or "",
-                    "code": data.get("code") or "",
-                    "ticket": data.get("ticket") or ""})
                 return
             if path == "/api/reachability/probe":
                 self._from_plane("network.probe")
@@ -2078,11 +2062,6 @@ def _make_handler(console: WebConsole):
                 self._from_plane("network.balance",
                                  {"value": data.get("value")})
                 return
-            if path == "/api/addressing/dynamic":
-                data = _parse_json(body) or {}
-                self._from_plane("network.dynamic",
-                                 {"enabled": data.get("enabled")})
-                return
             if path == "/api/mlo":
                 # Two settings and two shapes on purpose: "always on" is a
                 # yes/no an operator flips, the other two are numbers a bundle
@@ -2099,88 +2078,10 @@ def _make_handler(console: WebConsole):
                      "keepalive_fast_max", "keepalive_slow_min",
                      "keepalive_slow_max") if name in data})
                 return
-            if path == "/api/lan/discovery":
-                data = _parse_json(body) or {}
-                self._from_plane("network.discovery",
-                                 {"enabled": data.get("enabled")})
-                return
-            if path == "/api/relay/invite":
-                try:
-                    block = console._call(_wrap(console._node.console_relay_invite))
-                    self._json(200, {"block": block})
-                except Exception as exc:            # noqa: BLE001 — answered
-                    self._failed(exc)
-                return
-            if path == "/api/relay/join":
-                data = _parse_json(body)
-                block = (data or {}).get("block", "")
-                try:
-                    result = console._call(
-                        _wrap(console._node.console_relay_join, block))
-                    self._json(200, {"ok": True, **result})
-                except Exception as exc:            # noqa: BLE001 — answered
-                    self._failed(exc)
-                return
-            if path == "/api/connect/request":
-                try:
-                    block = console._call(_wrap(console._node.console_connect_request))
-                    self._json(200, {"block": block})
-                except Exception as exc:            # noqa: BLE001 — answered
-                    self._failed(exc)
-                return
-            if path == "/api/connect/accept":
-                data = _parse_json(body)
-                block = (data or {}).get("block", "")
-                try:
-                    reply = console._call(
-                        _wrap(console._node.console_connect_accept, block))
-                    self._json(200, {"ok": True, "block": reply})
-                except Exception as exc:            # noqa: BLE001 — answered
-                    self._failed(exc)
-                return
-            if path == "/api/connect/complete":
-                data = _parse_json(body)
-                block = (data or {}).get("block", "")
-                try:
-                    result = console._call(
-                        _wrap(console._node.console_connect_complete, block))
-                    self._json(200, {"ok": True, **result})
-                except Exception as exc:            # noqa: BLE001 — answered
-                    self._failed(exc)
-                return
-            if path == "/api/invite/block":
-                self._from_plane("join.block")
-                return
-            if path == "/api/join/block":
-                data = _parse_json(body) or {}
-                self._from_plane("join.use_block",
-                                 # A block is long enough to come wrapped.
-                                 {"block": "".join(
-                                     str(data.get("block") or "").split())})
-                return
             if path == "/api/punch":
                 data = _parse_json(body) or {}
                 self._from_plane("network.punch",
                                  {"enabled": data.get("enabled")})
-                return
-            if path == "/api/punch/keepalive":
-                data = _parse_json(body) or {}
-                self._from_plane("network.punch_keepalive",
-                                 {"enabled": data.get("enabled")})
-                return
-            if path == "/api/punch/open":
-                data = _parse_json(body) or {}
-                host, port = data.get("host"), data.get("port")
-                # "ip:port" in a single field is accepted here, where the form
-                # that offers it lives — the operation takes the two it needs.
-                if port is None and isinstance(data.get("endpoint"), str):
-                    from .ip_utils import split_host_port
-                    pair = split_host_port(data["endpoint"].strip())
-                    if pair is not None:
-                        host, port = pair[0], _number(pair[1])
-                self._from_plane("network.punch_open",
-                                 {"host": host if host is not None else "",
-                                  "port": port if port is not None else 0})
                 return
             if path == "/api/udp":
                 data = _parse_json(body) or {}
@@ -2746,22 +2647,6 @@ def _make_handler(console: WebConsole):
                 if fleet is not None else [],
             })
 
-        def _handle_invite_issuers(self) -> None:
-            """Who, besides this node, can let somebody into a mesh.
-
-            The `invite` capability exists because the node that will *honour* a
-            code is the node that mints it. Offering the choice here is what
-            makes the capability usable from the page where somebody is actually
-            inviting a machine, rather than only from the fleet page."""
-            if not self._authed():
-                self._json(401, {"error": "unauthorized"})
-                return
-            fleet = console._fleet
-            self._json(200, {
-                "available": fleet is not None,
-                "issuers": fleet.invite_issuers() if fleet is not None else [],
-            })
-
         def _handle_remote_post(self, path: str, data) -> None:
             fleet = console._fleet
             if fleet is None:
@@ -2876,8 +2761,7 @@ def _make_handler(console: WebConsole):
                     # The answer *is* the invitation, so this one waits for it
                     # rather than handing back a request id and leaving the
                     # page to poll for a secret it must show once.
-                    result = fleet.api_invite(node, data.get("ttl") or 0,
-                                              data.get("ticket") is True)
+                    result = fleet.api_invite(node, str(data.get("form") or "short"))
                     self._fleet_json(200 if not result.get("error") else 502, result)
                 elif action == "scan":
                     # ``targets`` mixes subnets and precise machines; ``subnets``
@@ -3084,8 +2968,9 @@ def _make_handler(console: WebConsole):
                 # grant, where it lands, which apps come up. Cleaned by the app
                 # — this console decides nothing about another machine.
                 options=data.get("options"),
-                join_uris=data.get("join_uris"),
-                join_code=data.get("join_code"),
+                # Even a machine nothing can be invited for: said by the operator
+                # who was told it would be in no network.
+                alone=data.get("alone") is True,
             )
             if node and node != fleet.me:
                 self._fleet_json(200, {"rid": fleet.provision(node, targets, **kwargs)})

@@ -1,17 +1,12 @@
 """
-Advanced, Trust: this node's own membership, the nodes it stopped serving or
-turned away, and the two ways trust is taken back.
+Advanced, Trust: the nodes this one stopped serving or turned away, what its
+network's root sets for everybody, and the membership of version 1 for as long
+as there is one, with the two ways that trust is taken back.
 """
 
-HTML = """        <article class="card">
-          <div class="card-head"><div class="grow"><h2 data-i18n="console.membership">Membership</h2>
-            <div class="sub" data-i18n="console.the_certificate_chain_this_node">The certificate chain this machine shows to prove it belongs</div></div></div>
-          <div class="card-body">
-            <p class="muted small" data-i18n="console.a_membership_is_issued_for_a_year">A membership is issued for a year and renewed automatically a month before it runs out, by the machine that admitted this one. It is the one trust problem that can be seen coming: once it has run out nobody accepts this machine any more, and the only way back in is a new invitation.</p>
-            <dl id="trust" class="kv"></dl>
-          </div>
-        </article>
-        <article class="card" id="abuse-card">
+from .network import SETTINGS_HTML
+
+HTML = """        <article class="card" id="abuse-card">
           <div class="card-head"><div class="grow"><h2 data-i18n="console.nodes_under_suspicion">Machines under suspicion</h2>
             <div class="sub" data-i18n="console.what_the_applications_and_the_core">What the apps and the core have reported</div></div></div>
           <div class="card-body">
@@ -39,16 +34,15 @@ HTML = """        <article class="card">
             <tbody id="refusals-list"></tbody></table></div>
           </div>
         </article>
-        <article class="card" data-part="anchors">
-          <div class="card-head"><div class="grow"><h2 data-i18n="console.anchors_this_node_trusts">Anchors this machine trusts</h2>
-            <div class="sub" data-i18n="console.anchors_what">Every membership that leads back to one of these is accepted here</div></div></div>
-          <div class="card-body"><div id="roots-list" class="stack"></div>
-            <p id="roots-status" class="msg"></p></div>
-        </article>
-        <article class="card" data-part="revoke">
-          <div class="card-head"><div class="grow"><h2 data-i18n="console.take_back_a_membership">Take back a membership</h2>
-            <div class="sub" data-i18n="console.take_back_what">Only for a machine this one admitted. The whole network is told, and its links here end.</div></div></div>
-          <div class="card-body">
+""" + SETTINGS_HTML + """        <details id="net-v1" class="card" data-part="version1" hidden><summary data-i18n="net.v1">Version 1 membership</summary>
+          <div class="card-body stack">
+            <dl id="trust" class="kv"></dl>
+            <h3 data-i18n="console.anchors_this_node_trusts">Anchors this machine trusts</h3>
+            <p class="muted small" data-i18n="net.v1_anchors">Machines of version 1 are accepted when their certificate leads to one of these.</p>
+            <div id="roots-list" class="stack"></div>
+            <p id="roots-status" class="msg" role="status"></p>
+            <h3 data-i18n="console.take_back_a_membership">Take back a membership</h3>
+            <p class="muted small" data-i18n="net.v1_revoke">Only for a machine this one let in with version 1.</p>
             <div class="toolbar">
               <label class="field grow"><span data-i18n="fleet.node_id">Machine id</span>
                 <input id="revoke-node" class="mono" spellcheck="false" autocomplete="off"></label>
@@ -60,9 +54,9 @@ HTML = """        <article class="card">
                   <option value="0" data-i18n="console.unspecified">Unspecified</option>
                 </select></label>
               <button id="revoke-btn" class="danger" data-i18n="console.revoke">Revoke</button></div>
-            <p id="manage-status" class="msg"></p>
+            <p id="manage-status" class="msg" role="status"></p>
           </div>
-        </article>
+        </details>
 """
 
 JS = r"""
@@ -139,6 +133,13 @@ $("abuse-list").addEventListener("click", (event) => {
     {node: button.dataset.forgive}, t("console.forgiven"),
     t("console.nothing_held_against_that_node")));
 });
+// The version 1 membership, while there is one: `standing` is the node's own
+// word for where it stands (`trust_status`). Where it stands in version 2 is
+// `members.status`, painted by `network.py`, which also shows this block or not.
+const STANDING_WORDS = {
+  member: "console.standing_member", root: "console.standing_root",
+  expired: "console.standing_expired", none: "console.standing_none",
+};
 function paintTrust(state){
   const trust = state.trust || {};
   let standing = STANDING_WORDS[trust.standing] ? t(STANDING_WORDS[trust.standing]) : t("common.unknown");
@@ -213,6 +214,7 @@ $("roots-list").addEventListener("click", (event) => {
   });
 });
 SCREENS["advanced/trust"] = {
+  enter: loadNet,
   paint(state){ paintTrust(state); paintAbuse(state); paintRefusals(state); },
 };
 """

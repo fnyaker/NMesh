@@ -26,6 +26,7 @@ from src import updater
 from src.node import MeshNode
 from src.transport_manager import TransportManager
 from src.tcp_transport import TCPTransport, TCPServer
+from tests.network_kit import join
 
 
 def _mgr() -> TransportManager:
@@ -51,11 +52,8 @@ async def _pair(port: int, state=None) -> tuple[MeshNode, MeshNode]:
     dirs = ({"release_dir": os.path.join(str(state), "a")},
             {"release_dir": os.path.join(str(state), "b")}) if state else ({}, {})
     publisher, node = MeshNode(_mgr(), **dirs[0]), MeshNode(_mgr(), **dirs[1])
-    code = publisher.generate_invite()
     await publisher.start([f"tcp://127.0.0.1:{port}"])
-    await node.join(f"tcp://127.0.0.1:{port}", code)
-    await node.wait_for_session(timeout=15.0)
-    await publisher.wait_for_session(timeout=15.0)
+    await join(node, publisher, f"tcp://127.0.0.1:{port}")
     await publisher.bootstrap()
     await node.bootstrap()
     return publisher, node

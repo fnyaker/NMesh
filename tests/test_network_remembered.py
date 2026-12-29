@@ -46,15 +46,12 @@ async def net(tmp_path):
 
 
 class TestItIsWritten:
-    @pytest.mark.parametrize("op,setting,on", [
-        ("punch", "no_punch", False), ("punch_keepalive", "punch_keepalive", True),
-        ("discovery", "lan_discovery", True), ("dynamic", "dynamic_address", True)])
-    async def test_a_switch(self, op, setting, on, net):
+    async def test_a_switch(self, net):
         for enabled in (True, False):
-            reply = await net(op, enabled=enabled)
+            reply = await net("punch", enabled=enabled)
             assert reply.ok, reply.error
             assert reply.result["persisted"] is True and reply.result["note"] == ""
-            assert net.stored()[setting] is (enabled if on else not enabled)
+            assert net.stored()["no_punch"] is not enabled
 
     async def test_a_number_and_the_bundle(self, net):
         assert (await net("balance", value=70)).result["persisted"] is True
@@ -114,7 +111,7 @@ class TestItIsSaidWhenItIsNot:
     async def test_a_node_with_no_file(self, net):
         net.context.config_path = ""
         for op, params in (("punch", {"enabled": False}),
-                           ("dynamic", {"enabled": True}), ("balance", {"value": 3}),
+                           ("balance", {"value": 3}),
                            ("mlo", {"always": True}),
                            ("listen", {"uri": f"tcp://127.0.0.1:{_free_port()}"})):
             reply = await net(op, **params)
@@ -145,13 +142,6 @@ class TestItIsSaidWhenItIsNot:
             assert (await net("udp", action="start", port=port)).ok is False
         assert net.stored() == {}
 
-    async def test_discovery_that_did_not_start(self, net, monkeypatch):
-        async def deaf():
-            pass
-        monkeypatch.setattr(net.node, "start_lan_discovery", deaf)
-        assert (await net("discovery", enabled=True)).ok is False
-        assert net.stored() == {}
-
     async def test_an_address_that_does_not_fit_one_line_of_the_file(self, net):
         module = control.modules.network.NetworkModule(net.context)
         long = "tcp://127.0.0.1:1/" + "x" * node_config.MAX_VALUE
@@ -173,7 +163,6 @@ class TestTheLauncherReadsIt:
         good, busy = _free_port(), _free_port()
         path = tmp_path / "nmesh.conf"
         path.write_text("no_listen = true\nno_punch = true\nno_udp = true\n"
-                        "punch_keepalive = true\n"
                         f"also_listen = tcp://127.0.0.1:{busy} nope://x "
                         f"tcp://127.0.0.1:{good}\n")
         seen = {}
@@ -191,7 +180,6 @@ class TestTheLauncherReadsIt:
         monkeypatch.setattr(MeshNode, "discover_public_ip", halt)
 
         def stop(node, _value):
-            seen["keepalive"] = node._punch_keepalive
             raise Stop
 
         monkeypatch.setattr(MeshNode, "set_transport_balance", stop)
@@ -204,7 +192,7 @@ class TestTheLauncherReadsIt:
                 with pytest.raises(Stop):
                     await launcher.main()
                 assert seen["uris"] == [f"tcp://127.0.0.1:{good}"]
-                assert seen["punch"] is False and seen["keepalive"] is True
+                assert seen["punch"] is False
                 said = "\n".join(launcher._listener_lines(seen["node"]))
                 assert f"NOT LISTENING : tcp://127.0.0.1:{busy}" in said
                 assert "NOT LISTENING : nope://x" in said

@@ -18,17 +18,11 @@ import tempfile
 import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from src import MeshNode
-from src.transports.manager import TransportManager
-from src.transports.registry import register_all
 from src.data_connector import DataConnector, ConnectorClient
 from src.app_channel import CHAT_APP_ID
 from src.apps.chat import ChatApp
+from chat_demo import linked_pair
 from src.apps.call import AudioCall, AudioFormat, WavSource, WavSink, read_wav, write_wav
-
-
-def _node():
-    return MeshNode(register_all(TransportManager()))
 
 
 async def _chat(node):
@@ -58,12 +52,7 @@ async def main():
         _tone(src, seconds=1.0)
         orig_fmt, orig_pcm = read_wav(src)
 
-        bob = _node(); alice = _node()
-        code = bob.generate_invite()
-        await bob.start(["tcp://127.0.0.1:19190"])
-        await alice.join("tcp://127.0.0.1:19190", code)
-        await alice.wait_for_session(timeout=15.0)
-        await bob.wait_for_session(timeout=15.0)
+        bob, alice = await linked_pair(19190)
         bob_conn, bob_app = await _chat(bob)
         alice_conn, alice_app = await _chat(alice)
 

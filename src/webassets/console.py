@@ -14,8 +14,8 @@ of it runs while another one is on show.
 """
 
 from . import (console_apps, console_config, console_developer, console_diagnostics,
-               console_home, console_join, console_machines, console_map,
-               console_network, console_publishing, console_settings, console_trust, ui)
+               console_home, console_machines, console_map,
+               console_network, console_publishing, console_settings, console_trust, network, ui)
 
 _ADVANCED = (("network", "console.adv_network", "Network", console_network.HTML),
              ("trust", "console.adv_trust", "Trust", console_trust.HTML),
@@ -130,8 +130,8 @@ INDEX_HTML = """<!doctype html>
 
 """ + ui.CTX_BAR + """
     <div id="standing-bar" class="standing-bar" role="status" hidden>
-      <span><b id="standing-head"></b> <span id="standing-what" class="what"></span></span>
-      <button id="standing-go" class="sm" data-i18n="console.add_a_machine">Add a machine</button>
+      <b id="standing-head"></b>
+      <button id="standing-go" class="sm" data-go="join" data-i18n="join.title">Join a network</button>
     </div>
     <div id="restart-bar" class="standing-bar warn" role="status" hidden>
       <span><b data-i18n="console.restart_needed">Restart needed.</b> <span id="restart-what" class="what"></span></span>
@@ -148,10 +148,13 @@ INDEX_HTML = """<!doctype html>
 """ + console_machines.HTML + """
       <div data-sub="add" class="stack" hidden>
 """ + console_machines.ADD_HTML + """
-        <!-- One block, taken whole from its own file: see `console_join.py`. -->
-        <div id="join-block" class="stack">
-""" + console_join.HTML + """        </div>
+        <div id="add-invite" class="stack" hidden>
+""" + network.INVITE_HTML + """        </div>
+        <div id="add-use" class="stack" hidden>
+""" + network.JOIN_HTML + """        </div>
       </div>
+      <div data-sub="network" class="stack" hidden>
+""" + network.MEMBERS_HTML + """      </div>
     </section>
 
     <section id="panel-apps" class="content panel" role="tabpanel" data-panel="apps" hidden>
@@ -241,7 +244,7 @@ INDEX_HTML = """<!doctype html>
 # Only what is genuinely this page's: the drawings, the log, and the app tiles.
 # Everything else comes from the design system — if something here starts to look
 # reusable, it belongs in `ui.py`, not in a second copy.
-CONSOLE_PAGE_CSS = """
+CONSOLE_PAGE_CSS = network.CSS + """
 #chart{width:100%;height:236px;display:block}
 /* The live figures sit in the legend, each in a box as wide as its widest
    reading: a rate that grows a digit must not shove its neighbour along, and a
@@ -446,15 +449,6 @@ CONSOLE_PAGE_CSS = """
 /* Advanced is on show in expert mode, and wherever an address led to it: a tab
    that is open and not listed would be a screen with no name. */
 :root:not([data-expert="1"]) .nav .expert-tab:not([aria-selected="true"]){display:none}
-/* One half of the invitation block at a time, the half that was asked for, and
-   its own headings only where every way of connecting is on show. */
-#join-block[data-choice="invite"] > article:first-of-type .split > .stack:last-child,
-#join-block[data-choice="use"] > article:first-of-type .split > .stack:first-child,
-#join-block[data-choice="use"] > article:first-of-type > .card-head,
-#join-block[data-choice="use"] > article:first-of-type .notice{display:none}
-#join-block > article:first-of-type .split{grid-template-columns:minmax(0,1fr)}
-:root:not([data-expert="1"]) #join-block > .eyebrow,
-:root:not([data-expert="1"]) #join-block > details{display:none}
 /* A paused cadence stays on show: hiding it would leave a page standing still
    with nothing to say so, and no way to start it again. */
 :root:not([data-expert="1"]) .refresh:not(.paused){display:none}
@@ -521,7 +515,7 @@ function onRoute(){
   if(ON_SHOW && ON_SHOW !== next && ON_SHOW.leave) ON_SHOW.leave();
   ON_SHOW = next;
   if(STATE){
-    paintStandingBar(STATE);
+    paintStandingBar();
     if(next && next.paint) next.paint(STATE);
   }
   if(next && next.enter) next.enter();
@@ -530,7 +524,8 @@ function onRoute(){
 // and in the messages of older nodes.
 ROUTER.moved = {
   "overview": "home",
-  "network": "machines", "network/peers": "machines", "network/join": "machines/add",
+  "network": "machines", "network/peers": "machines", "network/join": "machines/add/use",
+  "network/invite": "machines/add/invite", "network/members": "machines/network",
   "network/reach": "advanced/network",
   "apps/installed": "apps", "apps/store": "apps/find", "apps/api": "advanced/developer",
   "settings/identity": "settings/name", "settings/updates": "settings/update",
@@ -564,6 +559,7 @@ function enterConsole(){
   // session agrees; `confirm` drops it if that session is gone.
   CONTEXT.confirm().then(loadTargets);
   CHANNEL.operations();
+  loadNet();
   REFRESH.mount(onCadence);
 }
 SESSION.onLost = showGate;
@@ -619,7 +615,7 @@ async function tick(sample){
     STATE = await CHANNEL.call("node.state");
     if(sample === false) STATE._rates = RATE_NOW;
     else trackRates(STATE);
-    paintHeader(STATE); paintAppLinks(STATE); paintStandingBar(STATE);
+    paintHeader(STATE); paintAppLinks(STATE); paintStandingBar();
     paintRestart(STATE); paintBroken(STATE); paintMap();
     const screen = screenNow();
     if(screen && screen.paint) screen.paint(STATE);
@@ -701,47 +697,6 @@ function paintHeader(state){
               : t("console.not_connected"));
   $("nav-peers").textContent = nodes || "";
 }
-
-// The membership, said out loud — and said in one place. `standing` is the
-// node's own word for where this node stands (see `trust_status`); the console
-// renders it and never re-derives it, because two expressions for one quantity
-// is two chances to disagree about what the node is.
-const STANDING_WORDS = {
-  member: "console.standing_member", root: "console.standing_root",
-  expired: "console.standing_expired", none: "console.standing_none",
-};
-// The two standings nothing works under, plus the deadline that has stopped
-// being a countdown. Anything else returns nothing and the bar stays down.
-function standingNotice(trust){
-  if(trust.standing === "member" && trust.seconds_left
-     && trust.seconds_left <= 3 * 86400){
-    // Renewal starts a month out and asks again every six hours, so by three
-    // days it has gone unanswered something like a hundred times. That is not a
-    // countdown any more, it is a fault with a deadline on it.
-    return {level: "warn",
-            head: t("console.membership_ends_in", {duration: fmtDuration(trust.seconds_left)}),
-            what: t("console.membership_ends_what")};
-  }
-  if(trust.standing === "expired") return {level: "danger",
-    head: t("console.membership_ended"), what: t("console.membership_ended_what")};
-  if(trust.standing === "none") return {level: "danger",
-    head: t("console.not_in_a_network"), what: t("console.not_in_a_network_what")};
-  return null;
-}
-// Across the top of whatever screen the reader is on: a node that cannot
-// authenticate has no working page, and every symptom of it shows up somewhere
-// else as something that looks like a broken network. Home says the same thing
-// in its own first line, so there it would only be said twice.
-function paintStandingBar(state){
-  const bar = $("standing-bar");
-  const notice = standingNotice(state.trust || {});
-  bar.hidden = !notice || (notice.level === "danger" && ROUTER.section === "home");
-  if(bar.hidden) return;
-  bar.classList.toggle("warn", notice.level === "warn");
-  $("standing-head").textContent = notice.head;
-  $("standing-what").textContent = notice.what;
-}
-$("standing-go").addEventListener("click", () => ROUTER.go("machines", "add"));
 
 // ---- saying what an action did ---------------------------------------------
 // Applied and written down are two claims. The node says when the second is
@@ -831,8 +786,8 @@ async function legacyPage(kind, page){
   if(!response.ok) throw new Error("list failed");
   return response.json();
 }
-function paintPager(kind, id, redraw){
-  const page = PAGES[kind], element = $(id);
+function paintPager(page, id, redraw){
+  const element = $(id);
   // One page of one page is no choice.
   element.hidden = page.total <= page.limit && !page.offset;
   const first = page.total ? page.offset + 1 : 0;
@@ -972,6 +927,7 @@ CONTEXT.subscribe(() => {
   // Whatever is open describes the machine we just left, a question included.
   $$("dialog[open]").forEach((dialog) => dialog.close());
   forgetTyped();
+  forgetNet();
   // Each screen drops what it was holding, on show or not.
   Object.values(SCREENS).forEach((screen) => { if(screen.forget) screen.forget(); });
   ["active", "known", "installed"].forEach((kind) => {
@@ -988,6 +944,7 @@ CONTEXT.subscribe(() => {
   // own (`ui.js`, `channel.js`, `nodeview.js`). What is left here is this
   // page's: the section on screen, and who we could switch to next.
   onRoute();
+  loadNet();
   loadTargets();
 });
 
@@ -1092,6 +1049,6 @@ mountShell();
 # The frame first, then each screen, then what starts them: a screen registers
 # itself while the script loads, and nothing is drawn before all of them have.
 CONSOLE_PAGE_JS = _JS + "".join(part.JS for part in (
-    console_home, console_map, console_machines, console_join, console_apps,
+    console_home, console_map, network, console_machines, console_apps,
     console_settings, console_network, console_trust, console_publishing,
     console_config, console_diagnostics, console_developer)) + _JS_START

@@ -301,7 +301,7 @@ async function paintInstalled(){
       : spanRow(4, PAGES.installed.query
         ? emptyHTML(t("console.no_app_matches"), t("console.try_a_shorter_search"))
         : emptyHTML(t("console.no_downloaded_app"), t("console.find_one_below"))));
-    paintPager("installed", "installed-pager", paintInstalled);
+    paintPager(PAGES.installed, "installed-pager", paintInstalled);
   }catch(error){
     if(isStale(error)) return;
     setHTML(body, spanRow(4, errorHTML(t("console.app_list_unavailable"),

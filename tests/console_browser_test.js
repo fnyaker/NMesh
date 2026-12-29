@@ -95,7 +95,8 @@ const SCENARIOS = {
   async moved(page){
     const where = {
       'overview': 'home', 'network': 'machines/list', 'network/peers': 'machines/list',
-      'network/join': 'machines/add', 'network/reach': 'advanced/network',
+      'network/join': 'machines/add', 'network/invite': 'machines/add',
+      'network/members': 'machines/network', 'network/reach': 'advanced/network',
       'apps/installed': 'apps', 'apps/store': 'apps', 'apps/api': 'advanced/developer',
       'settings/identity': 'settings', 'settings/updates': 'settings',
       'settings/security': 'settings', 'settings/appearance': 'settings',
@@ -108,6 +109,11 @@ const SCENARIOS = {
       await at(page, '#' + old);
       const seen = await shown(page);
       check('#' + old, String(seen) === wanted, seen);
+    }
+    for(const [old, half] of [['network/join', 'add-use'], ['network/invite', 'add-invite']]){
+      await at(page, '#home');
+      await at(page, '#' + old);
+      check('#' + old + ' is the right half', await page.locator('#' + half).isVisible());
     }
     // One long page: the part that was asked for is brought into view.
     for(const [old, part] of [['settings/updates', 'update'], ['settings/security', 'password']]){
@@ -135,19 +141,22 @@ const SCENARIOS = {
     await page.evaluate(() => EXPERT.set(false));
     await openTab(page, 'machines');
     await page.click('section[data-panel="machines"] [data-sub="list"] a[href="#machines/add"]');
-    const seen = () => page.evaluate(() => ['join-block', 'tk-make', 'tk-in']
+    const seen = () => page.evaluate(() => ['add-invite', 'add-use', 'join-text']
       .filter((id) => document.getElementById(id).getClientRects().length));
     check('nothing before the choice', (await seen()).length === 0, await seen());
     await page.click('[data-add="invite"]');
-    check('inviting', String(await seen()) === 'join-block,tk-make', await seen());
+    check('inviting', String(await seen()) === 'add-invite', await seen());
     await page.click('[data-add="use"]');
-    check('using one', String(await seen()) === 'join-block,tk-in', await seen());
+    check('using one', String(await seen()) === 'add-use,join-text', await seen());
     await page.goBack();
     await page.waitForTimeout(100);
-    check('back is the other choice', String(await seen()) === 'join-block,tk-make', await seen());
-    await page.evaluate(() => EXPERT.set(true));
-    check('by hand is for experts',
-          await page.locator('#join-block details').first().isVisible());
+    check('back is the other choice', String(await seen()) === 'add-invite', await seen());
+    // A machine in no network has nobody to let in: it says what comes first.
+    check('a network first', await page.locator('#invite-none').isVisible() &&
+          !(await page.locator('#invite-panel').isVisible()));
+    await page.click('#invite-create');
+    await page.waitForSelector('#net-create-card', {state: 'visible'});
+    check('and leads there', String(await shown(page)) === 'machines/network', await shown(page));
   },
 
   async udp(page){
@@ -296,13 +305,13 @@ const SCENARIOS = {
     check('nothing changed, nothing sent', saves.length === 1, saves);
     // Emptying a field is a change, and so is a box.
     await page.fill('#cfg-pseudo', '');
-    await page.click('#cfg-dynamic-address');
-    const was = await page.isChecked('#cfg-dynamic-address');
+    await page.click('#cfg-mlo-always');
+    const was = await page.isChecked('#cfg-mlo-always');
     await page.click('#config-save');
     await page.waitForTimeout(500);
     check('an emptied field and a box are changes',
           saves.length === 2 && saves[1].pseudo === '' &&
-          saves[1].dynamic_address === was &&
+          saves[1].mlo_always === was &&
           Object.keys(saves[1]).length === 2, saves);
   },
 };

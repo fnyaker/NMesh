@@ -6,6 +6,7 @@ The bridge alone, on a real app with a stubbed way out: the routes above it are
 """
 import asyncio
 import json
+import time
 
 import pytest
 
@@ -50,24 +51,40 @@ class TestWhatThePageIsTold:
         target = NodeID(bytes.fromhex("ee" * 20))
         rids = {}
 
-        async def request_invite(node, *, ttl=None, ticket=False):
-            rids[ttl] = "%016d" % ttl
+        async def request_invite(node, *, form):
+            rids[form] = "%016d" % len(rids)
             if len(rids) == 2:              # both are waiting: answered at once
                 for rid in sorted(rids.values()):
-                    app._emit(InviteIssued(target, rid, [], "code-" + rid[-1]))
-            return rids[ttl]
+                    app._emit(InviteIssued(target, rid, "code-" + rid[-1], "short", 0.0))
+            return rids[form]
         app.request_invite = request_invite
-        first, second = await asyncio.gather(*(asyncio.to_thread(
-            bridge.api_invite, target.raw.hex(), ttl) for ttl in (1, 2)))
-        assert (first["code"], second["code"]) == ("code-1", "code-2")
+        short, long = await asyncio.gather(*(asyncio.to_thread(
+            bridge.api_invite, target.raw.hex(), form) for form in ("short", "long")))
+        assert (short["text"], long["text"]) == (
+            "code-" + rids["short"][-1], "code-" + rids["long"][-1])
         # One that is not there is not answered with one that is.
         for rid in ("aa", "bb"):
-            app._emit(InviteIssued(target, rid, [], rid))
+            app._emit(InviteIssued(target, rid, rid, "short", time.time() + 3601))
         node = target.raw.hex()
         assert bridge.take_invite(node, "cc") is None
-        assert bridge.take_invite(node, "bb")["code"] == "bb"
+        assert bridge.take_invite(node, "bb")["text"] == "bb"
         assert bridge.take_invite("dd" * 20, "aa") is None
-        assert bridge.take_invite(node)["code"] == "aa"
+        assert bridge.take_invite(node)["text"] == "aa"
+        # And the feed says how long it is good for, never what it is.
+        said = bridge.snapshot()["log"][-1]["text"]
+        assert "1 hour" in said and "bb" not in said
+        bridge.stop()
+
+    async def test_an_invitation_refused_says_why_by_its_key(self):
+        app, bridge = self._bridge()
+        target = NodeID(bytes.fromhex("ee" * 20))
+
+        async def request_invite(node, *, form):
+            app._emit(Failure(target, "%016d" % 1, "in its words", "not_allowed"))
+            return "%016d" % 1
+        app.request_invite = request_invite
+        answer = await asyncio.to_thread(bridge.api_invite, target.raw.hex())
+        assert (answer["error"], answer["why"]) == ("in its words", "not_allowed")
         bridge.stop()
 
     async def test_a_machine_that_says_nothing_ends_the_job(self):

@@ -10,6 +10,11 @@ HTML = """      <div data-sub="list" class="stack">
           <button id="ping-btn" class="only-expert" data-i18n="console.test_all">Test all</button>
           <a class="btn primary" href="#machines/add" data-i18n="console.add_a_machine">Add a machine</a>
         </div>
+        <article id="net-line" class="card" hidden>
+          <div class="card-head"><div class="grow"><h2><span id="net-line-name"></span> <span id="net-line-mark" class="net-mark mono muted"></span></h2>
+            <div class="sub"><span id="net-line-what"></span> <b id="net-line-asking" hidden></b></div></div>
+            <a id="net-line-go" class="btn sm" href="#machines/network" data-i18n="net.see">See this network</a></div>
+        </article>
         <article class="card">
           <div class="card-head"><div class="grow"><h2><span data-i18n="console.connected_machines">Connected machines</span> <span id="active-count" class="badge"></span></h2></div>
             <label class="search"><span class="sr-only" data-i18n="console.search_machines">Search machines…</span>
@@ -53,13 +58,15 @@ HTML = """      <div data-sub="list" class="stack">
       </div>
 """
 
-# What stands over the invitation block: which of its two halves is wanted.
+# What stands over the two halves of `network.py`: which of them is wanted.
 ADD_HTML = """        <div class="page-head">
           <div class="grow"><h1 data-i18n="console.add_a_machine">Add a machine</h1>
             <p class="lede" data-i18n="console.add_lede">Two machines join with an invitation: one makes it, the other uses it.</p></div>
           <a class="btn" href="#machines" data-i18n="console.back_to_machines">Back to machines</a>
         </div>
-        <div class="choices">
+        <div id="add-too-old" class="notice warn" hidden><div class="stack"><p data-i18n="net.too_old">This machine runs a version of NMesh from before the new invitations. Update it first.</p>
+          <div class="btn-row"><button data-go="update" data-i18n="console.updates">Updates</button></div></div></div>
+        <div id="add-choices" class="choices">
           <button class="choice" data-add="invite" aria-pressed="false"><b data-i18n="console.choice_invite">Invite a machine</b>
             <span data-i18n="console.choice_invite_what">Make an invitation here and give it to the other machine.</span></button>
           <button class="choice" data-add="use" aria-pressed="false"><b data-i18n="console.choice_use">I have an invitation</b>
@@ -233,7 +240,7 @@ async function paintNodes(kind){
               ? group.links.map((link) => linkRowHTML(link, kind, true)).join("") : "")
           : linkRowHTML(group.links[0], kind, false)).join(""), values);
     }
-    paintPager(kind, kind + "-pager", () => paintNodes(kind));
+    paintPager(PAGES[kind], kind + "-pager", () => paintNodes(kind));
   }catch(error){
     // A reply from the node we just left is not this node failing: the switch
     // has already asked for everything again, and painting an error over it
@@ -326,42 +333,25 @@ SCREENS["machines/list"] = {
 };
 
 // ---- adding one ------------------------------------------------------------
-// Two questions a person can answer, over a block that holds both halves
-// (`console_join.py`). The choice is in the address, so Back undoes it.
+// Two questions a person can answer, over the half that answers each
+// (`network.py`). The choice is in the address, so Back undoes it.
+const addHalf = () => ["invite", "use"].includes(ROUTER.part) ? ROUTER.part : "";
 function paintAdd(){
-  const wanted = ["invite", "use"].includes(ROUTER.part) ? ROUTER.part : "";
-  $("join-block").hidden = !wanted;
-  $("join-block").dataset.choice = wanted;
+  const wanted = NET_OLD ? "" : addHalf();
+  $("add-too-old").hidden = !NET_OLD; $("add-choices").hidden = NET_OLD;
+  ["invite", "use"].forEach((half) => { $("add-" + half).hidden = half !== wanted; });
   $$("[data-add]").forEach((button) =>
     button.setAttribute("aria-pressed", String(button.dataset.add === wanted)));
   // Offered only where the browser can: a button that answers "not here" is a
   // button nobody needed.
-  if(typeof BarcodeDetector === "undefined") $("tk-scan").hidden = true;
+  if(typeof BarcodeDetector === "undefined") $("join-scan").hidden = true;
 }
 $$("[data-add]").forEach((button) => button.addEventListener("click", () => {
   ROUTER.go("machines", "add/" + button.dataset.add);
-  $("join-block").scrollIntoView({block: "nearest"});
+  $("add-" + button.dataset.add).scrollIntoView({block: "nearest"});
 }));
 SCREENS["machines/add"] = {
-  enter(){ paintAdd(); loadIssuers(); followJoin("tk-scan-status", true); },
-  paint: paintJoinHint,
+  enter(){ paintAdd(); enterAdd(addHalf()); },
   leave(){ stopScan(); },
-  // An invitation made by the machine we left lets somebody into its network,
-  // and would be read here under another machine's name.
-  forget(){
-    stopScan();
-    $("tk-qr").innerHTML = ""; $("tk-out").hidden = true;
-    ["tk-text", "tk-routes", "invite-out"].forEach((id) => { $(id).textContent = ""; });
-    ["cx-request-out", "cx-accept-out", "cert-out"].forEach((id) => { $(id).value = ""; });
-  },
 };
-// The address field's example, from the schemes this node actually speaks. It
-// said `tcp://host:port` whatever the node was running, which on a machine
-// speaking only `lora://` is an instruction to type something that cannot work.
-function paintJoinHint(state){
-  const field = $("join-uri");
-  if(!field) return;
-  const scheme = (state.transports || [])[0];
-  field.placeholder = scheme ? scheme + "://host:port" : "host:port";
-}
 """

@@ -13,6 +13,7 @@ from src.packet import MSG_ID_BLAKE2B
 from src.transport_manager import TransportManager
 from src.tcp_transport import TCPTransport, TCPServer
 from src.udp_transport import UDPTransport, UDPServer
+from tests.network_kit import join
 
 
 def make_node() -> MeshNode:
@@ -26,9 +27,7 @@ async def _agree_and_carry(address: str) -> None:
     host, guest = make_node(), make_node()
     await host.start([address])
     try:
-        await guest.join(address, host.generate_invite())
-        await asyncio.wait_for(guest.wait_for_session(10), 15)
-        await asyncio.wait_for(host.wait_for_session(10), 15)
+        await join(guest, host, address)
         async with asyncio.timeout(10):
             while not all(peer.msg_id_algorithm() == MSG_ID_BLAKE2B
                           for node in (host, guest) for peer in node._peers):

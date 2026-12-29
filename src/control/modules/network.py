@@ -2,9 +2,9 @@
 The ``network`` module: how this node is reachable, and what it does about it.
 
 Everything an operator changes about *addressing* rather than about the mesh:
-whether a link may move to a better address of the same node, how priority and
-latency share the choice, what a bundle of two links is judged on, whether the
-LAN is listened to, which URIs are bound, and "look at the network again".
+how priority and latency share the choice, what a bundle of two links is judged
+on, whether a path is opened through a NAT, which URIs are bound, and "look at
+the network again".
 
 Two rules run through all of it.
 
@@ -61,9 +61,6 @@ class NetworkModule:
                   changes=True, remote=True, timeout=_PROBE),
         operation("recheck", "Look at the attached networks again",
                   changes=True, remote=True, timeout=_SET),
-        operation("dynamic", "Move a link to a better address of the same node",
-                  [param("enabled", "flag")],
-                  changes=True, remote=True, timeout=_SET),
         operation("balance", "How priority and latency share the choice (0-100)",
                   [param("value", "count")],
                   changes=True, remote=True, timeout=_SET),
@@ -75,16 +72,7 @@ class NetworkModule:
                    _optional("keepalive_slow_min", "count"),
                    _optional("keepalive_slow_max", "count")],
                   changes=True, remote=True, timeout=_SET),
-        operation("punch", "Try to open a path through a NAT",
-                  [param("enabled", "flag")],
-                  changes=True, remote=True, timeout=_SET),
-        operation("punch_keepalive", "Keep an opened path from closing again",
-                  [param("enabled", "flag")],
-                  changes=True, remote=True, timeout=_SET),
-        operation("punch_open", "Open one path to an address, by hand",
-                  [param("host", "line"), param("port", "count")],
-                  changes=True, remote=True, timeout=_PROBE),
-        operation("discovery", "Listen for nodes on the local network",
+        operation("punch", "Meet a node nobody can dial through both NATs",
                   [param("enabled", "flag")],
                   changes=True, remote=True, timeout=_SET),
         operation("udp", "Start or stop the UDP listener",
@@ -126,11 +114,6 @@ class NetworkModule:
         return {"ok": bool(self._apply(self._node.console_recheck_net))}
 
     # -- how a link is chosen ---------------------------------------------
-
-    def op_dynamic(self, enabled: bool) -> dict:
-        self._apply(self._node.set_dynamic_address, enabled)
-        return {"ok": True, "enabled": enabled,
-                **self._remember(dynamic_address=enabled)}
 
     def op_balance(self, value: int) -> dict:
         applied = self._apply(self._node.set_transport_balance, value)
@@ -182,26 +165,7 @@ class NetworkModule:
         return {"ok": True, "enabled": applied,
                 **self._remember(no_punch=not applied)}
 
-    def op_punch_keepalive(self, enabled: bool) -> dict:
-        applied = self._apply(self._node.console_set_punch_keepalive, enabled)
-        return {"ok": True, "keepalive": applied,
-                **self._remember(punch_keepalive=applied)}
-
-    def op_punch_open(self, host: str, port: int) -> dict:
-        result = self._apply(self._node.console_open_hole, host, int(port),
-                             timeout=_PROBE)
-        return {"ok": True, **(result if isinstance(result, dict) else {})}
-
     # -- what is listened to ----------------------------------------------
-
-    def op_discovery(self, enabled: bool) -> dict:
-        self._run(self._node.start_lan_discovery() if enabled
-                  else self._node.stop_lan_discovery())
-        if enabled and getattr(self._node, "_lan_discovery", self) is None:
-            # The node does not raise for a port it could not open.
-            raise ControlError("failed", "the discovery port could not be opened")
-        return {"ok": True, "enabled": enabled,
-                **self._remember(lan_discovery=enabled)}
 
     def op_udp(self, action: str, port) -> dict:
         if action == "stop":

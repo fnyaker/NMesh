@@ -457,7 +457,7 @@ const POWER = {profiles:[], step:null, available:false};
 const POWER_NAMES = {
   keepalive_fast_min_ms:"console.power_fast_min", keepalive_fast_max_ms:"console.power_fast_max",
   keepalive_slow_min_ms:"console.power_slow_min", keepalive_slow_max_ms:"console.power_slow_max",
-  mlo_always:"console.power_mlo", dynamic_address:"console.move_to_a_better_address",
+  mlo_always:"console.power_mlo",
   update_check_minutes:"console.power_updates", update_when_active:"console.power_updates_active",
 };
 function powerValue(name, value){

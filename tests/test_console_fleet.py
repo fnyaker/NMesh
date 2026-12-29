@@ -23,12 +23,13 @@ import time
 import pytest
 
 from src.app_registry import FLEET_APP_ID, AppHost, AppRegistry
-from src.apps.fleet import FleetApp, Failure, StatusReceived
+from src.apps.fleet import CommandResult, FleetApp, Failure, StatusReceived
 from src.apps.fleet_state import FleetState
 from src.apps.fleet_web import FleetBridge
 from src.crypto import CryptoIdentity
 from src.node import MeshNode
 from src.node_id import NodeID
+from src.proto2 import codes
 from src.webconsole import WebConsole
 from tests.conftest import make_manager
 from tests.test_webconsole import _request, _login, PW
@@ -841,35 +842,6 @@ class TestFleetRoutes:
             await host.stop_all()
             await node.stop()
 
-    async def test_the_console_can_be_told_who_else_can_let_somebody_in(self):
-        """The `invite` capability exists because the node that will *honour* a
-        code is the node that mints it. Offering that choice on the page where
-        somebody is actually inviting a machine is what makes it usable."""
-        node, console, host, built = await _make(enabled=True)
-        try:
-            _status, token = await _login(console)
-            app = built["app"]
-            app.state.add_managed("ee" * 20, caps=["invite"], label="gateway")
-            app.state.add_managed("dd" * 20, caps=["status"], label="other")
-            status, _, _, data = await _get(console, "/api/invite/issuers", token)
-            assert status == 200 and data["available"] is True
-            assert [row["id"] for row in data["issuers"]] == ["ee" * 20]
-            assert data["issuers"][0]["label"] == "gateway"
-        finally:
-            console.stop()
-            await host.stop_all()
-            await node.stop()
-
-    async def test_issuers_needs_a_session_like_everything_else(self):
-        node, console, host, _ = await _make(enabled=True)
-        try:
-            status, _, _, _ = await _get(console, "/api/invite/issuers")
-            assert status == 401
-        finally:
-            console.stop()
-            await host.stop_all()
-            await node.stop()
-
     async def test_docker_on_a_node_that_never_granted_it_is_refused_here(self):
         """A request that can only come back denied is a round trip over the
         mesh for nothing, and "not authorised" read thirty seconds later tells
@@ -1030,6 +1002,26 @@ class TestFleetRoutes:
             await host.stop_all()
             await node.stop()
 
+    async def test_going_on_without_a_network_takes_a_plain_yes(self):
+        node, console, host, _ = await _make(enabled=True)
+        asked = []
+
+        async def provision(targets, *, alone=False, **_rest):
+            asked.append(alone)
+            return [{"host": "192.0.2.5", "ok": True}]
+        host.bridge("fleet")._app.provision_local = provision
+        try:
+            _status, token = await _login(console)
+            body = {"targets": [{"ip": "192.0.2.5"}], "username": "root"}
+            for said in ({}, {"alone": "yes"}, {"alone": True}):
+                assert (await _post(console, "/api/fleet/provision", token,
+                                    {**body, **said}))[0] == 200
+            assert asked == [False, False, True]
+        finally:
+            console.stop()
+            await host.stop_all()
+            await node.stop()
+
     async def test_local_keys_never_return_key_material(self, tmp_path):
         node, console, host, _ = await _make(enabled=True)
         try:
@@ -1054,24 +1046,22 @@ class TestInviteRoute:
             _status, token = await _login(console)
             app = built["app"]
             target = "cd" * 20
+            code = codes.make_short(1, "93.184.216.7", 9000, 5)
             # Stand in for the far node: the reply arrives as if it had come
             # back over the mesh, against the request id the bridge minted.
             original = app.request_invite
 
-            async def _answer(node_id, *, ttl=None, ticket=False):
-                rid = await original(node_id, ttl=ttl, ticket=ticket)
+            async def _answer(node_id, *, form="long"):
+                rid = await original(node_id, form=form)
                 app._on_invite_issued(node_id, {
-                    "rid": rid, "code": "abcdefghij", "uris": ["tcp://h:9"],
-                    "ticket": "TICKET" if ticket else "",
-                    "expires_at": 1000.0, "ttl": ttl or 300})
+                    "rid": rid, "form": form, "text": code, "expires_at": 1000.0})
                 return rid
             app.request_invite = _answer
             status, _, _, body = await _post(
                 console, "/api/fleet/invite", token,
-                {"node": target, "ttl": 3600, "ticket": True})
+                {"node": target, "form": "short"})
             assert status == 200
-            assert body["code"] == "abcdefghij"
-            assert body["ticket"] == "TICKET"
+            assert body["text"] == code and body["form"] == "short"
             assert body["qr_svg"].startswith("<svg")
         finally:
             console.stop(); await host.stop_all(); await node.stop()
@@ -1084,11 +1074,11 @@ class TestInviteRoute:
             bridge = host.bridge("fleet")
             from src.apps.fleet import InviteIssued
             bridge._record_invite("cd" * 20, InviteIssued(
-                NodeID(bytes.fromhex("cd" * 20)), "aa" * 8, [], "code", "", 0, 300))
-            assert bridge.take_invite("cd" * 20)["code"] == "code"
+                NodeID(bytes.fromhex("cd" * 20)), "aa" * 8, "a secret", "long", 0))
+            assert bridge.take_invite("cd" * 20)["text"] == "a secret"
             assert bridge.take_invite("cd" * 20) is None
             # And it never rides along in the polled snapshot.
-            assert "code" not in json.dumps(bridge.snapshot())
+            assert "a secret" not in json.dumps(bridge.snapshot())
         finally:
             console.stop(); await host.stop_all(); await node.stop()
 
@@ -1195,6 +1185,22 @@ class TestOperationTracking:
             job = next(j for j in bridge.snapshot()["jobs"] if j["rid"] == rid)
             assert job == {"rid": rid, "kind": "status", "node": "aa" * 20,
                            "state": "running", "detail": "", "why": "", "at": job["at"]}
+        finally:
+            bridge.stop()
+            await node.stop()
+
+    async def test_a_deployment_that_stopped_says_why_by_its_key(self):
+        """The page has a sentence for the key; the words are the other node's."""
+        node, app, bridge = await self._bridge()
+        try:
+            for why, shown in (("not_allowed", "not_allowed"), ("<b>", "")):
+                rid = await asyncio.to_thread(bridge.status, "aa" * 20)
+                bridge._on_event(CommandResult(
+                    src=NodeID(bytes.fromhex("aa" * 20)), rid=rid, kind="provision",
+                    ok=False, detail={"results": [{"host": "192.0.2.5", "ok": False,
+                                                   "error": "no", "why": why}]}))
+                job = next(j for j in bridge.snapshot()["jobs"] if j["rid"] == rid)
+                assert (job["state"], job.get("why")) == ("failed", shown)
         finally:
             bridge.stop()
             await node.stop()

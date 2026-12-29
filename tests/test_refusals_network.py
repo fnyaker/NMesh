@@ -1,26 +1,23 @@
 """
-What an authenticated neighbour, or anybody with a UDP socket, may not do.
+What an authenticated neighbour may not do.
 
 Authentication is not trust: a neighbour that proved who it is may still speak
 in somebody else's name, or hand over a statement whose author had no right to
-make it. And a hole-punch datagram arrives with no link at all, so its
-signature is the only thing between a stranger and an answer.
+make it.
 """
 import struct
-import time
 
 import pytest
 
 from src import node as node_module
 from src.node import (
     CERT_REVOKE, KA_PROPOSE, LINK_RELEASE, OBSERVED_ADDR, PING, PONG,
-    PUNCH_RELAY, REACH_PROBE_ACK, _BROADCAST_ID, _DIRECT_TYPES, _KA_BOUNDS,
-    _NO_ADDRESSES, _PUNCH_DGRAM_MAX, _PunchState, _encode_punch_relay,
+    REACH_PROBE_ACK, _BROADCAST_ID, _DIRECT_TYPES, _KA_BOUNDS,
+    _NO_ADDRESSES,
 )
 from src.packet import Packet
-from tests.conftest import FakeUDPServer, make_node, settle
-from tests.refusal_kit import (Membership, Person, World, link_as,
-                               punch_datagram, spoil)
+from tests.conftest import FakeUDPServer
+from tests.refusal_kit import Membership, World, link_as, spoil
 
 
 @pytest.fixture(scope="module")
@@ -32,10 +29,6 @@ def world():
 # Speaking for somebody else on a direct link
 # ---------------------------------------------------------------------------
 
-def _effect_punch(node, _peer, w):
-    return w.third.id in node._punch_pending
-
-
 #: Direct messages whose effect is visible: payload, then what it did.
 EFFECTS = {
     PING: (lambda w: _NO_ADDRESSES,
@@ -43,9 +36,6 @@ EFFECTS = {
                                      for p in peer.transport.sent)),
     OBSERVED_ADDR: (lambda w: b"93.184.216.77",
                     lambda node, peer, w: node._own.knows("93.184.216.77")),
-    PUNCH_RELAY: (lambda w: _encode_punch_relay(
-                      w.third.id.raw, "198.51.100.9:40001", "203.0.113.7"),
-                  _effect_punch),
     REACH_PROBE_ACK: (lambda w: struct.pack("!BB", 4, 1) + b"fake",
                       lambda node, peer, w: "fake" in node._inbound_schemes),
     CERT_REVOKE: (lambda w: w.root.revokes(w.third.id),
@@ -139,96 +129,3 @@ class TestARevocationHeardFromTheNetwork:
         kept = held.keeps()[what]
         await held.node.stop()
         assert kept
-
-
-# ---------------------------------------------------------------------------
-# Raw hole-punch datagrams
-# ---------------------------------------------------------------------------
-
-ADDR = ("198.51.100.7", 40000)
-
-SPOILED = {
-    "signature byte": lambda w, me: dict(signature=spoil),
-    "signed by another key": lambda w, me: dict(signer=w.stranger),
-    "stale minute": lambda w, me: dict(minutes_ago=2),
-    "future minute": lambda w, me: dict(minutes_ago=-3),
-}
-
-
-class TestPunchDatagrams:
-    @staticmethod
-    async def _punching(world):
-        """A node with an attempt pending toward ``member``, whose key it has."""
-        node, _fake = await make_node()
-        node._udp_server = FakeUDPServer()
-        node._routing.add(world.member.id, [], world.member.pub)
-        state = _PunchState(world.member.id, "", "")
-        state.deadline = time.monotonic() + 60.0
-        node._punch_pending[world.member.id] = state
-        return node, state
-
-    async def test_a_probe_is_answered_and_completes(self, world):
-        node, state = await self._punching(world)
-        node.handle_udp_datagram(
-            punch_datagram("probe", world.member, node.id), ADDR)
-        assert [to for _data, to in node._udp_server.sent] == [ADDR]
-        assert state.completed and state.probes_received == 1
-        await node.stop()
-
-    async def test_an_ack_completes(self, world):
-        node, state = await self._punching(world)
-        node.handle_udp_datagram(
-            punch_datagram("ack", world.member, node.id), ADDR)
-        assert state.ack_received and state.completed
-        await node.stop()
-
-    async def _refused(self, world, kind, make, sender=None):
-        node, state = await self._punching(world)
-        node.handle_udp_datagram(make(node), ADDR)
-        assert node._udp_server.sent == []
-        assert not state.completed and not state.ack_received
-        assert state.probes_received == 0
-        assert list(node._punch_pending.values()) == [state]
-        await node.stop()
-
-    @pytest.mark.parametrize("kind", ["probe", "ack"])
-    @pytest.mark.parametrize("change", SPOILED.values(), ids=SPOILED)
-    async def test_one_thing_wrong_is_refused(self, world, kind, change):
-        await self._refused(world, kind, lambda node: punch_datagram(
-            kind, world.member, node.id, **change(world, node)))
-
-    @pytest.mark.parametrize("kind", ["probe", "ack"])
-    async def test_one_meant_for_another_node_is_refused(self, world, kind):
-        await self._refused(world, kind, lambda node: punch_datagram(
-            kind, world.member, world.third.id))
-
-    @pytest.mark.parametrize("kind, other", [("probe", "ack"), ("ack", "probe")])
-    async def test_one_kind_is_not_the_other(self, world, kind, other):
-        """A captured ack must not be re-labelled into a probe."""
-        await self._refused(world, kind, lambda node: punch_datagram(
-            kind, world.member, node.id, signed_as=other))
-
-    async def test_a_flood_buys_a_bounded_number_of_verifications(
-            self, world, monkeypatch):
-        """TE6. Counted at the verifier, through the door the datagrams use."""
-        node, _state = await self._punching(world)
-        checks = []
-        real = node._identity.verify
-
-        def _counted(*args):
-            checks.append(1)
-            return real(*args)
-        monkeypatch.setattr(node._identity, "verify", _counted)
-        junk = punch_datagram("probe", world.member, node.id, signature=spoil)
-        for _ in range(_PUNCH_DGRAM_MAX * 3):
-            node.handle_udp_datagram(junk, ADDR)
-        # A refused probe is tried under each minute it may carry.
-        assert _PUNCH_DGRAM_MAX <= len(checks) <= 2 * _PUNCH_DGRAM_MAX
-
-        good = punch_datagram("probe", world.member, node.id)
-        node.handle_udp_datagram(good, ADDR)
-        assert node._udp_server.sent == [], "the exhausted source was served"
-        elsewhere = ("198.51.100.8", 40000)
-        node.handle_udp_datagram(good, elsewhere)
-        assert [to for _data, to in node._udp_server.sent] == [elsewhere]
-        await node.stop()

@@ -144,4 +144,20 @@ for(const other of [undefined, 7, '<img src=x>', DRAWN + '<a href="//x">',
                     '<svg onload="x"></svg>', '<svg><a href="//x"></a></svg>'])
   same('not squares: ' + other, qrHTML(other), '');
 
+// ---- alerts: ours in the reader's language, anybody else's as they came ------
+{
+  const run = new Function('STRINGS', 't', 'plainName',
+    piece(consoleSource, 'function alertText(alert){') + ';return alertText;');
+  const said = run({'console.alert.listen': 1, 'console.alert.choose': 1},
+    (key, params) => key + JSON.stringify(params), (text) => 'plain ' + text);
+  same('an alert with an address', said({source: 'network', key: 'listen:tcp://192.0.2.1:9000',
+    summary: 'in English'}), 'console.alert.listen{"address":"plain tcp://192.0.2.1:9000"}');
+  same('an alert of the network', said({source: 'network', key: 'network:choose',
+    summary: 'in English'}).split('{')[0], 'console.alert.choose');
+  same('one this page never heard of', said({source: 'network', key: 'network:brand_new',
+    summary: 'in English'}), 'plain in English');
+  same('an app cannot borrow our words', said({source: 'app', key: 'network:choose',
+    summary: 'mine'}), 'plain mine');
+}
+
 process.exit(fails ? 1 : 0);

@@ -332,6 +332,33 @@ const LOSS_TROUBLE = 0.1;
 // below it still carries every one of them.
 const MAX_WIRES = 6;
 
+// An invitation another machine made for us, on this page and on fleet's: which
+// kind to ask for, and what came back. Shown once: nothing here keeps it.
+const inviteForms = (id) =>
+  '<label class="field"><span data-i18n="fleet.which_invitation">Kind of invitation</span>' +
+  '<select id="' + id + '">' + ["short", "long"].map((form) => '<option value="' + form + '">' +
+    esc(t("invite." + form)) + "</option>").join("") + "</select></label>";
+// Why a machine could make none: a key this page has a sentence for, or its own.
+const noInvitationKey = (said) => ["invite.why.", "net.why."].map((family) => family + ((said || {}).why || ""))
+  .find((name) => STRINGS[name] != null);
+const noInvitationFor = (said) => noInvitationKey(said) !== undefined;
+const noInvitationText = (who, said) => t("fleet.invite_refused", {who,
+  reason: noInvitationFor(said) ? t(noInvitationKey(said)) : String(said.error || t("common.unknown"))});
+function inviteHTML(invite){
+  const short = invite.form !== "long", text = String(invite.text || "");
+  return (short ? '<p class="invite-code mono">' + esc(text) + "</p>"
+    : '<textarea class="mono" rows="4" readonly aria-label="' + esc(t("invite.long")) + '">' +
+      esc(text) + "</textarea>") +
+    '<div class="btn-row"><button type="button" data-invite-copy="' + esc(text) +
+    '" data-i18n="common.copy">Copy</button></div><p class="muted small">' +
+    esc(t(short ? "fleet.code_shown_once" : "fleet.text_shown_once")) + "</p>" +
+    qrHTML(invite.qr_svg);
+}
+document.addEventListener("click", (event) => {
+  const button = event.target.closest("[data-invite-copy]");
+  if(button) copyText(button.dataset.inviteCopy);
+});
+
 const NODEVIEW = {
   // What the app API says is reachable right now, read once per mount.
   apps: {},
@@ -770,7 +797,7 @@ const NODEVIEW = {
     item("window", "window", t("node.open_in_its_own_window"));
     if(fleet && fleet.managed && (fleet.allows || []).indexOf("invite") >= 0)
       items.push('<button class="item" data-nv-act="invite" data-menu-close>' +
-                 icon("send") + esc(t("node.create_an_invitation")) + "</button>");
+                 icon("send") + esc(t("node.invite_title")) + "</button>");
     if(view.addresses.length)
       items.push('<button class="item only-expert" data-nv-act="retry-all" data-menu-close>' +
                  icon("pulse") + esc(t("node.retry_every_address")) + "</button>");
@@ -1322,39 +1349,29 @@ const NODEVIEW = {
     });
   },
 
-  // Minting an invitation on somebody else's behalf is a right of its own
-  // (`invite`), separate from driving their console: the node that will honour
-  // the code is the node that makes it, and it decides how long it lives.
+  // A right of its own (`invite`), separate from driving their console: that
+  // node makes the invitation, hosts it, and vouches for whoever uses it.
   async invite(element, button, id){
     const name = this.titled(id);
     const agreed = await confirmAction({
-      title:t("node.invitation_from", {name}),
+      title:t("node.invite_title"),
       confirmLabel:t("node.create"),
-      body:'<p class="muted small">' + esc(t("node.invitation_explained")) + "</p>" +
-        '<label class="field"><span>' + esc(t("node.valid_for")) + '</span><select id="nv-ttl">' +
-        '<option value="300" data-i18n="node.5_minutes">5 minutes</option>' +
-        '<option value="3600" data-i18n="node.1_hour">1 hour</option></select></label>' +
-        '<label class="check"><input id="nv-ticket" type="checkbox" checked>' +
-        "<span>" + esc(t("node.also_scannable")) + "</span></label>",
+      body:'<p class="muted small">' + esc(t("fleet.invite_explained", {who: name})) + "</p>" +
+        inviteForms("nv-form"),
     });
     if(!agreed) return;
-    const ttl = parseInt(($("nv-ttl") || {}).value, 10) || 300;
-    const ticket = !!($("nv-ticket") || {}).checked;
+    const form = $("nv-form").value;
     await withBusy(button, async () => {
       try{
-        const result = await this.call("fleet", "invite", {node:id, ttl, ticket});
-        if(result.error){ this.say(element, result.error, true); return; }
-        // Shown once, where it was asked for. A single-use secret does not
-        // belong in a list a page keeps.
+        const result = await this.call("fleet", "invite", {node:id, form});
+        if(result.error){
+          this.say(element, noInvitationFor(result) ? noInvitationText(name, result) : result.error, true);
+          return;
+        }
         await confirmAction({
           title:t("node.invitation_from", {name}),
           confirmLabel:t("common.close"),
-          body:'<p class="muted small">' + esc(t("node.shown_once")) + "</p>" +
-            '<div class="copyable"><code class="mono">' + esc(result.code) +
-            '</code></div>' +
-            (result.ticket ? '<div class="copyable"><code class="mono">' +
-              esc(result.ticket) + "</code></div>" : "") +
-            qrHTML(result.qr_svg),
+          body:inviteHTML(result),
         });
       }catch(error){ this.say(element, String(error.message || error), true); }
     });

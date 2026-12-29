@@ -12,7 +12,6 @@ import io
 import json
 import os
 import stat
-import sys
 import tempfile
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -316,6 +315,282 @@ class TestJobsAreWaitedOut:
         with pytest.raises(ctl.CtlError) as failed:
             ctl.run_operation(console, "releases.install", {}, None, quiet=True)
         assert "conflict: nothing to install" in str(failed.value)
+
+
+def _run(console, monkeypatch, *argv, stdin="", tty="y"):
+    """One command line against a stand-in console."""
+    monkeypatch.setattr(ctl, "signed_in", lambda: console)
+    monkeypatch.setattr(ctl, "JOB_POLL", 0)
+    monkeypatch.setattr(ctl.sys, "stdin", io.StringIO(stdin))
+    monkeypatch.setattr("builtins.input", lambda _question: tty)
+    return run(*argv)
+
+
+def _ok(result=None):
+    return {"ok": True, "result": result if result is not None else {}}
+
+
+MADE = {"id": "ab" * 16, "form": "short", "text": "0123-4567", "lan": False,
+        "expires_at": 2_000_000_000, "network": "Home", "mark": "ABCD1234",
+        "hosts": [{"checked": True}], "file": "nmesh2:abc;\n", "qr_svg": "<svg/>"}
+IN = {"running": False, "ok": True, "network": "Home", "mark": "ABCD1234",
+      "tried": [], "why": ""}
+STATE = {"adopted": True, "name": "Home", "mark": "ABCD1234", "is_root": True,
+         "may_invite": True, "banned": False, "legacy_allowed": False,
+         "offers": [], "unrecognised": [{"key": "ee" * 32, "address": "", "at": 1}],
+         "members": [{"key": "ab" * 32, "node": "ab" * 20, "name": "laptop",
+                      "role": "member", "expires_at": 1, "self": False}],
+         "bans": [{"key": "cd" * 32, "node": "cd" * 20, "name": "", "role": "banned",
+                   "expires_at": None, "self": False}]}
+
+
+class TestInviting:
+    def test_a_code_alone_on_stdout(self, monkeypatch):
+        console = _Fake(frames=[_ok(dict(MADE))])
+        code, out, err = _run(console, monkeypatch, "invite", "--hours", "0.5",
+                              "--label", "Ana")
+        assert (code, out) == (0, "0123-4567\n")
+        assert "Home" in err and "warning" not in err
+        assert console.posts == [("invite.create", {
+            "form": "short", "seconds": 1800, "lan": False, "label": "Ana"})]
+
+    def test_an_address_given_by_hand_goes_with_it(self, monkeypatch):
+        made = dict(MADE, form="long", hosts=[{"checked": False}])
+        console = _Fake(frames=[_ok(made)])
+        code, _out, err = _run(console, monkeypatch, "invite", "--long", "--address",
+                               "203.0.113.5:9000", "--address", "198.51.100.7")
+        assert code == 0 and "warning" in err
+        assert console.posts[0][1]["addresses"] == "203.0.113.5:9000 198.51.100.7"
+
+    def test_a_long_one_goes_to_a_private_file(self, monkeypatch, tmp_path):
+        path = tmp_path / "ana.nmesh"
+        made = dict(MADE, form="long", hosts=[{"checked": False}])
+        console = _Fake(frames=[_ok(made)])
+        code, out, err = _run(console, monkeypatch, "invite", "--file", str(path))
+        assert code == 0 and "nmesh2" not in out + err
+        assert "warning" in err                 # nobody could check the address
+        assert path.read_text() == MADE["file"]
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+        assert console.posts[0][1]["form"] == "long"
+        # Never over a file that is there, and no invitation left live for it.
+        console = _Fake(frames=[_ok(dict(MADE)), _ok()])
+        code, _out, err = _run(console, monkeypatch, "invite", "--file", str(path))
+        assert code == 1 and "withdrawn" in err
+        assert console.posts[1] == ("invite.withdraw", {"id": MADE["id"]})
+
+    def test_why_it_could_not_is_a_sentence_with_what_to_do(self, monkeypatch):
+        console = _Fake(frames=[{"ok": False, "code": "conflict", "error": "x",
+                                 "detail": {"why": "no_network"}}])
+        code, _out, err = _run(console, monkeypatch, "invite")
+        assert code == 1 and "network create" in err
+
+    def test_the_operations_keep_their_own_spelling(self):
+        for words, short in (
+                (["invite"], True), (["invite", "--long"], True),
+                (["invite", "create", "--form", "long"], False),
+                (["join", "0123"], True), (["join", "status"], False),
+                (["network"], True), (["network", "create", "x"], True),
+                (["network", "probe"], False),
+                (["network", "mlo", "--always"], False),
+                (["members"], True), (["members", "ban", "laptop"], True),
+                (["members", "ban", "--node", "ab" * 32], False),
+                (["members", "status"], False), (["node", "state"], False)):
+            assert ctl.is_shortcut(words) is short, words
+
+
+class TestJoining:
+    def _joined(self, *frames):
+        return _Fake(frames=[_ok({"ok": True, "running": True}), *frames])
+
+    def test_it_waits_and_says_how_it_went(self, monkeypatch):
+        tried = [{"uri": "tcp://192.0.2.1:9000", "why": "no_answer", "detail": ""}]
+        console = self._joined(_ok(dict(IN, running=True, ok=False)),
+                               _ok(dict(IN, running=True, ok=False, tried=tried)),
+                               _ok(dict(IN, tried=tried)))
+        code, out, err = _run(console, monkeypatch, "join", "0123", "4567")
+        assert code == 0 and "Home" in out and "ABCD1234" in out
+        assert err.count("tcp://192.0.2.1:9000  no answer") == 1
+        assert console.posts[0] == ("join.start", {"text": "0123 4567",
+                                                   "confirmed": False})
+
+    def test_a_failure_is_a_failure(self, monkeypatch):
+        console = self._joined(_ok(dict(IN, ok=False, why="used", detail="gone")))
+        code, out, err = _run(console, monkeypatch, "join", "0123")
+        assert code == 1 and out == ""
+        assert "ask for a new one" in err and "gone" in err
+        console = self._joined(_ok(dict(IN, ok=False, why="used")))
+        assert _run(console, monkeypatch, "join", "0123", "--json")[0] == 1
+
+    @pytest.mark.parametrize("answer,code", [("y", 0), ("", 1), ("n", 1)])
+    def test_a_corrected_code_is_shown_before_it_is_used(self, monkeypatch, answer,
+                                                         code):
+        console = _Fake(frames=[
+            _ok({"ok": False, "why": "confirm", "text": "0123-4567"}),
+            _ok({"ok": True, "running": True}), _ok(IN)])
+        assert _run(console, monkeypatch, "join", "0l23", tty=answer)[0] == code
+        assert len(console.posts) == (3 if code == 0 else 1)
+        if code == 0:
+            assert console.posts[1][1] == {"text": "0l23", "confirmed": True}
+
+    def test_nobody_there_to_ask_is_not_a_yes(self, monkeypatch):
+        console = _Fake(frames=[_ok({"ok": False, "why": "confirm", "text": "x"})])
+        code, _out, err = _run(console, monkeypatch, "join", "-", stdin="0l23")
+        assert code == 1 and "--yes" in err and len(console.posts) == 1
+
+    def test_from_a_file_or_from_standard_input(self, monkeypatch, tmp_path):
+        path = tmp_path / "a.nmesh"
+        path.write_text("Hello\n\nnmesh2:abc;\n")
+        for words, stdin, text in (
+                ([str(path)], "", path.read_text()),
+                (["-"], "x" * 40_000 + "NMESH2:abc;", "NMESH2:abc;")):
+            console = self._joined(_ok(IN))
+            assert _run(console, monkeypatch, "join", *words, stdin=stdin)[0] == 0
+            assert console.posts[0][1]["text"] == text
+        code, _out, err = _run(_Fake(), monkeypatch, "join", "gone.nmesh")
+        assert code == ctl.EXIT_USAGE and "cannot be read" in err
+
+    @pytest.mark.parametrize("answer,says", [
+        ({"why": "length", "count": -2}, "2 character(s) too few"),
+        ({"why": "length", "count": 1}, "1 character(s) too many"),
+        ({"why": "character", "character": "U"}, "'U'"),
+        ({"why": "something new"}, "refused")])
+    def test_the_mistake_is_named(self, monkeypatch, answer, says):
+        console = _Fake(frames=[_ok({"ok": False, **answer})])
+        code, _out, err = _run(console, monkeypatch, "join", "0123")
+        assert code == 1 and says in err
+
+    def test_every_reason_has_its_sentence(self):
+        """Read out of the code that gives them, so one added there and not here
+        fails here rather than as a bare word on somebody's screen."""
+        import re
+        from src.mesh import invites
+        from src.control.modules import invite
+        from src.mesh import network
+        from src.proto2 import codes, registry
+        source = Path(invites.__file__).read_text()
+        reasons = {why.value for why in codes.Why} | set(invites._JOIN_WHY.values())
+        reasons |= set(re.findall(r'CannotInvite\("(\w+)"', source))
+        reasons |= set(re.findall(r'why"?\]?\s*=\s*"(\w+)"', source))
+        reasons |= set(re.findall(r'"why": "(\w+)"', source))
+        reasons |= {"unreachable", "no_answer", "host_silent", "clock", "host_full",
+                    "host_refused", "no_ipv4", "failed"}
+        for module in (registry, network, invite):
+            reasons |= set(re.findall(r'why="(\w+)"', Path(module.__file__).read_text()))
+        assert reasons == set(ctl.WHY)
+
+
+class TestTheNetwork:
+    def test_what_it_is_called_and_who_is_in(self, monkeypatch):
+        code, out, _err = _run(_Fake(frames=[_ok(STATE)]), monkeypatch, "network")
+        assert code == 0 and "Home" in out and "1 machine(s)" in out
+        code, out, _err = _run(_Fake(frames=[_ok(STATE)]), monkeypatch, "members")
+        assert code == 0
+        for word in ("laptop", "banned", "not recognised"):
+            assert word in out
+
+    @pytest.mark.parametrize("words,op,params", [
+        (["members", "ban", "laptop", "--yes"], "ban", {"node": "ab" * 32}),
+        (["members", "unban", "cdcd"], "unban", {"node": "cd" * 32}),
+        (["members", "accept", "eeee"], "accept", {"node": "ee" * 32}),
+        (["members", "designate", "laptop"], "authority",
+         {"designate": ["ab" * 32]}),
+        (["members", "retire", "laptop"], "authority", {"retire": ["ab" * 32]}),
+        (["link", "forget-v2", "laptop"], "forget_commit", {"node": "ab" * 32})])
+    def test_a_machine_is_named_as_a_person_would(self, monkeypatch, words, op,
+                                                  params):
+        console = _Fake(frames=[_ok(STATE), _ok()])
+        assert _run(console, monkeypatch, *words)[0] == 0
+        assert console.posts[-1] == ("members." + op, params)
+
+    @pytest.mark.parametrize("words", [
+        ["members", "ban", "nobody"], ["members", "ban", "ab"], ["members", "ban"],
+        ["network", "create"], ["network", "adopt", "nowhere"]])
+    def test_what_names_nothing_changes_nothing(self, monkeypatch, words):
+        console = _Fake(frames=[_ok(STATE)])
+        assert _run(console, monkeypatch, *words)[0] != 0
+        assert [op for op, _params in console.posts if op != "members.status"] == []
+
+    def test_a_network_longer_than_an_answer_is_walked(self, monkeypatch):
+        """The first page comes with the status; the others are asked for."""
+        rows = [{"key": "%064x" % n, "node": ("%064x" % n)[:40], "name": f"pc {n}",
+                 "role": "member", "expires_at": 1, "self": False} for n in range(1, 231)]
+
+        class Long(_Fake):
+            def frame(self, op, params=None, **_kw):
+                self.posts.append((op, params))
+                if op == "members.status":
+                    return _ok({**STATE, "members": rows[:20], "bans": [], "unrecognised": [],
+                                "counts": {"members": len(rows)}})
+                if op != "members.list":
+                    return _ok()
+                found = [r for r in rows if params["query"] in r["name"]
+                         or r["key"].startswith(params["query"])]
+                at = params["offset"]
+                return _ok({"of": "members", "rows": found[at:at + params["limit"]],
+                            "total": len(found)})
+        code, out, _err = _run(Long(), monkeypatch, "members")
+        assert code == 0 and out.count("pc ") == 230 and "pc 230" in out
+        code, out, _err = _run(Long(), monkeypatch, "members", "list", "pc 23")
+        assert code == 0 and out.count("pc ") == 2
+        console = Long()
+        assert _run(console, monkeypatch, "members", "ban", "pc 229", "--yes")[0] == 0
+        assert console.posts[-1] == ("members.ban", {"node": rows[228]["key"]})
+        assert "members   230" in _run(Long(), monkeypatch, "network")[1]
+
+    def test_taking_one_off_the_list_says_what_goes_with_it(self, monkeypatch):
+        falls = {"members": [{"node": "12" * 20, "name": "ta\x1b[2Jblet"}], "bans": [],
+                 "counts": {"members": 1, "bans": 0}}
+        console = _Fake(frames=[_ok(STATE), _ok(falls), _ok()])
+        code, _out, err = _run(console, monkeypatch, "members", "drop", "laptop", tty="")
+        assert code == 1 and "ta\ufffd[2Jblet" in err
+        assert [op for op, _ in console.posts] == ["members.status", "members.falls_with"]
+        console = _Fake(frames=[_ok(STATE), _ok(falls), _ok()])
+        assert _run(console, monkeypatch, "members", "drop", "laptop", "--yes")[0] == 0
+        assert console.posts[-1] == ("members.authority", {"drop": ["ab" * 32]})
+
+    def test_a_name_never_drives_the_terminal(self, monkeypatch):
+        bad = "Ho\x1b[2J\u202eme\n"
+        state = {**STATE, "name": bad, "members": [{**STATE["members"][0], "name": bad}]}
+        for words in (["network"], ["members"], ["invite"], ["invite", "--long"]):
+            console = _Fake(frames=[_ok({**MADE, "network": bad} if words[0] == "invite"
+                                        else state)])
+            code, out, err = _run(console, monkeypatch, *words)
+            assert code == 0 and "Ho\ufffd[2J\ufffdme\ufffd" in out + err, words
+            assert not {"\x1b", "\u202e"} & set(out + err), words
+
+    def test_leaving_and_banning_are_asked_about(self, monkeypatch):
+        for words in (["network", "leave"], ["members", "ban", "laptop"]):
+            console = _Fake(frames=[_ok(STATE), _ok()])
+            assert _run(console, monkeypatch, *words, tty="")[0] == 1
+            assert len(console.posts) == 1, words
+        console = _Fake(frames=[_ok(STATE), _ok()])
+        assert _run(console, monkeypatch, "network", "leave", "--yes")[0] == 0
+        assert console.posts[-1] == ("members.leave", {})
+
+    def test_creating_one_with_a_name_of_several_words(self, monkeypatch):
+        console = _Fake(frames=[_ok()])
+        assert _run(console, monkeypatch, "network", "create", "My", "home")[0] == 0
+        assert console.posts == [("members.create", {"name": "My home",
+                                                     "members": []})]
+
+    async def test_against_a_real_node(self, home, monkeypatch):
+        with tempfile.TemporaryDirectory() as state:
+            monkeypatch.setenv("NMESH_DATA", state)
+            node, console = await _console(state)
+            try:
+                for words, code, says in (
+                        (["login", "--url", f"https://127.0.0.1:{console.port}"], 0, ""),
+                        (["invite"], 1, "belongs to no network yet"),
+                        (["network", "create", "Home"], 0, "Home"),
+                        (["network"], 0, "started the network"),
+                        (["join", "nmesh2:abc"], 1, "part of the invitation"),
+                        (["invite", "--lan"], 1, "no address of a local network"),
+                        (["members"], 0, "(this one)")):
+                    got, out, err = await asyncio.to_thread(run, *words)
+                    assert got == code and says in out + err, (words, out, err)
+            finally:
+                console.stop()
+                await node.stop()
 
 
 class TestNamingANode:

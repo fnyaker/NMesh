@@ -32,13 +32,13 @@ DEADLINES = {
     "links": (45.0, 45.0),
     "logs": (45.0, 45.0),
     "shell": (45.0, 45.0),
-    "invite": (60.0, 60.0),
+    "invite": (90.0, 90.0),           # its address is checked from elsewhere first
     "notice": (60.0, 60.0),
     "docker": (150.0, 150.0),
     "docker-slow": (4200.0, 4200.0),
     "scan": (480.0, 480.0),
     "update": (120.0, 3700.0),
-    "provision": (120.0, 1900.0),
+    "provision": (240.0, 1900.0),     # an invitation first, tried two ways
 }
 # What gives way first when the book is full: asked again by itself, and worth
 # nothing once it is.

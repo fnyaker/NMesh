@@ -17,14 +17,12 @@ from src import cert_store as cert_store_module
 from src import node as node_module
 from src.cert_store import CertStore
 from src.crypto import verify_signature
-from src.mesh.codecs import (_decode_punch_relay, _encode_chain,
-                             _encode_e2e_handshake, _encode_punch_relay,
-                             _encode_punch_request)
+from src.mesh.codecs import _encode_chain, _encode_e2e_handshake
+from src.mesh.constants import V2_OUTSIDE_TOTAL, V2_OUTSIDE_WINDOW
+from src.proto2.meeting import ask_outside
 from src.node import (
-    CERT_RENEW, CERT_RENEWED, CERT_REVOKE, E2E_HANDSHAKE, PUNCH_RELAY,
-    PUNCH_REQUEST, _BROADCAST_ID, _COMPACT_MAGIC, _E2E_RATE_PER_SENDER,
-    _MAX_UNAUTH_PEERS, _MAX_UNAUTH_PER_SOURCE, _PUNCH_DGRAM_MAX,
-    _PUNCH_DGRAM_TOTAL, _PUNCH_REQ_MAX, MeshNode, _PunchState,
+    CERT_RENEW, CERT_RENEWED, CERT_REVOKE, E2E_HANDSHAKE, _BROADCAST_ID, _E2E_RATE_PER_SENDER,
+    _MAX_UNAUTH_PEERS, _MAX_UNAUTH_PER_SOURCE, _UNAUTH_FOR_MEMBERS, MeshNode,
 )
 from src.node_id import NodeID
 from src.packet import Packet, PacketError
@@ -227,24 +225,6 @@ class TestAMembershipTakenBackIsNotGivenAgain:
         await node.stop()
         assert bool(answers) is not revoked
 
-    @pytest.mark.parametrize("revoked", [False, True])
-    async def test_by_asking_for_a_shorter_chain(self, revoked):
-        """The other hand that admitted it still vouches for it. We do not, so
-        we do not sign it ourselves."""
-        node, fake = await make_node()
-        middle, member = Person(), Person()
-        ours = node._identity.issue_cert(middle.id, middle.pub)
-        node._cert_store.add(ours)
-        theirs = middle.admits(member)
-        if revoked:
-            node._cert_store.add(node._identity.issue_cert(member.id, member.pub))
-            assert node.console_revoke_member(member.id.raw.hex())
-        chain = [theirs, ours, node._identity.self_signed_cert()]
-        answers = await self._asks(node, fake, member,
-                                   _COMPACT_MAGIC + _encode_chain(chain))
-        await node.stop()
-        assert bool(answers) is not revoked
-
 
 class TestTheDoor:
     async def _fill(self, node, count, ip) -> list:
@@ -293,14 +273,32 @@ class TestTheDoor:
             assert ended, "taken off the list, and closed"
         await node.stop()
 
+    async def test_places_are_left_for_the_members_whoever_else_comes(self):
+        node, _fake = await make_node()
+        node._peers.clear()
+        member = NodeID(b"\x07" * 20)
+        node._may_be_v2_member = lambda raw: raw == member.raw
+        node._routing.add(member, ["tcp://203.0.113.9:9000"])
+        for n in range(_MAX_UNAUTH_PEERS):
+            await self._fill(node, 1, f"198.51.100.{n + 1}")
+        strangers = _MAX_UNAUTH_PEERS - _UNAUTH_FOR_MEMBERS
+        assert len(node._peers) == strangers
+        held = [p.transport for p in node._peers]
+        await self._fill(node, 2, "203.0.113.9")
+        assert len(node._peers) == strangers + 2, "a member's address has room"
+        assert all(t in [p.transport for p in node._peers] for t in held)
+        await node.stop()
+
     async def test_links_that_ran_out_go_before_anybody_young(self):
         node, _fake = await make_node()
         node._peers.clear()
         await self._fill(node, 2, "192.0.2.1")
         for peer in node._peers:
             peer.connected_at -= node_module._HANDSHAKE_DEADLINE + 1
-        young = [link for n in (1, 2) for link in await self._fill(
-            node, _MAX_UNAUTH_PEERS // 2 - 1, f"198.51.100.{n}")]
+        strangers = _MAX_UNAUTH_PEERS - _UNAUTH_FOR_MEMBERS
+        young = [link for n in (1, 2, 3) for link in await self._fill(
+            node, strangers // 3 - 1, f"198.51.100.{n}")]
+        young += await self._fill(node, 1, "198.51.100.4")
         await self._fill(node, 1, "203.0.113.9")
         here = [p.transport for p in node._peers]
         assert len(here) == len(young) + 1
@@ -375,7 +373,7 @@ class TestAnEndToEndHandshakeIsCheapToRefuse:
         assert len(checks) == _E2E_RATE_PER_SENDER
         await node._handle_packet(node._peers[0], self._packet(
             node, world.third, world.third_chain))
-        assert world.third.id in node._e2e_sessions
+        assert node._e2e_rekey_get(world.third.id) is not None
         await node.stop()
 
     async def test_varying_the_sender_meets_the_link_s_ceiling(self, world,
@@ -389,7 +387,7 @@ class TestAnEndToEndHandshakeIsCheapToRefuse:
                             world.third: world.third_chain,
                             world.middle: [world.middle_cert, world.root_cert],
                             world.deep: world.deep_chain}[who]))
-        assert [who.id in node._e2e_sessions for who in people] == [
+        assert [node._e2e_rekey_get(who.id) is not None for who in people] == [
             True, True, True, False]
         await node.stop()
 
@@ -415,85 +413,8 @@ class TestAnAddressTheNetworkNames:
         node = await self._node()
         uri = f"spool://{tmp_path / 'ours'}"
         node._routing.add(world.member.id, [uri], b"", verified=True)
-        assert node._may_dial(world.member.id, uri)
-        assert not node._may_dial(world.third.id, uri)
-        await node.stop()
-
-
-class TestPunching:
-    async def _relay(self, world):
-        node, _fake = await make_node()
-        node._peers.clear()
-        for who, ip in ((world.member, "198.51.100.7"),
-                        (world.third, "203.0.113.9")):
-            peer = await node._inject_peer(Addressed(ip))
-            link_as(peer, who)
-        return node, *node._peers
-
-    async def test_each_side_is_told_its_own_address(self, world):
-        """The last field. Older builds keep it as an address of their own, and
-        it held the other node's."""
-        node, asker, target = await self._relay(world)
-        await node._handle_packet(asker, Packet.create(
-            PUNCH_REQUEST, world.member.id.raw, node.id.raw,
-            _encode_punch_request(world.third.id.raw, 9001)))
-        told = {}
-        for name, peer in (("asker", asker), ("target", target)):
-            sent, = [p for p in peer.transport.sent if p.type == PUNCH_RELAY]
-            told[name] = _decode_punch_relay(sent.payload)
-        assert told["asker"][2] == "198.51.100.7"
-        assert told["target"][1:] == ("198.51.100.7:9001", "203.0.113.9")
-        await node.stop()
-
-    async def test_no_port_is_not_a_port(self, world):
-        node, asker, target = await self._relay(world)
-        await node._handle_packet(asker, Packet.create(
-            PUNCH_REQUEST, world.member.id.raw, node.id.raw,
-            _encode_punch_request(world.third.id.raw, 0)))
-        assert not [p for p in target.transport.sent if p.type == PUNCH_RELAY]
-        await node.stop()
-
-    async def test_a_peer_cannot_aim_our_probes_for_ever(self, world, monkeypatch):
-        node, asker, _target = await self._relay(world)
-        node._udp_server = FakeUDPServer()
-        aimed = []
-
-        async def probes(state):
-            aimed.append(state)
-        monkeypatch.setattr(node, "_send_punch_probes", probes)
-        for _ in range(_PUNCH_REQ_MAX * 2):
-            node._punch_pending.clear()
-            await node._handle_packet(asker, Packet.create(
-                PUNCH_RELAY, world.member.id.raw, node.id.raw,
-                _encode_punch_relay(os.urandom(20), "198.51.100.9:1", "")))
-        await settle(node)
-        assert len(aimed) == _PUNCH_REQ_MAX
-        await node.stop()
-
-    async def test_changing_port_buys_nothing(self):
-        node, _fake = await make_node()
-        allowed = sum(node._punch_datagram_allowed(("198.51.100.7", port))
-                      for port in range(1, _PUNCH_DGRAM_MAX * 3))
-        assert allowed == _PUNCH_DGRAM_MAX
-        assert node._punch_datagram_allowed(("203.0.113.9", 1))
-        await node.stop()
-
-    async def test_nor_does_an_ipv6_customer_s_own_block(self):
-        node, _fake = await make_node()
-        allowed = sum(node._punch_datagram_allowed((f"2001:db8::{n:x}", 9001))
-                      for n in range(1, _PUNCH_DGRAM_MAX * 3))
-        assert allowed == _PUNCH_DGRAM_MAX
-        await node.stop()
-
-    async def test_forged_addresses_meet_a_ceiling_a_real_punch_does_not(self, world):
-        node, _fake = await make_node()
-        state = _PunchState(world.member.id, "203.0.113.9:40000", "")
-        state.deadline = time.monotonic() + 60
-        node._punch_pending[world.member.id] = state
-        allowed = sum(node._punch_datagram_allowed((f"10.{n >> 8}.{n & 255}.1", 1))
-                      for n in range(_PUNCH_DGRAM_TOTAL * 2))
-        assert allowed == _PUNCH_DGRAM_TOTAL
-        assert node._punch_datagram_allowed(("203.0.113.9", 40000))
+        assert await node._where_to_dial(world.member.id, uri)
+        assert not await node._where_to_dial(world.third.id, uri)
         await node.stop()
 
 
@@ -618,8 +539,8 @@ async def test_an_address_the_network_named_is_dialled_if_its_medium_allows():
     manager.register("tcp", FakeTransport, FakeUDPServer)
     manager.register("spool", SpoolTransport, SpoolServer)
     node = MeshNode(manager)
-    assert node._may_dial(None, "tcp://192.0.2.4:9000")
-    assert not node._may_dial(None, "spool:///tmp/x")
+    assert await node._where_to_dial(None, "tcp://192.0.2.4:9000")
+    assert not await node._where_to_dial(None, "spool:///tmp/x")
 
 
 @pytest.mark.parametrize("ptype, charged", [
@@ -645,14 +566,17 @@ class TestAnAllowanceComesBack:
         monkeypatch.setattr(node_module.time, "monotonic", lambda: now[0])
         return now
 
-    async def test_for_datagrams_from_anywhere(self, monkeypatch):
+    async def test_for_questions_about_an_address(self, monkeypatch):
         node, _fake = await make_node()
-        now = self._clock(monkeypatch)
-        spray = [(f"10.{n >> 8}.{n & 255}.1", 1)
-                 for n in range(_PUNCH_DGRAM_TOTAL + 1)]
-        assert [node._punch_datagram_allowed(a) for a in spray][-1] is False
-        now[0] += node_module._PUNCH_DGRAM_WINDOW + 1
-        assert node._punch_datagram_allowed(("203.0.113.9", 1))
+        node._udp_server = FakeUDPServer()
+        now, sent = self._clock(monkeypatch), node._udp_server.sent
+        spray = [(f"10.{n >> 8}.{n & 255}.1", 1) for n in range(V2_OUTSIDE_TOTAL * 2)]
+        for number, address in enumerate(spray):
+            node.handle_udp_datagram(ask_outside(number.to_bytes(12, "big")), address)
+        assert len(sent) == V2_OUTSIDE_TOTAL
+        now[0] += V2_OUTSIDE_WINDOW + 1
+        node.handle_udp_datagram(ask_outside(b"n" * 12), ("203.0.113.9", 1))
+        assert sent[-1][1] == ("203.0.113.9", 1)
         await node.stop()
 
     async def test_for_end_to_end_handshakes_in_a_table_that_stays_small(
@@ -681,7 +605,7 @@ async def test_a_medium_without_addresses_has_only_the_common_ceiling():
     await node.stop()
 
 
-def test_an_inviter_whose_membership_ran_out_is_not_joined(world, monkeypatch):
+def test_a_v1_welcome_from_a_host_whose_chain_ran_out_is_not_taken(world, monkeypatch):
     assert MeshNode._chain_holds(world.member_chain, world.member.id)
     late = max(c.expires_at for c in world.member_chain) + 1
     monkeypatch.setattr("src.cert.time.time", lambda: late)
