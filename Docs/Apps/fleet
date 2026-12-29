@@ -302,12 +302,18 @@ act on this machine, with their capabilities as checkboxes. **Apply rights**
 applies the ticked box immediately — additions included. That is legitimate and
 it is the only place a right is added: the person ticking is on the machine that
 carries the consequence, and already holds the authority the right delegates.
-Unticking everything amounts to `Cut off` (a full revocation).
+Unticking everything ends that node's rights **here**, and only those: what this
+node holds over there is a separate grant, and stays. `Cut off` is the button
+that ends both.
 
 The operator is told by an `ENROL_GRANT` restating the grant, so that their own
 list stops showing buttons that would now be refused — and starts showing one
 that would not. That grant is accepted on their side only for the entry of the
-node that signed it.
+node that signed it. When the last right goes, an `ENROL_REVOKE` says so — which
+every version reads as *both* directions — unless the two nodes manage each
+other: then the grant is restated **empty** (`caps: []`), which ends that half
+alone. A node of 0.4.123 or earlier ignores an empty grant, so its list goes on
+showing rights this one refuses; it loses nothing it should keep.
 
 ### Asking for one more right (the **Rights** button, operator side)
 
@@ -331,7 +337,8 @@ a signed `ENROL_NARROW`.
 On the target side, this frame is the only one accepted with no human, and it is
 because it is **intersected** with what the sender already holds: at worst, a
 forged or replayed frame removes rights from its own sender. Handing back the
-last right ends the relationship. Losing `shell` closes the shells already open
+last right is an `ENROL_NARROW` with an empty list: it ends that half, and
+whatever the other node may do *here* is left alone. Losing `shell` closes the shells already open
 — otherwise revoking would only stop the *next* one.
 
 An unknown capability name is **not** read as "no rights": the request is

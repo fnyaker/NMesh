@@ -231,7 +231,10 @@ class FleetBridge:
                                             "to be read once" if event.password
                                             else ""), node_hex)
         elif isinstance(event, Revoked):
-            self._say("warn", f"{short}… revoked the relationship", node_hex)
+            self._say("warn", short + {
+                "operator": "… gave up its last right on this node",
+                "managed": "… no longer lets us manage it",
+            }.get(event.direction, "… revoked the relationship"), node_hex)
         elif isinstance(event, CapsChanged):
             what = ("may now" if event.direction == "operator"
                     else "now lets us")

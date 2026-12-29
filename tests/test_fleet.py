@@ -267,6 +267,103 @@ class TestCapabilityChanges:
         assert agent.app.state.operator(operator.id.raw.hex()) is None
         assert operator.app.state.managed_one(agent.id.raw.hex()) is None
 
+    async def _both_ways(self, operator, agent, caps=("shell",)):
+        """Two machines that manage each other."""
+        await enrol(operator, agent, caps=list(caps))
+        await enrol(agent, operator, caps=["status"])
+
+    def _held(self, manager, managed):
+        """(what the manager believes it holds, what the managed one grants)."""
+        mine = manager.app.state.managed_one(managed.id.raw.hex())
+        theirs = managed.app.state.operator(manager.id.raw.hex())
+        return (mine and mine["caps"], theirs and theirs["caps"])
+
+    async def test_giving_the_last_right_up_leaves_the_other_direction(
+            self, operator, agent):
+        await self._both_ways(operator, agent)
+        operator.app._open_shells[b"a" * 16] = agent.id     # ours, over there
+        agent.app._open_shells[b"b" * 16] = operator.id     # theirs, over here
+        operator.app._log_follows[agent.id.raw.hex()] = "x"
+        agent.app._log_follows[operator.id.raw.hex()] = "y"
+        operator.drain_events(), agent.drain_events()
+        assert await operator.app.drop_capabilities(
+            agent.id.raw.hex(), ["shell"]) is True
+        await deliver(operator, agent)
+        assert self._held(operator, agent) == (None, None)
+        assert self._held(agent, operator) == (["status"], ["status"])
+        assert operator.app._open_shells == {} and operator.app._log_follows == {}
+        assert list(agent.app._open_shells) == [b"b" * 16]
+        assert list(agent.app._log_follows.values()) == ["y"]
+        assert [e.direction for e in agent.drain_events()
+                if isinstance(e, Revoked)] == ["operator"]
+
+    async def test_taking_their_last_right_leaves_ours(self, operator, agent):
+        await self._both_ways(operator, agent)
+        agent.app._open_shells[b"b" * 16] = operator.id
+        operator.app._open_shells[b"a" * 16] = agent.id
+        assert await agent.app.set_operator_capabilities(
+            operator.id.raw.hex(), []) is True
+        operator.drain_events()
+        await deliver(agent, operator)
+        assert self._held(operator, agent) == (None, None)
+        assert self._held(agent, operator) == (["status"], ["status"])
+        assert list(agent.app._open_shells) == [b"b" * 16]
+        assert operator.app._open_shells == {}
+        assert [e.direction for e in operator.drain_events()
+                if isinstance(e, Revoked)] == ["managed"]
+
+    async def test_an_older_peer_is_never_told_to_end_both(self, operator, agent):
+        """What goes on the wire, because 0.4.123 and before read
+        ``ENROL_REVOKE`` as both directions whatever it carries. An empty narrow
+        means the right half to them; an empty grant means nothing at all."""
+        await self._both_ways(operator, agent)
+        await operator.app.drop_capabilities(agent.id.raw.hex(), ["shell"])
+        assert [payload[0] for _t, payload in operator.take_sent()] \
+            == [fleet.ENROL_NARROW]
+        await agent.app.set_operator_capabilities(operator.id.raw.hex(), [])
+        assert [payload[0] for _t, payload in agent.take_sent()] \
+            == [fleet.ENROL_GRANT]
+
+    async def test_a_single_direction_still_ends_with_a_word_everyone_reads(
+            self, operator, agent):
+        await enrol(operator, agent, caps=["status"])
+        await agent.app.set_operator_capabilities(operator.id.raw.hex(), [])
+        assert [payload[0] for _t, payload in agent.take_sent()] \
+            == [fleet.ENROL_REVOKE]
+
+    async def test_revoking_still_ends_both(self, operator, agent):
+        await self._both_ways(operator, agent)
+        assert await operator.app.revoke(agent.id.raw.hex()) is True
+        await deliver(operator, agent)
+        assert self._held(operator, agent) == (None, None)
+        assert self._held(agent, operator) == (None, None)
+
+    async def test_an_empty_grant_from_a_stranger_changes_nothing(
+            self, operator, agent):
+        """And one that crosses a request of ours does not answer it."""
+        await operator.app.request_enrolment(agent.id, caps=["status"])
+        await agent.app._send(operator.id, agent.app._signed_frame(
+            fleet.ENROL_GRANT, operator.id, fleet.PURPOSE_GRANT, {"caps": []}))
+        await deliver(agent, operator)
+        assert len(operator.app.state.pending_out()) == 1
+        assert operator.drain_events() == []
+
+    async def test_a_list_of_names_we_do_not_know_is_not_an_empty_one(
+            self, operator, agent):
+        await enrol(operator, agent, caps=["status"])
+        await agent.app._send(operator.id, agent.app._signed_frame(
+            fleet.ENROL_GRANT, operator.id, fleet.PURPOSE_GRANT,
+            {"caps": ["from-the-future"]}))
+        await deliver(agent, operator)
+        assert self._held(operator, agent)[0] == ["status"]
+
+    async def test_taking_a_request_back_is_a_success(self, operator, agent):
+        """The page's *Cancel request*: it answered "refused" for doing it."""
+        await operator.app.request_enrolment(agent.id, caps=["status"])
+        assert await operator.app.revoke(agent.id.raw.hex()) is True
+        assert operator.app.state.pending_out() == []
+        assert await operator.app.revoke(agent.id.raw.hex()) is False
+
     async def test_a_narrow_frame_can_only_narrow(self, operator, agent):
         """The one frame accepted without a human. Even minted correctly by the
         operator, asking for more through it must widen nothing."""

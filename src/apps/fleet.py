@@ -69,7 +69,8 @@ from ..node_id import NodeID
 from . import (fleet_console, fleet_docker, fleet_files, fleet_host,
                fleet_portainer, fleet_provision, fleet_ssh, fleet_stacks)
 from .fleet_state import (CAPABILITIES, FleetState, _is_node_hex, clean_caps,
-                          clean_label, clean_stack_names, exact_caps)
+                          clean_label, clean_stack_names, effective_caps,
+                          exact_caps)
 
 FLEET_APP_ID = builtin_id("fleet")
 
@@ -273,7 +274,13 @@ class NodeAdopted:
 
 @dataclass
 class Revoked:
+    """The other side ended a relationship.
+
+    ``direction`` says which half, with :class:`CapsChanged`'s words:
+    ``"operator"`` — it may no longer act on us, ``"managed"`` — we may no
+    longer act on it. Empty when it ended both."""
     src: NodeID
+    direction: str = ""
 
 
 @dataclass
@@ -938,6 +945,13 @@ class FleetApp:
         # grant is either noise or an attempt to plant an entry in our list.
         # A node we already manage may restate its grant, which is how a human
         # over there adding or removing one of our rights reaches us.
+        if document.get("caps") == []:
+            # The same restatement with nothing left in it. It answers no
+            # request of ours, so one still waiting over there keeps waiting.
+            if self.state.remove_managed(node_hex):
+                self._drop_reach_into(src)
+                self._emit(Revoked(src, "managed"))
+            return
         asked = self.state.drop_pending_out(node_hex)
         known = self.state.managed_one(node_hex) is not None
         if not caps or not (asked or known):
@@ -960,12 +974,16 @@ class FleetApp:
 
     async def revoke(self, node_hex: str) -> bool:
         """Drop a relationship in whichever direction it exists, and tell the
-        other side so it stops trying."""
+        other side so it stops trying.
+
+        Both directions, because that is what a person pressing *Revoke* asked
+        for. Rights running out in one direction is :meth:`_end_operator` or
+        :meth:`_end_managed`, never this."""
         dropped = (self.state.remove_operator(node_hex)
                    | self.state.remove_managed(node_hex))
-        self.state.drop_pending_out(node_hex)
+        withdrawn = self.state.drop_pending_out(node_hex)
         if not dropped:
-            return False
+            return withdrawn          # a request nobody answered yet, taken back
         try:
             target = NodeID.from_hex(node_hex)
         except ValueError:
@@ -973,31 +991,87 @@ class FleetApp:
         # What the grant had opened goes with it. A revocation that only stops
         # the *next* shell, or leaves a console session live until it idles
         # out, has not revoked anything an operator is currently using.
-        self._drop_shells_of(target)
-        self._drop_uploads_of(target)
-        self._drop_granted_sessions_of(target)
+        self._drop_grants_to(target)
+        self._drop_reach_into(target)
         await self._send(target, self._signed_frame(
             ENROL_REVOKE, target, PURPOSE_GRANT, {}))
         return True
 
+    async def _end_operator(self, node_hex: str) -> bool:
+        """The last right that node held here is gone; what we hold there is not.
+
+        ``ENROL_REVOKE`` means both halves to every version that reads it, so it
+        is only sent when there is a single half. Otherwise the grant is restated
+        empty: a version that does not know that says nothing and keeps showing
+        buttons this node refuses, which costs less than a relationship it was
+        never asked to end."""
+        try:
+            target = NodeID.from_hex(node_hex)
+        except ValueError:
+            return False
+        if not self.state.remove_operator(node_hex):
+            return False
+        self._drop_grants_to(target)
+        if self.state.managed_one(node_hex) is None:
+            frame = self._signed_frame(ENROL_REVOKE, target, PURPOSE_GRANT, {})
+        else:
+            frame = self._signed_frame(
+                ENROL_GRANT, target, PURPOSE_GRANT,
+                {"caps": [], "label": self.facts.hostname or ""})
+        await self._send(target, frame)
+        return True
+
+    async def _end_managed(self, node_hex: str) -> bool:
+        """We gave up our last right on that node; what it holds here stays.
+
+        An empty ``ENROL_NARROW`` says exactly that, to old versions too: it is
+        intersected with what we hold there and can touch nothing else."""
+        try:
+            target = NodeID.from_hex(node_hex)
+        except ValueError:
+            return False
+        if not self.state.remove_managed(node_hex):
+            return False
+        self._drop_reach_into(target)
+        await self._send(target, self._signed_frame(
+            ENROL_NARROW, target, PURPOSE_NARROW, {"caps": []}))
+        return True
+
     def _on_revoke(self, src: NodeID, principal, document: dict) -> None:
         node_hex = src.raw.hex()
-        self._drop_shells_of(src)
-        self._drop_uploads_of(src)
-        self._drop_granted_sessions_of(src)
         self.state.remove_operator(node_hex)
         self.state.remove_managed(node_hex)
+        self._drop_grants_to(src)
+        self._drop_reach_into(src)
         self._emit(Revoked(src))
 
-    def _drop_shells_of(self, src: NodeID) -> None:
-        """Tear down every shell this peer holds, in both roles.
+    def _drop_grants_to(self, src: NodeID, held=()) -> None:
+        """End whatever ``src`` opened here under a right it no longer holds.
 
-        A right that has just been taken away must not survive in a session
-        opened while it still held — otherwise revoking ``shell`` only stops
-        the *next* one."""
+        ``held`` is what it still holds. A right that has just been taken away
+        must not survive in something opened while it still held — otherwise
+        revoking it only stops the *next* one."""
+        held = effective_caps(list(held))
+        if "shell" not in held:
+            self._drop_shells_of(src)
+            self._drop_uploads_of(src)
+        if "passwordless" not in held or "manage" not in held:
+            self._drop_granted_sessions_of(src)
+
+    def _drop_reach_into(self, src: NodeID) -> None:
+        """Forget what *we* had open on a node that is no longer ours to manage.
+
+        The other half of :meth:`_drop_grants_to`, and kept apart from it: what
+        a node may do here says nothing about what we may do there."""
         for sid, owner in list(self._open_shells.items()):
             if owner == src:
                 self._open_shells.pop(sid, None)
+        node_hex = src.raw.hex()
+        self._log_follows.pop(node_hex, None)
+        self._link_follows.pop(node_hex, None)
+
+    def _drop_shells_of(self, src: NodeID) -> None:
+        """Hang up every shell this peer has open on us."""
         for sid, shell in list(self._shells.items()):
             if shell.owner == src:
                 self._close_shell(sid, status=-1)
@@ -1034,7 +1108,7 @@ class FleetApp:
         if len(keep) == len(entry.get("caps") or []):
             return False
         if not keep:
-            return await self.revoke(node_hex)
+            return await self._end_managed(node_hex)
         try:
             target = NodeID.from_hex(node_hex)
         except ValueError:
@@ -1058,13 +1132,9 @@ class FleetApp:
         result = self.state.set_operator_caps(node_hex, caps, narrow_only=True)
         if result is None:
             return
-        if "shell" not in result:
-            self._drop_shells_of(src)
-            self._drop_uploads_of(src)
-        if "passwordless" not in result or "manage" not in result:
-            self._drop_granted_sessions_of(src)
+        self._drop_grants_to(src, result)
         if not result:
-            self._emit(Revoked(src))
+            self._emit(Revoked(src, "operator"))
             return
         self._emit(CapsChanged(src, result, "operator"))
 
@@ -1080,7 +1150,7 @@ class FleetApp:
         if wanted is None or self.state.operator(node_hex) is None:
             return False
         if not wanted:
-            return await self.revoke(node_hex)
+            return await self._end_operator(node_hex)
         caps = wanted
         result = self.state.set_operator_caps(node_hex, caps)
         if not result:
@@ -1089,11 +1159,7 @@ class FleetApp:
             target = NodeID.from_hex(node_hex)
         except ValueError:
             return False
-        if "shell" not in result:
-            self._drop_shells_of(target)
-            self._drop_uploads_of(target)
-        if "passwordless" not in result or "manage" not in result:
-            self._drop_granted_sessions_of(target)
+        self._drop_grants_to(target, result)
         self._emit(CapsChanged(target, result, "operator"))
         # Tell them, so their own list stops offering buttons that would now be
         # refused — and starts offering one that would not.
