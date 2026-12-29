@@ -373,8 +373,8 @@ Identities are free, so a signature says who speaks and nothing about how many
 of them there are. Both books share one policy, and it takes two arguments: the
 **source** of a record (whose link, or whose answer, brought it) and a **rank**
 the node gives (`CHOSEN`: ours, linked, or picked by the operator; `KNOWN`: a
-member, or something this node went looking for; `STRANGER`). Without them a book
-is a plain LRU of strangers.
+member; `ASKED`: came in answer to a question of ours, so whoever answered chose
+it; `STRANGER`). Without them a book is a plain LRU of strangers.
 
 - **Full**, a book evicts the lowest rank first, then from the source that
   brought most of it, then what has been quiet longest. A record heard again
@@ -382,7 +382,9 @@ is a plain LRU of strangers.
   to its author.
 - **Coming in**, one source may bring `_ADMIT_BURST` new records about strangers
   and then one per `_ADMIT_EVERY`. What is refused is not passed on either. Its
-  author files it again, and a lookup (`asked=True`) is never refused.
+  author files it again, and a lookup (`asked=True`) is never refused. A record
+  already held may be replaced by a newer one once per `_ADMIT_EVERY` whatever
+  its source has spent: a crowd on one link must not freeze the others' names.
 - **Going out**, at most eight records answer one key. All those held are
   considered, at the time of asking: by rank, the whole name before a prefix, one
   source after the other, one release once. The last `_OPEN_SEATS` are drawn at
@@ -393,6 +395,12 @@ is a plain LRU of strangers.
 
 The rank never asks for a certificate chain: a version 2 member has none.
 
+What a node published or installed is kept on disk and served (`ContentStore`,
+`keep=True`). It stops being kept when nothing here points at it any more: an app
+removed, or a version replaced (`MeshNode._let_go`), minus the parts another app
+is made of too. An app this node published itself stays on offer when its
+installed copy is removed.
+
 ### Asking (`dht.ask_all`, `dht.Merge`)
 
 A question goes to several nodes at once and **each answer is taken as it
@@ -400,8 +408,10 @@ comes**. It ends when all have answered, one second after a majority has (three
 at least), or when the budget is spent; a node that never answers delays nobody
 for longer than that and takes no other answer with it. The Kademlia lookup for
 closer nodes runs beside the questions to those already known, never before
-them. Among the answers the newest record about each thing wins, whatever order
-they came in.
+them, and the one second only starts once it is done and its nodes are asked:
+otherwise three quick empty answers hide what the nearest nodes hold. Among the
+answers the newest record about each thing wins, whatever order they came in,
+and one older than what our own book holds about the same node is left out.
 
 ## The package directory (who publishes what)
 

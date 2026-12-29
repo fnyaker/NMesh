@@ -783,6 +783,41 @@ const SCENARIOS = {
     check('once', !await why());
   },
 
+  // An address naming a part of the screen ends on that part, although what sits
+  // above it is filled in afterwards, and lets go as soon as the person scrolls.
+  async landing(page){
+    await page.emulateMedia({reducedMotion: 'reduce'});
+    const top = () => page.evaluate(() =>
+      Math.round(document.querySelector('[data-part="update"]').getBoundingClientRect().top));
+    const grow = async () => {
+      await page.evaluate(() => {
+        const late = document.createElement('div');
+        late.style.height = '700px';
+        document.querySelector('[data-part="look"]').before(late);
+        const below = document.createElement('div');
+        below.style.height = '3000px';
+        document.querySelector('[data-panel="settings"]').append(below);
+      });
+      await page.waitForTimeout(200);
+    };
+    await at(page, 'settings/update');
+    await grow();
+    const landed = await top();
+    check('the part asked for is where the page ends', landed >= 0 && landed < 200, landed);
+    await grow();
+    check('and stays there', Math.abs(await top() - landed) < 5, await top());
+    await page.mouse.move(600, 400);
+    await page.mouse.wheel(0, -300);
+    await page.waitForTimeout(200);
+    const moved = await top();
+    check('the person moves it', moved > landed + 200, moved);
+    const y = await page.evaluate(() => scrollY);
+    await page.evaluate(() => { document.querySelector('[data-panel="settings"]').append(
+      Object.assign(document.createElement('p'), {textContent: 'late'})); });
+    await page.waitForTimeout(200);
+    check('and is not taken back', await page.evaluate(() => scrollY) === y);
+  },
+
   // A restart is waited for, and the page comes back by itself.
   // Installing, going back and who may sign: each asks, names what and where, and
   // says how it ended rather than how it was hoped to.

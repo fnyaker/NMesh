@@ -7340,10 +7340,66 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
             "ts": doc["ts"],
             "installed_ts": int(time.time()),
         }
-        return meta if self._installed.record(meta) else None
+        before = self._installed.get(app_id_hex)
+        if not self._installed.record(meta):
+            return None
+        if before is not None and before.get("release_id") != meta["release_id"]:
+            self._let_go(before.get("release_id"))
+        return meta
 
     def uninstall_app(self, app_id_hex: str) -> bool:
-        return self._installed.remove(app_id_hex)
+        """Remove an app, and stop offering what installing it had this node
+        offer. One this node published itself stays on offer."""
+        held = self._installed.get(app_id_hex)
+        if not self._installed.remove(app_id_hex):
+            return False
+        for ident, raw in list(self._package_records.items()):
+            record = _pkg_parse(raw, self._identity.verify)
+            if (record is not None and not record["published"]
+                    and record["release"].hex() == held.get("release_id")):
+                self._package_records.pop(ident, None)
+                self._package_book.forget(ident)
+                self._persist_packages()
+                self._note_change("packages")
+        self._let_go(held.get("release_id"))
+        return True
+
+    def _app_values(self, release_id: bytes) -> set[bytes]:
+        """The keys of everything one release is made of, as far as it is here."""
+        keys = {release_id}
+        try:
+            doc = _app_parse_release(self._dht_store.get(release_id),
+                                     self._identity.verify)
+            keys.add(doc["root_key"])
+            root = _app_parse_root(self._dht_store.get(doc["root_key"]))
+            keys.update(bytes.fromhex(h) for h in root["chunks"])
+            keys.update(_app_chunk_keys(_app_parse_manifest(_app_reassemble_bytes(
+                root["size"], root["sha256"], root["chunks"],
+                self._dht_store.get))))
+        except (AppPackageError, TypeError, ValueError, KeyError):
+            pass                         # part of it is gone: the rest still goes
+        return keys
+
+    def _let_go(self, release: bytes | str | None) -> None:
+        """Stop keeping a release that is neither installed nor on offer here
+        any more, except the parts another one is made of too."""
+        try:
+            gone, *used = (
+                value if isinstance(value, bytes) else bytes.fromhex(value)
+                for value in (release, *(app["release_id"]
+                                         for app in self._installed.list())))
+        except (KeyError, TypeError, ValueError):
+            return                       # not told which: keeping it is harmless
+        for raw in self._package_records.values():
+            record = _pkg_parse(raw, self._identity.verify)
+            if record is not None:
+                used.append(record["release"])
+        if gone in used:
+            return
+        still = set().union(*map(self._app_values, used))
+        for key in self._app_values(gone) - still:
+            self._dht_store.release(key)
+        self._wake_state_writer()
 
     async def update_app(self, app_id_hex: str) -> dict | None:
         """Re-install an app if the catalog holds a newer signed release
@@ -8219,7 +8275,8 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
         merged = directories.Merge(
             key, _dir_decode,
             lambda raw: _dir_parse_claim(raw, self._identity.verify),
-            lambda claim: claim["node_id"], self._take_name_answer)
+            lambda claim: claim["node_id"], self._take_name_answer,
+            self._pseudo_book.newest)
         for raw in self._pseudo_book.get(key):
             merged.take(None, raw)
         await directories.ask_all(
@@ -8415,8 +8472,13 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
         ident = _pkg_entry_key(record)
         self._package_records[ident] = raw
         while len(self._package_records) > _PKG_OWN_MAX:
-            self._package_records.pop(next(iter(self._package_records)))
+            oldest = _pkg_parse(self._package_records.pop(
+                next(iter(self._package_records))), self._identity.verify)
+            if oldest is not None:
+                self._let_go(oldest["release"])
         self._package_book.offer(record, raw)
+        if before is not None and before["release"] != release:
+            self._let_go(before["release"])     # the version this one replaces
         self._persist_packages()
         self._note_change("packages")
         self._wake_directory_publish()
@@ -8457,7 +8519,7 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
         timeout."""
         merged = directories.Merge(
             key, _pkg_decode, self._parse_app_record,
-            _pkg_entry_key, self._take_package_answer)
+            _pkg_entry_key, self._take_package_answer, self._package_book.newest)
         for raw in self._package_book.get(key):
             merged.take(None, raw)
         await directories.ask_all(

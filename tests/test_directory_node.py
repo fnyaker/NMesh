@@ -207,3 +207,72 @@ async def test_version_1s_own_releases_stay_out(monkeypatch):
         assert len(node._package_book) == 0
     finally:
         await node.stop()
+
+
+async def test_a_name_given_up_is_not_found_again(monkeypatch):
+    """The newer claim is filed under the new name: nothing under the old one
+    contradicts a holder that kept what it had."""
+    node = _node()
+    identity, old = _claim("Alice", 1)
+    new = build_claim("Bob", identity.dsa_public_key, identity.sign, 2)
+    node._pseudo_book.offer(parse_claim(new, node._identity.verify), new)
+    _asks(node, monkeypatch, {NodeID(b"a" * 20): encode_claims([old])})
+    try:
+        assert await node.lookup_pseudo("alice") == []
+        assert [r["pseudo"] for r in await node.lookup_pseudo("bob")] == ["Bob"]
+    finally:
+        await node.stop()
+
+
+async def _install(node, publisher, name, files, ts):
+    info = await publisher.publish_store_app(name, str(ts), files, ts=ts)
+    for held in publisher._dht_store._held.values():
+        for key, value in held.items():
+            node._dht_store.put(key, value)
+    raw = publisher._dht_store.get(bytes.fromhex(info["release_id"]))
+    assert node._catalog.offer(raw, node._identity.verify)
+    meta = await node.install_app(info["app_id"])
+    node.sign_package_record(pkg_dir.KIND_APP, name, str(ts),
+                             bytes.fromhex(meta["release_id"]), bytes(32))
+    return info
+
+
+async def test_an_app_removed_is_neither_offered_nor_kept(tmp_path):
+    publisher, node = _node(), _node(tmp_path)
+    try:
+        shared = os.urandom(900)
+        chat = await _install(node, publisher, "Chat",
+                              {"a": b"chat only", "same": shared}, 1000)
+        draw = await _install(node, publisher, "Draw",
+                              {"b": b"draw only", "same": shared}, 1000)
+        kept = node._dht_store._kept
+        both = len(kept)
+        assert node.uninstall_app(chat["app_id"])
+        assert [r["name"] for r in node.find_packages("draw")] == ["Draw"]
+        assert not node.find_packages("chat") and len(node._package_records) == 1
+        assert bytes.fromhex(chat["release_id"]) not in kept
+        assert dht.content_key(b"chat only") not in kept
+        assert dht.content_key(shared) in kept           # Draw is made of it too
+        await _install(node, publisher, "Draw", {"b": b"new draw"}, 2000)
+        assert dht.content_key(b"draw only") not in kept and both > len(kept) > 0
+        assert node.uninstall_app(draw["app_id"]) and not kept
+        assert not node.uninstall_app(draw["app_id"])
+    finally:
+        await node.stop(); await publisher.stop()
+
+
+async def test_a_version_replaced_is_no_longer_kept(tmp_path):
+    node = _node(tmp_path)
+    try:
+        for version in range(3):
+            await node.publish_store_app("Chat", str(version),
+                                         {"a": b"version %d" % version}, ts=version + 1)
+        kept = node._dht_store._kept
+        assert [dht.content_key(b"version %d" % v) in kept
+                for v in range(3)] == [False, False, True]
+        info = node.catalog_list()[0]
+        assert await node.install_app(info["app_id"])
+        assert node.uninstall_app(info["app_id"])        # published here: it stays
+        assert dht.content_key(b"version 2") in kept and node._package_records
+    finally:
+        await node.stop()

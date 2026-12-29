@@ -586,6 +586,86 @@
     ]
   },
   {
+    "id": "directory-empty-answers",
+    "what": "Three quick empty answers end a search before the nodes nearest the key are asked.",
+    "file": "src/dht.py",
+    "old": "            if (finding is None and result.quorum\n",
+    "new": "            if (result.quorum\n",
+    "tests": [
+      "tests/test_directory_bounds.py::TestAsking::test_empty_answers_do_not_end_it_before_the_nearest_are_asked"
+    ]
+  },
+  {
+    "id": "directory-frozen-name",
+    "what": "Strangers who spend a link's allowance keep everybody else's older record in force.",
+    "file": "src/dht.py",
+    "old": "                and (current is None or now - current[\"moved\"] < _ADMIT_EVERY)\n",
+    "new": "",
+    "tests": [
+      "tests/test_directory_bounds.py::TestFillingTheNames::test_a_name_already_held_moves_on_whatever_its_link_has_spent"
+    ]
+  },
+  {
+    "id": "directory-answered-member",
+    "what": "Whoever answers a question makes members of the identities it invents.",
+    "file": "src/dht.py",
+    "old": "return max(rank, ASKED) if entry[\"asked\"]",
+    "new": "return max(rank, KNOWN) if entry[\"asked\"]",
+    "tests": [
+      "tests/test_directory_bounds.py::TestFillingTheNames::test_an_answer_does_not_make_a_member_of_whoever_is_in_it"
+    ]
+  },
+  {
+    "id": "directory-old-name",
+    "what": "A name a node gave up is still found under it.",
+    "file": "src/dht.py",
+    "old": "                or row[\"record\"][\"ts\"] >= self._newest(ident)]",
+    "new": "                or True]",
+    "tests": [
+      "tests/test_directory_node.py::test_a_name_given_up_is_not_found_again"
+    ]
+  },
+  {
+    "id": "app-removed-still-kept",
+    "what": "An app removed goes on being kept and served.",
+    "file": "src/node.py",
+    "old": "        self._let_go(held.get(\"release_id\"))\n",
+    "new": "",
+    "tests": [
+      "tests/test_directory_node.py::test_an_app_removed_is_neither_offered_nor_kept"
+    ]
+  },
+  {
+    "id": "app-removed-still-offered",
+    "what": "An app removed goes on being offered to the network.",
+    "file": "src/node.py",
+    "old": "                self._package_records.pop(ident, None)\n                self._package_book.forget(ident)\n",
+    "new": "",
+    "tests": [
+      "tests/test_directory_node.py::test_an_app_removed_is_neither_offered_nor_kept"
+    ]
+  },
+  {
+    "id": "app-shared-parts",
+    "what": "Removing an app loses the parts another one is made of too.",
+    "file": "src/node.py",
+    "old": "        for key in self._app_values(gone) - still:\n",
+    "new": "        for key in self._app_values(gone):\n",
+    "tests": [
+      "tests/test_directory_node.py::test_an_app_removed_is_neither_offered_nor_kept"
+    ]
+  },
+  {
+    "id": "app-replaced-kept",
+    "what": "Every version replaced stays on disk, until ours no longer fit.",
+    "file": "src/node.py",
+    "old": "            self._let_go(before[\"release\"])     # the version this one replaces\n",
+    "new": "            pass\n",
+    "tests": [
+      "tests/test_directory_node.py::test_a_version_replaced_is_no_longer_kept"
+    ]
+  },
+  {
     "id": "dht-fill",
     "what": "One link's values push out everybody's, ours first.",
     "file": "src/dht.py",

@@ -912,5 +912,25 @@
     "tests": [
       "tests/test_console_browser.py::test_driving_another_machine"
     ]
+  },
+  {
+    "id": "part-pushed-down",
+    "what": "An address naming a part of a screen ends above it once the page has filled in.",
+    "file": "src/webassets/ui.py",
+    "old": "    watch.observe(panel);\n",
+    "new": "",
+    "tests": [
+      "tests/test_console_browser.py::test_driving_another_machine[landing]"
+    ]
+  },
+  {
+    "id": "part-held-for-good",
+    "what": "A page landed on one of its parts takes the person back to it when they scroll.",
+    "file": "src/webassets/ui.py",
+    "old": "    moved.forEach((name) => addEventListener(name, release, true));\n",
+    "new": "",
+    "tests": [
+      "tests/test_console_browser.py::test_driving_another_machine[landing]"
+    ]
   }
 ]

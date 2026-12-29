@@ -53,8 +53,9 @@ _KEEP_ENTRIES = 8192
 _KEPT_NAME = re.compile(r"[0-9a-f]{%d}" % (KEY_LEN * 2))
 
 # How much a record is worth keeping, decided by the node and only by it.
-CHOSEN = 2        # ours, or somebody this operator picked or is linked to
-KNOWN = 1         # a member of the network, or something this node asked for
+CHOSEN = 3        # ours, or somebody this operator picked or is linked to
+KNOWN = 2         # a member of the network
+ASKED = 1         # came in answer to a question of ours: whoever answered chose it
 STRANGER = 0      # an identity anybody can make
 
 # New records one link may bring us about strangers: a burst for a meeting with
@@ -379,7 +380,7 @@ class SignedBook:
                 rank = int(self.rank(entry))
             except Exception:            # noqa: BLE001 — never fail a receive loop
                 rank = STRANGER
-        return max(rank, KNOWN) if entry["asked"] else rank
+        return max(rank, ASKED) if entry["asked"] else rank
 
     # -- mutation -----------------------------------------------------------
 
@@ -405,9 +406,15 @@ class SignedBook:
                 if raw == current["raw"]:
                     self._seen_again(current, source, asked)
                 return False             # older or replayed — what we hold stands
+        # One already held may move on at the pace of the allowance whatever its
+        # source has spent: a crowd arriving by the same link would otherwise
+        # keep everybody else's older record in force.
+        now = self._clock()
         if (source is not None and self._rank(entry) == STRANGER
+                and (current is None or now - current["moved"] < _ADMIT_EVERY)
                 and not self._admission.allow(source)):
             return False
+        entry["moved"] = now if current is not None else now - _ADMIT_EVERY
         if current is not None:
             entry["since"] = current["since"]
             entry["contradicted"] = current["contradicted"]
@@ -575,6 +582,11 @@ class SignedBook:
             entries = sorted(kept, key=lambda entry: order[entry["id"]])
         return entries
 
+    def newest(self, ident: bytes) -> int:
+        """When the record held about this was signed; 0 without one."""
+        entry = self._entries.get(ident)
+        return entry["ts"] if entry is not None else 0
+
     def __len__(self) -> int:
         return len(self._entries)
 
@@ -616,7 +628,10 @@ async def ask_all(first, more, ask, absorb, *, budget: float,
 
     Ends when everybody has answered, or ``budget`` seconds after it began, or
     ``settle`` seconds after a majority (and ``quorum``) has: a mute node delays
-    nobody and takes nothing with it. Never raises for what a node did."""
+    nobody and takes nothing with it. That clock never starts before ``more`` is
+    done and its nodes are counted: they are the nearest to the key, and a few
+    empty answers from ``first`` must not end it without them. Never raises for
+    what a node did."""
     result = Answers()
     loop = asyncio.get_running_loop()
     deadline = loop.time() + budget
@@ -663,7 +678,8 @@ async def ask_all(first, more, ask, absorb, *, budget: float,
                     absorb(node, future.result())
                 except Exception:        # noqa: BLE001 — one bad answer, not all
                     pass
-            if result.quorum and result.answered >= quorum:
+            if (finding is None and result.quorum
+                    and result.answered >= quorum):
                 deadline = min(deadline, loop.time() + settle)
                 quorum = limit + 1       # the clock is started once
     finally:
@@ -683,12 +699,14 @@ class Merge:
     newest record about each thing wins **whatever order they came in**: a node
     that kept an old one, on purpose or not, takes nobody back to it."""
 
-    def __init__(self, key: bytes, decode, parse, ident, offer=None) -> None:
+    def __init__(self, key: bytes, decode, parse, ident, offer=None,
+                 newest=None) -> None:
         self._key = key
         self._decode = decode
         self._parse = parse
         self._ident = ident
         self._offer = offer
+        self._newest = newest
         self._parsed: dict[bytes, dict | None] = {}
         self._found: dict[bytes, dict] = {}
 
@@ -724,8 +742,13 @@ class Merge:
 
     def results(self) -> list[dict]:
         """``{record, raw, voices}`` per thing found, ``voices`` being how many
-        nodes gave that very record. Most voices first."""
+        nodes gave that very record. Most voices first.
+
+        One our book holds a newer record about is left out: that newer one may
+        well be filed under another key, a node having changed its name."""
         rows = [{**row, "voices": len(row["voices"])}
-                for row in self._found.values()]
+                for ident, row in self._found.items()
+                if self._newest is None
+                or row["record"]["ts"] >= self._newest(ident)]
         rows.sort(key=lambda row: (-row["voices"], -row["record"]["ts"]))
         return rows

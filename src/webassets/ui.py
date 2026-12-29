@@ -2109,11 +2109,25 @@ const ROUTER = {
   },
   // Not on every visit: only when the address asks for a part of the screen.
   reveal(panel){
+    if(this.release) this.release();
     if(!panel || !this.part) return;
     const part = $$("[data-part]", panel).find((el) => el.dataset.part === this.part);
     if(!part) return;
     if(part.tagName === "DETAILS") part.open = true;
-    if(part.scrollIntoView) part.scrollIntoView({block: "start"});
+    if(!part.scrollIntoView) return;
+    const place = () => part.scrollIntoView({block: "start"});
+    place();
+    // What sits above it is still being filled in and pushes it down: held in
+    // place for a moment, or until the person moves the page themselves.
+    if(typeof ResizeObserver === "undefined") return;
+    const watch = new ResizeObserver(place), moved = ["wheel", "touchstart", "pointerdown", "keydown"];
+    const release = this.release = () => {
+      watch.disconnect(); clearTimeout(timer); this.release = null;
+      moved.forEach((name) => removeEventListener(name, release, true));
+    };
+    const timer = setTimeout(release, 4000);
+    moved.forEach((name) => addEventListener(name, release, true));
+    watch.observe(panel);
   },
   title(){
     const button = $$("[data-tab]").find((b) => b.dataset.tab === this.section);

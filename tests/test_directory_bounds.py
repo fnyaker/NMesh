@@ -12,7 +12,7 @@ import pytest
 
 from src import dht, pkg_dir
 from src.app_package import content_key
-from src.dht import (Admission, CHOSEN, KNOWN, STRANGER, ContentStore,
+from src.dht import (Admission, ASKED, CHOSEN, KNOWN, STRANGER, ContentStore,
                      MAX_VALUE, Merge, ask_all)
 from src.pkg_dir import PackageBook, PackageStore, name_key, release_key
 from src.pseudo_dir import PseudoBook, dir_key, dir_keys
@@ -87,6 +87,30 @@ class TestFillingTheNames:
         clock.now += dht._ADMIT_EVERY
         assert book.offer(*name("later"), A)
         assert not book.offer(*name("too soon"), A)
+
+    def test_a_name_already_held_moves_on_whatever_its_link_has_spent(self):
+        clock = Clock()
+        book = PseudoBook(clock=clock)
+        claim, raw = name("before")
+        node = claim["node_id"]
+        book.offer(claim, raw, A)
+        for i in range(400):
+            book.offer(*name(f"n{i}"), A)
+        assert book.offer(*name("after", ts=2, node=node), A)
+        assert not book.offer(*name("at once again", ts=3, node=node), A)
+        clock.now += dht._ADMIT_EVERY
+        for i in range(400):
+            book.offer(*name(f"m{i}"), A)
+        assert book.offer(*name("later", ts=4, node=node), A)
+
+    def test_an_answer_does_not_make_a_member_of_whoever_is_in_it(self):
+        member = name("member")
+        book = PseudoBook(max_nodes=5, rank=knows(member[0]["node_id"]))
+        book.offer(*member, A)
+        for i in range(20):
+            book.offer(*name(f"n{i}"), A, asked=True)
+        assert book.pseudo_of(member[0]["node_id"]) == "member"
+        assert STRANGER < ASKED < KNOWN < CHOSEN
 
     def test_known_nodes_and_what_we_asked_for_cost_no_allowance(self):
         friend = name("friend")
@@ -490,6 +514,14 @@ class TestAsking:
         got, report, _ = await self._ask({"a": (0, b"a"), "b": (0, b"b")},
                                          first=["a"], more=found())
         assert got == {"a": b"a", "b": b"b"} and report.asked == 2
+
+    async def test_empty_answers_do_not_end_it_before_the_nearest_are_asked(self):
+        async def found():
+            await asyncio.sleep(0.2)
+            return ["nearest"]
+        nodes = {i: (0, b"") for i in range(3)} | {"nearest": (0.05, b"x")}
+        got, _, _ = await self._ask(nodes, first=[0, 1, 2], more=found(), settle=0.1)
+        assert got["nearest"] == b"x"
 
     async def test_room_is_left_for_those_found_later(self):
         async def found():
