@@ -127,7 +127,7 @@ receive loop has not taken yet.
 
 ## 5. Per-remote-node tables (first pass)
 
-`MeshNode.__init__` holds 89 containers. Every one keyed by something the network
+Every table of `MeshNode` keyed by something the network
 chooses is bounded: the rate tables share `_gossip_allowed` (≤ `_MAX_PEERS`
 keys), the E2E tables `_MAX_PENDING_TARGETS`, `_MAX_PENDING_PER_TARGET` and
 `_MAX_E2E_SESSIONS`, the rest by their own `_…_TRACKED`/`_…_MAX`. Two costs to

@@ -94,15 +94,16 @@ Kademlia with 160 buckets. `NodeEntry` = `node_id`, `addresses`, `dsa_pub`,
 The base concept is Kademlia, but routing is **medium-agnostic** and **on
 demand** rather than a blind XOR hop:
 
-- `_forward_packet` (see `protocol.md`): a direct peer > the **observed return
-  path** (`_route_hints`, see below) > the nearest XOR neighbour > acquiring the
+- `_forward_packet` (see `protocol.md`): a direct peer > a **measured** first hop >
+  with none measured, the **observed return path** (`_route_hints`, see below) > the
+  nearest XOR neighbour > acquiring the
   route **in a background task**. We prefer a route that is actually reachable
   to a theoretical XOR hop — crucial across network boundaries where only some
   nodes have reachability.
 - `_ensure_route_to(target)`: returns an authenticated peer towards `target`,
   establishing one if needed. Order: an existing peer → if absent from the
-  table, `_kademlia_lookup` → `_connect_routing` (tries the known addresses,
-  IPv6 first) → if no address is reachable, `_meet` (both ends look for a way
+  table, `_kademlia_lookup` → `_connect_routing` (tries the known addresses, best
+  score first, see `transports.md`) → if no address is reachable, `_meet` (both ends look for a way
   through their boxes, see `transports.md`).
 - `_kademlia_lookup(target)`: a bounded iterative `FIND_NODE`
   (`_KAD_LOOKUP_TIMEOUT`, `_KAD_LOOKUP_MAX_ROUNDS` = 10), aggregating
@@ -134,12 +135,10 @@ called from the receive loop (`_handle_find_node`, `_handle_find_value`,
 **Everything addressed to a `node id` is routable** and relayed hop by hop
 (`_forward_packet`, greedily towards the target while excluding the peer the
 packet came from — on a chain this degenerates into "pass it to the other
-neighbour") up to the recipient, over **any medium**. Routable: `DATA`,
-`E2E_HANDSHAKE`/`_ACK`, `ECHO_REQUEST`/`_REPLY`, **and the whole Kademlia/DHT
-control plane** — `FIND_NODE`/`FOUND_NODE`, `STORE`/`FIND_VALUE`/`FOUND_VALUE`,
-`DIR_STORE`/`DIR_FIND`/`DIR_FOUND`. Still **direct** (one authenticated hop):
-`PING`/`PONG` (per-link keepalive), and catalogue gossip
-(re-stamped at every hop).
+neighbour") up to the recipient, over **any medium**: application data and its
+handshake, and the whole Kademlia/DHT control plane. Which types are routable and
+which stay direct (one authenticated hop) is listed once, under *Groupings* in
+[`protocol.md`](protocol.md#type-table-srcmeshmessagespy).
 
 ### A copy that comes back round a cycle is sent another way (`_reroute_looped`)
 
@@ -207,7 +206,8 @@ dead end.
   `packet.src_id → ingress peer`. A peer reachable **directly** gets no entry
   (the direct link is already the shortest).
 - `_route_candidates` puts that first hop **at the front**, unless a direct link
-  to the target exists — that one always wins. The rest of the list (neighbours
+  to the target exists or a first hop has been measured towards it — those win. The
+  rest of the list (neighbours
   sorted by XOR) follows, so a send that fails keeps walking down the list.
 - Bounded (`_ROUTE_HINT_MAX = 256`, FIFO eviction) and dated
   (`_ROUTE_HINT_TTL`).
@@ -497,12 +497,14 @@ even with no common direct peer.
 ### The two regimes (`_maintain_neighbors`)
 
 The cycle runs every `_NEIGHBOR_REFRESH = 30 s` (at startup through `start()`,
-then in a loop), but what it does depends on what we already hold:
+then in a loop); one that turns up nothing new doubles the wait, up to
+`_NEIGHBOR_IDLE_MAX = 300 s`, and an event may shorten it to no less than
+`_NEIGHBOR_MIN_INTERVAL = 5 s`. What it does depends on what we already hold:
 
 - **Searching** — while the node holds **fewer than `_NEIGHBOR_FLOOR = 3` live
   authenticated links**: a `kad_lookup` on its own id to refresh its
   neighbourhood, then a directed dial of the `_NEIGHBOR_TARGET = 5` XOR-nearest
-  entries it has no session with (`_connect_routing`, IPv6 then IPv4). It is a
+  entries it has no session with (`_connect_routing`). It is a
   directed dial, not a broadcast.
 - **Quiet** — as soon as `_NEIGHBOR_FLOOR` links are held *and the leaf set is
   linked and unchanged* (below): no lookup, no dial, bar promotions and fingers. A
@@ -993,7 +995,8 @@ rather than waiting for the periodic keepalive:
   convergence. It never raises.
 - Triggers (`_announce_addresses_soon`, fire-and-forget from a sync context):
   `_on_network_change` (public/local IP), `_handle_observed_addr` (a new observed
-  address), `add_listen` / `remove_listen`.
+  address), a public address configured, confirmed or withdrawn, and `add_listen` /
+  `remove_listen` (which await it).
 - The receiving peer, through `_handle_ping`, does
   `_routing.add(src, advertised_uris)` → it knows the new address. More distant
   nodes learn it lazily through a Kademlia lookup (`FIND_NODE`) — the normal

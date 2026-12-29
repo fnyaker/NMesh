@@ -65,12 +65,15 @@ a peer is the reputation book, fed by what this node **saw itself**
 
 * **The node**, for the few conditions it is certain about — a peer whose
   standing crossed (so a peer this node has stopped enduring is a sentence an
-  operator gets without having started a recording), and every failure a guard
-  swallows (`src/faults.py`), keyed by where it happened.
+  operator gets without having started a recording), every failure a guard
+  swallows (`src/faults.py`), keyed by where it happened, an address it cannot
+  listen on (`listen:<uri>`), and what the network's signed documents say that a
+  person must know (`network:*`, `src/mesh/network.py`): this machine was banned,
+  two answers contradict each other, a network has to be chosen.
 * **The launcher**, for what it could not open and is still trying to: the
   console's address, a listener, the connector's port, a program to launch, a
   damaged console file (`launcher.*`, `console.*`). The entry is dropped when the
-  thing opens.
+  thing opens. It also raises `updates`, for an update that failed.
 * **An app**, over the connector (`_NOTIFY`, and `ConnectorClient.notify`). Only
   chat knows what "too many failed uploads" means for chat, exactly as only chat
   knows what abuse means for chat. The node attributes the notice — the key is
@@ -87,5 +90,5 @@ control plane carries `alerts.list`, `alerts.ack` and `alerts.drop`, all
 remotely reachable — a node that has a problem is exactly the node an operator is
 not sitting in front of.
 
-The console renders it as one card on the overview, above everything else, with
+The console renders it as one card on Home, absent while the board is empty, with
 the count of *problems* and "N times" on the row that repeated.
