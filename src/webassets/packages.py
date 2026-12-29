@@ -137,19 +137,23 @@ const PACKAGES = {
     }
   },
 
+  // A machine from before 0.5.0 also files its own program here. That is a
+  // version, installed from Settings and never from a package.
+  apps: (ok, data) => ok ? (data.results || []).filter((row) => row.kind !== "core") : [],
+
   // Asking what this node already knows and asking the *network* are two
   // operations, not one flag: the second costs a Kademlia round plus a query
   // to every target it finds, and the node gives them different ceilings.
   async search(query, wide){
     const {ok, data} = await this.op(wide ? "packages.lookup" : "packages.search",
                                      {query});
-    return ok ? (data.results || []) : [];
+    return this.apps(ok, data);
   },
 
   async forNode(id, wide){
     const {ok, data} = await this.op(wide ? "packages.lookup" : "packages.held",
                                      {node:id});
-    return ok ? (data.results || []) : [];
+    return this.apps(ok, data);
   },
 
   // The record, as the node holds it — never the descriptor it points at. The
@@ -163,11 +167,8 @@ const PACKAGES = {
   // could say, whatever had actually gone wrong.
   async read(id){
     const {ok, data, error} = await this.op("packages.entry", {record:id});
+    if(ok && data.kind === "core") return {error: t("pkg.program_elsewhere")};
     return ok ? {row:data} : {error};
-  },
-
-  kindLabel(row){
-    return t(row.kind === "core" ? "pkg.program_of_the_machine" : "pkg.app");
   },
 
   // The one sentence a record makes. "Serves" is not a lesser version of
@@ -182,10 +183,9 @@ const PACKAGES = {
   hitHTML(row){
     return '<button class="pkg-hit" data-pkg-open="' + esc(row.id) + '">' +
       '<span class="pkg-mark" aria-hidden="true">' +
-        icon(row.kind === "core" ? "server" : "window") + "</span>" +
+        icon("window") + "</span>" +
       '<span class="grow"><b>' + esc(row.name) + "</b>" +
-      '<span class="tiny">' + esc(row.version) + " · " +
-        esc(this.kindLabel(row)) + '<span class="only-expert"> · ' +
+      '<span class="tiny">' + esc(row.version) + '<span class="only-expert"> · ' +
         esc(this.roleLabel(row)) + "</span></span></span>" +
       (row.equivocated ? badge(t("pkg.two_contents_one_version"), "danger") : "") +
       (row.trusted ? badge(t("pkg.trusted_key"), "ok") : "") +
@@ -204,7 +204,7 @@ const PACKAGES = {
 
   cardHTML(row, options){
     const opts = options || {};
-    const badges = [badge(this.kindLabel(row))];
+    const badges = [];
     if(row.trusted) badges.push(badge(t("pkg.trusted_key"), "ok"));
     if(row.mine) badges.push(badge(t("pkg.this_machine")));
     if(row.equivocated) badges.push(badge(t("pkg.two_contents_one_version"), "danger"));
@@ -221,7 +221,7 @@ const PACKAGES = {
     return '<div class="pkg-card" data-pkg-id="' + esc(row.id) + '">' +
       '<div class="pkg-head">' +
         '<span class="pkg-mark" aria-hidden="true">' +
-          icon(row.kind === "core" ? "server" : "window") + "</span>" +
+          icon("window") + "</span>" +
         '<span class="grow"><div class="pkg-title">' + esc(row.name) +
           ' <span class="muted">' + esc(row.version) + "</span></div>" +
         '<div class="pkg-sub">' + badges.join("") + "</div></span>" +
@@ -245,8 +245,7 @@ const PACKAGES = {
     const said = [];
     if(row.equivocated) said.push('<p class="msg error">' + esc(t("pkg.conflict_explained")) + "</p>");
     const why = !row.published ? "pkg.passed_on_explained"
-      : row.kind === "core" || row.trusted ? "" : "pkg.app_needs_no_key";
-    if(row.kind === "core") said.push("<p>" + esc(t("pkg.program_elsewhere")) + "</p>");
+      : row.trusted ? "" : "pkg.app_needs_no_key";
     if(why) said.push('<p class="muted small">' + esc(t(why)) + "</p>");
     return said.join("");
   },
@@ -265,12 +264,10 @@ const PACKAGES = {
     // It is a button on the channel now, like everything else here.
     buttons.push('<button data-pkg-act="download">' + icon("arrowDown") +
       esc(t("pkg.download")) + "</button>");
-    if(row.kind !== "core"){
-      buttons.push('<button class="primary" data-pkg-act="install">' +
-        esc(t("pkg.install")) + "</button>");
-      if(row.published && !row.trusted)
-        buttons.push('<button data-pkg-act="trust">' + esc(t("pkg.trust_its_key")) + "</button>");
-    }
+    buttons.push('<button class="primary" data-pkg-act="install">' +
+      esc(t("pkg.install")) + "</button>");
+    if(row.published && !row.trusted)
+      buttons.push('<button data-pkg-act="trust">' + esc(t("pkg.trust_its_key")) + "</button>");
     if(!opts.hideOpen)
       buttons.push('<button data-pkg-act="page">' + esc(t("pkg.open_on_its_own")) + "</button>");
     return '<div class="pkg-actions">' + buttons.join("") + "</div>";
@@ -280,15 +277,13 @@ const PACKAGES = {
   // *package*, so the box is ticked on whichever copy of it an operator opens.
   watchHTML(row, opts){
     const sub = row.subscription || null;
-    // Followed by an older version of this page: it can still be stopped.
-    if(opts.hideWatch || row.kind === "core" && !sub) return "";
+    if(opts.hideWatch) return "";
     return '<div class="pkg-watch">' +
       '<label class="check"><input type="checkbox" data-pkg-act="watch"' +
         (sub ? " checked" : "") + "><span>" + esc(t("pkg.follow_new_versions")) + "</span></label>" +
-      (row.kind === "core" ? "" :
-        '<label class="check"><input type="checkbox" data-pkg-act="auto"' +
+      '<label class="check"><input type="checkbox" data-pkg-act="auto"' +
         (sub && sub.auto ? " checked" : "") + (sub ? "" : " disabled") +
-        "><span>" + esc(t("pkg.install_them_without_asking")) + "</span></label>") + "</div>";
+        "><span>" + esc(t("pkg.install_them_without_asking")) + "</span></label></div>";
   },
 
   // -- acting on a card ----------------------------------------------------
@@ -441,7 +436,7 @@ const PACKAGES = {
     });
     if(!agreed) return;
     setMessage("pkg-status", t("pkg.fetching_and_verifying"));
-    const {ok, error} = await this.op("packages.install", {record:row.id, confirm:true});
+    const {ok, error} = await this.op("packages.install", {record:row.id, release:row.release, confirm:true});
     if(!ok){
       setMessage("pkg-status", error || t("pkg.install_failed"), true);
       return;

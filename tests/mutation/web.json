@@ -80,17 +80,6 @@
     ]
   },
   {
-    "id": "TA3",
-    "what": "An update installs whatever the release ships, data/ and .venv/ included.",
-    "file": "src/updater.py",
-    "old": "    incoming = [entry for entry in REPLACE_ENTRIES\n",
-    "new": "    incoming = [entry for entry in os.listdir(source)\n",
-    "tests": [
-      "tests/test_updater.py::TestApply::test_never_touches_state_or_the_virtualenv",
-      "tests/test_updater.py::TestApplyingVerifiedFiles::test_state_and_the_virtualenv_are_untouched"
-    ]
-  },
-  {
     "id": "TA4-needs",
     "what": "The image published as latest no longer waits for the suite.",
     "file": ".github/workflows/ci.yml",
@@ -846,10 +835,10 @@
   },
   {
     "id": "package-replaces-program",
-    "what": "The page of a package offers to replace the program, and to trust its key for that.",
+    "what": "The program an older machine files as a package can be opened and installed like an app.",
     "file": "src/webassets/packages.py",
-    "old": "    if(row.kind !== \"core\"){",
-    "new": "    if(true){",
+    "old": "    if(ok && data.kind === \"core\") return {error: t(\"pkg.program_elsewhere\")};\n",
+    "new": "",
     "tests": [
       "tests/test_people_pages.py"
     ]
@@ -882,6 +871,46 @@
     "new": "",
     "tests": [
       "tests/test_console_browser.py::test_driving_another_machine[standing]"
+    ]
+  },
+  {
+    "id": "pinned-key-is-found",
+    "what": "Taking back a key that is not pinned is answered as done.",
+    "file": "src/control/modules/packages.py",
+    "old": "        if not self._ask(on_loop(change, *args), _READ):",
+    "new": "        if self._ask(on_loop(change, *args), _READ) is None:",
+    "tests": [
+      "tests/test_control_plane.py::TestPackages::test_the_pinned_keys_are_read_from_afar_and_decided_with_govern"
+    ]
+  },
+  {
+    "id": "app-key-old-way",
+    "what": "A key of an older machine is taken back with an operation it does not have, and stays accepted.",
+    "file": "src/webassets/console_publishing.py",
+    "old": "oldPackages() ? \"releases.untrust\" : \"packages.untrust\"",
+    "new": "\"packages.untrust\"",
+    "tests": [
+      "tests/test_console_browser.py::test_driving_another_machine"
+    ]
+  },
+  {
+    "id": "restart-asks-with-no-word",
+    "what": "After an update the page asks for the password as if the session had just been lost, and says nothing of the restart.",
+    "file": "src/webassets/console_settings.py",
+    "old": "  AWAITED.set(!CONTEXT.node);\n",
+    "new": "",
+    "tests": [
+      "tests/test_console_browser.py::test_driving_another_machine"
+    ]
+  },
+  {
+    "id": "trial-shown-for-ever",
+    "what": "A version that has proved itself is still said to be on trial, until the page is loaded again.",
+    "file": "src/webassets/console_settings.py",
+    "old": "(!!doc.busy || doc.state === \"trial\")",
+    "new": "!!doc.busy",
+    "tests": [
+      "tests/test_console_browser.py::test_driving_another_machine"
     ]
   }
 ]

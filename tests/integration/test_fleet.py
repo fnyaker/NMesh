@@ -429,7 +429,7 @@ class TestControlFrameOverRealMesh:
         try:
             channel = self._channel(operator, agent)
             reply = await asyncio.to_thread(
-                channel.call, "releases.trust", {})
+                channel.call, "packages.trust", {})
             # Refused for the argument it is missing rather than for where it
             # came from, which is the whole difference the grant makes.
             assert reply.ok is False and reply.code == "bad_request"

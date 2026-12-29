@@ -184,7 +184,7 @@ book of them (`_MAX_NODES` entries, `_MAX_BOOK_BYTES` bytes, whichever binds
 first), plus at most eight proofs of the kind above. When the book is full,
 strangers go before nodes this one knows, and among strangers whoever sent most
 goes first: somebody making up names by the thousand pushes out their own. A freshly connected peer is sent at
-most `_PSEUDO_SYNC_MAX` claims, ours first; the rest arrives by gossip.
+most 48 claims it does not hold, ours first; the rest arrives by gossip or by a search.
 
 Gossip stops on its own: a node passes a claim on **only when it changed what it
 knew**, so a name that has finished spreading stops moving.

@@ -12,17 +12,14 @@ ceiling for both — the cheap question inherited the expensive one's, and neith
 could be given one that fits the relay. Apart, `search` and `held` answer a
 console managing this node, and `lookup` does not travel at all.
 
-Acting on a record — installing it, pinning the key that signed it, watching the
-package it names — stays local for the reason spelled out in
-:mod:`src.control.modules.releases`: what a node accepts for replacing its own
-programs is pinned by a human at that node, and installing is minutes of work
-rather than a call.
+Every package here is an **app**; the node's own program is the ``updates``
+module's. Acting on a record — installing it, pinning the key that signed it,
+watching the app it names — stays local: whose apps a node takes is decided by a
+human at that node, and installing is minutes of work rather than a call.
 """
 from __future__ import annotations
 
-from ... import updater
 from ...app_package import AppPackageError
-from ...core_release import ReleaseError
 from ...pkg_dir import PackageDirError
 from ...subscriptions import SubscriptionError
 from ..context import on_loop
@@ -58,15 +55,27 @@ class PackagesModule:
                   remote=True, background=True, timeout=_FETCH),
         operation("install", "Fetch, verify and install what a record names",
                   [param("record", "hex", limit=MAX_ID_HEX),
-                   param("confirm", "flag")],
+                   param("confirm", "flag"),
+                   param("release", "hex", limit=MAX_ID_HEX, required=False,
+                         default="")],
                   changes=True, govern=True, background=True,
                   timeout=_INSTALL),
         operation("trust", "Pin the key that signed this record's release",
                   [param("record", "hex", limit=MAX_ID_HEX),
                    param("confirm", "flag"),
-                   param("auto", "flag", required=False, default=False),
                    param("endorsed", "flag", required=False, default=False)],
                   changes=True, govern=True, timeout=_READ),
+        operation("publishers", "The app signing keys pinned here",
+                  remote=True, timeout=_READ),
+        operation("untrust", "Take a pinned key back",
+                  [param("publisher", "hex", limit=MAX_ID_HEX)],
+                  changes=True, govern=True, timeout=_READ),
+        operation("endorse", "Let a pinned key's signature count in a quorum",
+                  [param("publisher", "hex", limit=MAX_ID_HEX),
+                   param("endorsed", "flag")],
+                  changes=True, govern=True, timeout=_READ),
+        operation("subscriptions", "The apps this node watches",
+                  remote=True, timeout=_READ),
         operation("subscribe", "Watch the package a record names, or stop",
                   [param("record", "hex", limit=MAX_ID_HEX),
                    param("on", "flag", required=False, default=True),
@@ -85,8 +94,7 @@ class PackagesModule:
     def _ask(self, coro, timeout: float):
         return self._context.run(coro, timeout, "packages",
                                  mistakes=(AppPackageError, PackageDirError,
-                                           ReleaseError, SubscriptionError),
-                                 elsewhere=(updater.UpdateError,))
+                                           SubscriptionError))
 
     # -- asking ------------------------------------------------------------
 
@@ -130,18 +138,14 @@ class PackagesModule:
 
     # -- acting ------------------------------------------------------------
 
-    def op_install(self, record: str, confirm: bool) -> dict:
+    def op_install(self, record: str, confirm: bool, release: str) -> dict:
+        """``release`` is the one the person was shown."""
         if confirm is not True:
             raise ControlError("bad_request", "confirmation required")
-        result = self._ask(self._node.install_package(record), _INSTALL)
-        # A node release only takes effect when the node comes back on the tree
-        # just written; an app is live where it stands.
-        restarting = (self._context.restart()
-                      if result.get("restart_required") else False)
-        return {"ok": True, **result, "restarting": restarting}
+        return {"ok": True, **self._ask(self._node.install_package(
+            record, bytes.fromhex(release) if release else None), _INSTALL)}
 
-    def op_trust(self, record: str, confirm: bool, auto: bool,
-                 endorsed: bool) -> dict:
+    def op_trust(self, record: str, confirm: bool, endorsed: bool) -> dict:
         """Pin the key **inside** the record, never a hex string pasted in.
 
         It arrived with the signature it made, checked against it, so this is a
@@ -151,7 +155,24 @@ class PackagesModule:
             raise ControlError("bad_request", "confirmation required")
         return {"ok": True, "publisher": self._ask(
             on_loop(self._node.trust_package_signer, record,
-                    auto=auto, endorsed=endorsed), _READ)}
+                    endorsed=endorsed), _READ)}
+
+    def op_publishers(self) -> dict:
+        return {"publishers": self._ask(on_loop(self._node.app_publishers), _READ)}
+
+    def op_untrust(self, publisher: str) -> dict:
+        return self._pinned(self._node.unpin_app_publisher, publisher)
+
+    def op_endorse(self, publisher: str, endorsed: bool) -> dict:
+        return self._pinned(self._node.endorse_app_publisher, publisher, endorsed)
+
+    def _pinned(self, change, *args) -> dict:
+        if not self._ask(on_loop(change, *args), _READ):
+            raise ControlError("not_found", "this node has not pinned that key")
+        return {"ok": True}
+
+    def op_subscriptions(self) -> dict:
+        return {"subscriptions": self._ask(on_loop(self._node.subscriptions), _READ)}
 
     def op_subscribe(self, record: str, on: bool, auto: bool,
                      quorum: int) -> dict:

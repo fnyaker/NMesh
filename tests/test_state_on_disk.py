@@ -18,13 +18,13 @@ import pytest
 from src import app_perms, app_storage, config, faults, safe_file, session_store
 from src import state_file
 from src.app_catalog import InstalledApps
+from src.app_publishers import AppPublishers
 from src.app_registry import AppRegistry
 from src.app_storage import AppStorage
 from src.cert_store import CertStore
 from src.control.modules import settings
 from src.crypto import CryptoError, CryptoIdentity, SessionKey
 from src.node_id import NodeID
-from src.publisher_key import KeyStore, PublisherKeyError
 from src.session_store import SessionStore
 from src.subscriptions import Subscriptions
 
@@ -599,7 +599,8 @@ class TestSmallStores:
             assert rows["readstate.logs"] is True
 
     @pytest.mark.parametrize("make,change,holds", [
-        (Subscriptions, lambda s: s.add(1, "nmesh"), lambda s: len(s) == 1),
+        (Subscriptions, lambda s: s.add(2, "notes"), lambda s: len(s) == 1),
+        (AppPublishers, lambda s: s.add(b"p" * 40, "ada"), lambda s: len(s) == 1),
         (InstalledApps, lambda s: s.record({"app_id": "ab" * 8, "name": "x"}),
          lambda s: s.is_installed("ab" * 8)),
     ])
@@ -624,22 +625,6 @@ class TestSmallStores:
         path.write_bytes(before[:-1])
         assert not holds(make(str(path)))
         assert len(_kept(path)) == 1
-
-    def test_publisher_keys_and_their_labels(self, tmp_path, disk):
-        costs = {"n": 2, "r": 1, "p": 1}
-        keys = KeyStore(str(tmp_path))
-        row = keys.put(b"p" * 40, b"s" * 40, "pass", label="mine", **costs)
-        index = tmp_path / "index.json"
-        disk.breaks(index)
-        keys.put(b"q" * 40, b"s" * 40, "pass", label="other", **costs)
-        disk.heals()
-        assert keys.get(row["id"])["label"] == "mine"
-        disk.fills_up()
-        with pytest.raises(PublisherKeyError):
-            keys.put(b"p" * 40, b"s" * 40, "changed", **costs)
-        disk.is_freed()
-        from src import publisher_key
-        assert publisher_key.load(keys.path_for(row["id"]), "pass")[1] == b"s" * 40
 
 
 # ---------------------------------------------------------------------------

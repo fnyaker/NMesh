@@ -160,10 +160,11 @@ refusal shown when you click Update. The three cases:
 
 ### The node updates, then does not come back
 
-After an update **of NMesh** (Settings → Updates) the node replaces its own
-files and restarts. If it is managed by a service (`systemd`, OpenRC, launchd)
-it comes back on its own and the console says so. Otherwise the old version is
-kept: the post-update message gives the backup path.
+After an update **of NMesh** the node restarts on the new version. If that one dies
+three times, or does not find the mesh again within half an hour, the next start goes back
+to the version before; `nmeshctl updates status` says which runs and why. To go back by
+hand, or when the console does not answer:
+[`Docs/Updates/guide`](Docs/Updates/guide#going-back).
 
 ---
 

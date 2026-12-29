@@ -462,11 +462,15 @@ scenarios.what_an_install_did_stays_on_screen = async (browser, server) => {
 };
 // What replaces the program is a signed version, in Settings: not a package here.
 scenarios.nmesh_itself_is_not_installed_from_a_package = async (browser, server) => {
-  server.pkg.kind = "core";
+  // Only a machine from before 0.5.0 files one.
   const page = await pkg(browser, server);
-  check((await card(page)).includes("Settings, Updates"), "it says where");
-  for(const act of ["install", "trust", "watch", "auto"])
-    check(await page.locator(`[data-pkg-act="${act}"]`).count() === 0, act + " is offered");
+  server.pkg.kind = "core";
+  await page.evaluate(() => draw());
+  await until("the answer", () => text(page, "#view"), (seen) => seen.includes("Settings, Updates"));
+  check(await page.locator("[data-pkg-act]").count() === 0, "something is offered");
+  server.op["packages.held"] = () => ({results:[server.pkg, Object.assign({}, server.pkg, {id:B, kind:"app"})]});
+  check(await page.evaluate(async (node) => (await PACKAGES.forNode(node, false)).length, A) === 1,
+        "it is listed among the apps");
 };
 // A number of keys asked for elsewhere is not lowered by ticking a box here.
 scenarios.how_many_keys_must_agree_is_kept = async (browser, server) => {

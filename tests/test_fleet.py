@@ -2100,77 +2100,29 @@ def _close_shells(agent, operator):
 # Pre-authorisation (a provisioned machine coming online)
 # ---------------------------------------------------------------------------
 
-class TestPublishersTravelWithTheGrant:
-    """A machine installed from here has nobody to paste a publisher key into a
-    console. Whose signed code it accepts is settled at provisioning or never,
-    and it is the *operator's* answer — never the relay's."""
+class TestARequestFromBefore:
+    async def test_the_publishers_it_names_are_nobody_here(self, operator, agent,
+                                                           monkeypatch):
+        """0.4.x sent whose releases the new machine should take. It takes the
+        keys its program comes with, and the request is served all the same."""
+        installed = []
 
-    def _operator(self, listed):
-        peer = Peer()
-        peer.app._release_publishers = lambda: listed
-        return peer
+        async def install(host, _creds, *, preauth, **_kwargs):
+            installed.append((host, preauth))
+            return {"host": host, "ok": True}
 
-    def test_the_list_is_this_node_s_pins(self):
-        peer = self._operator([{"key": "ab" * 32, "name": "ops", "auto": False}])
-        assert peer.app.local_publishers() == [
-            {"key": "ab" * 32, "name": "ops", "auto": True}]
-
-    def test_the_new_machine_s_auto_flag_is_the_deployer_s_choice(self):
-        peer = self._operator([{"key": "ab" * 32, "name": "ops", "auto": True}])
-        assert peer.app.local_publishers(auto=False)[0]["auto"] is False
-
-    def test_a_node_that_cannot_answer_hands_over_nothing(self):
-        assert Peer().app.local_publishers() == []
-        broken = Peer()
-
-        def explode():
-            raise RuntimeError("no releases here")
-
-        broken.app._release_publishers = explode
-        assert broken.app.local_publishers() == []
-
-    async def test_a_request_carries_them_to_the_relay(self, operator, agent):
-        """The node running the SSH relays the list; it never adds to it."""
-        operator.app._release_publishers = lambda: [
-            {"key": "ab" * 32, "name": "ops", "auto": True}]
-        await enrol(operator, agent, caps=["provision"])
-        operator.take_sent()
-        await operator.app.request_provision(
-            agent.id, targets=[{"ip": "10.0.0.5"}], username="bob",
-            password="pw", publishers=operator.app.local_publishers())
-        (_target, payload), = operator.take_sent()
-        # type(1) ‖ alen(2) ‖ assertion ‖ json_body
-        alen = fleet._LEN.unpack_from(payload, 1)[0]
-        document = json.loads(payload[1 + fleet._LEN.size + alen:])
-        assert document["publishers"] == [
-            {"key": "ab" * 32, "name": "ops", "auto": True}]
-
-    async def test_a_provisioned_node_pins_what_it_was_given(self):
-        """The end of the hand-off: the document a new machine reads names the
-        publishers, and `scripts/nmesh_node.py` pins them before anything else."""
-        from scripts.nmesh_node import _pin_publishers
-
-        class _Node:
-            def __init__(self):
-                self.pinned = []
-
-            def trust_publisher(self, key, name="", auto=False):
-                if key == "bad":
-                    raise ValueError("not a key")
-                self.pinned.append((key, name, auto))
-
-        node = _Node()
-        assert _pin_publishers(node, {"publishers": [
-            {"key": "ab" * 32, "name": "ops", "auto": True},
-            {"key": "bad", "name": "junk", "auto": True},
-            {"key": "cd" * 32, "name": "", "auto": False},
-        ]}) == 2
-        assert node.pinned == [("ab" * 32, "ops", True),
-                               ("cd" * 32, "", False)]
-
-    async def test_a_document_with_no_publishers_pins_nothing(self):
-        from scripts.nmesh_node import _pin_publishers
-        assert _pin_publishers(object(), {}) == 0
+        async def invitation(_target):
+            return "", "", ""
+        monkeypatch.setattr(fleet_provision, "provision_host", install)
+        monkeypatch.setattr(fleet_provision, "build_payload", lambda _root: b"")
+        monkeypatch.setattr(agent.app, "_fresh_invitation", invitation)
+        await agent.app._run_provision(operator.id, "ab" * 8, {
+            "targets": [{"ip": "192.0.2.5"}], "username": "bob", "password": "pw",
+            "caps": ["status"], "mode": "user", "alone": True,
+            "publishers": [{"key": "ab" * 32, "name": "ops", "auto": True}]})
+        [(host, preauth)] = installed
+        assert host == "192.0.2.5" and preauth["capabilities"] == ["status"]
+        assert "publishers" not in preauth
 
 
 class TestPreauth:

@@ -168,9 +168,6 @@ function everything(op, result){
     reachable: {ok: true, why: 'internet'},
   });
   if(op === 'node.list') return {items: [machine(1), machine(2, {pseudo: ''})], total: 45};
-  if(op === 'keys.overview') return {
-    keys: [{id: id(1), label: 'team', origin: 'given', from: id(2), created: 3}],
-    incoming: [], outgoing: []};
   if(op === 'updates.keys') return {keys: [
     {key_id: id(1), name: 'Ada', from: 'release'}, {key_id: id(2), name: 'Bob', from: 'operator'},
     {key_id: id(3), name: '', from: 'operator'}]};
@@ -178,13 +175,13 @@ function everything(op, result){
     refused: [{version: '0.5.1', reason: 'odd', at: 1}], blocked: 'x', blocked_reason: 'odd',
     error: {code: 'install', reason: 'odd', at: 1},
     available: OFFER({notes: 'news', why: 'x', reason: 'odd', can_install: true})});
-  if(op === 'releases.overview') return Object.assign(result, {
-    publisher_key: 'key', check_minutes: 5, updatable: false, reason: 'read-only',
-    subscriptions: [{record: 'r1', name: 'tool', publisher: id(1), publisher_name: 'p', kind: 'app',
-      agreeing: 1, quorum: 2, version: '1.0', auto: true, held: true, state: 'held'}],
-    publishers: [{id: id(1), name: 'p', code: true, auto: true, endorsed: true},
-                 {id: id(2), name: '', code: false, auto: false, endorsed: false}],
-    log: [{version: '9.9', outcome: 'installed', at: 1}]});
+  if(op === 'packages.subscriptions') return {subscriptions: [
+    {id: id(5), name: 'tool', kind: 2, auto: true, quorum: 2, agreeing: 1,
+     package: {id: id(6), version: '1.0', signer_id: id(1), kind: 'app'}},
+    {id: id(7), name: 'other', kind: 2, auto: false, quorum: 1, agreeing: 0, package: null}]};
+  if(op === 'packages.publishers') return {publishers: [
+    {id: id(1), key: 'k', name: 'p', endorsed: true, code: false, added: 5},
+    {id: id(2), key: 'k', name: '', endorsed: false, code: false, added: 5}]};
   if(op === 'trace.status') return {status: {running: true, events: 4, capacity: 5, dropped: 2,
       started_at: 1, seconds_left: 9},
     summary: {window_seconds: 3, bytes_in: 1, bytes_out: 2, bits_per_second: 4000,
@@ -310,7 +307,7 @@ const SCENARIOS = {
   // A14. What was typed, shown or said about one machine stays with it.
   async left(page){
     await goFar(page);
-    const secrets = {'advanced/publishing': ['key-pass', 'key-path', 'program-key-text'],
+    const secrets = {'advanced/publishing': ['program-key-name', 'program-key-text', 'store-name'],
                      'settings': ['pw-current', 'pw-new', 'pseudo-input'],
                      'machines/add/invite': ['invite-address', 'invite-label'],
                      'machines/add/use': ['join-text'],
@@ -327,7 +324,7 @@ const SCENARIOS = {
     }
     check('there was something to forget', typed.length > 6, typed);
     await page.evaluate(() => {
-      setMessage('key-status', 'about garage'); setMessage('update-status', 'about garage');
+      setMessage('publisher-status', 'about garage'); setMessage('update-status', 'about garage');
       $('update-apply').hidden = false; $('modal').showModal();
       confirmHere({title: 'Forget it?', lines: []}).then((yes) => { window.ANSWER = yes; });
     });
@@ -582,11 +579,12 @@ const SCENARIOS = {
   // A17, A19. A success is said after the node said yes, and never otherwise.
   async refused(page){
     Object.assign(far.answer, UPDATED);
-    far.edit = (op, result) => ['node.state', 'updates.keys', 'updates.status', 'members.status'].includes(op)
+    far.edit = (op, result) => ['node.state', 'updates.keys', 'updates.status', 'members.status',
+      'packages.publishers', 'packages.subscriptions'].includes(op)
       ? everything(op, result) : null;
     ['trust.accept_change', 'trust.forgive', 'trust.untrust', 'trust.revoke',
      'updates.untrust', 'alerts.ack', 'alerts.drop', 'network.balance', 'node.restart',
-     'packages.subscribe', 'releases.unpin', 'releases.pin', 'pseudo.set', 'trace.set']
+     'packages.subscribe', 'packages.untrust', 'packages.endorse', 'pseudo.set', 'trace.set']
       .forEach((op) => { far.refuse[op] = 'garage says no to ' + op; });
     await goFar(page);
     const answered = async (name, screen, selector, op) => {
@@ -610,6 +608,10 @@ const SCENARIOS = {
     await answered('clear a complaint', 'advanced/trust', '[data-forgive]', 'trust.forgive');
     await answered('stop trusting', 'advanced/trust', '#roots-list button, #root-list button', 'trust.untrust');
     await answered('a signing key', 'advanced/publishing', '[data-program-key]', 'updates.untrust');
+    await answered('a key of an app', 'advanced/publishing', '[data-unpin]', 'packages.untrust');
+    await answered('whether it counts', 'advanced/publishing', '[data-endorse]', 'packages.endorse');
+    check('its switch is where it was', await page.locator('[data-endorse]').first().isChecked());
+    await answered('an app followed', 'advanced/publishing', '[data-watch-drop]', 'packages.subscribe');
     await answered('an alert seen', 'home', '[data-alert-ack]', 'alerts.ack');
     await answered('restart', 'settings', '[data-part="restart"] button', 'node.restart');
     await answered('a trace', 'advanced/diagnostics', '#trace-start', 'trace.set');
@@ -766,6 +768,19 @@ const SCENARIOS = {
     await page.evaluate(() => tick(false));
     await page.waitForSelector('#login:not(.hidden)');
     check('the sign-in page is shown', true);
+    const why = () => page.locator('#login-back').isVisible();
+    check('with nothing about a restart', !await why());
+    // A restart that was waited for ends the session too: that is said.
+    await page.evaluate(async () => { await CONTEXT.leave(); RETURNING.EVERY = 100; });
+    await Promise.all([page.waitForNavigation(), page.evaluate(() => { waitForReturn({uptime: 500}); })]);
+    await page.waitForSelector('#login:not(.hidden)');
+    check('after a restart the sign-in page says why', await why());
+    await page.unroute('**/api/control');
+    await page.fill('#password', password);
+    await page.press('#password', 'Enter');
+    await page.waitForSelector('#shell:not(.hidden)');
+    await page.evaluate(() => { SESSION.clear(); showGate(); });
+    check('once', !await why());
   },
 
   // A restart is waited for, and the page comes back by itself.
@@ -778,7 +793,7 @@ const SCENARIOS = {
       : op === 'node.state' ? Object.assign(result, {uptime, can_restart: true}) : null;
     far.answer['updates.status'] = far.answer['updates.check'] = {};
     await goFar(page);
-    await page.evaluate(() => { RETURNING.EVERY = 100; UPDATE.EVERY = 100; });
+    await page.evaluate(() => { RETURNING.EVERY = 100; UPDATE.EVERY = 100; UPDATE.TRIAL_EVERY = 100; });
     await at(page, 'settings');
     const card = () => text(page, '[data-part="update"]');
     const until = (words) => page.waitForFunction((wanted) =>
@@ -829,6 +844,14 @@ const SCENARIOS = {
       'Version 0.5.1 was taken off and NMesh 0.5.0 put back. It never found the network again.'),
       await card());
     check('drawn as a problem', await page.locator('#update-state.error').count() === 1);
+
+    // A trial ends by itself, minutes later: so does what the page says of it.
+    doc = UPDATES({version: '0.5.1', state: 'trial', run: 'cccc'});
+    await page.click('#update-check');
+    check('on trial', await until('NMesh 0.5.1 has just been installed and is on trial.'), await card());
+    doc = UPDATES({version: '0.5.1', run: 'cccc'});
+    check('then proven, with nobody asking', await until('NMesh 0.5.1 is installed and works.'), await card());
+    doc = UPDATES();
 
     // Going back.
     far.answer['updates.rollback'] = {ok: true, version: '0.4.9'};
@@ -894,13 +917,21 @@ const SCENARIOS = {
     far.edit = (op, result) => {
       if(op === 'node.state') return Object.assign(result, {version: '0.4.90', uptime});
       if(op !== 'control.catalogue') return null;
-      result.modules = result.modules.filter((entry) =>
-        entry.module !== 'updates' && (can || entry.module !== 'releases'));
+      result.modules = result.modules.filter((entry) => entry.module !== 'updates');
+      const packages = result.modules.find((entry) => entry.module === 'packages');
+      packages.operations = packages.operations.filter((entry) =>
+        !['publishers', 'untrust', 'endorse', 'subscriptions'].includes(entry.name));
+      if(can) result.modules.push({module: 'releases', operations:
+        ['check', 'apply', 'overview', 'untrust'].map((name) => ({name}))});
       return result;
     };
     far.answer['releases.check'] = {available: true, can_apply: true, latest: '0.5.0', current: '0.4.90',
                                     notes: 'news', source: 'release'};
     far.answer['releases.apply'] = {ok: true, applied: '0.5.0', restarting: true};
+    far.answer['releases.overview'] = {publishers: [{id: id(1), name: 'Ada', code: true}],
+      subscriptions: [{id: id(5), name: 'tool', kind: 'app', package: null},
+                      {id: id(6), name: 'nmesh', kind: 'core', package: null}]};
+    far.answer['releases.untrust'] = {ok: true};
     await goFar(page);
     await page.evaluate(() => { RETURNING.EVERY = 100; });
     await at(page, 'settings');
@@ -922,6 +953,14 @@ const SCENARIOS = {
     await page.waitForFunction(() => $('return-bar').hidden);
     await at(page, 'advanced/publishing');
     check('no list of keys it has not', !(await page.locator('#program-keys').isVisible()));
+    await page.waitForSelector('[data-unpin]');
+    check('its apps, not its program', (await page.locator('[data-watch-drop]').count()) === 1);
+    check('no switch for what it cannot be told', await page.locator('[data-endorse]').first().isDisabled());
+    await page.click('[data-unpin]');
+    await page.click('#confirm-ok');
+    await page.waitForTimeout(300);
+    check('a key taken back its way', sent('releases.untrust').length === 1 &&
+          sent('packages.untrust').length === 0);
     can = false;
     await page.evaluate((node) => { CONTEXT.set(node, 'attic', ['manage']); }, OTHER);
     await at(page, 'settings');

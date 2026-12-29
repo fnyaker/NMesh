@@ -1589,26 +1589,20 @@ class FleetBridge:
                   key_passphrase: str | None = None,
                   can_sudo: bool = True, sudo_user: str | None = None,
                   sudo_password: str | None = None, mode: str = "system",
-                  caps=None, auto_update: bool = True, options=None,
+                  caps=None, options=None,
                   alone: bool = False) -> str:
         """Kick off a provisioning run on a managed node.
 
         The credential passed in from the browser is handed straight to the app
         and never stored here — the bridge keeps a log of *steps*, never of the
-        login that produced them.
-
-        ``auto_update`` sends **this** node's publisher list along, so the new
-        machines accept the same code we do and install it on their own. The
-        relay running the SSH never contributes a key to that list."""
+        login that produced them."""
         path, material = self._resolve_key(key_id, key_path)
         return self._job(self._call(self._app.request_provision(
             self._node(node_hex), targets=targets, username=username,
             password=password, key_path=path, key_data=material,
             key_passphrase=key_passphrase, can_sudo=can_sudo,
             sudo_user=sudo_user, sudo_password=sudo_password, mode=mode,
-            caps=caps,
-            publishers=self._app.local_publishers() if auto_update else [],
-            options=options, alone=alone)), "provision", node_hex)
+            caps=caps, options=options, alone=alone)), "provision", node_hex)
 
     # -- local (this node's own LAN) --------------------------------------
 
@@ -1635,7 +1629,7 @@ class FleetBridge:
                         can_sudo: bool = True, sudo_user: str | None = None,
                         sudo_password: str | None = None,
                         mode: str = "system", caps=None,
-                        auto_update: bool = True, options=None,
+                        options=None,
                         alone: bool = False) -> list:
         def on_progress(host: str, step: str) -> None:
             self._say("out", f"{host}: {step}", self.me)
@@ -1646,7 +1640,6 @@ class FleetBridge:
             key_data=material, key_passphrase=key_passphrase,
             can_sudo=can_sudo, sudo_user=sudo_user, sudo_password=sudo_password,
             mode=mode, caps=caps,
-            publishers=self._app.local_publishers() if auto_update else [],
             options=options, alone=alone, on_progress=on_progress), timeout=3600.0)
         ok = sum(1 for entry in results if entry.get("ok"))
         self._say_failures(results, self.me)

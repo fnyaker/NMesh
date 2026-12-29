@@ -232,11 +232,33 @@ class TestRemovedSettings:
         config.update(str(path), {"pseudo": "other"})
         assert path.read_text() == "fleet = true\n\n# mine\npseudo = other\n"
 
+    def test_what_decided_an_update_before_decides_nothing(self):
+        values, problems = config.parse(
+            "release_quorum = 2\nrelease_auto_publish = true\nupdates = auto\n"
+            "recommend_version = false\n")
+        assert values == {"updates": "auto"} and len(problems) == 3
+
     def test_none_of_them_is_a_setting(self):
         assert not set(config.REMOVED) & set(config.SETTINGS)
         for name in config.REMOVED:
             with pytest.raises(config.ConfigError):
                 config.validate(name, "true")
+
+
+class TestUpdatesSetting:
+    def test_one_of_two_and_by_hand_unless_said(self):
+        assert config.defaults()["updates"] == "manual"
+        assert config.validate("updates", "auto") == "auto"
+        for bad in ("", "always", "true", "auto,manual"):
+            with pytest.raises(config.ConfigError):
+                config.validate("updates", bad)
+
+    def test_it_is_shown_as_a_choice(self):
+        shown = {row["name"]: row for row in config.public(config.defaults())}
+        assert shown["updates"]["kind"] == "choice"
+        assert shown["updates"]["choices"] == ["manual", "auto"]
+        assert shown["language"]["choices"][0] == ""
+        assert not set(config.REMOVED) & set(shown)
 
 
 class TestUpdateBranchSetting:

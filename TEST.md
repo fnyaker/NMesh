@@ -232,7 +232,7 @@ first sightings of lines and branches under `src/`.
 ```
 python -m tests.fuzz --list
 python -m tests.fuzz                       # every target, 60 s each
-python -m tests.fuzz packet core_release -s 600
+python -m tests.fuzz packet release_envelope -s 600
 ```
 
 Every parser a peer's bytes reach is a target in `tests/fuzz/targets.py`, with

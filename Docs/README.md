@@ -14,7 +14,7 @@ you are doing.
 | Writing a transport | [`Transports/guide`](Transports/guide) → [`Transports/template.py`](Transports/template.py) → [`Architecture/transports.md`](Architecture/transports.md) |
 | Working on the console | [`WebConsole/guide`](WebConsole/guide) → [`WebConsole/design`](WebConsole/design) → [`Architecture/control-plane.md`](Architecture/control-plane.md) |
 | Reviewing security | [`../AGENTS.md`](../AGENTS.md) threat model → [`Architecture/security.md`](Architecture/security.md) → [`../BUGSVULNS.MD`](../BUGSVULNS.MD) → [`../SECURITY.md`](../SECURITY.md) |
-| Publishing or updating | [`Updates/guide`](Updates/guide) → [`Architecture/security.md`](Architecture/security.md) |
+| Releasing or updating | [`Updates/guide`](Updates/guide) → [`Architecture/updates.md`](Architecture/updates.md) |
 
 ## Internal mechanics — `Architecture/`
 
@@ -84,7 +84,7 @@ Each is a usage guide, not a description of internals.
 | [`I18n/guide`](I18n/guide) | Languages, catalogues, `t()`, adding a language. |
 | [`Pseudos/guide`](Pseudos/guide) | Names: what a pseudo is, and what it is not. |
 | [`Transports/guide`](Transports/guide) | Writing a transport, with spool as the store-and-forward example. |
-| [`Updates/guide`](Updates/guide) | Releases published by nodes, signed, and how they install. |
+| [`Updates/guide`](Updates/guide) | Updating a node, going back, signing keys, signing a release. |
 
 ## History, ideas and process
 

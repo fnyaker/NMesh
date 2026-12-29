@@ -284,23 +284,6 @@ class CertStore:
         line.discard(node_id.raw)
         return line - self._roots
 
-    def shared_ancestor(self, node_ids) -> tuple[bytes | None, int]:
-        """The issuer the most of these nodes descend from, and how many.
-
-        ``(None, 0)`` when they have nothing below a root in common — which is
-        what a set of genuinely unrelated nodes looks like, and the answer that
-        should reassure. What the caller does with a high count is never to
-        accuse the nodes: a family is not a conspiracy. It is to notice that
-        several voices it was about to count as independent are one."""
-        counts: dict[bytes, int] = {}
-        for node_id in node_ids:
-            for ancestor in self.ancestors(node_id):
-                counts[ancestor] = counts.get(ancestor, 0) + 1
-        if not counts:
-            return None, 0
-        best = max(counts, key=counts.get)
-        return best, counts[best]
-
     def family(self, node_id: NodeID) -> bytes | None:
         """The identity at the top of this node's line, just below a root.
 

@@ -431,9 +431,9 @@ td.tight{width:1%;white-space:nowrap}
 tbody tr[data-clickable]{cursor:pointer}
 
 /* -- key/value lists ----------------------------------------------------- */
-.kv{display:grid;grid-template-columns:minmax(120px,auto) minmax(0,1fr);gap:var(--s-2) var(--s-4);
+.kv{display:grid;grid-template-columns:fit-content(60%) minmax(0,1fr);gap:var(--s-2) var(--s-4);
   font-size:var(--fs-sm);align-items:baseline}
-.kv dt{color:var(--text-muted)}
+.kv dt{min-width:min(120px,100%);color:var(--text-muted)}
 .kv dd{margin:0;min-width:0;overflow-wrap:anywhere}
 
 /* -- empty, loading, error ----------------------------------------------- */

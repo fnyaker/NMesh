@@ -12,7 +12,7 @@ import pytest
 
 from src import dht, pkg_dir
 from src.app_package import content_key
-from src.dht import (Admission, CatchUp, CHOSEN, KNOWN, STRANGER, ContentStore,
+from src.dht import (Admission, CHOSEN, KNOWN, STRANGER, ContentStore,
                      MAX_VALUE, Merge, ask_all)
 from src.pkg_dir import PackageBook, PackageStore, name_key, release_key
 from src.pseudo_dir import PseudoBook, dir_key, dir_keys
@@ -235,14 +235,6 @@ class TestFreezingAnAnswer:
         assert len(book) == pkg_dir._MAX_PER_NODE
         assert book.of_node(node)[-1]["name"] == "App 99"
 
-    def test_two_records_within_one_second_do_not_carry_one_instant(self):
-        book = PackageBook()
-        node = os.urandom(20)
-        ts = book.next_ts(node, pkg_dir.KIND_APP, "Chat")
-        record, raw = package("Chat", node=node)
-        book.offer({**record, "ts": ts + 5}, raw)
-        assert book.next_ts(node, pkg_dir.KIND_APP, "chat") == ts + 6
-
 
 class TestContradictions:
     def _contradict(self, book, node):
@@ -266,6 +258,19 @@ class TestContradictions:
         for _ in range(20):
             self._contradict(book, os.urandom(20))
         assert book.equivocated(friend) and book.equivocated(first)
+
+    def test_a_contradiction_stays_with_the_entry_past_a_full_table(self):
+        book, node = PackageBook(), os.urandom(20)
+        for _ in range(8):
+            other = os.urandom(20)
+            book.offer(*package("Chat", node=other))
+            book.offer(*package("Chat", node=other))
+        book.offer(*package("Chat", node=node))
+        assert not book.of_node(node)[0]["contradicted"]
+        book.offer(*package("Chat", node=node))
+        book.offer(*package("Chat", node=node, ts=2))      # a third does not clear it
+        assert book.equivocated(node) is None
+        assert book.of_node(node)[0]["contradicted"]
 
     def test_the_package_table_makes_room_too(self):
         friend = os.urandom(20)
@@ -557,50 +562,11 @@ class TestMerging:
         assert offered == [(b"alice|1|k", "a")]
 
 
-class TestCatchingUp:
-    def test_a_peer_gets_no_more_than_it_takes_and_then_the_rest(self):
-        clock = Clock()
-        told = CatchUp(clock=clock)
-        records = [b"%d" % i for i in range(100)]
-        first = told.due(A, records)
-        assert first == records[:dht.CATCH_UP_BATCH]
-        for raw in first:
-            told.sent(A, raw)
-        assert told.due(A, records) == []             # it would drop them
-        clock.now += dht._CATCH_UP_GAP
-        assert told.due(A, records) == records[48:96]
-
-    def test_a_link_that_comes_back_is_told_only_what_is_new(self):
-        clock = Clock()
-        told = CatchUp(clock=clock)
-        told.sent(A, b"old")
-        clock.now += 60
-        assert told.due(A, [b"old", b"new"]) == [b"new"]
-        assert told.due(B, [b"old", b"new"]) == [b"old", b"new"]
-        clock.now += dht._CATCH_UP_AGAIN
-        assert told.due(A, [b"old"]) == [b"old"]
-
-    def test_it_fits_what_every_version_accepts(self):
-        """64 per ten seconds, on either plane, since they exist."""
-        from src.mesh import constants
-        assert dht.CATCH_UP_BATCH < min(constants._PSEUDO_RATE_MAX,
-                                        constants._PKG_RATE_MAX)
-        assert dht._CATCH_UP_GAP > max(constants._PSEUDO_RATE_WINDOW,
-                                       constants._PKG_RATE_WINDOW)
-
-    def test_what_it_remembers_is_bounded(self):
-        told = CatchUp()
-        for i in range(2000):
-            told.sent(A, b"%d" % i)
-            told.sent(i.to_bytes(20, "big"), b"x")
-        assert len(told._sent) == dht._CATCH_UP_PEERS
-        assert max(map(len, told._sent.values())) <= dht._CATCH_UP_RECORDS
-
-    def test_so_is_what_admission_remembers(self):
-        admission = Admission()
-        for i in range(2000):
-            assert admission.allow(i.to_bytes(20, "big"))
-        assert len(admission._left) == dht._MAX_SOURCES
+def test_what_admission_remembers_is_bounded():
+    admission = Admission()
+    for i in range(2000):
+        assert admission.allow(i.to_bytes(20, "big"))
+    assert len(admission._left) == dht._MAX_SOURCES
 
 
 def test_what_a_node_answers_with_is_read_by_an_older_one():

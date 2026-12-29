@@ -72,9 +72,12 @@ for byte against the descriptor the operator chose.
 """
 from __future__ import annotations
 
+import gzip
 import hashlib
+import io
 import json
 import struct
+import tarfile
 import time
 
 from . import equivocation
@@ -91,7 +94,7 @@ KEY_LEN = 20
 ID_LEN = 20
 RECORD_VERSION = 2
 
-KIND_CORE = 1          # the node's own code (see src/core_release.py)
+KIND_CORE = 1          # the node's own program, in version 1: read, never kept
 KIND_APP = 2           # a third-party application (see src/app_package.py)
 KINDS = (KIND_CORE, KIND_APP)
 
@@ -119,6 +122,7 @@ MAX_RECORD = (_HDR.size + 2 * _MAX_PUBKEY + _MAX_NAME_BYTES + MAX_VERSION
 _MAX_ENTRIES = 512                 # records this node remembers at all
 _MAX_BOOK_BYTES = 8 * 1024 * 1024  # two keys and two signatures fit in a record
 _MAX_PER_KEY = 8                   # records one PKG_FOUND answers with
+_MAX_EQUIVOCATIONS = 8             # nodes we keep a self-contradiction proof about
 _MAX_PER_NODE = 32                 # records one node may have here: what it re-files
 MAX_STORED_RECORDS = 128           # …and what survives a restart
 _MAX_STORE_FILE = 8 * 1024 * 1024
@@ -233,6 +237,18 @@ def source_digest(files: dict) -> bytes:
         parts[path] = hashlib.sha256(bytes(content)).hexdigest()
     material = json.dumps(parts, sort_keys=True).encode("utf-8")
     return hashlib.sha256(_DOMAIN + b":src:" + material).digest()
+
+
+def tarball(files: dict) -> bytes:
+    """An app's verified files as one ``tar.gz``, the same bytes everywhere: for
+    whoever wants to open a package by hand. Nothing here reads one."""
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w", format=tarfile.PAX_FORMAT) as tar:
+        for path in sorted(files):
+            info = tarfile.TarInfo(path)
+            info.size, info.mode = len(files[path]), 0o644
+            tar.addfile(info, io.BytesIO(files[path]))
+    return gzip.compress(buffer.getvalue(), mtime=0)
 
 
 # ---------------------------------------------------------------------------
@@ -480,7 +496,8 @@ class PackageBook(SignedBook):
         options.setdefault("max_per_node", _MAX_PER_NODE)
         super().__init__(max_entries, max_bytes, max_per_key,
                          max_record=MAX_RECORD,
-                         proof_kind=equivocation.KIND_RELEASE, **options)
+                         proof_kind=equivocation.KIND_PACKAGE,
+                         max_proofs=_MAX_EQUIVOCATIONS, **options)
 
     # -- mutation ---------------------------------------------------------
 
@@ -505,16 +522,6 @@ class PackageBook(SignedBook):
 
     def forget(self, ident: bytes) -> None:
         self._forget(ident)
-
-    def next_ts(self, node_id: bytes, kind: int, name: str) -> int:
-        """The time to sign a new record at: now, or just past the one held for
-        the same thing. Two releases filed within one second carried one
-        instant, which is what a contradiction looks like, and the second was
-        dropped by everybody who had the first."""
-        held = self._entries.get(entry_key(
-            {"node_id": bytes(node_id), "kind": kind, "name": name}))
-        now = int(time.time())
-        return now if held is None else max(now, held["ts"] + 1)
 
     # -- reading ----------------------------------------------------------
 

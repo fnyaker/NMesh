@@ -136,6 +136,7 @@ JS = r"""
 // `run` that changed is that restart, whether or not this page saw it leave.
 const UPDATE = {
   EVERY: 1500,
+  TRIAL_EVERY: 10000,
   // Where root owns the program it is prepared while the machine is down.
   AWAY_FOR: 1200000,
   turn: 0,            // of the loop that asks: one at a time
@@ -163,7 +164,7 @@ const UPDATE = {
         this.paint(reply.data);
         // It left and came back between two questions: another run, and perhaps
         // another version of this very page.
-        if(before && before.busy && before.run !== this.doc.run && !CONTEXT.node){
+        if(before && this.moving(before) && before.run !== this.doc.run && !CONTEXT.node){
           location.reload(); return;
         }
       }else if(!heard){
@@ -178,10 +179,14 @@ const UPDATE = {
         waitForReturn(STATE && {uptime: STATE.uptime}, this.AWAY_FOR);
         return;
       }
-      if(!this.doc || !this.doc.busy) return;
-      await new Promise((wake) => setTimeout(wake, this.EVERY));
+      if(!this.moving(this.doc)) return;
+      const pause = this.doc.busy ? this.EVERY : this.TRIAL_EVERY;
+      await new Promise((wake) => setTimeout(wake, pause));
     }
   },
+
+  // What will change with nobody asking: work under way, or a version on trial.
+  moving(doc){ return !!doc && (!!doc.busy || doc.state === "trial"); },
 
   // One sentence: which version runs, and how it came to.
   state(doc){
@@ -262,7 +267,7 @@ const UPDATE = {
     this.say(t("console.looking_for_an_update"));
     try{
       const {ok, error, data} = await CHANNEL.ask("updates.check");
-      if(ok) this.paint(data);
+      if(ok){ this.paint(data); if(this.moving(data)) this.refresh(); }
       else this.say(t("console.could_not_check_for_updates") + (error ? " " + error : ""), true);
     }catch(error){
       if(!isStale(error)) this.say(t("console.could_not_check_for_updates"), true);
@@ -584,8 +589,10 @@ function paintRestart(state){
 function waitForReturn(gone, lasts){
   $("return-what").textContent = t("console.waiting_for_return", {name: actingOn()});
   $("return-bar").hidden = false; $("restart-bar").hidden = true;
+  AWAITED.set(!CONTEXT.node);
   RETURNING.wait(gone, (back) => {
     if(!back){
+      AWAITED.set(false);
       $("return-what").textContent = t("console.did_not_come_back", {name: actingOn()});
       return;
     }

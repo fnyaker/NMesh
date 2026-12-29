@@ -31,10 +31,9 @@ from .release_package import (MAX_ENVELOPE, PackageError, Release, _VERSION,
 
 ANNOUNCE = "announce"
 ENVELOPE_ASK = "envelope?"
-ENVELOPE = "envelope"
 SLICE_ASK = "slice?"
-SLICE = "slice"
-KINDS = (ANNOUNCE, ENVELOPE_ASK, ENVELOPE, SLICE_ASK, SLICE)
+ANSWER = "answer"                # to either: its number says to which
+KINDS = (ANNOUNCE, ENVELOPE_ASK, SLICE_ASK, ANSWER)
 
 OK, BUSY, NOT_HELD = 0, 1, 2
 
@@ -252,6 +251,8 @@ class MeshSource:
     :func:`release_package.parse`'s. ``report(node_id, why)`` hears of a node
     that sent what cannot be an accident."""
 
+    name, every = "mesh", 0.0           # for `update_service.py`: looking is free
+
     def __init__(self, send, peers, keys, verify, *, clock=time.monotonic,
                  report=None) -> None:
         self._raw_send, self._peers, self._keys = send, peers, keys
@@ -265,7 +266,7 @@ class MeshSource:
         self._news: OrderedDict[bytes, deque] = OrderedDict()
         self._told: deque = deque(maxlen=_STRANGERS_TOLD)
         self._greeting: set[bytes] = set()
-        self._waiting: dict[bytes, tuple] = {}        # number -> node, kind, callback
+        self._waiting: dict[bytes, tuple] = {}        # number -> node, callback
         self._budgets: OrderedDict[bytes, _Budget] = OrderedDict()
         self._total = _Budget(TOTAL_RATE, clock())
         self._answering: dict[bytes, int] = {}
@@ -317,11 +318,11 @@ class MeshSource:
                 self._on_envelope_ask(src, number, digest)
             elif kind == SLICE_ASK:
                 self._on_slice_ask(src, *parse_slice_ask(payload))
-            elif kind in (ENVELOPE, SLICE):
+            elif kind == ANSWER:
                 number, status, data = parse_answer(payload)
-                node, expected, callback = self._waiting.get(number, (None,) * 3)
+                node, callback = self._waiting.get(number, (None, None))
                 # From the node that was asked, or it is somebody else talking.
-                if node == src and expected == kind:
+                if node == src:
                     del self._waiting[number]
                     callback(status, data)
             else:
@@ -330,9 +331,9 @@ class MeshSource:
             return False
         return True
 
-    def expect(self, node: bytes, kind: str, callback) -> bytes:
+    def expect(self, node: bytes, callback) -> bytes:
         number = os.urandom(ID_LEN)
-        self._waiting[number] = (node, kind, callback)
+        self._waiting[number] = (node, callback)
         return number
 
     def forget(self, number: bytes) -> None:
@@ -340,7 +341,7 @@ class MeshSource:
 
     # serving
 
-    def _answer(self, src: bytes, kind: str, number: bytes, size: int, read) -> None:
+    def _answer(self, src: bytes, number: bytes, size: int, read) -> None:
         """Send ``read()``, run in a thread, or say why not."""
         mine = self._answering.get(src, 0)
         total = sum(self._answering.values())
@@ -368,7 +369,7 @@ class MeshSource:
                     body = bytes([BUSY]) + int(wait * 1000 + 1).to_bytes(4, "big")
                 else:
                     body = bytes([NOT_HELD])
-                await self.send(src, kind, number + body)
+                await self.send(src, ANSWER, number + body)
             finally:
                 self._answering[src] -= 1
                 if not self._answering[src]:
@@ -381,7 +382,7 @@ class MeshSource:
 
     def _on_envelope_ask(self, src: bytes, number: bytes, digest: bytes) -> None:
         known = next((k for k in self._book if k.digest == digest), None)
-        self._answer(src, ENVELOPE, number, len(known.envelope) if known else 0,
+        self._answer(src, number, len(known.envelope) if known else 0,
                      known and (lambda: known.envelope))
 
     def _on_slice_ask(self, src: bytes, number: bytes, sha: bytes, offset: int,
@@ -399,7 +400,7 @@ class MeshSource:
                 pass
             return None
 
-        self._answer(src, SLICE, number, length, read if held else None)
+        self._answer(src, number, length, read if held else None)
 
     async def hold(self, envelope: bytes, artifact_path) -> None:
         """Serve and announce this release. Raises PackageError unless the
@@ -566,7 +567,7 @@ class MeshSource:
             if not answer.done():
                 answer.set_result((status, data))
 
-        number = self.expect(node, ENVELOPE, heard)
+        number = self.expect(node, heard)
         try:
             await self.send(node, ENVELOPE_ASK, number + digest)
             return await asyncio.wait_for(answer, wait)
@@ -652,6 +653,7 @@ class _Source:
         self.asked = 0
         self.rtt = self.spread = self.best = None
         self.fails = 0                                # waits run out in a row
+        self.busy = 0                                 # "busy" said in a row
         self.not_before = 0.0
         self.shrunk = 0.0
         self.missing = False                          # says it does not hold it
@@ -666,7 +668,7 @@ class _Source:
         return now >= self.not_before and busy < int(self.window)
 
     def answered(self, took: float) -> None:
-        self.fails = 0
+        self.fails = self.busy = 0
         if self.rtt is None:
             self.rtt, self.spread, self.best = took, took / 2, took
         else:
@@ -819,8 +821,9 @@ class _Download:
                 source = self.sources[node] = _Source(node)
             if not source.missing:
                 usable.append(source)
-        # The answering ones first, the quickest of them before the others.
-        usable.sort(key=lambda s: (s.fails, not self.mesh.holds(s.node, self.sha),
+        # The answering ones first, the quickest of them before the others. One
+        # that is only ever busy does not keep its place from the next.
+        usable.sort(key=lambda s: (s.fails, s.busy > 2 and s.busy, not self.mesh.holds(s.node, self.sha),
                                    s.rtt or 0))
         return usable[:MAX_SOURCES]
 
@@ -891,8 +894,8 @@ class _Download:
         if piece.single and piece.solo is None:
             piece.solo = source.node
             piece.solo_until = now + _SOLO_WAIT * 2 ** min(piece.rounds, 6)
-        number = self.mesh.expect(source.node, SLICE,
-                                  lambda status, data: self._heard(ask, status, data))
+        number = self.mesh.expect(
+            source.node, lambda status, data: self._heard(ask, status, data))
         again = piece.asks[slot].get(source.node)
         if again is not None:
             self._forget(again)
@@ -942,6 +945,7 @@ class _Download:
         self._forget(ask)
         self.moved.set()
         if status == BUSY:
+            source.busy += 1
             source.not_before = now + data / 1000 * random.uniform(1, 1.25)
             source.shrink(now, 0.5)
             return

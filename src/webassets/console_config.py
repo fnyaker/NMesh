@@ -47,7 +47,7 @@ const CONFIG_POSITIVE = new Set(["no_udp", "no_chat", "no_tls", "no_listen", "no
 // a person usually meets it.
 const CONFIG_ELSEWHERE = {
   language: ["settings", "language"], pseudo: ["settings", "name"],
-  update_check_minutes: ["advanced", "publishing"], update_when_active: ["advanced", "publishing"],
+  updates: ["settings", "update"],
   transport_balance: ["advanced", "network"],
 };
 
@@ -143,7 +143,8 @@ function fillChoices(select, setting){
   for(const choice of setting.choices || []){
     const option = document.createElement("option");
     option.value = choice;
-    option.textContent = setting.name !== "language" ? choice
+    option.textContent = setting.name !== "language"
+      ? wordsOr("setting_choice." + setting.name + "." + choice, choice)
       : choice ? t("language.name." + choice) : t("language.auto");
     option.selected = choice === (setting.value || "");
     select.appendChild(option);

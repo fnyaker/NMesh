@@ -72,14 +72,6 @@ _ASK_MAX = 24                            # nodes one question may be put to
 _ASK_QUORUM = 3                          # answers wanted before we may stop waiting
 _ASK_SETTLE = 1.0                        # …and how much longer the others then get
 
-# Records sent to one peer in one go. A receiver takes 64 per ten seconds on
-# either plane and drops the rest; what is left of that is for live gossip.
-CATCH_UP_BATCH = 48
-_CATCH_UP_GAP = 12.0                     # seconds between two batches to one peer
-_CATCH_UP_AGAIN = 3600.0                 # seconds before the same record goes again
-_CATCH_UP_PEERS = 256
-_CATCH_UP_RECORDS = 1024
-
 
 # ---------------------------------------------------------------------------
 # Content-addressed values
@@ -356,6 +348,7 @@ class SignedBook:
 
     def __init__(self, max_entries: int, max_bytes: int, seats: int, *,
                  max_record: int, proof_kind: int,
+                 max_proofs: int = _MAX_PROOFS,
                  max_per_node: int | None = None, rank=None,
                  clock=time.monotonic, rng=None) -> None:
         self.rank = rank
@@ -365,6 +358,7 @@ class SignedBook:
         self._max_record = max_record
         self._max_per_node = max_per_node
         self._proof_kind = proof_kind
+        self._max_proofs = max_proofs
         self._clock = clock
         self._rng = rng or random.SystemRandom()
         self._admission = Admission(clock=clock)
@@ -396,7 +390,8 @@ class SignedBook:
         ident, raw = entry["id"], entry["raw"]
         if len(raw) > self._max_record:
             return False
-        entry.update(source=source, asked=asked, since=self._clock())
+        entry.update(source=source, asked=asked, since=self._clock(),
+                     contradicted=False)
         current = self._entries.get(ident)
         if current is not None:
             # Before the rollback check, deliberately: an attacker replaying the
@@ -404,6 +399,8 @@ class SignedBook:
             # that ran after. See :mod:`src.equivocation`.
             if entry["ts"] == current["ts"] and contradicts(current, entry):
                 self._note_equivocation(current, raw)
+                # On the entry too: strangers can fill the table of proofs.
+                current["contradicted"] = True
             if entry["ts"] <= current["ts"]:
                 if raw == current["raw"]:
                     self._seen_again(current, source, asked)
@@ -413,6 +410,7 @@ class SignedBook:
             return False
         if current is not None:
             entry["since"] = current["since"]
+            entry["contradicted"] = current["contradicted"]
             entry["asked"] = asked or current["asked"]
             if source != entry["node_id"]:
                 entry["source"] = current["source"]
@@ -506,7 +504,7 @@ class SignedBook:
             proof = equivocation.build(self._proof_kind, held["raw"], incoming)
         except Exception:
             return        # a proof we cannot frame is not a reason to fail the offer
-        if len(self._equivocations) >= _MAX_PROOFS:
+        if len(self._equivocations) >= self._max_proofs:
             ranks = {about: self._rank(entry) for about, (_, entry)
                      in self._equivocations.items()}
             least = min(ranks, key=ranks.get)
@@ -731,54 +729,3 @@ class Merge:
                 for row in self._found.values()]
         rows.sort(key=lambda row: (-row["voices"], -row["record"]["ts"]))
         return rows
-
-
-# ---------------------------------------------------------------------------
-# Telling a peer what we know, once
-# ---------------------------------------------------------------------------
-
-class CatchUp:
-    """What each peer was already sent, so a link that comes back is not told
-    everything again, and is never told more than it will take in one go."""
-
-    def __init__(self, batch: int = CATCH_UP_BATCH,
-                 again: float = _CATCH_UP_AGAIN, gap: float = _CATCH_UP_GAP,
-                 clock=time.monotonic) -> None:
-        self._batch = batch
-        self._gap = gap
-        self._again = again
-        self._clock = clock
-        self._sent: OrderedDict[bytes, OrderedDict[bytes, float]] = OrderedDict()
-
-    @staticmethod
-    def _digest(raw: bytes) -> bytes:
-        return hashlib.sha256(raw).digest()[:16]
-
-    def due(self, peer: bytes, records) -> list[bytes]:
-        """The next batch for this peer, in the order given. Nothing while the
-        last one is too recent for the peer to take another."""
-        now = self._clock()
-        sent = self._sent.get(peer)
-        if sent and now - next(reversed(sent.values())) < self._gap:
-            return []
-        sent = sent or {}
-        limit = now - self._again
-        out: list[bytes] = []
-        for raw in records:
-            if len(out) >= self._batch:
-                break
-            if sent.get(self._digest(raw), float("-inf")) <= limit:
-                out.append(raw)
-        return out
-
-    def sent(self, peer: bytes, raw: bytes) -> None:
-        """This record left for this peer."""
-        records = self._sent.setdefault(peer, OrderedDict())
-        self._sent.move_to_end(peer)
-        digest = self._digest(raw)
-        records[digest] = self._clock()
-        records.move_to_end(digest)
-        while len(records) > _CATCH_UP_RECORDS:
-            records.popitem(last=False)
-        while len(self._sent) > _CATCH_UP_PEERS:
-            self._sent.popitem(last=False)

@@ -988,9 +988,8 @@ const NODEVIEW = {
   // Neither group is authority. Both mean the same practical thing — the bytes
   // can be had from here — and what may be installed is decided by the keys
   // this console has pinned, never by which list a row landed in.
-  packageGroupHTML(rows, kind, published, title){
-    const found = rows.filter((row) => row.kind === kind
-                              && !!row.published === published);
+  packageGroupHTML(rows, published, title){
+    const found = rows.filter((row) => !!row.published === published);
     if(!found.length) return "";
     return '<p class="eyebrow">' + esc(title) + "</p>" +
       PACKAGES.hitsHTML(found);
@@ -999,10 +998,8 @@ const NODEVIEW = {
   packagesHTML(view, extras){
     const rows = extras.packages || [];
     const groups =
-      this.packageGroupHTML(rows, "core", true, t("node.software_it_publishes")) +
-      this.packageGroupHTML(rows, "core", false, t("node.software_it_passes_on")) +
-      this.packageGroupHTML(rows, "app", true, t("node.apps_it_publishes")) +
-      this.packageGroupHTML(rows, "app", false, t("node.apps_it_passes_on"));
+      this.packageGroupHTML(rows, true, t("node.apps_it_publishes")) +
+      this.packageGroupHTML(rows, false, t("node.apps_it_passes_on"));
     const body = groups ||
       '<p class="small muted">' + esc(t("node.it_offers_nothing")) + "</p>";
     return this.foldHTML(t("node.packages"),

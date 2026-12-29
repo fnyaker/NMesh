@@ -13,6 +13,7 @@ import pytest
 from src.crypto import CryptoIdentity
 from src.node import (MeshNode, PSEUDO_ANNOUNCE, _MAX_MALFORMED,
                       _PSEUDO_RATE_MAX, _PSEUDO_SYNC_MAX, _DIRECT_TYPES)
+from src.mesh.constants import _CATCH_UP_BATCH
 from src.node_id import NodeID
 from src.packet import Packet
 from src.pseudo import MAX_PSEUDO, PseudoError
@@ -218,7 +219,7 @@ class TestGossip:
                 node._pseudo_book.offer(parse_claim(claim, node._identity.verify), claim)
             peer = _FakePeer()
             await node._send_missing(peer, {})
-            assert len(peer.sent) == _PSEUDO_SYNC_MAX
+            assert len(peer.sent) == _CATCH_UP_BATCH
         finally:
             await node.stop()
 

@@ -195,7 +195,7 @@ each a `NodeID` or the hash of a key, with a limit on how many) and `payload`
 
 `payload` is deliberately not a `document`: a document is a settings file's
 worth of values and caps a leaf at 512 characters, which would have quietly
-refused the 8 kB signing key `releases.publish` takes. So its shape is checked
+refused the signing key `updates.trust` takes, 4 kB as hex. So its shape is checked
 — a mapping, named keys, no more of them than a frame carries — and every value
 is handed on untouched for the target operation's own `bind` to judge. One
 authority per argument, and it is the operation that declared it.
@@ -318,7 +318,7 @@ the mistake — they were two lists with nothing in common but the symptom.
 
 The relay carries one bounded call and its answer. `REMOTE_BUDGET` (15 s) is
 what fits inside `fleet_console.CALL_TIMEOUT` (20 s) and `fleet.CONSOLE_TIMEOUT`
-(25 s), and installing a release takes four hundred. So the *work* stays here
+(25 s), and installing an app may take four hundred. So the *work* stays here
 and a **ticket** travels: `jobs.start` checks the call exactly as a direct one is
 checked, runs it on a daemon thread, and answers with an identifier; `jobs.poll`
 says what became of it. Both are small calls with room to spare.
@@ -333,7 +333,7 @@ Both halves are refused *at declaration*, at import, not on the press
 (`tests/test_control_plane.py`). A caller therefore never has to work out which
 mechanism an operation uses — its ceiling already says — and a remote console
 calling a job operation directly is not left to time out: it is refused with
-`detail: {"background": true, "job": "releases.install"}`, which is what
+`detail: {"background": true, "job": "packages.install"}`, which is what
 `CHANNEL.call` in the browser re-asks on, so no page had to learn about jobs.
 
 The book is bounded in every direction that an attacker could push
@@ -369,8 +369,8 @@ what program the machine is allowed to become.
 
 So there is a capability for exactly that — `govern`, granted by a human at the
 target and taken back the same way, useless without `manage` because `manage` is
-what carries the call. `MeshNode.trust_publisher` still says the only way a key
-enters its list is an operator acting locally, and that is still true of a
+what carries the call. The only way a key
+enters a list is still an operator acting locally, and that is still true of a
 *packet*; what changed is that a console two grants deep is now one of the ways
 somebody is "at" a node.
 
@@ -378,12 +378,9 @@ What each of them covers:
 
 | `govern` | Why it is not `manage` |
 |---|---|
-| `releases.trust` `untrust` `auto` `endorse` | which signing keys this node accepts a program from |
-| `releases.apply` `publish` `install` | what program it becomes, and what it signs in its own name |
 | `updates.install` `rollback` `send` | what program this machine becomes |
 | `updates.mode` `trust` `untrust` | whose signature decides that, and whether a person is asked |
-| `packages.trust` `subscribe` `install` | the same decision, reached through a record |
-| `keys.*` (bar the overview) | private keys this node holds, and the passphrases over them |
+| `packages.trust` `untrust` `endorse` `subscribe` `install` | whose apps it takes, and which of them install themselves |
 | `invite.*` | who is let into its network — a credential, not a setting |
 | `members.*` (bar `status`, `list` and `falls_with`) | who belongs to that network and who decides: signed with this node's key, binding on every member |
 | `trust.*` | which roots it accepts, whose memberships and grudges it drops, whose word it counts |
@@ -391,10 +388,9 @@ What each of them covers:
 | some settings of `config.save` | the same decisions under a setting's name, below |
 
 **A setting is classified like an operation.** `config.save` is one operation
-over the whole file, and while it asked for `manage` alone, `release_quorum`,
-`release_auto_publish` and `update_branch` were the first two rows of this table
-through another door. So `MANAGED` (`src/control/modules/settings.py`) names the
-settings `manage` may write; every other one — those three, `updates` (what
+over the whole file, and while it asked for `manage` alone, `update_branch` was the
+first row of this table through another door. So `MANAGED` (`src/control/modules/settings.py`) names the
+settings `manage` may write; every other one — `update_branch`, `updates` (what
 installs with nobody asking), `no_abuse_gossip`,
 and what opens or moves the door the node is managed through (`console_host`,
 `console_port`, `no_tls`, `connector_port`) — needs `govern`, and so does one
@@ -403,7 +399,7 @@ form sends every field back, and leaving a value alone takes no right. A refused
 save applies nothing, names the settings in `detail.rejected`, and `config.get`
 answers `editable: false` for them to a console that may not write them. An app
 is asked for the permission that names the decision instead: `control.updates`
-for the first three and `updates`, `control.trust` for the gossip. `launch` and the other
+for the first two, `control.trust` for the gossip. `launch` and the other
 file-only settings are nobody's to write from here, whatever they hold.
 
 **What the settings page is told beside the values** (`config.get`):
@@ -440,16 +436,12 @@ the console holds a replayed call to `govern` there itself
 (`webconsole._GOVERN_ROUTES`).
 
 `store` stays on `manage`, and the distinction is worth stating: installing a
-**node release** replaces the code this process is running, while installing an
+**version of the program** replaces the code this process is running, while installing an
 **app** writes a directory and starts something beside it. Managing a machine is
 managing its apps. It is not choosing its program.
 
-A passphrase now travels, and that is a real change rather than an oversight.
-It crosses inside the mesh session (ML-KEM-768, AES-256-GCM) to a node whose
-operator granted `govern` deliberately, and it is the only way "install this
-release on that machine" can be a thing an operator does from where they are.
-An operator who does not want that grants `manage` and not `govern`, which is
-the whole reason the two are separate words.
+An operator who does not want those decisions made from a distance grants `manage` and
+not `govern`, which is the whole reason the two are separate words.
 
 ## The channels
 
@@ -529,10 +521,8 @@ keeps working, with one implementation behind it.
 | `control` | `catalogue` `changes` | — |
 | `jobs` | `start` `poll` `list` `forget` | — (new) |
 | `apps` | `catalogue` `call` `list` `set` `grant`\* `permissions` `permit`\* `forget`\* `token`° `api` | `/api/app-api`, `/api/app-call`, `/api/apps/*` |
-| `releases` | `overview` `check`~ `apply`\*~ `publish`\*~ `install`\*~ `trust`\* `untrust`\* `auto`\* `endorse`\* | `/api/releases`, `/api/releases/*`, `/api/update/check`, `/api/update/apply` |
 | `updates` | `status` `check`~ `install`\* `rollback`\* `send`\* `mode`\* `keys` `trust`\* `untrust`\* | — (new) |
-| `packages` | `search` `held` `entry` `lookup`~ `describe`~ `install`\*~ `trust`\* `subscribe`\* | `/api/packages`, `/api/packages/<id>`, `/api/packages/*` |
-| `keys` | `overview` `create`\*~ `adopt`\*~ `offer`\*~ `accept`\*~ `refuse`\* `forget`\* | `/api/keys`, `/api/keys/*` |
+| `packages` | `search` `held` `entry` `lookup`~ `describe`~ `install`\*~ `trust`\* `publishers` `untrust`\* `endorse`\* `subscriptions` `subscribe`\* | `/api/packages`, `/api/packages/<id>`, `/api/packages/*` |
 | `store` | `overview` `list` `install` `update` `uninstall` | `/api/store`, `/api/store/catalog`, `/api/store/installed`, `/api/store/install|update|uninstall` |
 | `transfer` | `kinds` `fetch`~ `take` `offer` `put` `commit`~ `drop` | `/api/packages/<id>/download`, `/api/app/publish`, `/api/store/publish` |
 | `join` | `read` `start` `status` | — (new) |
@@ -571,7 +561,7 @@ list than it used to be, and each entry is outside for a reason that is not
   key rather than the node's state. A managed node's password is typed once, by
   the operator, into their own console (`/api/remote/connect`); `passwordless`
   is the grant that replaces even that.
-* **Bytes.** Publishing an app or a release's files, downloading a package, a
+* **Bytes.** Publishing an app's files, downloading a package, a
   chat file, an avatar. A control frame is capped to fit `fleet.CONSOLE_REQ_MAX`
   (24 kB) and a reply to `CONSOLE_RESP_MAX`; a 64 MB upload is not a sentence,
   and cutting it into frames would be a transport written twice. The fleet app

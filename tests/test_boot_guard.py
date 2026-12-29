@@ -8,15 +8,15 @@ the guard to what it promises — a tree that never stays up is put back after
 its chances, a tree that does is left alone, and the guard itself is never the
 reason a node did not start.
 """
-import json
 import os
+import pathlib
 import subprocess
 import sys
 
 import pytest
 
 from src import boot_guard as guard
-from src import updater
+from tests import old_updater
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -31,18 +31,17 @@ def _tree(root, label):
 
 
 def _updated(tmp_path, monkeypatch):
-    """A node that has just swapped in a new tree through the real updater."""
+    """A node that has just swapped in a new tree with the updater of 0.4.x."""
     root = tmp_path / "install"
     _tree(root, "old")
-    monkeypatch.setattr(updater, "updatable", lambda: (True, ""))
-    monkeypatch.setattr(updater, "preflight", lambda _root: "")
+    monkeypatch.setattr(old_updater, "preflight", lambda _root: "")
     with open(os.path.join(ROOT, "src", "boot_guard.py"), "rb") as handle:
         own_guard = handle.read()
-    updater.apply_files_sync({"src/node.py": b"new node\n",
-                              "src/boot_guard.py": own_guard,
-                              "start.sh": b"#!/bin/sh\necho new\n",
-                              "scripts/nmesh_node.py": b"# launcher\n"},
-                             "9.9.9", root=str(root))
+    old_updater.apply_files_sync({"src/node.py": b"new node\n",
+                                  "src/boot_guard.py": own_guard,
+                                  "start.sh": b"#!/bin/sh\necho new\n",
+                                  "scripts/nmesh_node.py": b"# launcher\n"},
+                                 "9.9.9", root=str(root))
     return root
 
 
@@ -130,6 +129,15 @@ class TestATreeOnTrial:
         # Whatever the file says it added, the node's state is not a release.
         assert (tmp_path / "data" / "node.key").read_text() == "IDENTITY"
 
+    def test_a_doctored_file_does_not_make_the_state_a_release(self, tmp_path,
+                                                               monkeypatch):
+        root = _updated(tmp_path, monkeypatch)
+        (root / guard.TRIAL_FILE).write_text(
+            '{"version": "9", "boots": 9, "added": ["data", "../install", "scripts"]}')
+        assert guard.begin(str(root)) == guard.ROLLED_BACK
+        assert not (root / "scripts").exists()
+        assert (root / "data" / "node.key").read_text() == "IDENTITY"
+
 
 class TestTheLaunchers:
     def test_start_sh_is_told_to_start_again_after_a_rollback(self, tmp_path,
@@ -186,3 +194,87 @@ class TestTheLaunchers:
         assert "NMESH_BOOT_COUNTED" not in os.environ
         launcher._count_this_start()
         assert guard.trial(str(root))["boots"] == 1
+
+
+class TestTheUpdaterOfThoseNodes:
+    """What 0.4.x does with the version it installs, before the guard has it."""
+
+    def _install(self, tmp_path, files):
+        root = tmp_path / "install"
+        _tree(root, "old")
+        (root / ".venv").mkdir()
+        (root / ".venv" / "marker").write_text("venv")
+        return root, lambda: old_updater.apply_files_sync(files, "9.9.9", root=str(root))
+
+    def test_this_very_tree_is_one_it_accepts(self, tmp_path):
+        """The first step out of 0.4.x: what is shipped now starts for the check
+        that updater makes, moves in whole, and goes on trial."""
+        here = pathlib.Path(ROOT)
+        files = {str(path.relative_to(here)): path.read_bytes()
+                 for name in guard.REPLACE_ENTRIES if name != "Docs"
+                 for path in [here / name, *(here / name).rglob("*")]
+                 if path.is_file() and "__pycache__" not in path.parts}
+        root, install = self._install(tmp_path, files)
+        install()
+        assert (root / "src" / "boot.py").read_bytes() == files["src/boot.py"]
+        assert os.access(root / "start.sh", os.X_OK)
+        assert guard.trial(str(root))["version"] == "9.9.9"
+        assert guard.trial(str(root))["boots"] == 0     # a check is not a start
+
+    def test_what_makes_this_node_is_not_a_release(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(old_updater, "preflight", lambda _root: "")
+        root, install = self._install(tmp_path, {
+            "src/node.py": b"new", "start.sh": b"new", "data/node.key": b"THEIRS",
+            "data/extra": b"planted", ".venv/marker": b"theirs"})
+        install()
+        assert (root / "src" / "node.py").read_text() == "new"
+        assert (root / "data" / "node.key").read_text() == "IDENTITY"
+        assert (root / ".venv" / "marker").read_text() == "venv"
+        assert os.listdir(root / "data") == ["node.key"]
+        assert not (root / ".nmesh-update").exists()
+
+    def test_a_swap_that_fails_is_undone_on_the_spot(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(old_updater, "preflight", lambda _root: "")
+        root, install = self._install(tmp_path, {
+            "src/node.py": b"new", "start.sh": b"new", "scripts/x.py": b"new"})
+        real, failed = old_updater.shutil.move, []
+
+        def move(source, target):
+            if ".nmesh-update" in str(source) and source.endswith("scripts") and not failed:
+                failed.append(source)
+                raise OSError("disk full")
+            return real(source, target)
+        monkeypatch.setattr(old_updater.shutil, "move", move)
+        with pytest.raises(old_updater.UpdateError, match="disk full"):
+            install()
+        assert (root / "src" / "node.py").read_text() == "old node\n"
+        assert not (root / "scripts").exists()
+        # Said to whoever asked: nothing is left for the next start to undo.
+        assert guard.trial(str(root)) is None and guard.take_note(str(root)) is None
+
+    def test_a_tree_that_does_not_start_never_moves_in(self, tmp_path):
+        root, install = self._install(tmp_path, {
+            "src/node.py": b"new", "start.sh": b"new",
+            "scripts/nmesh_node.py": b"raise SystemExit('no such module')"})
+        with pytest.raises(old_updater.PreflightError, match="no such module"):
+            install()
+        assert (root / "src" / "node.py").read_text() == "old node\n"
+        assert guard.trial(str(root)) is None
+
+
+def test_start_sh_goes_back_when_src_went_with_the_installation(tmp_path):
+    """The guard lives in what the swap moves; its copy does not."""
+    root = tmp_path / "install"
+    (root / "src").mkdir(parents=True)
+    (root / "src" / "mark").write_text("old")
+    with open(os.path.join(ROOT, "start.sh")) as source:
+        (root / "start.sh").write_text(source.read())
+    guard.start_swap(str(root), "2.0.0", "1.0.0")
+    (root / guard.BACKUP_DIR).mkdir()
+    os.replace(root / "src", root / guard.BACKUP_DIR / "src")
+    # The restored script is replaced by one that only says it was run.
+    (root / guard.BACKUP_DIR / "start.sh").write_text("echo went back\n")
+    result = subprocess.run(["bash", str(root / "start.sh")], timeout=60,
+                            capture_output=True, text=True, cwd=root)
+    assert result.stdout.splitlines()[-1] == "went back"
+    assert (root / "src" / "mark").read_text() == "old"

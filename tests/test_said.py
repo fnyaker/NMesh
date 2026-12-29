@@ -161,7 +161,7 @@ class TestEverySentenceHasAName:
 
     def test_what_the_node_tells_of_itself(self):
         found = set(_told())
-        assert len(found) > 50, "the source is no longer read"
+        assert len(found) > 40, "the source is no longer read"
         assert not {text for text in found if said.of(text) is None}
 
 
@@ -226,6 +226,8 @@ def _needed():
         if name != "language":          # `language.label` and `.help`, asked for by name
             yield _either("setting." + name)
             yield _either("setting_help." + name)
+    for mode in config.UPDATE_MODES:
+        yield _either(f"setting_choice.updates.{mode}")
     for step in power.PROFILES:
         yield _either(f"power_name.{step}")
         yield _either(f"power_text.{step}")
@@ -253,7 +255,7 @@ def _needed():
 
 
 NEEDED = tuple(_needed())
-FAMILIES = ("cause", "setting", "setting_help", "power_name", "power_text", "perm",
+FAMILIES = ("cause", "setting", "setting_help", "setting_choice", "power_name", "power_text", "perm",
             "perm_text", "app_name", "app_text", "app_why", "transport",
             "transport_help", "transport_example", "link_stat", "awake", "job", "job_wakes")
 

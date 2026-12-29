@@ -23,9 +23,9 @@ import struct
 import zlib
 
 from src import (accusation, app_auth, app_package, app_perms, boot, console_feed,
-                 core_release, dht, features, key_share, own_addresses,
-                 pkg_dir, pseudo_dir, release_package, release_transfer,
-                 revocation, stop_relay, stun, update_service)
+                 dht, features, own_addresses, pkg_dir, pseudo_dir,
+                 release_package, release_transfer, revocation, stop_relay, stun,
+                 update_service)
 from src.apps import (call, chat, fleet, fleet_host, fleet_provision,
                       fleet_report)
 from src.cert import Certificate
@@ -307,20 +307,9 @@ def _assertion_seeds():
                                             purpose="fleet.enrol").serialize()]
 
 
-def _key_share_seeds():
-    return [lambda: key_share.build_offer(b"o" * 16, b"\x01" * 20, b"\x02" * 20, _pub(),
-                                          _sign, label="ops")]
-
-
 def _pkg_record_seeds():
     return [lambda: pkg_dir.build_record(1, "demo", "1.0.0", b"r" * pkg_dir.RELEASE_KEY_LEN, b"s" * pkg_dir.SRC_LEN,
                                          _pub(), _sign)]
-
-
-def _core_release_seeds():
-    return [lambda: core_release.build_release(
-        core_release.build_package({"src/version.py": b'__version__ = "9.9.9"\n'}),
-        "9.9.9", _pub(), _sign)]
 
 
 def _boot_state_seeds():
@@ -355,12 +344,6 @@ def _app_release_seeds():
                                               _pub(), _sign)[0]]
 
 
-def _key_share(data: bytes):
-    key_share.parse_offer(data, b"\x01" * 20, b"\x02" * 20, _trust_all)
-    key_share.parse_accept(data, b"\x01" * 20, b"\x02" * 20, _trust_all,
-                           lambda _pub: b"\x01" * 20)
-
-
 def _pkg_record(data: bytes):
     pkg_dir.parse_record(data, _trust_all)
     for record in pkg_dir.decode_records(data):
@@ -389,10 +372,6 @@ def _directory_answer(data: bytes):
         merged.add(b"a" * 20, data)
         merged.add(b"b" * 20, data)
         assert len(merged.results()) == len(book.get(key))
-
-
-def _core_release(data: bytes):
-    core_release.parse_release(data, _trust_all)
 
 
 def _app_release(data: bytes):
@@ -642,8 +621,8 @@ def _transfer_seeds(kind):
             release_transfer.pack_announce("1.2.3-rc1", sha, None)],
         release_transfer.ENVELOPE_ASK: [number + sha],
         release_transfer.SLICE_ASK: [release_transfer._SLICE_ASK.pack(number, sha, 0, 32768)],
-        release_transfer.SLICE: [number + b"\0data", number + b"\1\0\0\1\0",
-                                 number + b"\2"]}
+        release_transfer.ANSWER: [number + b"\0data", number + b"\1\0\0\1\0",
+                                  number + b"\2"]}
     return lambda: seeds[kind]
 
 
@@ -656,8 +635,7 @@ def _transfer_message(kind):
     parse = {release_transfer.ANNOUNCE: release_transfer.parse_announce,
              release_transfer.ENVELOPE_ASK: release_transfer.parse_envelope_ask,
              release_transfer.SLICE_ASK: release_transfer.parse_slice_ask,
-             release_transfer.ENVELOPE: release_transfer.parse_answer,
-             release_transfer.SLICE: release_transfer.parse_answer}[kind]
+             release_transfer.ANSWER: release_transfer.parse_answer}[kind]
 
     def run(data):
         source = release_transfer.MeshSource(_nothing, lambda: [b"a"], dict, _trust_all)
@@ -697,11 +675,8 @@ TARGETS = [
     Target("stop_relay", lambda d: stop_relay.parse(d, _trust_all), (),
            _seeds(_stop_relay_seeds)),
     Target("assertion", app_auth.parse_assertion, (), _seeds(_assertion_seeds)),
-    Target("key_share", _key_share, (), _seeds(_key_share_seeds)),
     Target("pkg_record", _pkg_record, (), _seeds(_pkg_record_seeds)),
     Target("directory_answer", _directory_answer, (), _seeds(_directory_answer_seeds)),
-    Target("core_release", _core_release, (core_release.ReleaseError,),
-           _seeds(_core_release_seeds), max_len=16384),
     Target("boot_state", boot.parse_state, (boot.StateError,), _seeds(_boot_state_seeds)),
     Target("boot_request", _boot_request, (), _seeds(_boot_request_seeds)),
     Target("app_release", _app_release, (app_package.AppPackageError,),
@@ -716,13 +691,12 @@ TARGETS = [
     Target("release_artifact", _release_tar, (release_package.PackageError,),
            _seeds(_release_tar_seeds)),
     *(Target("release_" + name, _transfer_message(kind),
-             (release_transfer.MessageError,), _transfer_seeds(seed))
-      for name, kind, seed in (
-          ("announce", release_transfer.ANNOUNCE, release_transfer.ANNOUNCE),
-          ("envelope_ask", release_transfer.ENVELOPE_ASK, release_transfer.ENVELOPE_ASK),
-          ("envelope_answer", release_transfer.ENVELOPE, release_transfer.SLICE),
-          ("slice_ask", release_transfer.SLICE_ASK, release_transfer.SLICE_ASK),
-          ("slice_answer", release_transfer.SLICE, release_transfer.SLICE))),
+             (release_transfer.MessageError,), _transfer_seeds(kind))
+      for name, kind in (
+          ("announce", release_transfer.ANNOUNCE),
+          ("envelope_ask", release_transfer.ENVELOPE_ASK),
+          ("slice_ask", release_transfer.SLICE_ASK),
+          ("answer", release_transfer.ANSWER))),
     # The edges: the control plane, a file a provisioner left, a STUN
     # server's answer, a call.
     Target("control_frame", _frame_decode, (), _seeds(_frame_seeds)),

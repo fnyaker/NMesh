@@ -183,15 +183,12 @@ def test_the_running_version_is_actually_painted():
 
 
 def test_a_refresh_does_not_overwrite_what_an_action_just_said():
-    """Every action on the updates page ends by calling `refreshReleases`. While
-    that function wrote the install's *standing* into the same line the action
-    reports through, pressing Install replaced "installed, restarting" with
-    something unrelated before the reader got to it."""
-    source = webassets.CONSOLE_PAGE_JS
-    body = source.split("async function refreshReleases(")[1].split("\n}")[0]
-    assert 'setMessage("release-status"' not in body, \
-        "refreshReleases writes into the line actions report through"
-    assert 'setMessage("update-standing"' in body
+    """Every action on the page of keys ends by reading it again, and that page
+    is read on the cadence too: it clears its own complaint, nothing else."""
+    body = webassets.CONSOLE_PAGE_JS.split("async function refreshFollowed(")[1].split("\n}")[0]
+    assert "publisher-status" not in body
+    assert body.count('setMessage("watch-status", "")') == 1
+    assert "if(FOLLOWED_FAILED){" in body
 
 
 def test_the_console_does_not_re_derive_where_the_node_stands():
@@ -643,7 +640,7 @@ def test_everything_the_console_holds_is_dropped_on_a_switch():
     # of a real page in `test_console_v3_browser.py`.
     forgotten = "\n".join(part.split("\n  }", 1)[0]
                           for part in re.split(r"\bforget\(\)\s*\{", page)[1:])
-    for held in ("MAP_NAMES", "UPDATE.forget()", "TRANSPORT_FORM", "KEYS =",
+    for held in ("MAP_NAMES", "UPDATE.forget()", "TRANSPORT_FORM",
                  "stopTracePolling", "PERM.apps", "paintConfig(null)"):
         assert held in forgotten, held
 
@@ -706,8 +703,8 @@ def test_a_view_on_the_cadence_says_when_it_could_not_read():
     with whatever it last held, with nothing said — the same failure as a
     missing field, arriving by another road."""
     from src.webassets import console as console_page
-    for function in ("async function refreshKeys()",
-                     "async function refreshReleases()"):
+    for function in ("async function refreshProgramKeys()",
+                     "async function refreshFollowed()"):
         body = console_page.CONSOLE_PAGE_JS.split(function)[1].split("\n}")[0]
         assert "isStale" in body and "setMessage" in body.split("catch")[-1]
 
@@ -1271,17 +1268,6 @@ def test_a_package_card_renders_what_the_node_decided():
     assert "is_newer" not in source and "compareVersions" not in source
 
 
-def test_nmesh_itself_is_not_installed_from_a_package_card():
-    """What replaces the program is a signed version, in Settings, Updates: the
-    card of NMesh itself says so and offers neither to install nor to trust."""
-    view = _package_view_js()
-    actions = view.split("actionsHTML(row, opts){", 1)[1].split("\n  },", 1)[0]
-    guarded = actions.split('if(row.kind !== "core"){', 1)[1].split("\n    }", 1)[0]
-    for act in ('data-pkg-act="install"', 'data-pkg-act="trust"'):
-        assert act in guarded and actions.count(act) == 1, act
-    assert "pkg.program_elsewhere" in view
-
-
 def test_an_app_offers_the_pin_beside_install_rather_than_instead_of_it():
     """Installing an app by hand asks for no pin — a person pressed it. The pin
     is for the other half: a version landing on its own."""
@@ -1296,14 +1282,6 @@ def test_the_pin_dialog_says_what_the_key_is_accepted_for():
         "\n  },", 1)[0]
     assert '"pkg.trust_app_explained"' in body
     assert "never accepted for NMesh itself" in i18n.load("en")["pkg.trust_app_explained"]
-
-
-def test_the_key_list_says_what_each_key_is_accepted_for():
-    html, source = webassets.INDEX_HTML, webassets.APP_JS
-    assert re.search(r"<th[^>]*>Accepted for</th>", html)
-    row = source.split("function publisherRowHTML(entry){", 1)[1].split(
-        "\n}", 1)[0]
-    assert "entry.code" in row
 
 
 def test_installing_a_package_asks_first():
@@ -1375,20 +1353,15 @@ def test_the_watching_table_opens_the_record_not_the_subscription():
     assert """data-watch-drop="' + esc(row.id)""" in row
 
 
-def test_the_node_offers_its_own_publisher_key_to_copy():
-    assert 'id="publish-key"' in webassets.INDEX_HTML
-    assert 'data.publisher_key' in webassets.APP_JS
-
-
 def test_no_release_action_can_end_mid_sentence():
-    """A status left on "Reading, hashing and signing…" is indistinguishable
+    """A status left on "Fetching and verifying…" is indistinguishable
     from a node that died. Every one of these ends in a message, including when
     the call itself fails — a restart cuts the connection mid-answer, so this is
     a path that really happens."""
     source = webassets.APP_JS
     # An operation where it has moved onto the control plane, a route where it
     # has not — the rule is about the *status line*, not about the door.
-    for name in ('"releases.publish"', '"packages.install"',
+    for name in ('"packages.untrust"', '"packages.install"',
                  '"packages.trust"'):
         call = source.index(name)
         window = source[call - 400:call + 700]
@@ -1548,12 +1521,6 @@ def test_a_card_that_cannot_be_read_says_why():
     assert "const {row, error} = await this.read(id)" in mount
     assert "error ||" in mount
 
-
-
-def test_installed_restart_to_run_it_is_said_only_while_true():
-    body = webassets.APP_JS.split("async function refreshReleases(){", 1)[1]
-    body = body.split("\n}", 1)[0]
-    assert "last.version !== data.current" in body
 
 
 def test_chat_media_follow_the_node_being_driven():

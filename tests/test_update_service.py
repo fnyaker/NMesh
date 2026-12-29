@@ -141,14 +141,14 @@ class TestAPersonInstalls:
 
     async def test_never_without_an_accepted_key(self, bench):
         bench.accept(ADA)
-        service = bench.service(Source(*make(bench.root, "9.0.0", EVE)))
+        service = bench.service(Source(*make(bench.root, "9.0.0", EVE), name="github"))
         await service.check()
         assert service.status()["available"]["why"] == "no_key"
         assert why(service.install, "9.0.0") == "no_key"
         assert why(service.install, "9.0.0", True) == "no_key"      # there are keys here
 
     async def test_unsigned_is_said_and_only_where_no_key_is_accepted(self, bench):
-        service = bench.service(Source(*make(bench.root, "9.0.0")))
+        service = bench.service(Source(*make(bench.root, "9.0.0"), name="github"))
         await service.check()
         offer = service.status()["available"]
         assert offer["unsigned"] and offer["can_install"]
@@ -160,9 +160,21 @@ class TestAPersonInstalls:
         monkey.blocked, monkey._offers = "", service._offers
         assert why(monkey.install, "9.0.0", True) == "unsigned_system"
 
+    async def test_what_a_neighbour_signed_itself_is_never_unsigned(self, bench):
+        """It announces whatever version the project publishes, or a higher one."""
+        mesh = Source(*make(bench.root, "9.0.0", EVE))
+        service = bench.service(mesh, Source(*make(bench.root, "9.0.0"), name="github"))
+        await service.check()
+        assert service.status()["available"]["source"] == "github"
+        for version in ("9.0.0", "99.0.0"):
+            alone = bench.service(Source(*make(bench.root, version, EVE)))
+            await alone.check()
+            assert alone.status()["available"]["can_install"] is False
+            assert why(alone.install, version, True) == "no_key"
+
     async def test_a_stranger_does_not_hide_the_release_that_counts(self, bench):
         bench.accept(ADA)
-        service = bench.service(Source(*make(bench.root, "99.0.0", EVE)),
+        service = bench.service(Source(*make(bench.root, "99.0.0", EVE), name="file"),
                                 Source(*make(bench.root, "9.0.0", ADA), name="github"))
         await service.check()
         assert service.status()["available"]["version"] == "9.0.0"
@@ -519,6 +531,37 @@ class TestKeys:
         assert why(service.untrust, release_keys.key_id(BOB.dsa_public_key)) == "shipped"
 
 
+class TestKeysAskedAtEveryMessage:
+    def test_read_again_when_a_file_changed_and_not_otherwise(self, bench, monkeypatch):
+        service, path = bench.service(), bench.world._path("keys.json")
+        reads, real = [], package.load_keys
+        monkeypatch.setattr(package, "load_keys",
+                            lambda file: reads.append(file) or real(file))
+        shipped = set(service.known_keys())
+        assert ADA.dsa_public_key not in shipped
+        bench.accept(ADA)
+        assert set(service.known_keys()) == shipped | {ADA.dsa_public_key}
+        ada = release_keys.key_id(ADA.dsa_public_key)
+        bench.accept(BOB)
+        release_keys.remove(path, ada)
+        assert set(service.known_keys()) == shipped | {BOB.dsa_public_key}
+        read = len(reads)
+        for _ in range(50):
+            service.known_keys()
+        assert len(reads) == read
+
+    def test_the_ones_of_the_program_too(self, bench, monkeypatch):
+        """Both files are looked at, and there is no second one everywhere."""
+        os.makedirs(bench.root / "tree" / "scripts")
+        monkeypatch.setattr(updater, "install_root", lambda: str(bench.root / "tree"))
+        monkeypatch.setattr(updater, "layout", lambda: updater.OLD)
+        service = bench.service(versions=None)
+        assert service.known_keys() == {}
+        release_keys.add(str(bench.root / "tree" / "scripts" / "release-keys.json"),
+                         ADA.dsa_public_key, "k")
+        assert list(service.known_keys()) == [ADA.dsa_public_key]
+
+
 class TestWhereNothingCanBeInstalled:
     @pytest.mark.parametrize("setup, expected", [
         ([".git/x"], "checkout"), ([".venv/x"], "old_layout"), ([], "loose")])
@@ -715,20 +758,11 @@ class TestComingBack:
         assert updater.restart_plan()[0] == updater.RESTART_SERVICE
         monkeypatch.setenv("NMESH_WATCHED", "1")
         assert updater.restart_plan()[0] == updater.RESTART_WATCHED
-        assert updater.updatable()[0] is False       # never replaced in place
 
     def test_the_layout_before_too_so_that_it_is_converted(self, tmp_path, layout):
         write_tree(tmp_path, {".venv/x": ""})
         layout(tmp_path, tmp_path, "--data", "/d", "--fleet")
         assert updater.restart_plan()[1][1] == [str(tmp_path / "start.sh"), "--fleet"]
-        assert updater.updatable()[0] is True
-
-    def test_a_container_is_told_so_even_where_it_cannot_write(self, tmp_path, layout,
-                                                                monkeypatch):
-        layout(tmp_path, tmp_path)
-        monkeypatch.setattr(updater, "in_container", lambda: True)
-        monkeypatch.setattr(updater.os, "access", lambda *_: False)
-        assert "container" in updater.updatable()[1]
 
     def test_what_no_start_sh_started_is_started_as_it_was(self, tmp_path, layout):
         write_tree(tmp_path, {".venv/x": ""})

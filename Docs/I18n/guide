@@ -104,6 +104,7 @@ for a refusal, `saidIn(row, "text")` for a row (`src/control/said.py`).
 |---|---|
 | `cause.*` | a sentence of the node: refusals, alerts, the feed, address states |
 | `setting.*`, `setting_help.*` | the keys of `nmesh.conf` (a `no_…` is named for what the ticked box means) |
+| `setting_choice.<setting>.<value>` | the offered values of a setting, where the value itself is not a word for a person |
 | `power_name.*`, `power_text.*` | the ten energy steps |
 | `perm.*`, `perm_text.*` | the permissions, whoever asks for them |
 | `app_name.*`, `app_text.*`, `app_why.*` | the apps shipped here, and only those: another app keeps its own words, even under one of these names |

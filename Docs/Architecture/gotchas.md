@@ -43,7 +43,6 @@ area, keep the fix — and if you add one, document it here.
 - [A timeout named for one caller, spent by every caller](#a-timeout-named-for-one-caller-spent-by-every-caller)
 - [A lifetime average cannot notice what it is being asked about](#a-lifetime-average-cannot-notice-what-it-is-being-asked-about)
 - [A publish path that only the test suite ever called](#a-publish-path-that-only-the-test-suite-ever-called)
-- [Two signers, and the record signed by the wrong one](#two-signers-and-the-record-signed-by-the-wrong-one)
 - [A bounded bucket that evicts the record instead of the pointer](#a-bounded-bucket-that-evicts-the-record-instead-of-the-pointer)
 - [A gather is as slow as its slowest, and loses the rest with it](#a-gather-is-as-slow-as-its-slowest-and-loses-the-rest-with-it)
 - [A round trip with no timeout is a lock held for ever](#a-round-trip-with-no-timeout-is-a-lock-held-for-ever)
@@ -304,7 +303,7 @@ drops the certificate the chain is using.
 
 ### A link about to close is owed nothing
 Both handshake handlers ended with the same five lines: announce capabilities,
-then schedule the catalog, release, pseudo and revocation syncs. Unconditional,
+then schedule the catalog, pseudo and revocation syncs. Unconditional,
 and **per link** rather than per node.
 
 `_collapse_redundant_links` runs three lines above them and already knows the
@@ -639,35 +638,20 @@ afternoon costs, and it does not grow with the network.
 
 ## An accusation needs somebody to accuse
 
-`RELEASE_DATA` carries one slice of a release, and an unmatched one was charged
-as a protocol violation against the link it arrived on. The comment above it
-explained a real attack — any peer racing the real answer with rubbish can make
-every download of a release fail for ever, one packet per slice — so the charge
-looked like the defence against it.
-
-It was not, twice over.
-
-- The message is **routable**. The link it arrives on is usually a relay, and
-  `src_id` on a routed packet is not authenticated, so the charge landed on
-  whoever *carried* it. The attacker it describes sets `src_id` to the real
-  source anyway, so the charge never reached them.
-- The common unmatched answer is not an attack at all. It is a slice that
-  arrives after `_pull_slice` timed out and popped its key — which over a slow
-  multi-hop path, exactly the path a mesh update takes, happens once per slice.
-  A hundred-slice download handed an honest relay a hundred violations, past
-  the *suspect* threshold, whereupon its traffic is dropped, its link is cut,
-  and the reconnect book refuses to chase it. **Two nodes could take each other
-  off the mesh by updating from each other.**
+Version 1 fetched a release in slices over **routable** packets, and charged an
+unmatched one as a violation against the link it arrived on. That link is usually a
+relay, and `src_id` on a routed packet is not authenticated, so the charge landed on
+whoever *carried* it. And the common unmatched answer is not an attack: it is one that
+arrives after the wait for it ended, once per slice on a slow path. **Two nodes could
+take each other off the mesh by updating from each other.**
 
 > **Before charging abuse, ask who the counter names.** On a routed plane the
 > link and the sender are different parties, and a rule that cannot tell them
 > apart punishes the one doing the work.
 
-It is charged only where the attribution holds — a direct link from the node
-claiming to be the source — and dropped in silence everywhere else, which is
-what every other "an answer to a question we did not ask" handler in the node
-already did. The neighbouring key-share handlers had the right version the
-whole time, three hundred lines away.
+An answer to a question we did not ask is dropped in silence. Releases now cross one
+authenticated link at a time, where the sender is known
+([`updates.md`](updates.md#between-nodes)).
 
 ## The address that works for us is not the address to hand out
 
@@ -855,34 +839,6 @@ docstring. Somebody typing three letters got nothing from the network and no
 indication why. The fix is on the publishing side — file a claim under the whole
 name *and* each word's prefixes — because the query side has no room to
 manoeuvre: it has a hash, and a hash is all or nothing.
-
-## Two signers, and the record signed by the wrong one
-
-`publish_release(key_path=…)` signs the release with a detached publisher key —
-the whole point of `publisher_key.py`, since that key decides what every node
-pinning it will run. The directory record was signed with the node identity
-anyway, because that is what `sign_package_record` had to hand.
-
-Nothing failed. The card said `Publisher: <this node>` while the descriptor it
-pointed at carried a different key; pinning from the card pinned the node; and
-the install then refused with *"that publisher is not trusted here"* — naming a
-key the operator had never seen, one action after they had pinned something.
-
-> **When one operation has two signers, every artefact it produces has to say
-> which one.** A record names its signer, and that name is what a reader acts
-> on: sign it with the convenient key and the label is a lie that only shows up
-> two clicks later, as a refusal about a third party.
-
-The fix also moved *where* the record is signed — inside the block that holds
-the unlocked key, because it cannot be signed after the key is closed. A
-lifetime is part of an interface.
-
-And the honest half: a record can only name its own signer, so while records
-were signed by the *publisher key*, the detached key was genuinely not the node
-and no amount of care made `packages_of(node_id)` find it. That took a second
-artefact — a pairing — until the record's subject changed to the node itself
-(see "An index by publisher is not a directory of packages" below). Then the
-same signature answers both questions and nothing is left to pair.
 
 ## A bounded bucket that evicts the record instead of the pointer
 
@@ -1276,16 +1232,12 @@ Measured: a single unroutable packet froze the link for 4.95 s.
 acquisition in a bounded background task (`_MAX_DEFERRED_ROUTES`, cancelled by
 `stop()`). **Never await `_ensure_route_to` from a packet handler.**
 
-### 10b. Four more handlers were still doing the slow thing inline
+### 10b. More handlers were still doing the slow thing inline
 
 §10 named the rule — **never await `_ensure_route_to` from a packet handler** —
-and four places still broke it, each in its own way, long after the rule was
+and several places still broke it, each in its own way, long after the rule was
 written:
 
-- `_handle_release_fetch` called `_route_outbound` **without `blocking=False`**,
-  the one sibling handler that did not pass it. `src_id` is not authenticated,
-  so a stranger's unroutable id was exactly the packet that cost most: up to
-  `_ON_DEMAND_TIMEOUT` of frozen link, `_RELEASE_SERVE_MAX` times per window.
 - `_handle_reach_probe` awaited the AutoNAT dial-back: two bounded waits of
   `_REACH_DIAL_TIMEOUT` each, five allowed per window — so the peer's link was
   held busy for longer than its own rate window lasts, and never caught up.
@@ -2472,35 +2424,18 @@ running X.
 
 ## Self-update: installing is not updating
 
-- **A tree written and never started is an update that did not happen.**
-  Replacing the files changes nothing in a process that already loaded its code,
-  so the automatic installer has to end in a restart. It did not, and the symptom
-  was "auto-update does not work": the release installed, the log said
-  `installed`, and the node went on serving the old version until somebody
-  restarted it by hand — which on an unattended machine is never.
-- **Install-then-restart needs a record that outlives the exit.** The dangerous
-  release is not a broken one; it is one that installs cleanly and never becomes
-  the running version, because the pair then repeats for ever. `_release_tried`
-  cannot see it — it lives in the process that exits. The attempt is written to
-  `<data>/autoinstall.json` **before** leaving and read back on the way in
-  (`core_release.AutoInstallJournal`), and a release that never takes is
-  abandoned after `MAX_AUTO_ATTEMPTS`.
-- **A fixed tick is a delay, not a schedule.** The pass ran every 300 s and
-  nothing else woke it, so an update published on the mesh sat for up to five
-  minutes before a node even looked at it. An announce from a publisher pinned
-  `auto` now wakes the loop (after a short settle, so one peer catching us up
-  costs one pass), and the first pass runs 20 s after start. The sweep stays as
-  the net under a missed wake-up.
-- **A test that shortens the sweep must shorten `_RELEASE_FIRST_TICK` and
-  `_RELEASE_SETTLE` too**, or it waits 20 s for the first pass and fails on the
-  timeout net rather than on what it was testing. The sweep itself is no longer
-  a module constant: it comes from `update_check_minutes` through
-  `MeshNode._release_sweep_delay`, so a test overrides that method.
+- **Installing is not updating.** A process that already loaded its code goes on running
+  it: only a restart ends an update, and only having stayed up proves it. The record of
+  the attempt is written before leaving, or a version that never takes is installed again
+  for ever ([`updates.md`](updates.md#the-step-bootpy-step---prefix-p---data-d)).
+- **A test of the app watch must shorten `_APP_WATCH_FIRST` and `_APP_WATCH_SETTLE`**
+  (`src/mesh/constants.py`), or it waits 20 s for the first pass and fails on the timeout
+  net rather than on what it was testing.
 - **The environment variable that says "something will restart me" has to be in
   *every* unit.** `install.sh` wrote `NMESH_SERVICE_MANAGED=1` into the systemd
   unit, the OpenRC script and the launchd plist — and not into the runit `run`
   script it writes for Termux. `runsv` would have restarted the node perfectly
-  well; the node could not tell, so it applied the update and refused to leave.
+  well; the node could not tell, so it installed the update and refused to leave.
   There was a test per unit and none for that one. Android is where this hurt
   most and where it was least likely to be noticed, because the answer looked
   like "phones are awkward".
@@ -2513,21 +2448,6 @@ running X.
   preferred when there is one (the whole image goes, C library state included);
   re-exec is what makes an update land on a machine with no init a package can
   reach.
-- **Publishing must not spend a Kademlia lookup.** Filing a release in the
-  package directory needs its descriptor on the DHT, and `dht_put` is a lookup —
-  which is exactly the cost `publish_release` was written to avoid, and a test
-  pins it at zero. The descriptor is kept locally when it is signed, and the
-  directory sweep replicates it: work that needs the network belongs on the loop
-  that already runs on the network's timing, not on a button somebody pressed.
-- **A scratch script that calls `install_package` installs into the tree you are
-  working in.** The integration tests all monkeypatch `updater.apply_files` for
-  exactly this reason; a reproduction script written in a hurry did not, and a
-  three-file test package replaced the checkout — `src/node.py` became the string
-  `# code`. Everything came back from `.nmesh-previous` (the updater's rollback
-  copy, which even held the uncommitted edits), and that is the point: the
-  installer is *working correctly* here. It is not a test helper. Anything that
-  drives an install outside the suite stubs the swap first, or runs somewhere
-  the swap is allowed to land.
 - **A handler that raises does not answer 500 — it answers nothing.** An
   exception unwinds through `BaseHTTPRequestHandler.handle_one_request`, which
   sends no status and closes the socket. The page that asked sees a dropped
@@ -2543,7 +2463,7 @@ running X.
   which is raw bytes. `json.dumps` refused it, and the route died mid-response
   (above). The two readers wanted two different things — text for a body, bytes
   for code in this process — so they are two methods now (`package_descriptor`
-  and `package_release`) over one resolver. When one function serves a page and
+  and `_package_release`). When one function serves a page and
   a subsystem, the page is the one that finds out, in the worst way.
 - **An index by publisher is not a directory of packages.** Records were filed
   under a *publisher key*, which reads as fine because a node signing with its
@@ -2581,19 +2501,11 @@ running X.
   the directory) was "no such release" while its signed descriptor sat in the
   caller's hand. An index answers "what does this key offer now?"; it must never
   be how "install this" is spelled.
-- **One list, two permissions, and only one of them on screen.** The pinned
-  keys are what may replace this node's program, and "pin the key that signed
-  this" was about to be offered on an **app's** page — where the operator is
-  thinking about a text editor, not about who gets to hand their machine a new
-  operating program. Being in the list would have been one permission for two
-  very different decisions, and the weaker-looking press would have granted the
-  stronger one. The entry therefore carries what it is accepted *for* (`code`),
-  set by the kind of record the pin was made from and never by a box on the
-  page; `pinned()` and `may_install_code()` are two methods because they are two
-  questions, and the release path only ever asks the second. **Before putting an
-  existing permission behind a new button, say out loud what the button grants
-  where it now sits.** If that sentence is not the one the old button made, the
-  permission needs splitting first.
+- **Before putting an existing permission behind a new button, say out loud what the
+  button grants where it now sits.** One list of pinned keys used to decide both whose
+  apps and whose *program* this node takes, and "pin the key that signed this" was about
+  to appear on an app's page. They are two lists in two files now (`app_publishers.py`,
+  `release_keys.py`), read for each other only once: when the layout of 0.4.x is adopted.
 - **Two ids of one shape, and the button handed the wrong one.** A subscription
   is named by the **package** it watches; a directory record is named by the
   **node holding** one. Both are twenty bytes, both render as forty hex
@@ -2614,64 +2526,33 @@ running X.
   labelled "install what it finds" — therefore held every unattended install
   back for ever, and the row read `0 of 1` beside a card reading `2`. It counts
   the key the release in front of the operator is **pinned** under as well,
-  which is the decision they were actually asked for, and it still only ever
-  withholds: `may_auto_install` decides what may run. **Read a default out loud
+  which is the decision they were actually asked for. **Read a default out loud
   against the gate it has to pass** — "one" has to be reachable by somebody who
   did only what the interface asked of them.
-- **An offset copied from a neighbouring handler is a message that answers
-  nobody.** `_handle_key_accept` read the offer id as `payload[:16]`, which is
-  what the *grant* header puts there — the acceptance header is
-  `!BQ16sHHH`, so version and timestamp come first. Every acceptance looked like
-  an answer to a question nobody had asked, and the handover silently never
-  completed. Two headers that carry the same field at different offsets need two
-  named readers (`key_share.accept_offer_id` / `grant_offer_id`) and no literal
-  slice in the handler: the parser owns its layout, or the layout gets
-  re-derived by hand at each call site and one of them is wrong.
-
 - **A pass written, tested, and called by nothing but its tests.** The
-  subscription sweep, the install a subscription allows and the record that
-  says which version a node runs each had their own tests, and the release loop
-  called none of them — so "install them without asking" on a watched package
+  subscription sweep and the install a subscription allows each had their own tests,
+  and the loop called neither — so "install them without asking" on a watched package
   had never run outside the suite. A test that calls a method directly proves
   the method; only a test that runs the *loop* proves the feature
-  (`test_the_loop_runs_every_pass`). Same family as "a publish path that only
+  (`test_it_looks_then_installs_and_a_failure_does_not_end_it`). Same family as "a publish path that only
   the test suite ever called", higher up this file.
-- **One failure was "never again" for the life of the process.** The pass
-  remembered every release it had *tried*, success or not, and skipped it from
-  then on. On a mesh that flaps, the first download often fails — a holder
-  unreachable for that minute, a link rebuilt under the transfer — and the
-  update then waited for somebody to restart the node by hand. A failure is a
-  back-off now (60 s doubling to an hour), and only a success or the persisted
-  journal's verdict ends the retries.
-- **"Installed cleanly" is not "starts".** The journal catches a tree that
-  never becomes the running version; nothing caught one that becomes it and
-  dies — a missing dependency, a module raising at import. The service manager
-  restarts it for ever and the machine is gone. The swap now runs the new
-  launcher with `--help` before any restart and backs out on failure, and puts
-  the tree on trial so three starts that do not last two minutes put the old
-  tree back (`src/boot_guard.py`). The guard runs from `start.sh` **before**
-  dependencies are installed or imports verified — after them, a broken tree
-  exits through `fail` and the guard is never reached.
-- **Running is not having worked.** The journal dropped its entry as soon as a
-  start found the new version running. If that version then crashed, the guard
-  put the old one back, the journal had nothing about it, and the same release
-  was installed again: a loop with a restart in the middle. The entry now goes
-  when the trial ends, and a rollback writes one even when there was none.
-- **The backup has to be the last version that *proved* itself.** Every swap
-  emptied `.nmesh-previous` first, so two installations before one restart left a
-  never-started tree as the only way back. A tree on trial is what gets thrown
-  away now.
-- **The thing that repairs must not be inside what is being moved.** The guard
-  lives in `src/`, and a power cut between `src/` leaving and its replacement
-  arriving left a machine with neither node nor guard. The swap is announced on
-  disk before it starts, and a copy of the guard stays outside `src/`.
+- **"Installed cleanly" is not "starts", and running is not having worked.** A version
+  is run with `--help` before the switch and stays on trial after it. What puts the old one
+  back runs from `start.sh` **before** dependencies are installed or imports verified:
+  after them, a broken tree exits through `fail` and the guard is never reached. And what
+  went back is remembered, or the same version is installed again: a loop with a restart
+  in the middle.
+- **The backup has to be the last version that *proved* itself.** Two installations
+  before one restart used to leave a never-started tree as the only way back. `previous`
+  only ever names a proven version.
+- **The thing that repairs must not be inside what is being moved.** The first guard
+  lived in `src/`, and a power cut between `src/` leaving and its replacement arriving
+  left a machine with neither node nor guard. `boot.py` and `start.sh` sit outside every
+  version, and are replaced only once that version is proven.
 - **An exact answer is part of a download's bound.** A slice shorter than asked
   was accepted, and each one renewed the timeout: a source answering a byte at a
   time held the update for months. A slice is the size asked for or the source is
   dropped, and the whole download has an end.
-- **A veto anybody can cast is a switch anybody can press.** Any key that signed
-  other bytes under the same version number blocked the unattended install, and
-  keys are free. Only a key this operator pinned can dispute one now.
 - **A record *says* what a package holds.** An agreement counted over source
   digests taken from directory records is an agreement over claims. The digest is
   recomputed from the bytes that arrived, just before they are installed.
@@ -2685,12 +2566,6 @@ running X.
   forgets it. The unit exported `NMESH_SERVICE_MANAGED=1`, so the node exited
   after an update to be restarted — by nothing. Every unit written now has a
   supervisor behind that variable, and a test per unit says which.
-
-- **An orderly stop is not a stop on purpose.** A version that dies on an
-  exception goes through the same `Shutdown` as `systemctl stop`, and that stop
-  took its start off the trial's count: a release that raised at every start was
-  started for ever and never undone. Only a signal or a restart says "clean"
-  (`Shutdown.asked`). The tests had only ever killed the process.
 
 ## Running out of descriptors
 

@@ -70,7 +70,7 @@ which is the one grant whose meaning *is* "every other one".
 | `shell` | opening an interactive shell as the node's user — **and browsing, downloading and uploading its files**, which is the same authority through a different door |
 | `docker` | driving that machine's docker: containers, images, compose stacks, and the Portainer in front of them. **Equivalent to root** — the docker socket is |
 | `manage` | driving this node's **web console** remotely — **the target's console password is still required** |
-| `govern` | deciding what that node **trusts**: pinning signing keys, installing and publishing releases, minting invitations, holding private keys, pinning roots and witnesses, granting apps their permissions, exposing the console. Needs `manage` to be of any use |
+| `govern` | deciding what that node **trusts**: pinning signing keys, installing releases, minting invitations, pinning roots and witnesses, granting apps their permissions, exposing the console. Needs `manage` to be of any use |
 | `passwordless` | opening this node's console **without** its password: the grant is the second key. Needs `manage` to be of any use |
 | `apps` | using this node's **apps** from a remote console: chat's page, and every operation an app declares — not only those it marked as travelling. Needs `manage` to be of any use |
 | `full` | **everything**: every capability above, every console operation answered as if the operator sat at this machine (those that never travel included), and the nodes this one manages, reached *through* it |
@@ -186,14 +186,13 @@ it is the handful of things that are not operation but judgement:
 
 | What `govern` covers | Why it is not `manage` |
 |---|---|
-| pinning, unpinning and endorsing **signing keys** | which keys this node accepts a program from |
-| **installing and publishing** releases | what program this machine becomes, and what it signs in its own name |
-| pinning and subscribing to a **package** | the same decision, reached through a record |
-| **private keys** this node holds, and the passphrases over them | custody, not configuration |
+| accepting and dropping **signing keys** | which keys this node accepts a program from |
+| **installing** a version, going back, `updates.mode` | what program this machine becomes, and whether a person is asked |
+| pinning the signer of an **app**, installing and watching it | whose apps it takes |
 | making an **invitation**; creating, naming, banning in its **network** (`invite.*`, `members.*` but reading) | who is let into its network — a credential, not a setting |
 | **roots, witnesses**, revoking a membership, forgiving a node | whose word it takes, and what it holds against whom |
 | what an **app** may do there | a permission is given by whoever answers for the node |
-| the **settings** that decide any of it: automatic publishing, the quorum, the branch followed, abuse gossip, where the console listens and whether over TLS | the same decisions, under a setting's name |
+| the **settings** that decide any of it: automatic updates, the branch followed, abuse gossip, where the console listens and whether over TLS | the same decisions, under a setting's name |
 
 Handing somebody the console so they can restart a service should not hand them
 the choice of what the machine is allowed to run next. So it is a second word,
@@ -204,13 +203,6 @@ With it, **everything a node can do is reachable from a console anywhere**, the
 four-hundred-second operations included: those travel as *jobs* rather than as
 calls (`Docs/Architecture/control-plane.md`). Without it, a console reaches
 every read and every operational write, and none of the rows above.
-
-One consequence worth stating plainly: a passphrase typed into a console
-managing another node now **travels** — inside the mesh session, to a machine
-whose operator granted `govern` deliberately. That is the only way "install this
-release over there" can be a thing somebody does from where they are. An
-operator who does not want it grants `manage` and not `govern`, which is the
-whole reason the two are separate words.
 
 ### `passwordless` — when nobody can type the second key
 
@@ -1431,9 +1423,7 @@ The interface asks explicitly for:
   the whole machine. Whoever deploys a machine already has
   root on it through SSH, and nobody will sit in front of it to grant anything
   later, so a narrower grant is a door its owner can only reopen by installing
-  again. Untick it and tick less to deploy a machine you will not run yourself;
-- **"Keep them updated from the publishers this node accepts"**, ticked, which
-  is what makes those machines able to update themselves at all (below).
+  again. Untick it and tick less to deploy a machine you will not run yourself.
 
 Nothing is probed: testing whether an account can `sudo` leaves `sudo` failures
 in the target's authentication log, and a machine that logs them is right to do
@@ -1547,20 +1537,17 @@ behind a NAT on the other side of the world.
 
 The pre-authorisation carries the **operator's node id and public key**
 (delivered over the authenticated SSH channel, which is that side's root of
-trust), the **release publishers** the machine should accept, and a
-**single-use token**. On first start, the node:
+trust) and a **single-use token**. Whose releases the machine takes comes with the program
+it is given ([`../Updates/guide`](../Updates/guide#pinning-a-signing-key)). On first start, the node:
 
-1. **pins the publishers**, before anything else and whatever the mesh does
-   next — whose code this machine accepts has nothing to do with whether it
-   managed to join;
-2. joins the network with the invitation (`join_and_wait`), and goes on only once a
+1. joins the network with the invitation (`join_and_wait`), and goes on only once a
    host has let it in;
-3. enrols the operator with the intended capabilities;
-4. proves possession of the token, which lets the operator **bind this brand-new
+2. enrols the operator with the intended capabilities;
+3. proves possession of the token, which lets the operator **bind this brand-new
    mesh identity to the provisioning run** they just did — and, in the same
    signed, end-to-end encrypted claim, hands them the **console password** it
    generated on this start;
-5. **deletes the file** — once that is done, or once the invitation has run out.
+4. **deletes the file** — once that is done, or once the invitation has run out.
    Until then it tries again, after 15 s and then less and less often, up to
    every 15 minutes, across restarts too: this is the only invitation the machine
    will be given, and a first attempt fails for reasons as small as a cable.
@@ -1586,22 +1573,7 @@ first time, then it is erased, and one never read is erased after 30 days. On th
 `console.first-password` (`0600`) until the first login there
 ([`../Setup/guide`](../Setup/guide)).
 
-### The publishers, and why they cannot be added later
-
-A headless machine has nobody to paste a publisher key into a console. If it is
-not told at provisioning whose signed releases it accepts, it accepts none, for
-ever — it would sit there running the version it was installed with while the
-rest of the fleet moves on. So the deploy form ticks **"Keep them updated from
-the publishers this node accepts"** by default: the new machines pin the same
-publishers as the node deploying them, plus that node's own publisher key, and
-install their signed releases on their own
-([`../Updates/guide`](../Updates/guide)).
-
-The list comes from the **operator's** node, not from the one running the SSH: a
-relay holding `provision` carries it and never adds a key to it. It is bounded
-(`MAX_PREAUTH_PUBLISHERS`, 8), de-duplicated on the key, and anything that is
-not a hex key is dropped rather than guessed at — the machine reading this
-document has no operator to ask.
+### When it cannot join
 
 If joining fails, the machine claims nothing and says so: claiming would go
 nowhere with no route to anyone, and a "provisioned" machine that is on no
@@ -2012,7 +1984,7 @@ is. Input past `SHELL_PASTE_MAX` answers 413, `input_too_long`: nothing was sent
 | GET | `/api/fleet/file?node=&path=` | one file, as an attachment |
 | POST | `/api/fleet/mkdir` | `{node, path, name}` |
 | POST | `/api/fleet/upload` | `{node, path, name, data, overwrite?}` — base64, capped at 46 MiB on the wire for 32 MiB of file |
-| POST | `/api/fleet/provision` | deployment. `auto_update` (default true) sends this node's publisher list to the machines being installed |
+| POST | `/api/fleet/provision` | deployment |
 | POST | `/api/apps/enable` / `disable` / `install` / `uninstall` | built-in apps |
 
 ## Tests
@@ -2053,9 +2025,7 @@ is. Input past `SHELL_PASTE_MAX` answers 413, `input_too_long`: nothing was sent
   fifo pretending to be a file, a listing that is bounded and says so, and an
   upload that leaves nothing behind when it is interrupted.
 - [`tests/test_fleet_provision.py`](../../tests/test_fleet_provision.py) — the
-  secret leaks nowhere, the bootstrap is not an injection surface, and the
-  publishers a pre-authorisation carries are bounded, de-duplicated, and dropped
-  when they are not keys.
+  secret leaks nowhere, and the bootstrap is not an injection surface.
 - [`tests/test_fleet_install.py`](../../tests/test_fleet_install.py) — an install
   from end to end against an `ssh`, a `su` and a `sudo` that ask like the real
   ones: one elevation, `set -eu` in force, a wrong password said at once, nothing

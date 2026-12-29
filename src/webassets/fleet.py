@@ -268,9 +268,6 @@ FLEET_HTML = """<!doctype html>
 
           <details class="card" id="deploy-options"><summary data-i18n="fleet.install_options">Install options</summary>
             <div class="card-body stack">
-              <label class="check"><input id="deploy-auto" type="checkbox" checked>
-                <span data-i18n="fleet.keep_them_updated_from_the">Update by themselves, from the publishers this machine accepts</span></label>
-              <p class="muted small" data-i18n="fleet.the_new_machines_pin_the_same">Choose now: nobody will be in front of a new machine to add a publisher later.</p>
               <label class="check"><input id="dep-fleet" type="checkbox" checked>
                 <span data-i18n="fleet.start_the_fleet_app_on_it_so_it_can">Start Fleet on it, so that it can be managed from here</span></label>
               <label class="check"><input id="dep-update" type="checkbox" checked>
@@ -1662,7 +1659,6 @@ async function deploy(event){
     sudo_password:$("ssh-sudo").checked ? null : ($("sudo-pass").value || null),
     mode:(document.querySelector('input[name="dep-mode"]:checked') || {}).value || "system",
     caps:capsOf($("deploy-caps")),
-    auto_update:$("deploy-auto").checked,
     alone:!$("deploy-none").hidden && $("deploy-alone").checked,
     // What the install itself should be. Blank means "whatever install.sh
     // would have chosen", which is the only sensible default for a path.

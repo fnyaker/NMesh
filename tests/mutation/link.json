@@ -616,16 +616,6 @@
     ]
   },
   {
-    "id": "directory-catch-up",
-    "what": "A peer is sent more names at once than it accepts.",
-    "file": "src/dht.py",
-    "old": "        if sent and now - next(reversed(sent.values())) < self._gap:\n",
-    "new": "        if False:\n",
-    "tests": [
-      "tests/test_directory_bounds.py::TestCatchingUp::test_a_peer_gets_no_more_than_it_takes_and_then_the_rest"
-    ]
-  },
-  {
     "id": "links-one-dial-per-node",
     "what": "Two dials may run to one node at once.",
     "file": "src/mesh/links.py",
@@ -985,8 +975,8 @@
     "id": "have-ignored",
     "what": "A new link is sent again all that it said it had.",
     "file": "src/mesh/catchup.py",
-    "old": "                if name_of(record) in known:\n",
-    "new": "                if False:\n",
+    "old": "\n                           if name_of(r) not in known]",
+    "new": "]",
     "tests": [
       "tests/test_catchup.py::test_only_what_it_lacks_is_sent_and_once"
     ]
@@ -999,6 +989,16 @@
     "new": "        if False:\n",
     "tests": [
       "tests/test_catchup.py::test_only_what_it_lacks_is_sent_and_once"
+    ]
+  },
+  {
+    "id": "catch-up-cap",
+    "what": "A new link is sent more records than its other end reads, and it drops the rest.",
+    "file": "src/mesh/catchup.py",
+    "old": "[:shelf.most]:",
+    "new": ":",
+    "tests": [
+      "tests/test_pseudo_mesh.py"
     ]
   },
   {

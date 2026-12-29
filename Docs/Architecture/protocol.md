@@ -26,11 +26,11 @@ payload.
 ### Every expensive plane has a valve
 
 Answering costs more than asking, everywhere: a `FIND_NODE` buys a chain-building
-sweep, a `DIR_FIND` buys up to 56 kB of signed claims, a `RELEASE_FETCH` buys a
-48 kB slice, a `STORE` buys a slot in a store whose eviction is one global LRU,
+sweep, a `DIR_FIND` buys up to 56 kB of signed claims, a `STORE` buys a slot in a store whose eviction is one global LRU,
 and a `MEET` buys a hundred small datagrams. So each of them is metered: a `MEET` per
 member (`_on_meeting`), the others per ingress link, through one implementation
-(`_gossip_allowed`), with the constants stated next to what they protect.
+(`_gossip_allowed`), with the constants stated next to what they protect. Slices of a
+release have a budget of their own, per node and in all ([`updates.md`](updates.md#serving)).
 
 Two rules about those meters:
 
@@ -121,8 +121,6 @@ and gone once they update.
 | CATALOG_ANNOUNCE | 0x18 | gossip of a **signed release** for the app store catalogue |
 | DIR_STORE / _FIND / _FOUND | 0x19 / 0x1A / 0x1B | pseudo directory: store/seek/answer a **signed claim** pseudo→node_id. A claim is filed under the whole folded name **and each word's prefixes**, so a lookup answers a partial name too (see [`routing.md`](routing.md)) |
 | ECHO_REQUEST / _REPLY | 0x1C / 0x1D | **routable liveness probe**: reach a node id multi-hop (a remote ping through relays) |
-| RELEASE_ANNOUNCE | 0x1E | gossip of a **signed release of the node's own code**, prefixed by a `have` byte saying whether the sender holds the package (see [`../Updates/guide`](../Updates/guide)) |
-| RELEASE_FETCH / _DATA | 0x1F / 0x20 | "send me this release's package from this offset" and a slice in answer — **routable**, so a holder several hops away is reachable |
 | PSEUDO_ANNOUNCE | 0x21 | gossip of a **signed claim** binding a node's chosen name to its id (see [`routing.md`](routing.md)) |
 | CERT_RENEW / _RENEWED | 0x22 / 0x23 | version 1 only: "re-issue the membership you signed for me", and the fresh certificate — **routable**, the issuer is rarely still a neighbour a year on. In version 2 a renewal is a `GOV` message inside a session ([`network.md`](network.md)) |
 | CERT_REVOKE | 0x24 | gossip of a **signed revocation**: an issuer taking back a membership it granted (see [`security.md`](security.md)) |
@@ -130,9 +128,8 @@ and gone once they update.
 | CAPABILITIES | 0x26 | "here is what I can speak": a **set of feature names**, not a version. Sent on version-1 links only, before authentication and again after; silence means the classic set (see [`security.md`](security.md)). A sealed link carries the same names inside its signed exchange |
 | KA_PROPOSE | 0x27 | "the cadences I can work with", a range per mode: `fast_min(I) ‖ fast_max(I) ‖ slow_min(I) ‖ slow_max(I)`. Both ends compute the same accord from the two declarations; nothing is exchanged to settle it. Four and not two because with one range the ceiling is a `min`, and a `min` is a lever anybody can pull (see [`transports.md`](transports.md)) |
 | KA_REQUEST | 0x28 | "slow your probes on this link to `wanted_ms(I)`, for now". Only ever *less* — a request that asks for more is dropped, or four bytes would buy somebody else's battery — and it lapses rather than sticking: the durable mechanism is the declaration above |
-| PKG_STORE / _FIND / _FOUND | 0x29 / 0x2A / 0x2B | package directory: store/seek/answer a **signed record** in which a node says "I hold this release and I serve it". Filed under the **node id**, under the **release** it names, and under the package name's prefixes — so "what does this machine offer?", "who can serve this release?" and "who offers something called this?" are one lookup with three keys. A record may carry a second signature by the key that signed the release, proving the node published it (see [`../Updates/guide`](../Updates/guide)) |
+| PKG_STORE / _FIND / _FOUND | 0x29 / 0x2A / 0x2B | package directory: store/seek/answer a **signed record** in which a node says "I hold this release and I serve it". Filed under the **node id**, under the **release** it names, and under the package name's prefixes — so "what does this machine offer?", "who can serve this release?" and "who offers something called this?" are one lookup with three keys. A record may carry a second signature by the key that signed the release, proving the node published it. Of apps only: a record of kind `core`, which version 1 filed, is dropped (see [`routing.md`](routing.md#the-package-directory-who-publishes-what)) |
 | PKG_ANNOUNCE | 0x2C | gossip of the same record — the epidemic half of the plane, terminating on "only re-gossip when our view changed" like the others |
-| KEY_OFFER / KEY_ACCEPT / KEY_GRANT | 0x2D / 0x2E / 0x2F | handing a **publisher secret key** to another node, in three steps: the offer is signed *by the publisher key* (proof of possession, both node ids inside the signature), the acceptance is signed by the recipient's identity over a **fresh ML-KEM public key** (there is no long-term encryption key to seal to, so consent is what produces one), and the grant is that secret sealed to it — unsigned, because the recipient checks the delivered secret against the public half from the offer (see [`../Updates/guide`](../Updates/guide)) |
 | SPEED_PROBE | 0x31 | padding sent to measure a link by **loading** it. Answered only on a direct authenticated link, only when addressed to us, and only up to `_SPEED_CHUNK` — a stranger must never be able to make this node generate traffic, and a peer must never be able to make it answer *to somebody else* |
 | SPEED_ECHO | 0x32 | the same padding back, **one for one and byte for byte**. The handler copies the payload rather than producing one, because a reflector that answers more than it was sent is an amplifier — which is the single worst thing this pair could be. The answering side keeps its own ceiling per identity; the asking side cannot raise it |
 | STOP_RELAY | 0x33 | a destination's **signed** "stop relaying that node to me", for at most `stop_relay.MAX_TTL` — **direct**, re-stamped at each hop: a relay passes the same record back to the link that fed it the refused traffic. Honoured only for the destination that signed it (see [`security.md`](security.md#refusing-a-node-all-the-way-back-stop_relaypy)), negotiated as `stoprelay` |
@@ -140,30 +137,31 @@ and gone once they update.
 | LINK2 | 0x35 | **direct**, both ids zero: every step of the version-2 link exchange, replacement of keys, and `JOINED` ([`links-and-sessions.md`](links-and-sessions.md#the-link-exchange)) |
 | GOV | 0x36 | **direct**, sealed links only: the signed documents of the network, compared (HAVE) and handed over (PUT) ([`network.md`](network.md#how-they-spread)) |
 | HAVE | 0x37 | **direct**, once per link: `type(1) ‖ count(2) ‖ count × 8 bytes` per kind of gossiped record we hold; the receiver sends the others. Negotiated as `have` ([`routing.md`](routing.md#catching-a-new-neighbour-up-meshcatchuppy)) |
+| RELEASE2_ANNOUNCE | 0x38 | **direct**: "there is this release of the program", and whether the sender holds its artifact. 0x38 to 0x3B are negotiated as `release2` and described in [`updates.md`](updates.md#between-nodes) |
+| RELEASE2_ASK / RELEASE2_SLICE | 0x39 / 0x3A | **direct**: a release's signed envelope, or some bytes of its artifact, please |
+| RELEASE2_ANSWER | 0x3B | **direct**: the answer to either, matched by the random number of the question |
 
-0x38 to 0x3B are kept for the updates of version 3 and may carry nothing else.
-Numbers 0x0A, 0x0B, 0x14, 0x15 and 0x30 belonged to the invitations of version 1.
-They are never given to another message.
+Retired numbers, never given to another message and ignored when they arrive: 0x0A,
+0x0B, 0x14, 0x15 and 0x30 (invitations of version 1), 0x1E to 0x20 (its releases),
+0x2D to 0x2F (its shared signing keys).
 
 Groupings (constants):
 - `_DIRECT_TYPES`: a single authenticated hop → **they require an authenticated
   peer and `src_id == the authenticated peer`**. Only what is intrinsically
   per-link: `PING`/`PONG` (keepalive), `OBSERVED_ADDR`, `REACH_PROBE*`, the keepalive accord (`KA_PROPOSE`,
   `KA_REQUEST` — a cadence is a property of the pair, so it can only ever be
-  stated by the peer at the other end of it), `GOV`, and the six gossip planes
-  `CATALOG_ANNOUNCE` / `RELEASE_ANNOUNCE` / `PSEUDO_ANNOUNCE` / `PKG_ANNOUNCE` /
+  stated by the peer at the other end of it), `GOV`, `HAVE`, the four `RELEASE2_*` (an
+  answer goes to the link that asked, so it cannot be aimed at a third party), and the
+  five gossip planes `CATALOG_ANNOUNCE` / `PSEUDO_ANNOUNCE` / `PKG_ANNOUNCE` /
   `CERT_REVOKE` / `ABUSE_REPORT` (re-stamped at every hop during epidemic
   gossip).
 - `_ROUTABLE_TYPES`: **everything addressed to a `node id`** → relayed multi-hop
   towards `dst_id` (`_forward_packet`). Includes `DATA`, `E2E_HANDSHAKE`/`_ACK`,
   `ECHO_REQUEST`/`_REPLY`, **and the Kademlia/DHT control plane**: `FIND_NODE`/
   `FOUND_NODE`, `STORE`/`FIND_VALUE`/`FOUND_VALUE`, `DIR_STORE`/`DIR_FIND`/
-  `DIR_FOUND`, `PKG_STORE`/`PKG_FIND`/`PKG_FOUND`, plus the release transfer
-  `RELEASE_FETCH`/`RELEASE_DATA`, the membership renewal
-  `CERT_RENEW`/`CERT_RENEWED`, and the publisher-key handover
-  `KEY_OFFER`/`KEY_ACCEPT`/`KEY_GRANT`. → the DHT, both directories, a package
-  download, a renewal and a key handover work `A→X` through relays, not only
-  towards a direct peer.
+  `DIR_FOUND`, `PKG_STORE`/`PKG_FIND`/`PKG_FOUND`, plus the membership renewal
+  `CERT_RENEW`/`CERT_RENEWED`. → the DHT, both directories and a renewal work
+  `A→X` through relays, not only towards a direct peer.
 - `LINK2` is handled **before** the gates: it is what proves who a peer is. Each
   step is bounded, and INIT is counted per source before any cryptography.
 - `SPEED_PROBE` / `SPEED_ECHO` (0x31/0x32) are the one plane whose *purpose*

@@ -1,5 +1,5 @@
 import asyncio
-import functools
+import contextlib
 import hashlib
 import heapq
 import os
@@ -41,6 +41,7 @@ from . import mlo
 from .features import MAX_RECORD as _FEATURES_MAX
 from .transports.manager import TransportManager
 from .metrics import NodeMetrics, Counters, LinkQuality
+from . import dht as directories
 from .dht import ContentStore
 from .ip_utils import (link_source, link_stranded, on_a_network_of,
                        probe_local_ip_addresses, route_addresses,
@@ -59,37 +60,15 @@ from .app_package import (
     reassemble_bytes as _app_reassemble_bytes,
     build_release as _app_build_release, parse_release as _app_parse_release,
 )
-from .app_channel import deployed_id as _app_deployed_id
 from .app_dht import frame as _app_dht_frame, read as _app_dht_read, AppDHTError
 from .app_catalog import AppCatalog, InstalledApps
-from .version import is_newer as _is_newer
-from .publisher_key import (KeyStore as PublisherKeyStore,
-                            PublisherKeyError,
-                            load as _publisher_key_load,
-                            publisher_id as _key_id)
-from .core_release import (AutoInstallJournal, PROJECT_NAME as _CORE_NAME,
-                           ReleaseBook, ReleaseStore,
-                           TrustedPublishers, MAX_AUTO_ATTEMPTS,
-                           ReleaseError, PUBLISHER_ID_LEN as _RELEASE_ID_LEN,
-                           build_package as _core_build_package,
-                           build_release as _core_build_release,
-                           catalogue_entry as _core_catalogue_entry,
-                           descriptor_key as _core_descriptor_key,
-                           check_tree as _core_check_tree,
-                           open_package as _core_open_package,
-                           parse_release as _core_parse_release,
-                           publisher_id as _core_publisher_id,
-                           read_tree as _core_read_tree,
-                           release_id as _core_release_id,
-                           version_of as _core_version_of)
+from .app_publishers import AppPublishers
 from .subscriptions import (Subscriptions, SubscriptionError,
                             subscription_id as _subscription_id)
-from . import key_share as _key_share
-from .key_share import KeyShareError
-from .pkg_dir import (PackageBook, PackageDirError,
+from .pkg_dir import (PackageBook, PackageDirError, PackageStore,
                       MAX_RECORD as _MAX_PKG_RECORD,
-                      KIND_CORE as _PKG_CORE, KIND_APP as _PKG_APP,
-                      build_record as _pkg_build,
+                      KIND_APP as _PKG_APP,
+                      build_record as _pkg_build, tarball as _pkg_tarball,
                       parse_record as _pkg_parse,
                       entry_key as _pkg_entry_key,
                       encode_records as _pkg_encode,
@@ -129,6 +108,7 @@ from .mesh.keeping import LinksMixin
 from .mesh.links import LOST, NEAR, RESCUE, SECOND
 from .mesh.traversal import TraversalMixin
 from .mesh.network import NetworkMixin
+from .mesh.releases import ReleasesMixin
 from .mesh.sealing import SealingMixin
 from .mesh.sessions import SessionsMixin
 from .proto2.exchange import make_challenge, speaks_v2
@@ -171,21 +151,12 @@ def _running_version() -> str:
     return __version__
 
 
-def _newest_release_first(left: dict, right: dict) -> int:
-    """Order two catalogue entries newest version first, then newest
-    signature — the order an unattended install wants to try them in."""
-    if _is_newer(left["version"], right["version"]):
-        return -1
-    if _is_newer(right["version"], left["version"]):
-        return 1
-    return (right.get("ts") or 0) - (left.get("ts") or 0)
-
 # ---------------------------------------------------------------------------
 # MeshNode
 # ---------------------------------------------------------------------------
 
 class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
-               TraversalMixin, LinksMixin, CatchUpMixin):
+               TraversalMixin, LinksMixin, CatchUpMixin, ReleasesMixin):
 
     def __init__(self,
                  transport_manager: TransportManager,
@@ -194,6 +165,8 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
                  session_store_path: str | None = None,
                  network_store_path: str | None = None,
                  pseudo_store_path: str | None = None,
+                 package_store_path: str | None = None,
+                 content_dir: str | None = None,
                  app_storage_path: str | None = None,
                  app_store_dir: str | None = None,
                  release_dir: str | None = None,
@@ -203,11 +176,8 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
                  abuse_hostile: float = DEFAULT_HOSTILE,
                  abuse_halflife: float = DEFAULT_HALFLIFE,
                  gossip_abuse: bool = True,
-                 release_quorum: int = 0,
-                 release_auto_publish: bool = False,
                  update_check_minutes: int = 5,
-                 update_when_active: bool = False,
-                 recommend_version: bool = False) -> None:
+                 update_when_active: bool = False) -> None:
         if identity_path:
             self._identity = CryptoIdentity.load(identity_path)
             self._identity.save(identity_path)
@@ -270,31 +240,10 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
         # from a single signature replayed all hour.
         self._abuse_seen: OrderedDict[bytes, None] = OrderedDict()
         self._gossip_abuse = gossip_abuse
-        # Endorsed publishers that must independently sign one release before it
-        # may install itself. 0 — the default — means that route is closed and
-        # only a key pinned for automatic install can replace this node's code.
-        self._release_quorum = max(0, int(release_quorum))
-        # Publishing our own code unattended. Off unless an operator asked:
-        # this signs a release with the identity the node keeps unlocked, and a
-        # release is the one payload that replaces somebody else's program.
-        self._release_auto_publish = bool(release_auto_publish)
-        # How often the node goes looking, and whether it bothers when nobody
-        # is here. An announcement still wakes the pass either way: this is the
-        # sweep that covers what a missed announcement dropped, and on a phone
-        # it is the difference between a battery spent every five minutes and
-        # one spent when somebody opens the console.
+        # How often this node asks after the apps it watches, and whether it
+        # does while nobody is here (a phone in a pocket).
         self._update_check_seconds = max(0, int(update_check_minutes)) * 60
         self._update_when_active = bool(update_when_active)
-        # Whether this node says which release id it runs. A recommendation
-        # points at somebody else's bytes and carries no authority — see
-        # :mod:`src.pkg_dir`.
-        self._recommend_version = bool(recommend_version)
-        self._recommended: str = ""
-        # The version we last tried to publish, and when. One attempt per
-        # version per `_AUTO_PUBLISH_RETRY`: reading and hashing the tree is
-        # not free, and a tree that cannot be published will not start being
-        # publishable because we asked again a second later.
-        self._auto_published: tuple[str, float] | None = None
         # The behavioural rules, run on the keepalive sweep. Holds no per-peer
         # state: the counters live on the links, and a second place for a peer's
         # history would be a second answer.
@@ -371,8 +320,9 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
         # What this node caches for the network. Filled entirely by what peers
         # STORE, so it is memory given away — the operator decides how much
         # (`dht_max_mb`), and the default is what a small machine can lose.
-        self._dht_store = (ContentStore(max_bytes=dht_max_bytes)
-                           if dht_max_bytes else ContentStore())
+        # What it published or installed itself is kept in `content_dir`.
+        self._dht_store = (ContentStore(max_bytes=dht_max_bytes, keep_dir=content_dir)
+                           if dht_max_bytes else ContentStore(keep_dir=content_dir))
         self._pending_values: dict[bytes, asyncio.Future] = {}
         # Per-app local secure store ("drawers"). Encryption keys derive from the
         # identity; persistence is opt-in (RAM-only without a path).
@@ -386,62 +336,19 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
         apps_dir = os.path.join(app_store_dir, "apps") if app_store_dir else None
         self._installed = InstalledApps(installed_path, apps_dir)
         self._catalog_rate: OrderedDict[bytes, tuple] = OrderedDict()  # _rate_key(peer)->(n,win)
-        # Mesh-native releases: what the network offers (gossiped, in-memory)
-        # and whose signature this operator accepts (pinned, persisted). The
-        # pins are the only thing that decides what may replace this node's own
-        # code, so nothing arriving from the network writes to them.
-        self._publishers = TrustedPublishers(
+        # Whose apps this operator chose (`app_publishers.py`).
+        self._publishers = AppPublishers(
             os.path.join(release_dir, "publishers.json") if release_dir else None)
-        # The publisher keys this node can sign *with* — its own, and any it was
-        # handed. Beside the pins deliberately: one says whose code we accept,
-        # the other whose name we can publish under, and confusing them is the
-        # mistake worth making hard to make.
-        self._publisher_keys = PublisherKeyStore(
-            os.path.join(release_dir, "publisher-keys") if release_dir else None)
-        self._releases = ReleaseBook()
-        # The packages we hold and can serve, and who else said they hold one.
-        self._packages = ReleaseStore(
-            os.path.join(release_dir, "packages") if release_dir else None)
-        self._release_sources: OrderedDict[str, list] = OrderedDict()
-        self._pending_slices: dict[tuple, asyncio.Future] = {}
-        self._release_rate: OrderedDict[bytes, tuple] = OrderedDict()
-        self._release_serve_rate: OrderedDict[bytes, tuple] = OrderedDict()
-        self._release_task: asyncio.Task | None = None
+        self._app_watch_task: asyncio.Task | None = None
+        self._app_watch_wake = asyncio.Event()
         self._directory_task: asyncio.Task | None = None
-        # Release id → (failures, monotonic time it may be tried again). A
-        # failure is tried again later rather than never: most of them are the
-        # mesh's, not the release's. `inf` is "not again in this process" — a
-        # release installed and waiting for a restart, or one the journal gave
-        # up on.
-        self._release_tried: OrderedDict[bytes, tuple[int, float]] = OrderedDict()
-        self._release_log: list[dict] = []
-        # What the tree this node runs hashes to, once per version: the source
-        # digest a hold record carries, and the SHA-256 of the package it packs
-        # to — which is how a node that never fetched its own release finds out
-        # it can serve it anyway. Reading and packing the tree is not free.
-        self._own_tree: tuple[str, bytes, str] | None = None
-        # An automatic install only takes effect when the node comes back on
-        # the tree it wrote, so the loop restarts the node — and the journal is
-        # what stops that pair from becoming a loop: it survives the exit the
-        # in-memory `_release_tried` cannot.
-        self._auto_journal = AutoInstallJournal(
-            os.path.join(release_dir, "autoinstall.json") if release_dir else None)
         # The packages this operator watches for a new version, and what they
         # let one install on its own. Local, deliberate, never writable from the
         # network — like the pins beside it. See :mod:`src.subscriptions`.
         self._subscriptions = Subscriptions(
             os.path.join(release_dir, "subscriptions.json") if release_dir else None)
-        from . import updater
-        for version in self._auto_journal.settle(
-                _running_version(),
-                on_trial=updater.pending_version() == _running_version()):
-            self._note_release(version, "did not take",
-                               "installed automatically, but this node came "
-                               f"back on {_running_version()}")
-        self._release_wake = asyncio.Event()
         self._directory_wake = asyncio.Event()
         self._directory_filed_with = 0      # links there were the last time
-        self._restart_hook = None
         self._pending_echo: OrderedDict[bytes, tuple[NodeID, asyncio.Future]] = OrderedDict()
         # Echoes we have answered, per identity, per window. The speedtest is
         # the one plane whose purpose is to spend a link, so the side being
@@ -454,7 +361,7 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
         # Pseudos: the changeable name beside the unchangeable id. One book
         # holds every claim we have verified — our own included — and answers
         # both "what is this node called?" and "who is called this?".
-        self._pseudo_book = PseudoBook()
+        self._pseudo_book = PseudoBook(rank=self._rank_name)
         self._pseudo = ""
         self._pseudo_claim: bytes | None = None
         self._pending_dir: dict[bytes, asyncio.Future] = {}   # query_id -> future
@@ -464,17 +371,11 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
         # shape as the pseudo book above, and for the same reason — a record is
         # signed by the key it names, so a stranger's is safe to hold and
         # re-serve. See :mod:`src.pkg_dir`.
-        self._package_book = PackageBook()
+        self._package_book = PackageBook(rank=self._rank_package)
+        self._linked: set[bytes] = set()           # see _standing
+        self._members_known: set[bytes] = set()
+        self._standing_until = 0.0
         self._package_records: dict[bytes, bytes] = {}   # ours, by entry id
-        # Handing a publisher key to somebody else. Three tables, all bounded
-        # and all short-lived: an offer waiting for a human here, an offer we
-        # made that is holding an unlocked secret until it is answered, and an
-        # acceptance whose passphrase we are holding until the grant lands.
-        # See :mod:`src.key_share`.
-        self._key_offers_in: OrderedDict[bytes, dict] = OrderedDict()
-        self._key_offers_out: OrderedDict[bytes, dict] = OrderedDict()
-        self._key_accepts: OrderedDict[bytes, dict] = OrderedDict()
-        self._key_share_rate: OrderedDict[bytes, tuple] = OrderedDict()
         self._pending_pkg: dict[bytes, asyncio.Future] = {}
         self._pkg_rate: OrderedDict[bytes, tuple] = OrderedDict()
         self._revoke_rate: OrderedDict[bytes, tuple] = OrderedDict()
@@ -537,6 +438,7 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
         self._init_traversal()
         self._init_links()
         self._init_catch_up()
+        self._init_releases()
         # Names, kept apart from the session blob (see PseudoStore). Restored
         # before anything can rename this node, so `set_pseudo` below sees the
         # timestamp of the claim we published last time and moves past it.
@@ -547,6 +449,11 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
             from .session_store import PseudoStore
             self._pseudo_store = PseudoStore(pseudo_store_path, self._identity)
             self._restore_pseudos(self._pseudo_store.load())
+        self._package_store = None
+        self._packages_dirty = False
+        if package_store_path:
+            self._package_store = PackageStore(package_store_path, self._identity)
+            self._restore_packages(self._package_store.load())
         transport_manager.on_new_connection = self._on_new_transport
         transport_manager.on_settings_changed = self._look_at_media_again
         # The one UDP listener, which `mesh/traversal.py` also meets through.
@@ -689,7 +596,8 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
         self._ensure_links()
         self._ensure_path_probe()
         self._ensure_autonat()
-        self._ensure_release_watch()
+        self.releases.start()
+        self._ensure_app_watch()
         self._ensure_directory_publish()
         self._ensure_cert_renewal()
         self._announce_own_pseudo()   # peers that were already up learn our name
@@ -1080,7 +988,8 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
             self._listen_retry_task.cancel()
             await asyncio.gather(self._listen_retry_task, return_exceptions=True)
             self._listen_retry_task = None
-        await self._stop_release_watch()
+        await self.releases.stop()
+        await self._stop_app_watch()
         await self._stop_directory_publish()
         await self._stop_cert_renewal()
         await self._stop_deferred_routes()
@@ -5123,7 +5032,8 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
 
     def _ensure_state_writer(self) -> None:
         if (self._session_store is None and not self._cert_store_path
-                and self._pseudo_store is None):
+                and self._pseudo_store is None and self._package_store is None
+                and not self._dht_store.dirty):
             return
         if self._state_task is None or self._state_task.done():
             coro = self._state_writer_loop()
@@ -5139,12 +5049,15 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
                 self._write_state_now()
                 self._write_certs_now()
                 self._write_pseudos_now()
+                self._write_packages_now()
+                self._write_content_now()
 
     def _state_is_dirty(self) -> bool:
         """Is anything waiting to be written? One expression, asked by the
         writer and by the loop that decides whether to keep it alive."""
         return (self._state_dirty or self._certs_dirty or self._pseudo_dirty
-                or self._network_dirty)
+                or self._network_dirty or self._packages_dirty
+                or self._dht_store.dirty)
 
     def _wake_state_writer(self) -> None:
         """Something needs persisting. Never awaits: every caller is marking a
@@ -5198,6 +5111,11 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
             if self._network_dirty:
                 await asyncio.to_thread(self._write_network_now,
                                         self._network_taken())
+            if self._packages_dirty:
+                await asyncio.to_thread(self._write_packages_now,
+                                        self._packages_taken())
+            if self._dht_store.dirty:
+                await asyncio.to_thread(self._write_content_now)
             # Something still dirty that nobody touched since is a disk that
             # refused it. It will not have changed its mind in two seconds.
             wait = (_STATE_RETRY_INTERVAL if self._write_failed
@@ -5212,6 +5130,31 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
                 dict(self._e2e_pending_nonce),
                 {k: list(v) for k, v in self._e2e_pending_data.items()},
                 self._routing.export_entries())
+
+    def _packages_taken(self) -> list:
+        """Ours last: the end is what the store keeps."""
+        self._packages_dirty = False
+        mine = list(self._package_records.values())
+        return [raw for raw in self._package_book.records()
+                if raw not in mine] + mine
+
+    def _write_packages_now(self, taken: list | None = None) -> None:
+        if self._package_store is None:
+            return
+        taken = self._packages_taken() if taken is None else taken
+        with self._disk_lock:
+            try:
+                self._package_store.save(taken)
+            except Exception as exc:
+                self._packages_dirty = self._write_failed = True
+                faults.note("writing the packages this node knows", exc)
+
+    def _write_content_now(self) -> None:
+        try:
+            self._dht_store.flush()          # stays dirty when it fails
+        except OSError as exc:
+            self._write_failed = True
+            faults.note("writing what this node publishes", exc)
 
     def _pseudos_taken(self) -> list:
         self._pseudo_dirty = False
@@ -5251,6 +5194,10 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
             self._write_pseudos_now()
         if self._network_dirty:
             self._write_network_now()
+        if self._packages_dirty:
+            self._write_packages_now()
+        if self._dht_store.dirty:
+            await asyncio.to_thread(self._write_content_now)
 
     # -- console / management surface -------------------------------------
     # These read or mutate node state and are meant to be driven from the web
@@ -7072,7 +7019,8 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
             return
         key = packet.payload[:20]
         value = packet.payload[20:]
-        self._dht_store.put(key, value)  # put() rejects non-content-addressed data
+        # put() rejects non-content-addressed data; the link pays for the room.
+        self._dht_store.put(key, value, self._rate_key(peer))
 
     def _store_allowed(self, peer: '_Peer') -> bool:
         return self._gossip_allowed(self._store_rate, peer,
@@ -7153,10 +7101,15 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
             if not future.done():
                 future.cancel()
 
-    async def dht_put(self, value: bytes) -> bytes:
-        """Store a value in the DHT, addressed by its own hash. Returns the key."""
+    async def dht_put(self, value: bytes, *, keep: bool = False) -> bytes:
+        """Store a value in the DHT, addressed by its own hash. Returns the key.
+
+        ``keep`` is for what this node published or installed: a restart still
+        serves it."""
         key = _content_key(value)
-        self._dht_store.put(key, value)  # keep a local copy (and re-share)
+        self._dht_store.put(key, value, keep=keep)  # keep a local copy (and re-share)
+        if self._dht_store.dirty:
+            self._wake_state_writer()
         targets = await self.kad_lookup(NodeID(key))
         await asyncio.gather(
             *(self._dht_store_at(nid, key, value)
@@ -7165,7 +7118,8 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
         )
         return key
 
-    async def dht_put_many(self, values: list[bytes]) -> list[bytes]:
+    async def dht_put_many(self, values: list[bytes], *,
+                           keep: bool = False) -> list[bytes]:
         """Store many values, a bounded number of lookups at a time.
 
         A release is ~120 values, and :meth:`dht_put` is a full Kademlia lookup
@@ -7179,7 +7133,8 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
         keys: list[bytes] = []
         for start in range(0, len(values), _PUBLISH_CONCURRENCY):
             batch = values[start:start + _PUBLISH_CONCURRENCY]
-            await asyncio.gather(*(self.dht_put(value) for value in batch),
+            await asyncio.gather(*(self.dht_put(value, keep=keep)
+                                   for value in batch),
                                  return_exceptions=True)
             keys.extend(_content_key(value) for value in batch)
         return keys
@@ -7363,23 +7318,29 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
         entry = self._catalog.get(app_id)
         if entry is None:
             return None
-        result = await self.fetch_app(entry["root_key"])  # content-verified
+        return await self._install_app_release(entry, entry["release_id"])
+
+    async def _install_app_release(self, doc: dict, release_id: bytes) -> dict | None:
+        """Install the very release this verified descriptor names."""
+        result = await self.fetch_app(doc["root_key"], keep=True)  # content-verified
         if result is None:
             return None
-        _, files = result
-        self._installed.write_files(app_id_hex, files)
+        # The signed descriptor too: without it nobody can check the rest.
+        signed = doc.get("release") or self._dht_store.get(release_id)
+        if signed is not None:
+            self._dht_store.put(release_id, signed, keep=True)
+        app_id_hex = doc["app_id"].hex()
+        self._installed.write_files(app_id_hex, result[1])
         meta = {
             "app_id": app_id_hex,
-            "name": entry["name"],
-            "version": entry["version"],
-            "author": entry["author"].hex(),
-            "release_id": entry["release_id"].hex(),
-            "ts": entry["ts"],
+            "name": doc["name"],
+            "version": doc["version"],
+            "author": doc["author"].hex(),
+            "release_id": release_id.hex(),
+            "ts": doc["ts"],
             "installed_ts": int(time.time()),
         }
-        if not self._installed.record(meta):
-            return None
-        return meta
+        return meta if self._installed.record(meta) else None
 
     def uninstall_app(self, app_id_hex: str) -> bool:
         return self._installed.remove(app_id_hex)
@@ -7399,30 +7360,6 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
             return None
         return await self.install_app(app_id_hex)
 
-    # -- mesh-native releases: the node's own code, published and signed ---
-    #
-    # Same shape as the app catalog above, and deliberately so: a signed
-    # descriptor gossiped between direct peers, kept only when it changes our
-    # view, so the epidemic terminates. What differs is what it authorises — an
-    # app is installed into its own directory, a release *replaces this node's
-    # code* — so nothing here acts on a signature its operator has not pinned.
-
-    def _release_allowed(self, peer: '_Peer') -> bool:
-        """Per-ingress-link rate limit on release announces. Verifying an
-        ML-DSA signature is work; a peer does not get to ask for it without
-        end."""
-        return self._gossip_allowed(self._release_rate, peer,
-                                    _RELEASE_RATE_WINDOW, _RELEASE_RATE_MAX,
-                                    plane="release")
-
-    def _trusts_publisher(self, public_key: bytes) -> bool:
-        """May this key replace the program this node runs?
-
-        The narrow question, and the only one the release path asks. Being in
-        the pin list at all is :meth:`_chose_publisher` — a key pinned from an
-        app's record is a party to that app and nothing more."""
-        return self._publishers.may_install_code(public_key)
-
     def _chose_publisher(self, public_key: bytes) -> bool:
         """Did this operator pin this key, for anything at all?
 
@@ -7430,482 +7367,125 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
         one at a time — not what any of them is allowed to install."""
         return self._publishers.pinned(public_key)
 
-    async def _handle_release_announce(self, peer: '_Peer', packet: Packet) -> None:
-        from .dht import MAX_VALUE
-        if not self._release_allowed(peer):
-            return
-        payload = packet.payload
-        # `have(1) ‖ descriptor`: the sender says whether it holds the package
-        # too, so the next node to want it has somewhere nearer to ask than the
-        # publisher. A hint only — the hash is what decides.
-        if not payload:
-            return
-        holder, release_bytes = payload[0] == 1, payload[1:]
-        if not release_bytes or len(release_bytes) > MAX_VALUE:
-            return
-        # Parsed once. Verifying an ML-DSA signature is the cost here, and the
-        # same bytes used to be parsed three times per announce: for the holder
-        # hint, inside `offer`, and again in `_release_have_byte` on the way
-        # out.
-        try:
-            doc = _core_parse_release(release_bytes, self._identity.verify)
-        except Exception:
-            return
-        if holder and peer.authenticated_id is not None:
-            self._note_release_source(
-                bytes.fromhex(doc["sha256"])[:_RELEASE_ID_LEN].hex(),
-                peer.authenticated_id)
-        # An untrusted publisher's release is still carried and re-gossiped:
-        # refusing to relay what we would not install ourselves would break
-        # discovery for every other operator. It is flagged, never acted on.
-        outcome = self._releases.offer(release_bytes, self._identity.verify,
-                                       self._trusts_publisher)
-        self._note_equivocation("publisher", doc["publisher_id"],
-                                self._releases.equivocated(doc["publisher_id"]))
-        if outcome:
-            held = self._packages.has(
-                bytes.fromhex(doc["sha256"])[:_RELEASE_ID_LEN].hex())
-            self._spawn_bounded(self._gossip_release(
-                release_bytes, exclude=peer, have=held))
-            # Only for a publisher this operator marked for automatic
-            # installation: a stranger's release must not be able to make us do
-            # work on arrival, and this is the difference between an update
-            # landing in seconds and landing at the end of the next sweep.
-            if self._publishers.auto_for(doc["publisher"]):
-                self._wake_release_pass()
-
-    def _release_have_byte(self, release_bytes: bytes) -> bytes:
-        """Do we hold this release's package? Re-answered at every hop, because
-        the answer is about the node doing the sending, not about the release."""
-        try:
-            doc = _core_parse_release(release_bytes, self._identity.verify)
-        except Exception:
-            return b"\x00"
-        held = self._packages.has(
-            bytes.fromhex(doc["sha256"])[:_RELEASE_ID_LEN].hex())
-        return b"\x01" if held else b"\x00"
-
-    async def _gossip_release(self, release_bytes: bytes,
-                              exclude: '_Peer | None' = None,
-                              have: bool | None = None) -> None:
-        # `have` lets a caller that has already parsed the descriptor say so,
-        # rather than making `_release_have_byte` verify the signature again.
-        flag = (b"\x01" if have else b"\x00") if have is not None \
-            else self._release_have_byte(release_bytes)
-        pkt = Packet.create(RELEASE_ANNOUNCE, self._id.raw, _BROADCAST_ID,
-                            flag + release_bytes)
-        self._fan_out(pkt, self._gossip_targets(
-            exclude, _GOSSIP_FANOUT, features.RELEASE))
-
-    def _release_signer(self, key_path: str | None, passphrase: str | None):
-        """The identity that will sign a release: ours, or an unlocked
-        publisher key. The caller closes it when it is not ours."""
-        if not key_path:
-            return self._identity
-        from . import publisher_key
-        from .crypto import CryptoIdentity
-        try:
-            public, secret = publisher_key.load(key_path, passphrase or "")
-        except publisher_key.PublisherKeyError as exc:
-            raise ReleaseError(str(exc)) from None
-        return CryptoIdentity.from_pair(public, secret)
-
-    async def publish_release(self, root: str | None = None, notes: str = "",
-                              ts: int | None = None, *,
-                              key_path: str | None = None,
-                              passphrase: str | None = None) -> dict:
-        """Publish this node's own code as a signed release, and announce it.
-
-        The tree is read, content-addressed onto the DHT, and a signed
-        descriptor binds that content to a publisher. Whoever has pinned that
-        key can then fetch and install it. Raises :class:`ReleaseError` if the
-        tree is not something we can publish.
-
-        By default the signer is **this node's identity**, which is the simple
-        case and the weaker one: that key is loaded the whole time the node
-        runs, because it has to be. ``key_path`` + ``passphrase`` sign with a
-        separate publisher key instead, unlocked here and dropped when this
-        call returns — see :mod:`src.publisher_key`. Of everything a key in
-        this project signs, a release is the only thing that replaces somebody
-        else's code, and it is the one signed least often; it has no business
-        sharing the key that has to stay unlocked."""
-        from .dht import MAX_VALUE
-        from . import updater
-        files = _core_read_tree(root or updater.install_root())
-        version = _core_version_of(files)
-        _core_check_tree(files, version)          # what we sign is what we carry
-        package = _core_build_package(files)
-        signer = self._release_signer(key_path, passphrase)
-        try:
-            release_bytes = _core_build_release(
-                package, version, signer.dsa_public_key, signer.sign, ts, notes)
-            publisher_key = signer.dsa_public_key
-            if len(release_bytes) > MAX_VALUE:
-                raise ReleaseError("release descriptor too large")
-            # Filed here, while the signer is still open: the record is signed
-            # by **this node** (it says "I hold this and I serve it") and
-            # co-signed by the release's key, which is the proof that turns
-            # holding into publishing. That second signature is only possible
-            # while the key is unlocked, which is now.
-            #
-            # Kept locally rather than replicated: publishing is signing and
-            # announcing, and a Kademlia lookup on this path is what made
-            # publishing take minutes on a real mesh. The directory sweep
-            # replicates it, which is where work that needs the network belongs.
-            try:
-                release = _core_descriptor_key(release_bytes)
-                self._dht_store.put(release, release_bytes)
-                self.sign_package_record(
-                    _PKG_CORE, _CORE_NAME, version, release,
-                    _pkg_source_digest(files), notes=notes, signer=signer)
-            except Exception:
-                # A tree that is signed and announced is published: failing to
-                # file it costs discoverability, never the release.
-                self._activity.note("warn", "could not file " + version
-                                    + " in the package directory")
-        finally:
-            if signer is not self._identity:
-                signer.close()
-        release_id = _core_release_id(package)
-        if not self._packages.put(release_id.hex(), package,
-                                  hashlib.sha256(package).hexdigest()):
-            raise ReleaseError("could not keep the package to serve it")
-        # Publishing is signing and announcing. Nothing is pushed anywhere: the
-        # bytes move when somebody actually wants them, from us or from anyone
-        # who kept a copy. A publisher with no peers still publishes.
-        if self._releases.offer(release_bytes, self._identity.verify,
-                                self._trusts_publisher):
-            await self._gossip_release(release_bytes)
-        return {
-            "version": version,
-            # What names this release everywhere: its descriptor's content key.
-            # `release_id` names the *package* (what RELEASE_FETCH asks for);
-            # `publisher_id` names the key that signed it, and neither of those
-            # names the release.
-            "release": _core_descriptor_key(release_bytes).hex(),
-            "release_id": release_id.hex(),
-            "publisher_id": _core_publisher_id(publisher_key).hex(),
-            "publisher_key": publisher_key.hex(),
-            "files": len(files),
-            "bytes": sum(len(value) for value in files.values()),
-            "package_bytes": len(package),
-        }
-
     # -- moving the package: ask whoever has it, then be one of them -------
 
-    def _release_serve_allowed(self, peer: '_Peer') -> bool:
-        return self._gossip_allowed(self._release_serve_rate, peer,
-                                    _RELEASE_SERVE_WINDOW, _RELEASE_SERVE_MAX,
-                                    plane="release_serve")
-
-    def _note_release_source(self, release_id_hex: str, node_id: NodeID) -> None:
-        """Remember that this node said it holds that release.
-
-        Bounded on both axes, and it is only ever a hint: a node that claims to
-        have a package and does not simply wastes one request, because what
-        decides the bytes are good is the hash the publisher signed."""
-        if not _HEX_RELEASE.fullmatch(release_id_hex or ""):
-            return
-        sources = self._release_sources.setdefault(release_id_hex, [])
-        if node_id in sources:
-            sources.remove(node_id)
-        sources.append(node_id)
-        del sources[:-_RELEASE_SOURCES_MAX]
-        while len(self._release_sources) > _RELEASE_SOURCES_TRACKED:
-            self._release_sources.popitem(last=False)
-
-    async def _handle_release_fetch(self, peer: '_Peer', packet: Packet) -> None:
-        """Hand a slice of a package to whoever asked, if we have it.
-
-        A release is public code, signed: there is nothing here to authorise
-        beyond not letting one peer pull without end, which the rate limit
-        does. If we do not hold it, we say nothing — an empty answer would be
-        one more thing to forge."""
-        if not self._release_serve_allowed(peer):
-            return
-        payload = packet.payload
-        if len(payload) != _RELEASE_ID_LEN + 4:
-            return
-        release_id_hex = payload[:_RELEASE_ID_LEN].hex()
-        offset = int.from_bytes(payload[_RELEASE_ID_LEN:], "big")
-        package = self._packages.get(release_id_hex)
-        if package is None or offset >= len(package):
-            return
-        slice_ = package[offset:offset + _RELEASE_SLICE]
-        # blocking=False, like every other handler: we are in a receive loop,
-        # and `_route_outbound` with no live candidate awaits `_ensure_route_to`
-        # — a lookup, a dial and a hole punch, seconds of it — while this link
-        # processes nothing else (gotchas §10). `src_id` is not authenticated,
-        # so a stranger's unroutable id is exactly the packet that costs most.
-        await self._route_outbound(Packet.create(
-            RELEASE_DATA, self._id.raw, packet.src_id,
-            payload[:_RELEASE_ID_LEN] + offset.to_bytes(4, "big") + slice_),
-            blocking=False)
-
-    async def _handle_release_data(self, peer: '_Peer', packet: Packet) -> None:
-        payload = packet.payload
-        if len(payload) <= _RELEASE_ID_LEN + 4:
-            return
-        # Keyed on the source too. The release id is public gossip and the
-        # offsets are 0, _RELEASE_SLICE, 2×… — so without this any authenticated
-        # peer could race the real answer with rubbish. The final SHA-256 still
-        # catches it, which is why this was denial rather than corruption: every
-        # download of a given release could be made to fail, for ever, at one
-        # packet per slice. Updates are a security mechanism.
-        source = NodeID(packet.src_id)
-        key = (source, payload[:_RELEASE_ID_LEN].hex(),
-               int.from_bytes(payload[_RELEASE_ID_LEN:_RELEASE_ID_LEN + 4], "big"))
-        future = self._pending_slices.get(key)
-        if future is None:
-            # Never charged, whoever sent it. Most often it is a slice that
-            # arrived after `_pull_slice` stopped waiting, which a slow path
-            # does a hundred times in one download. And the sender of a
-            # RELEASE_FETCH is only claimed: anybody can write our id on one,
-            # have an honest node send us a package we never asked for, and
-            # leave us punishing that node for it.
-            return
-        if not future.done():
-            future.set_result(payload[_RELEASE_ID_LEN + 4:])
-
-    async def _pull_slice(self, source: NodeID, release_id: bytes,
-                          offset: int) -> bytes | None:
-        key = (source, release_id.hex(), offset)
-        future: asyncio.Future = asyncio.get_event_loop().create_future()
-        self._pending_slices[key] = future
-        try:
-            await self._route_outbound(Packet.create(
-                RELEASE_FETCH, self._id.raw, source.raw,
-                release_id + offset.to_bytes(4, "big")))
-            return await asyncio.wait_for(asyncio.shield(future),
-                                          _RELEASE_SLICE_TIMEOUT)
-        except Exception:
-            return None
-        finally:
-            self._pending_slices.pop(key, None)
-            if not future.done():
-                future.cancel()
-
-    async def _pull_package(self, source: NodeID, entry: dict) -> bytes | None:
-        """Pull a whole package from one node, slice by slice."""
-        release_id = entry["release_id"]
-        size = entry["size"]
-        parts, offset = bytearray(), 0
-        while offset < size:
-            slice_ = await self._pull_slice(source, release_id, offset)
-            # Exactly what was asked for, or this source is done with: one that
-            # answers a byte at a time answers in time, for months.
-            if slice_ is None or len(slice_) != min(_RELEASE_SLICE, size - offset):
-                return None
-            parts.extend(slice_)
-            offset += len(slice_)
-        return bytes(parts)
-
-    async def _release_sources_for(self, entry: dict) -> list[NodeID]:
-        """Who to ask for these bytes: whoever said they hold them, then the
-        peers we have. **Never the publisher.**
-
-        A release is bytes and a signature. `entry["sha256"]` is what decides
-        the bytes are good, and it was signed before any of this started — so
-        who serves them cannot matter, and nothing here is allowed to name one
-        machine as *the* source.
-
-        This used to end at ``NodeID(publisher_id(key))``, which is wrong twice
-        over. A publisher key is not a machine: it can be detached from every
-        node, and since `key_share.py` it can be held by several at once — so
-        that id names nobody, and the fetch spent a full routed lookup finding
-        out. And on the ordinary path, where the signer did use its node
-        identity, it made that one machine the last resort for the whole
-        network: publish once, serve for ever, and go offline and your release
-        is gone. Both are the same mistake — looking at the publisher instead of
-        at the signature.
-
-Hints come first (the ``have`` byte on an announce, from an
-        authenticated link), then the nodes whose signed records say they hold
-        it, then the peers we happen to have: a node that does not have it costs
-        one round trip and says nothing, which is cheaper than assuming."""
-        sources = list(reversed(
-            self._release_sources.get(entry["release_id"].hex(), [])))
-        # Then the nodes that filed a record saying they hold it. This is what
-        # makes a fetch work **through routing** with nobody to fall back on:
-        # a recommendation is the offer to serve, so the directory answers "who
-        # has this?" from several hops away, and a release stays reachable as
-        # long as anybody at all kept a copy.
-        try:
-            for node_id in await self.package_holders(entry["key"]):
-                if node_id not in sources:
-                    sources.append(node_id)
-        except Exception:
-            pass          # the hints and the peers are still worth asking
-        for peer in self._gossip_targets(None, _RELEASE_ASK_MAX,
-                                         features.RELEASE):
-            if peer.authenticated_id not in sources:
-                sources.append(peer.authenticated_id)
-        return [node_id for node_id in sources
-                if node_id is not None and node_id != self._id][:_RELEASE_ASK_MAX]
-
-    async def fetch_release(self, release_key_hex: str):
-        """Get one release by name — its descriptor's content key."""
-        entry = self._releases.get(release_key_hex)
-        if entry is None:
-            return None
-        return await self.fetch_release_entry(entry)
-
-    async def fetch_release_entry(self, entry: dict):
-        """Get **this** release's package and open it, verified end to end.
-
-        Takes the descriptor's own view of a release (`core_release.
-        catalogue_entry`) rather than a signing key, because a key answers a
-        different question: it means "whatever that key has signed most
-        recently", which is not what an operator clicked on. What is
-        installed is what was signed, and the signature is in hand.
-
-        Returns ``(entry, files)`` or None. The bytes are checked against the
-        SHA-256 the publisher signed before anything is unpacked, and the
-        version the descriptor announces against the one the tree carries — so
-        what comes back is what was signed, or nothing at all.
-
-        Whatever we end up holding, we keep: the next node to want this release
-        can ask us, which is the whole of how it stays reachable once nobody in
-        particular is serving it."""
-        release_id_hex = entry["release_id"].hex()
-        package = self._packages.get(release_id_hex)
-        if package is None:
-            deadline = time.monotonic() + _RELEASE_FETCH_TIMEOUT
-            for source in await self._release_sources_for(entry):
-                left = deadline - time.monotonic()
-                if left <= 0:
-                    break
-                try:
-                    package = await asyncio.wait_for(
-                        self._pull_package(source, entry), left)
-                except asyncio.TimeoutError:
-                    break
-                if package is None:
-                    continue
-                if not self._packages.put(release_id_hex, package,
-                                          entry["sha256"]):
-                    package = None     # not what was signed — try someone else
-                    continue
-                break
-        if package is None:
-            return None
-        files = _core_open_package(package)
-        _core_check_tree(files, entry["version"])
-        return entry, files
-
-    def _release_state(self, entry: dict) -> tuple[str, str | None]:
-        """What this node can do with a release, decided here rather than in a
-        page: unpinned publisher → nothing, older or equal version → nothing.
-
-        Takes a **catalogue entry** (`publisher` as bytes), never the hex-ified
-        row `ReleaseCatalog.list()` renders for a UI.
-
-        Trust is read from the pins **now**, not from the flag cached on the
-        entry when it arrived: that flag exists to be displayed, and a stale one
-        must never be what authorises an install.
-
-        **Already running wins over unpinned**, and the order matters only for
-        what an operator is told: there is nothing to install and no trust to
-        decide about a version this node is executing, so answering "publisher
-        not pinned" describes the wrong thing. It is what a node that had just
-        published its own code saw about it. Neither state offers an action, so
-        the reordering hands out nothing."""
-        if entry["version"] == _running_version():
-            return "running", None
-        if not self._trusts_publisher(entry["publisher"]):
-            return "untrusted", None
-        if not _is_newer(entry["version"], _running_version()):
-            return "older", None
-        return "available", "install"
-
-    def release_overview(self) -> dict:
-        """Everything a UI needs, with every decision already made here."""
-        releases = []
-        for listed in self._releases.list():
-            entry = self._releases.get(listed["key"])
-            if entry is None:
-                continue
-            state, action = self._release_state(entry)
-            allowed, why = self.may_auto_install(entry)
-            # Who else has put their key behind these exact bytes, and whether
-            # anybody claims this version with different ones. Both are what an
-            # operator needs to judge a key they have not pinned.
-            attesters = self._releases.attesters(entry["version"],
-                                                 entry["sha256"])
-            releases.append({**listed, "state": state, "action": action,
-                             # Asked of the pins, never inferred from `state`.
-                             # Deriving it from the word meant that any state
-                             # other than "untrusted" painted a green *pinned*
-                             # badge — so a release simply because we run it
-                             # would have claimed a key we never pinned.
-                             "trusted": self._trusts_publisher(entry["publisher"]),
-                             "mine": entry["publisher"] == self._identity.dsa_public_key,
-                             "attesters": len(attesters),
-                             "endorsed_attesters": len(
-                                 self._publishers.endorsed_among(attesters)),
-                             "disputed": self._releases.contradicts(
-                                 entry["version"], entry["sha256"]),
-                             "equivocated": self._releases.equivocated(
-                                 entry["publisher"]) is not None,
-                             "unattended": allowed,
-                             "unattended_why": why})
-        from . import updater
-        ok, reason = updater.updatable()
-        can_restart, restart_why = updater.restart_possible()
-        return {
-            "current": _running_version(),
-            "publisher_id": _core_publisher_id(
-                self._identity.dsa_public_key).hex(),
-            "publisher_key": self._identity.dsa_public_key.hex(),
-            "publishers": self._publishers.list(),
-            "quorum": self._release_quorum,
-            "releases": releases,
-            "subscriptions": self.subscriptions(),
-            "check_minutes": self._update_check_seconds // 60,
-            "when_active": self._update_when_active,
-            "recommending": self._recommend_version,
-            "log": list(self._release_log),
-            "updatable": ok,
-            "reason": reason,
-            "can_restart": can_restart,
-            "restart_blocked": restart_why,
-        }
-
-    def trust_publisher(self, key_hex: str, name: str = "",
-                        auto: bool = False, endorsed: bool = False,
-                        code: bool = True) -> dict:
-        """Pin a signing key. The only way a key enters this list is here — an
-        operator acting locally, never a packet.
-
-        ``code``, ``auto`` and ``endorsed`` are different statements and none
-        implies another: the first accepts this key's signature over the node's
-        own program, the second hands that one key a scheduled restart, the
-        third only lets its word count towards a quorum."""
-        try:
-            public_key = bytes.fromhex(key_hex)
-        except (ValueError, TypeError) as exc:
-            raise ReleaseError("that is not a public key") from exc
-        entry = self._publishers.add(public_key, name, auto, endorsed, code)
-        self._releases.retrust(self._trusts_publisher)
+    def pin_app_publisher(self, public_key: bytes, name: str = "",
+                          endorsed: bool = False) -> dict:
+        """The only way a key enters the list: an operator, never a packet."""
+        entry = self._publishers.add(public_key, name, endorsed)
+        self._note_change("packages")
         return entry
 
-    def untrust_publisher(self, publisher_id_hex: str) -> bool:
+    def app_publishers(self) -> list[dict]:
+        return self._publishers.list()
+
+    def unpin_app_publisher(self, publisher_id_hex: str) -> bool:
         removed = self._publishers.remove(publisher_id_hex)
         if removed:
-            self._releases.retrust(self._trusts_publisher)
+            self._note_change("packages")
         return removed
 
-    def set_publisher_auto(self, publisher_id_hex: str, auto: bool) -> bool:
-        return self._publishers.set_auto(publisher_id_hex, auto)
+    def endorse_app_publisher(self, publisher_id_hex: str, endorsed: bool) -> bool:
+        """Whether this key's signature counts in the quorum of a watched app."""
+        done = self._publishers.set_endorsed(publisher_id_hex, endorsed)
+        if done:
+            self._note_change("packages")
+        return done
 
-    def set_publisher_endorsed(self, publisher_id_hex: str,
-                               endorsed: bool) -> bool:
-        """Whether this key's signature counts towards the quorum.
+    def set_update_policy(self, *, check_minutes=None, when_active=None) -> dict:
+        """How often this node asks after the apps it watches, from now on."""
+        if check_minutes is not None:
+            self._update_check_seconds = max(0, int(check_minutes)) * 60
+        if when_active is not None:
+            self._update_when_active = bool(when_active)
+        self._app_watch_wake.set()      # it may be asleep for the old interval
+        return {"check_minutes": self._update_check_seconds // 60,
+                "when_active": self._update_when_active}
 
-        Manual, one key at a time, and that is the whole defence: a quorum made
-        of keys a human chose cannot be reached by minting identities, only by
-        compromising chosen ones."""
-        return self._publishers.set_endorse(publisher_id_hex, endorsed)
+    def _ensure_app_watch(self) -> None:
+        if self._app_watch_task is None or self._app_watch_task.done():
+            self._app_watch_task = asyncio.create_task(self._app_watch_loop())
+
+    async def _stop_app_watch(self) -> None:
+        task, self._app_watch_task = self._app_watch_task, None
+        if task is not None:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    async def _app_watch_loop(self) -> None:
+        """Ask after the watched apps, and install the ones allowed to install
+        themselves. Never ends: one pass failing is not the end of the next."""
+        job = self._activity.register(
+            "apps", "looks for new versions of the watched apps",
+            "a watched app changed")
+        delay, looked = _APP_WATCH_FIRST, False
+        while self._running:
+            job.ran()
+            woken = True
+            try:
+                await asyncio.wait_for(self._app_watch_wake.wait(), delay)
+                await asyncio.sleep(_APP_WATCH_SETTLE)
+            except asyncio.TimeoutError:
+                woken = self._app_watch_wake.is_set()
+            self._app_watch_wake.clear()
+            delay = self._update_check_seconds or _APP_WATCH_NEVER
+            # "Only while somebody is here" is about going to look; what wakes
+            # this loop is somebody.
+            if not woken and self._update_when_active and not self.awake():
+                continue
+            if self._update_check_seconds and (not woken or not looked):
+                looked = True
+                await self._guarded(self._subscription_pass)
+            await self._guarded(self._subscribed_install_pass)
+
+    async def _guarded(self, work) -> None:
+        try:
+            await work()
+        except Exception as exc:
+            self.log(f"watched apps: {exc!r}", source="apps", level="warn")
+
+    async def _subscription_pass(self) -> None:
+        """Ask the directory, by name, what each watched app is offered at now:
+        a new signer of it is found without anybody subscribing to them."""
+        for subscription in self._subscriptions.list():
+            with contextlib.suppress(Exception):    # one name is not the sweep
+                await self._lookup_package_key(_pkg_name_key(subscription["name"]))
+        for subscription in self._subscriptions.list():
+            entry = self._best_for_subscription(subscription)
+            if entry is None or entry["version"] == subscription["version_seen"]:
+                continue
+            self._subscriptions.note_version(subscription["id"], entry["version"])
+            self._activity.note(
+                "release", f"{entry['name']} {entry['version']} is offered")
+            self._note_change("packages")
+
+    async def _subscribed_install_pass(self) -> None:
+        """Install what a subscription may install on its own."""
+        for subscription in self._subscriptions.list():
+            if not subscription["auto"]:
+                continue
+            entry = self._best_for_subscription(subscription)
+            if entry is None or not entry["published"]:
+                continue          # nothing to check a signature against
+            agreeing, needed = self._package_agreement(entry)
+            if agreeing < needed:
+                continue
+            if (entry["contradicted"]
+                    or self._package_book.equivocated(entry["node_id"]) is not None):
+                continue          # it says two things: a person decides
+            if any(app.get("release_id") == entry["release"].hex()
+                   for app in self._installed.list()):
+                continue
+            with contextlib.suppress(Exception):
+                if needed > 1:
+                    # What was agreed on is a digest the record *says* its
+                    # package has. Read the package before believing it.
+                    fetched = await self.fetch_signed_app(entry["release"])
+                    if (fetched is None or
+                            _pkg_source_digest(fetched[1]) != entry["src"]):
+                        continue
+                # This record, whatever has been filed over it meanwhile.
+                await self._install_record(entry, unasked=True)
 
     def _note_equivocation(self, what: str, subject: bytes, proof) -> None:
         """Say once that an identity signed two things that cannot both hold.
@@ -7922,609 +7502,14 @@ Hints come first (the ``have`` byte on an announce, from an
             "warn", f"{what} {bytes(subject).hex()[:16]} signed two "
                     "contradictory records")
 
-    def _note_release(self, version: str, outcome: str, detail: str = "") -> None:
-        self._release_log.append({"ts": int(time.time()), "version": version,
-                                  "outcome": outcome, "detail": detail[:200]})
-        del self._release_log[:-16]
-
-    async def install_release(self, release_key_hex: str, *,
-                              unattended: bool = False) -> dict:
-        """Install one release by name — its descriptor's content key.
-
-        Three gates, in this order: the publisher is pinned, the version is
-        strictly newer than the one running, and every byte verifies against the
-        signed root. Only then does anything touch disk — and even then the
-        previous tree is kept and restored if the swap fails.
-
-        ``unattended`` marks the automatic path: the attempt is written to the
-        journal before the node restarts onto it, so a release that installs
-        and never becomes the running version can be given up on. An operator
-        pressing Install is the other case, and it clears that record — a
-        deliberate act is a fresh start, and the console restarts on its own
-        once it has answered them."""
-        entry = self._releases.get(release_key_hex)
-        if entry is None:
-            raise ReleaseError("no such release")
-        return await self.install_release_entry(entry, unattended=unattended)
-
-    async def install_release_entry(self, entry: dict, *,
-                                    unattended: bool = False) -> dict:
-        """Install **this** signed release, whoever hands it over.
-
-        The gates are about the descriptor in hand and nothing else: the key
-        that signed it is pinned here, the version is strictly newer than the
-        one running, and every byte verifies against the signed root. Where the
-        bytes came from is not a gate and cannot be one — the hash was signed
-        before anybody relayed it.
-
-        This used to resolve a publisher id through the catalogue first, which
-        quietly installed *that key's newest signature* rather than the release
-        the operator was looking at, and refused outright for a release the
-        catalogue had never been gossiped (found by name in the directory, say).
-        Both came from indexing a release by its publisher. It is indexed by
-        what it is."""
-        from . import updater
-        state, _action = self._release_state(entry)
-        if state == "untrusted":
-            raise ReleaseError("that publisher is not trusted here")
-        if state != "available":
-            raise ReleaseError(f"version {entry['version']} is not newer than "
-                               f"{_running_version()}")
-        agreed, source = True, None
-        if unattended:
-            if updater.pending_version():
-                raise ReleaseError("the last update has not proved itself yet")
-            agreed, source = self._subscribers_agreement(entry)
-        if not agreed:
-            raise ReleaseError("not enough chosen publishers signed this code")
-        fetched = await self.fetch_release_entry(entry)
-        if fetched is None:
-            raise ReleaseError("the release content could not be fetched")
-        _entry, files = fetched
-        if source is not None and _pkg_source_digest(files) != source:
-            raise ReleaseError("this is not the code the publishers agreed on")
-        publisher_id_hex = entry["publisher_id"].hex()
-        try:
-            result = await updater.apply_files(
-                files, entry["version"],
-                needs_link=unattended and self.linked())
-        except updater.PreflightError:
-            # The tree went in, would not import, and came straight out again:
-            # the node never left the version it runs. Counted all the same —
-            # a release that cannot start here will not start because it was
-            # offered again — so the journal ends it after its attempts.
-            if unattended:
-                self._auto_journal.record(entry["release_id"].hex(),
-                                          entry["version"], refused=True)
-            raise
-        if unattended:
-            # Written before we leave: an attempt recorded after the exit is an
-            # attempt nobody ever counts, and counting them is the whole guard.
-            self._auto_journal.record(entry["release_id"].hex(),
-                                      entry["version"])
-            self._restart_after_install(entry["version"])
-        else:
-            self._auto_journal.forget(entry["release_id"].hex(),
-                                      entry["version"])
-            self._note_release(entry["version"], "installed",
-                               f"from {publisher_id_hex[:12]}")
-        return {**result, "version": entry["version"],
-                "publisher_id": publisher_id_hex}
-
-    def set_update_policy(self, *, check_minutes=None, when_active=None,
-                          quorum=None, auto_publish=None,
-                          recommend=None) -> dict:
-        """Change how this node goes looking for updates, on a running node.
-
-        Every one of these is read by the release loop on each pass, so setting
-        it is the whole change. The loop is woken because it may be asleep for
-        the *old* interval: a node moved from daily to every five minutes would
-        otherwise keep its promise to the old setting for up to a day."""
-        if check_minutes is not None:
-            self._update_check_seconds = max(0, int(check_minutes)) * 60
-        if when_active is not None:
-            self._update_when_active = bool(when_active)
-        if quorum is not None:
-            self._release_quorum = max(0, int(quorum))
-        if auto_publish is not None:
-            self._release_auto_publish = bool(auto_publish)
-        if recommend is not None:
-            self._recommend_version = bool(recommend)
-            self._recommended = ""
-        self._wake_release_pass()
-        return {"check_minutes": self._update_check_seconds // 60,
-                "when_active": self._update_when_active,
-                "quorum": self._release_quorum,
-                "auto_publish": self._release_auto_publish,
-                "recommend": self._recommend_version}
-
     def set_abuse_gossip(self, enabled: bool) -> bool:
         """Whether this node sends, and acts on, other nodes' abuse reports."""
         self._gossip_abuse = bool(enabled)
         return self._gossip_abuse
 
-    def _ensure_release_watch(self) -> None:
-        if self._release_task is None or self._release_task.done():
-            self._release_task = asyncio.create_task(self._release_loop())
-
-    async def _stop_release_watch(self) -> None:
-        task = self._release_task
-        self._release_task = None
-        if task is not None:
-            task.cancel()
-            try:
-                await task
-            except (asyncio.CancelledError, Exception):
-                pass
-
-    async def _release_loop(self) -> None:
-        """Install what pinned publishers marked for automatic installation.
-
-        Two things wake it: a release arriving (:meth:`_wake_release_pass`, so
-        an update an operator published lands in seconds rather than at the end
-        of a sweep) and the sweep itself, which is what covers a release we
-        already held when we started, a subscription whose publisher never
-        announced at us, and anything a missed wake-up would have dropped.
-
-        How often the sweep comes round is ``update_check_minutes``, and
-        ``update_when_active`` decides whether it comes round at all while
-        nobody is using this node — a phone in a pocket should not spend a
-        battery going to look.
-
-        Never raises: this loop dying would silently stop the updates an
-        operator asked for."""
-        job = self._activity.register(
-            "releases",
-            "settles announced releases and installs one when a pinned publisher"
-            " or a subscription is allowed to",
-            "a release was announced")
-        delay = _RELEASE_FIRST_TICK
-        looked = False
-        while self._running:
-            job.ran()
-            woken = True
-            try:
-                await asyncio.wait_for(self._release_wake.wait(), delay)
-                # A peer catching us up sends every release it holds; waiting a
-                # moment turns that burst into one pass instead of one per
-                # announce.
-                await asyncio.sleep(_RELEASE_SETTLE)
-            except asyncio.TimeoutError:
-                woken = False
-            except asyncio.CancelledError:
-                raise
-            delay = self._release_sweep_delay()
-            self._release_wake.clear()
-            # "Only while somebody is here" applies to the *sweep*, never to an
-            # announcement: an operator who published an update and is watching
-            # for it to land is exactly the case that must not wait for the
-            # node to be woken by something else. So a wake always works, and
-            # what this holds back is the node going to look on its own — which
-            # on a phone is the whole cost.
-            if not woken and self._update_when_active and not self.awake():
-                continue
-            await self._release_step(self._auto_publish_pass())
-            await self._release_step(self._recommend_pass())
-            # Going to *look* — a directory lookup per watched package — is the
-            # sweep's job; an announce has already put what it carried in the
-            # book. The first pass looks too: a node that has just started knows
-            # nothing yet, and the sweep is minutes away. `update_check_minutes
-            # = 0` means never going to look, first pass included.
-            if self._update_check_seconds > 0 and (not woken or not looked):
-                looked = True
-                await self._release_step(self._subscription_pass())
-            installed = await self._release_step(self._release_pass())
-            if installed is None:
-                await self._release_step(self._subscribed_install_pass())
-            # A failed install is due again before the sweep comes round; the
-            # loop wakes for it rather than leaving it to the next sweep.
-            retry = self._release_retry_delay()
-            if retry is not None:
-                delay = min(delay, retry)
-
-    async def _release_step(self, coro):
-        """One pass of the release loop, whatever it raises.
-
-        Separately for each pass: the loop dying would silently stop the
-        updates an operator asked for, and one pass failing must not cost the
-        others their turn."""
-        try:
-            return await coro
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            return None
-
-    def _release_retry_delay(self) -> float | None:
-        """Seconds until a failed install may be tried again, or None."""
-        now = time.monotonic()
-        wanted = None
-        due = []
-        for release_id, (_failures, at) in list(self._release_tried.items()):
-            if at == float("inf"):
-                continue
-            if at <= now:
-                # The pass that just ran left it alone. Either it is waiting
-                # its turn, or nothing here would install it any more — a key
-                # unpinned, a newer version running — and there is nothing to
-                # wake up for.
-                if wanted is None:
-                    wanted = self._unattended_candidates()
-                if release_id not in wanted:
-                    del self._release_tried[release_id]
-                    continue
-                at = now + _RELEASE_RETRY_MIN
-            due.append(at)
-        if not due:
-            return None
-        return max(1.0, min(due) - now)
-
-    def _unattended_candidates(self) -> set[bytes]:
-        """The packages something here would install on its own."""
-        return {entry["release_id"]
-                for entry in map(self._releases.get, (
-                    listed["key"] for listed in self._releases.list()))
-                if entry is not None
-                and self._release_state(entry)[0] == "available"
-                and self.may_auto_install(entry)[0]}
-
-    def _subscribers_agreement(self, entry: dict) -> tuple[bool, bytes | None]:
-        """Does this release have the agreement the operator asked for on this
-        node's own software? ``(agreed, source digest it rests on)``.
-
-        A subscription asking for several keys holds whichever way the release
-        arrived: gossip used to walk around it. Keys that signed these exact
-        bytes settle it alone. Otherwise the agreement is over the *source*, and
-        then the digest comes back, because a record only **says** what its
-        package holds: it is worth something once the bytes have been read."""
-        subscription = self._subscriptions.for_package(_PKG_CORE, _CORE_NAME)
-        needed = subscription["quorum"] if subscription else 1
-        if needed <= 1:
-            return True, None
-        signers = self._releases.attesters(entry["version"], entry["sha256"])
-        chosen = set(self._publishers.endorsed_among(signers))
-        if self._chose_publisher(entry["publisher"]):
-            chosen.add(entry["publisher_id"].hex())
-        if len(chosen) >= needed:
-            return True, None
-        for row in self._package_book.holders(entry["key"]):
-            if (row["kind"] == _PKG_CORE and row["published"]
-                    and row["signer"] == entry["publisher"]
-                    and self._package_agreement(row)[0] >= needed):
-                return True, row["src"]
-        return False, None
-
-    def _release_sweep_delay(self) -> float:
-        """How long until the next sweep for an installable update.
-
-        ``update_check_minutes = 0`` is "never go looking": the loop still runs,
-        because an announcement still has to be able to wake it, but it wakes on
-        nothing else. Expressed as a very long sleep rather than as a second
-        code path — one loop, one place a delay comes from."""
-        if self._update_check_seconds <= 0:
-            return _RELEASE_NEVER_TICK
-        return float(self._update_check_seconds)
-
-    def _wake_release_pass(self) -> None:
-        """A release worth acting on just arrived — do not wait out the sweep."""
-        try:
-            self._release_wake.set()
-        except Exception:                     # noqa: BLE001 — never crash a handler
-            pass
-
-    def may_auto_install(self, entry: dict) -> tuple[bool, str]:
-        """May this release replace our code with nobody watching?
-
-        Two independent routes in, and they answer different questions.
-
-        **A pinned publisher marked ``auto``.** One key an operator decided to
-        hand a scheduled restart to. Fast, and it is exactly as strong as that
-        one key: whoever holds it can replace this node's code.
-
-        **A quorum of endorsed publishers over the same content.** This is the
-        route for code from parties none of whom we would hand the machine to
-        alone. It counts **signatures over the same `(version, sha256)`**, never
-        nodes serving the package — mirroring bytes is free, the content hash
-        already makes them safe to fetch from anyone, and a thousand mirrors say
-        nothing one does not. A second signature means a second party put their
-        key behind the same code.
-
-        Endorsement is manual, one key at a time, which is what stops the
-        obvious attack: a quorum of keys a human chose cannot be reached by
-        minting two hundred identities, only by compromising chosen ones.
-
-        Two refusals apply to **both** routes, because they say the code itself
-        is in question rather than the messenger:
-
-          - somebody claims this version with different content — a fork, or a
-            build of somebody's own wearing a version everyone recognises;
-          - the publisher we would install from contradicts itself, having
-            signed two different programs under one version number.
-
-        The first accuses nobody: two honest publishers can disagree by
-        accident, and the answer to that is the same as to an attack — stop, and
-        let a human look. The second does accuse, and is the one place in this
-        file entitled to: no accident makes one key sign one version twice with
-        different bytes, and the pair is checkable without trusting whoever
-        showed it. Refusing an update is recoverable; installing a hostile one
-        is not."""
-        publisher = entry.get("publisher")
-        version, digest = entry.get("version", ""), entry.get("sha256", "")
-        # The self-contradiction is asked **first**: a key that signed one
-        # version twice also makes `contradicts` true, and answering "somebody
-        # else disagrees" about a key disagreeing with itself names the wrong
-        # party. It became reachable when the book started holding several
-        # releases per key — before, the second descriptor replaced the first
-        # and only another publisher could produce the disagreement.
-        if publisher is not None and self._releases.equivocated(publisher) is not None:
-            # The one refusal here that rests on nothing but the accused's own
-            # signature: two descriptors signed by this key, one version, two
-            # different programs. Forging the pair needs the key it accuses, so
-            # unlike everything else a node hears about another node, no
-            # messenger's honesty is in it — see `src/equivocation.py`.
-            return False, "this publisher has signed two different programs as one version"
-        if self._releases.contradicts(version, digest,
-                                      among=self._chose_publisher):
-            return False, "another publisher signed different content for this version"
-        if not self._subscribers_agreement(entry)[0]:
-            return False, "not enough chosen publishers have signed this code"
-        attesters = self._releases.attesters(version, digest)
-        if self._publishers.auto_for(publisher):
-            return True, "signed by a publisher pinned for automatic install"
-        if self._release_quorum <= 0:
-            return False, "no publisher pinned for automatic install"
-        endorsed = self._publishers.endorsed_among(attesters)
-        if len(endorsed) < self._release_quorum:
-            return False, (f"{len(endorsed)} of {self._release_quorum} endorsed "
-                           f"publishers have signed this exact content")
-        family, count = self._publisher_family(endorsed)
-        if family is not None:
-            # A quorum is a count of *independent* parties. Keys that all trace
-            # back to one issuer are one party wearing several hats, however
-            # many of them an operator ticked — and a subtree grown in order to
-            # have somewhere to publish from is exactly what that looks like.
-            # Not an accusation: a family is not a conspiracy, and the answer is
-            # to stop counting them as several, not to hold anything against
-            # them.
-            return False, (f"{count} of {len(endorsed)} endorsed signers trace "
-                           f"back to one issuer ({family[:8]}…), so they are "
-                           f"not {len(endorsed)} independent parties")
-        return True, (f"{len(endorsed)} endorsed publishers independently "
-                      f"signed this exact content")
-
-    def _publisher_family(self, publisher_ids) -> tuple[str | None, int]:
-        """Do these signers trace back to one issuer? ``(id_hex, count)``.
-
-        Only the ones we can place in our own certificate graph are looked at: a
-        publisher id is built like a node id, so a key that publishes from its
-        node resolves and one that does not simply cannot be judged here. Saying
-        so is better than guessing — an unplaceable signer is counted as
-        independent, which is the answer that errs towards installing rather
-        than towards refusing on a suspicion we cannot support."""
-        placed = []
-        for key_id in publisher_ids:
-            try:
-                placed.append(NodeID.from_hex(key_id))
-            except ValueError:
-                continue
-        if len(placed) < 2:
-            return None, 0
-        family, count = self._cert_store.shared_ancestor(placed)
-        if family is None or count < 2:
-            return None, 0
-        if count <= len(placed) * _FAMILY_SHARE:
-            return None, 0
-        return family.hex(), count
-
-    def _we_published(self, version: str) -> bool:
-        """Is this exact version already offered by *our* key?"""
-        mine = self._identity.dsa_public_key
-        for listed in self._releases.list():
-            entry = self._releases.get(listed["key"])
-            if (entry is not None and entry["publisher"] == mine
-                    and entry["version"] == version):
-                return True
-        return False
-
-    async def _auto_publish_pass(self) -> str | None:
-        """Offer the running version to the mesh, once, if asked to.
-
-        What makes this safe to leave on is that it adds nothing: the code is
-        already on this machine, the key already signs handshakes with it, and
-        nobody installs the result who has not separately pinned this key. What
-        it removes is the step where a node updates itself and then sits on the
-        new version because nobody pressed a button.
-
-        Idempotent by construction — it asks whether *our* key already offers
-        this exact version — so a restart, a re-announce or a second pass do
-        nothing. Returns the version published, or None."""
-        if not self._release_auto_publish:
-            return None
-        version = _running_version()
-        if self._we_published(version):
-            return None
-        last = self._auto_published
-        now = time.monotonic()
-        if last is not None and last[0] == version and now - last[1] < _AUTO_PUBLISH_RETRY:
-            return None
-        self._auto_published = (version, now)
-        try:
-            await self.publish_release()
-        except Exception:
-            self._activity.note(
-                "warn", "could not publish this node's code as " + version)
-            return None      # a tree we cannot publish is not a reason to stop
-        self._activity.note("release", "published this node's code as " + version)
-        return version
-
-    async def _release_pass(self) -> str | None:
-        """One pass: install at most one release, and never the same failing
-        one twice. Returns the version installed, or None.
-
-        An install that succeeds ends in a restart, because a tree that is
-        written and never started is an update that did not happen. What keeps
-        that from becoming a loop is the journal: an attempt is written down
-        before the node leaves, and a release that has been installed
-        :data:`MAX_AUTO_ATTEMPTS` times without ever becoming the running
-        version is abandoned instead of tried again.
-
-        **The newest first.** Several releases may be installable at once — a
-        node back after a week away has heard of every one published since —
-        and installing them oldest first is one restart per version to arrive
-        where the newest would have taken it in one.
-
-        **A failure is tried again, later and later.** It used to be tried once
-        per process: a holder unreachable for the minute the download ran, or a
-        link being rebuilt underneath it, and the update the operator asked for
-        sat uninstalled until somebody restarted the node by hand. The release
-        bytes are kept once they arrive, so a retry after a failure past the
-        download costs no network at all."""
-        from . import updater
-        if updater.pending_version():
-            return None     # one at a time: the last one has to prove itself
-        candidates = []
-        for listed in self._releases.list():
-            entry = self._releases.get(listed["key"])
-            if entry is None:
-                continue
-            state, _action = self._release_state(entry)
-            if state != "available":
-                continue
-            allowed, _why = self.may_auto_install(entry)
-            if allowed:
-                candidates.append(entry)
-        candidates.sort(key=functools.cmp_to_key(_newest_release_first))
-        for entry in candidates:
-            release_id = entry["release_id"]
-            if not self._may_try(release_id):
-                continue        # waiting out its back-off, or done with
-            if self._auto_journal.exhausted(release_id.hex(), entry["version"]):
-                # Installed before, and this node is still not running it.
-                # Trying again would only cost another restart. Said once, and
-                # in the log the operator already reads: an automatic update
-                # that has quietly given up looks exactly like one that never
-                # started.
-                self._note_tried(release_id, 0, float("inf"))
-                self._note_release(
-                    entry["version"], "abandoned",
-                    f"installed {MAX_AUTO_ATTEMPTS} times and never became the "
-                    f"running version — install it by hand to try again")
-                continue
-            return entry["version"] if await self._install_unattended(entry) else None
-        return None
-
-    def _may_try(self, release_id: bytes) -> bool:
-        """Is this release past its back-off, and not done with?"""
-        tried = self._release_tried.get(release_id)
-        return tried is None or time.monotonic() >= tried[1]
-
-    async def _install_unattended(self, entry: dict) -> bool:
-        """One unattended install, with its outcome written down either way.
-
-        A failure is tried again after a back-off that doubles each time; a
-        success is not tried again in this process — either it restarts onto
-        the new tree, or there is nothing to restart it and the operator has
-        been told so, and installing the same tree every pass would not help."""
-        release_id = entry["release_id"]
-        tried = self._release_tried.get(release_id)
-        try:
-            await self.install_release_entry(entry, unattended=True)
-        except Exception as exc:
-            failures = (tried[0] if tried is not None else 0) + 1
-            wait = min(_RELEASE_RETRY_MAX,
-                       _RELEASE_RETRY_MIN * 2 ** min(failures - 1, 16))
-            self._note_tried(release_id, failures, time.monotonic() + wait)
-            self._note_release(entry["version"], "failed",
-                               f"{exc} — trying again in {max(1, int(wait // 60))} min")
-            return False
-        self._note_tried(release_id, 0, float("inf"))
-        return True
-
-    def _note_tried(self, release_id: bytes, failures: int, until: float) -> None:
-        self._release_tried[release_id] = (failures, until)
-        self._release_tried.move_to_end(release_id)
-        while len(self._release_tried) > _RELEASE_TRIED_MAX:
-            self._release_tried.popitem(last=False)
-
-    def note_rollback(self, note: dict) -> None:
-        """An update undid itself before this process started — say so.
-
-        The boot guard (`src/boot_guard.py`) runs before there is a node to
-        tell, so it leaves a note and the launcher hands it here once. Said in
-        the release log and on the board, because an update that quietly put
-        the old version back looks exactly like one that never arrived; and the
-        version is given up on, because it has just used its chances in one
-        go."""
-        version = str(note.get("version") or "?")[:64]
-        if note.get("restored"):
-            detail = (f"{note.get('reason') or 'it did not stay up'} — back on "
-                      f"{note.get('previous') or _running_version()}")
-            if note.get("interrupted"):
-                # Cut short, not found bad: it may be tried again, not for ever.
-                self._auto_journal.interrupted(version)
-            else:
-                self._auto_journal.abandon(version)
-            self._note_release(version, "rolled back", detail)
-            self.alert(f"update:rollback:{version}",
-                       f"the update to {version} was rolled back",
-                       level=alerts.ERROR, source="updates", detail=detail)
-        else:
-            detail = (f"{note.get('reason') or 'it did not stay up'} — "
-                      f"{note.get('detail') or 'nothing to go back to'}")
-            self._note_release(version, "not rolled back", detail)
-            self.alert(f"update:rollback:{version}",
-                       f"the update to {version} is failing and could not be "
-                       "undone", level=alerts.ERROR, source="updates",
-                       detail=detail)
-
-    def note_trial_passed(self) -> None:
-        """The tree an update put in place has stayed up: it is the tree now."""
-        self._note_release(_running_version(), "confirmed",
-                           "stayed up after the update")
-        self._auto_journal.settle(_running_version())
-        self._wake_release_pass()       # whatever waited for this may go on
-
     def linked(self) -> bool:
         """Is this node on the mesh: at least one authenticated link?"""
         return bool(self._authenticated_peers())
-
-    def leave_for_the_previous_version(self) -> None:
-        """The guard gave up on the tree in place: restart, and the start puts
-        the previous one back (`src/boot_guard.py`)."""
-        self._restart_after_install("the previous version")
-
-    def set_restart_hook(self, hook) -> None:
-        """Who can make this process leave so something starts it again.
-
-        A process cannot restart itself; only whatever supervises it can. The
-        console owns that route (it stops the node properly, then exits, and
-        the service manager brings it back), and an automatic install is
-        pointless without it — the new tree would sit on disk while the old
-        code kept running. ``hook()`` returns whether a restart was actually
-        scheduled; ``None`` unhooks."""
-        self._restart_hook = hook
-
-    def _restart_after_install(self, version: str) -> None:
-        """Leave, so we come back on the code just installed.
-
-        Nothing here decides whether that is safe: the hook refuses when no
-        service manager would bring the node back, and says so, because exiting
-        with nothing to catch us is worse than running yesterday's code."""
-        hook = self._restart_hook
-        if hook is None:
-            self._note_release(version, "installed",
-                               "restart this node to run it")
-            return
-        try:
-            scheduled = hook()
-        except Exception as exc:              # noqa: BLE001 — never crash the loop
-            self._note_release(version, "installed",
-                               f"restart failed ({type(exc).__name__})")
-            return
-        self._note_release(
-            version, "installed",
-            "restarting onto it" if scheduled
-            else "restart this node to run it (no service manager)")
 
     # -- pseudos (the changeable name beside the unchangeable id) ---------
     #
@@ -8560,6 +7545,58 @@ Hints come first (the ``have`` byte on an announce, from an
             self._pseudo_book.offer(claim, bytes(raw))
             if claim["node_id"] == self._id.raw:
                 self._pseudo, self._pseudo_claim = claim["pseudo"], bytes(raw)
+
+    def _standing(self, raw: bytes) -> tuple[bool, bool]:
+        """``(close, member)``: is this node us, linked to us or chosen by this
+        operator; and may it belong to the network?
+
+        The second is `_may_be_v2_member`'s question, never "has it a
+        certificate chain". Asked here of every entry of a full book, so what
+        answers it is listed once a second instead of once per entry."""
+        now = time.monotonic()
+        if now >= self._standing_until:
+            self._linked = {nid.raw for nid in self._direct_peer_ids()}
+            self._members_known = {kh[:20] for kh in self._registry.known_keys()}
+            self._standing_until = now + 1.0
+        close = (raw == self._id.raw or raw in self._witnesses
+                 or raw in self._linked)
+        return close, (raw not in self._registry.banned_ids()
+                       and (raw in self._members_known
+                            or self._cert_store.knows(NodeID(raw))))
+
+    def _rank_name(self, entry: dict) -> int:
+        close, member = self._standing(entry["node_id"])
+        return (directories.CHOSEN if close else directories.KNOWN if member
+                else directories.STRANGER)
+
+    def _rank_package(self, entry: dict) -> int:
+        """A publisher this operator pinned, or ourselves; then a member."""
+        if (entry["node_id"] == self._id.raw or entry["signer"] is not None
+                and self._chose_publisher(entry["signer"])):
+            return directories.CHOSEN
+        return (directories.KNOWN if any(self._standing(entry["node_id"]))
+                else directories.STRANGER)
+
+    def _restore_packages(self, records) -> None:
+        """Refill the package directory from disk, verified like a stranger's.
+
+        One of our own is a promise to serve, so it is taken up again only while
+        the descriptor it points at is still here."""
+        for raw in records:
+            record = _pkg_parse(raw, self._identity.verify)
+            if record is None or record["kind"] != _PKG_APP:
+                continue
+            if record["node_id"] == self._id.raw:
+                if record["release"] not in self._dht_store:
+                    continue
+                self._package_records[_pkg_entry_key(record)] = bytes(raw)
+            self._package_book.offer(record, bytes(raw))
+
+    def _persist_packages(self) -> None:
+        if self._package_store is None:
+            return
+        self._packages_dirty = True
+        self._wake_state_writer()
 
     def _persist_pseudos(self) -> None:
         """Mark the name cache dirty; the state writer does the writing."""
@@ -8671,11 +7708,14 @@ Hints come first (the ``have`` byte on an announce, from an
         if not raw or len(raw) > _MAX_CLAIM:
             self._charge_author(peer, packet)
             return None
+        if self._pseudo_book.heard(raw, self._rate_key(peer)):
+            return None                  # verified when it came the first time
         claim = _dir_parse_claim(raw, self._identity.verify)
         if claim is None:
             self._charge_author(peer, packet)
             return None
-        changed = self._pseudo_book.offer(claim, bytes(raw))
+        changed = self._pseudo_book.offer(claim, bytes(raw),
+                                          self._rate_key(peer))
         self._note_equivocation("node", claim["node_id"],
                                 self._pseudo_book.equivocated(claim["node_id"]))
         if not changed:
@@ -9045,6 +8085,14 @@ Hints come first (the ``have`` byte on an announce, from an
                 targets.append(nid)
         return targets
 
+    def _dir_targets_now(self, key: bytes) -> list[NodeID]:
+        """The nodes to ask while the lookup for closer ones is still running:
+        the nearest this node knows of, then its direct links."""
+        near = [entry.node_id for entry in
+                self._routing.get_closest(NodeID(key), _DIR_K)]
+        return [nid for nid in dict.fromkeys(near + self._direct_peer_ids())
+                if nid != self._id]
+
     async def _dir_publish_targets(self, keys: list[bytes]) -> list[NodeID]:
         """Who to file a claim with, across every key it is filed under.
 
@@ -9168,38 +8216,25 @@ Hints come first (the ``have`` byte on an announce, from an
         stall the whole lookup — and the whole round is bounded, so a caller
         gets a partial answer instead of a timeout."""
         key = _dir_key(pseudo)
-        found: dict[str, dict] = {}
-
-        def absorb(raw: bytes) -> None:
-            claim = _dir_parse_claim(raw, self._identity.verify)
-            # Filed under any of the claim's own keys, not only its exact one:
-            # that is what a prefix lookup answers with. The keys are derived
-            # from the pseudo inside the signed claim, so this still refuses
-            # anything filed under a name its author never claimed.
-            if claim is None or key not in claim["keys"]:
-                return
-            if self._pseudo_book.offer(claim, raw):  # cache → this node re-serves it
-                self._persist_pseudos()
-            found[claim["node_id"].hex()] = {"id": claim["node_id"].hex(),
-                                             "pseudo": claim["pseudo"],
-                                             "ts": claim["ts"], "match": 0}
-
+        merged = directories.Merge(
+            key, _dir_decode,
+            lambda raw: _dir_parse_claim(raw, self._identity.verify),
+            lambda claim: claim["node_id"], self._take_name_answer)
         for raw in self._pseudo_book.get(key):
-            absorb(raw)
-        try:
-            async with asyncio.timeout(_DIR_LOOKUP_BUDGET):
-                targets = await self._dir_targets(key)
-                blobs = await asyncio.gather(
-                    *(self._dir_find_at(nid, key) for nid in targets),
-                    return_exceptions=True,
-                )
-        except (asyncio.TimeoutError, TimeoutError):
-            return list(found.values())   # what we have beats nothing at all
-        for blob in blobs:
-            if isinstance(blob, (bytes, bytearray)):
-                for raw in _dir_decode(blob):
-                    absorb(raw)
-        return list(found.values())
+            merged.take(None, raw)
+        await directories.ask_all(
+            self._dir_targets_now(key), self._dir_targets(key),
+            lambda nid: self._dir_find_at(nid, key), merged.add,
+            budget=_DIR_LOOKUP_BUDGET)
+        return [{"id": row["record"]["node_id"].hex(),
+                 "pseudo": row["record"]["pseudo"],
+                 "ts": row["record"]["ts"], "match": 0}
+                for row in merged.results()]
+
+    def _take_name_answer(self, claim: dict, raw: bytes, source: NodeID) -> None:
+        # cache → this node re-serves it
+        if self._pseudo_book.offer(claim, raw, source.raw, asked=True):
+            self._persist_pseudos()
 
     def find_pseudo(self, query: str, limit: int = 20) -> list[dict]:
         """Nodes whose pseudo matches ``query``, whole or partial, best first.
@@ -9224,296 +8259,6 @@ Hints come first (the ``have`` byte on an announce, from an
             pass          # the local answer is still worth returning
         return self.find_pseudo(query, limit)
 
-    # -- handing a publisher key to somebody else -------------------------
-    #
-    # Three messages, and the middle one is the design: there is no long-term
-    # encryption key to seal a secret to, so the recipient makes one — and only
-    # after a human accepted. Consent is structural rather than checked. See
-    # :mod:`src.key_share` for the formats and for what each signature is for.
-    #
-    # Every table here is bounded and short-lived. The outgoing one is the
-    # expensive one: it holds an unlocked secret until the offer is answered,
-    # which is unavoidable (you cannot send what you have not unlocked) and is
-    # why the window is minutes rather than open-ended.
-
-    def _key_share_allowed(self, peer: '_Peer') -> bool:
-        return self._gossip_allowed(self._key_share_rate, peer,
-                                    _KEY_SHARE_WINDOW, _KEY_SHARE_MAX,
-                                    plane="key_share")
-
-    def _sweep_key_shares(self) -> None:
-        """Forget what has run out of time, in all three directions.
-
-        On every touch rather than on a timer: these tables are read by a
-        handler or by an operator, and a sweep that only runs on a schedule
-        would leave an unlocked secret in memory between ticks."""
-        now = time.monotonic()
-        for table in (self._key_offers_in, self._key_offers_out,
-                      self._key_accepts):
-            for offer_id in [k for k, row in table.items()
-                             if now >= row["deadline"]]:
-                table.pop(offer_id, None)
-
-    def _remember_key_share(self, table: 'OrderedDict', offer_id: bytes,
-                            row: dict) -> None:
-        row["deadline"] = time.monotonic() + _key_share.OFFER_TTL
-        table[offer_id] = row
-        while len(table) > _MAX_KEY_OFFERS:
-            table.popitem(last=False)
-
-    async def _handle_key_offer(self, peer: '_Peer', packet: Packet) -> None:
-        if not self._key_share_allowed(peer):
-            return
-        self._sweep_key_shares()
-        # `src_id` is not authenticated on a routed packet — but it is inside
-        # the offer's signature, made by the key being offered. So an offer that
-        # verifies has told us who to answer, and one whose src_id a relay
-        # rewrote simply fails to verify and is dropped.
-        offer = _key_share.parse_offer(packet.payload, packet.src_id,
-                                       self._id.raw, self._identity.verify)
-        if offer is None:
-            self._charge_author(peer, packet)
-            return
-        if offer["offer_id"] in self._key_offers_in:
-            return                    # already waiting for a human
-        self._remember_key_share(self._key_offers_in, offer["offer_id"], {
-            "from_id": bytes(packet.src_id),
-            "publisher": offer["publisher"],
-            "label": offer["label"],
-            "at": int(time.time()),
-        })
-        self._note_change("packages")
-        self._activity.note(
-            "warn", "a node offers this one its publisher key "
-                    + _key_id(offer["publisher"]).hex()[:12]
-                    + " — accept it in Settings, Updates")
-
-    async def _handle_key_accept(self, peer: '_Peer', packet: Packet) -> None:
-        if not self._key_share_allowed(peer):
-            return
-        self._sweep_key_shares()
-        offer_id = _key_share.accept_offer_id(packet.payload)
-        if offer_id is None:
-            self._charge_author(peer, packet)
-            return
-        pending = self._key_offers_out.get(offer_id)
-        if pending is None:
-            return       # an answer to a question we did not ask; say nothing
-        accept = _key_share.parse_accept(
-            packet.payload, pending["to_id"], self._id.raw,
-            self._identity.verify,
-            lambda public: NodeID.from_public_key(public).raw)
-        if accept is None:
-            self._charge_author(peer, packet)
-            return
-        try:
-            grant = _key_share.seal_grant(
-                offer_id, self._id.raw, pending["to_id"], pending["publisher"],
-                pending["secret"], accept["kem_public"],
-                self._identity.kem_encapsulate)
-        except Exception:
-            return
-        # The secret goes as soon as the grant is built, whether or not it
-        # arrives: this table is the only thing holding it, and a delivery that
-        # failed is a re-offer rather than a reason to keep a key unlocked.
-        self._key_offers_out.pop(offer_id, None)
-        await self._route_outbound(
-            Packet.create(KEY_GRANT, self._id.raw, pending["to_id"], grant),
-            blocking=False)
-        self._note_change("packages")
-        self._activity.note(
-            "release", "handed publisher key "
-                       + _key_id(pending["publisher"]).hex()[:12] + " to "
-                       + pending["to_id"].hex()[:12])
-
-    async def _handle_key_grant(self, peer: '_Peer', packet: Packet) -> None:
-        if not self._key_share_allowed(peer):
-            return
-        self._sweep_key_shares()
-        offer_id = _key_share.grant_offer_id(packet.payload)
-        if offer_id is None:
-            self._charge_author(peer, packet)
-            return
-        pending = self._key_accepts.get(offer_id)
-        if pending is None:
-            return       # nothing we are waiting for; not worth an accusation
-        secret = _key_share.open_grant(
-            packet.payload, pending["from_id"], self._id.raw,
-            pending["publisher"], pending["kem_secret"],
-            self._identity.kem_decapsulate)
-        if secret is None:
-            self._charge_author(peer, packet)
-            return
-        self._key_accepts.pop(offer_id, None)
-        try:
-            # The pair is checked against itself before anything is written: a
-            # secret that does not produce the public half we were offered is
-            # not that key, however well it was sealed, and no signature would
-            # have caught it.
-            probe = CryptoIdentity.from_pair(pending["publisher"], secret)
-            probe.close()
-            row = self._publisher_keys.put(
-                pending["publisher"], secret, pending["passphrase"],
-                label=pending["label"],
-                received_from=pending["from_id"].hex())
-        except Exception as exc:
-            self._activity.note(
-                "warn", "a publisher key arrived but could not be kept: "
-                        + str(exc)[:80])
-            return
-        finally:
-            pending["passphrase"] = ""
-        self._note_change("packages")
-        self._activity.note(
-            "release", "accepted publisher key " + row["id"][:12] + " from "
-                       + pending["from_id"].hex()[:12])
-
-    # -- what an operator does ---------------------------------------------
-
-    def create_publisher_key(self, passphrase: str, label: str = "") -> dict:
-        """Make a publisher key and keep it, encrypted under ``passphrase``.
-
-        A key generated here is **not** the node's identity, which is the whole
-        point: the identity is unlocked for as long as the node runs because
-        handshakes need it, and this one is unlocked for as long as it takes to
-        sign a release. The secret exists in this process only for the moment it
-        takes to write it down."""
-        if not isinstance(passphrase, str) or not passphrase:
-            raise PublisherKeyError("a passphrase is required")
-        identity = CryptoIdentity()
-        try:
-            return self._publisher_keys.put(
-                identity.dsa_public_key, identity._signer.export_secret_key(),
-                passphrase, label=label)
-        finally:
-            identity.close()
-
-    def import_publisher_key(self, path: str, passphrase: str,
-                             label: str = "") -> dict:
-        """Take a publisher key file this operator already has into the store.
-
-        Without this a key made before there was a store is a file nothing can
-        name — and naming it by id is what lets a release be signed with it, and
-        what lets it be offered to somebody else."""
-        public, secret = _publisher_key_load(path, passphrase)
-        return self._publisher_keys.put(public, secret, passphrase, label=label)
-
-    async def offer_publisher_key(self, node_id, key_path: str,
-                                  passphrase: str, *, label: str = "") -> dict:
-        """Offer a publisher key to one node. Returns the offer.
-
-        The key is unlocked here — the offer is signed with it, which is what
-        proves we hold it — and the secret is held until the offer is answered
-        or expires. That window is the cost of sharing a key at all, and it is
-        why an offer is made to one named node rather than announced."""
-        target = node_id if isinstance(node_id, NodeID) else NodeID.from_hex(
-            node_id if isinstance(node_id, str) else bytes(node_id).hex())
-        if target == self._id:
-            raise KeyShareError("that is this node")
-        public, secret = _publisher_key_load(key_path, passphrase)
-        offer_id = _key_share.new_offer_id()
-        signer = CryptoIdentity.from_pair(public, secret)
-        try:
-            offer = _key_share.build_offer(
-                offer_id, self._id.raw, target.raw, public, signer.sign,
-                label=label)
-        finally:
-            signer.close()
-        self._sweep_key_shares()
-        self._remember_key_share(self._key_offers_out, offer_id, {
-            "to_id": target.raw,
-            "publisher": public,
-            "secret": secret,
-            "label": label,
-            "at": int(time.time()),
-        })
-        await self._route_outbound(
-            Packet.create(KEY_OFFER, self._id.raw, target.raw, offer))
-        self._note_change("packages")
-        return {"offer_id": offer_id.hex(), "to": target.raw.hex(),
-                "key_id": _key_id(public).hex(), "label": label}
-
-    async def accept_publisher_key(self, offer_id_hex: str,
-                                   passphrase: str) -> dict:
-        """Accept an offered key, to be kept under **our own** passphrase.
-
-        This is what produces the key material the sender can seal to, so it is
-        also the consent: refuse, and there is nothing for the secret to travel
-        inside."""
-        if not isinstance(passphrase, str) or not passphrase:
-            raise KeyShareError("choose a passphrase to keep the key under")
-        self._sweep_key_shares()
-        try:
-            offer_id = bytes.fromhex(offer_id_hex)
-        except (ValueError, TypeError):
-            raise KeyShareError("no such offer") from None
-        offer = self._key_offers_in.pop(offer_id, None)
-        if offer is None:
-            raise KeyShareError("no such offer — it may have expired")
-        kem_public, kem_secret = self._identity.generate_kem_keypair()
-        accept = _key_share.build_accept(
-            offer_id, self._id.raw, offer["from_id"], kem_public,
-            self._identity.dsa_public_key, self._identity.sign)
-        self._remember_key_share(self._key_accepts, offer_id, {
-            "from_id": offer["from_id"],
-            "publisher": offer["publisher"],
-            "label": offer["label"],
-            "kem_secret": kem_secret,
-            "passphrase": passphrase,
-        })
-        await self._route_outbound(
-            Packet.create(KEY_ACCEPT, self._id.raw, offer["from_id"], accept))
-        self._note_change("packages")
-        return {"offer_id": offer_id.hex(),
-                "key_id": _key_id(offer["publisher"]).hex()}
-
-    def refuse_publisher_key(self, offer_id_hex: str) -> bool:
-        """Drop an offer. Nothing is sent: an answer would tell whoever asked
-        that this node is here and listening, and a refusal owes them that no
-        more than any other unanswered offer does. The sender's own copy
-        expires."""
-        try:
-            offer_id = bytes.fromhex(offer_id_hex)
-        except (ValueError, TypeError):
-            return False
-        dropped = self._key_offers_in.pop(offer_id, None) is not None
-        if dropped:
-            self._note_change("packages")
-        return dropped
-
-    def key_share_overview(self) -> dict:
-        """The keys this node can sign with, and the offers in flight."""
-        self._sweep_key_shares()
-        now = time.monotonic()
-        return {
-            "keys": self._publisher_keys.list(),
-            "incoming": [{
-                "offer_id": offer_id.hex(),
-                "from": row["from_id"].hex(),
-                "key_id": _key_id(row["publisher"]).hex(),
-                "label": row["label"],
-                "expires_in": max(0, int(row["deadline"] - now)),
-            } for offer_id, row in self._key_offers_in.items()],
-            "outgoing": [{
-                "offer_id": offer_id.hex(),
-                "to": row["to_id"].hex(),
-                "key_id": _key_id(row["publisher"]).hex(),
-                "label": row["label"],
-                "expires_in": max(0, int(row["deadline"] - now)),
-            } for offer_id, row in self._key_offers_out.items()],
-        }
-
-    def publisher_key_path(self, key_id_hex: str) -> str | None:
-        """Where a held key lives, so a publish can name it by id."""
-        return self._publisher_keys.path_for(key_id_hex) \
-            if self._publisher_keys.get(key_id_hex) else None
-
-    def forget_publisher_key(self, key_id_hex: str) -> bool:
-        forgotten = self._publisher_keys.forget(key_id_hex)
-        if forgotten:
-            self._note_change("packages")
-        return forgotten
-
     # -- the package directory (who publishes what, findable by name) ------
     #
     # Two planes over one book, exactly like pseudos. Gossip (PKG_ANNOUNCE)
@@ -9523,9 +8268,7 @@ Hints come first (the ``have`` byte on an announce, from an
     # name, or by asking a node id what it offers.
     #
     # A record is signed by the key it names and carries nothing but a pointer:
-    # what the bytes are is settled by hashes, and whether they may replace this
-    # node's code is settled by the pins its operator holds. So a record from a
-    # stranger is safe to accept, cache and re-serve, and worth no authority at
+    # what the bytes are is settled by hashes. So a record from a stranger is safe to accept, cache and re-serve, and worth no authority at
     # all. See :mod:`src.pkg_dir`.
 
     def _pkg_allowed(self, peer: '_Peer') -> bool:
@@ -9542,16 +8285,22 @@ Hints come first (the ``have`` byte on an announce, from an
         if not raw or len(raw) > _MAX_PKG_RECORD:
             self._charge_author(peer, packet)
             return None
+        if self._package_book.heard(raw, self._rate_key(peer)):
+            return None                  # verified when it came the first time
         record = _pkg_parse(raw, self._identity.verify)
         if record is None:
             self._charge_author(peer, packet)
             return None
-        changed = self._package_book.offer(record, bytes(raw))
+        if record["kind"] != _PKG_APP:
+            return None         # version 1's own releases: see `updates.md`
+        changed = self._package_book.offer(record, bytes(raw),
+                                           self._rate_key(peer))
         self._note_equivocation(
             "node", record["node_id"],
             self._package_book.equivocated(record["node_id"]))
         if not changed:
             return None
+        self._persist_packages()
         self._note_change("packages")
         return record
 
@@ -9646,6 +8395,15 @@ Hints come first (the ``have`` byte on an announce, from an
         findable as the mesh moves underneath it. Bounded: a node that could
         sign records without end would be filing without end too."""
         name = _pkg_canonical_name(name)
+        before = self._package_book.entry(_pkg_entry_key(
+            {"node_id": self._id.raw, "kind": kind, "name": name}))
+        if before is not None:
+            if (signer is None and before["published"]
+                    and before["release"] == release):
+                return before["raw"]      # installing one's own app unsigns nothing
+            if ts is None:
+                # Two in one second would be this node contradicting itself.
+                ts = max(int(time.time()), before["ts"] + 1)
         raw = _pkg_build(kind, name, version, release, src,
                          self._identity.dsa_public_key, self._identity.sign,
                          notes=notes, ts=ts,
@@ -9659,6 +8417,7 @@ Hints come first (the ``have`` byte on an announce, from an
         while len(self._package_records) > _PKG_OWN_MAX:
             self._package_records.pop(next(iter(self._package_records)))
         self._package_book.offer(record, raw)
+        self._persist_packages()
         self._note_change("packages")
         self._wake_directory_publish()
         return raw
@@ -9696,35 +8455,30 @@ Hints come first (the ``have`` byte on an announce, from an
         Bounded like the pseudo lookup and for the same reason: this is asked
         while somebody watches a search field, and a partial answer beats a
         timeout."""
-        found: dict[bytes, dict] = {}
-
-        def absorb(raw: bytes) -> None:
-            record = _pkg_parse(raw, self._identity.verify)
-            # Filed under one of the record's own keys, derived from what it
-            # signed — never from what the sender said it was answering.
-            if record is None or key not in record["keys"]:
-                return
-            self._package_book.offer(record, raw)   # cache → we re-serve it
-            found[_pkg_entry_key(record)] = record
-
+        merged = directories.Merge(
+            key, _pkg_decode, self._parse_app_record,
+            _pkg_entry_key, self._take_package_answer)
         for raw in self._package_book.get(key):
-            absorb(raw)
-        try:
-            async with asyncio.timeout(_DIR_LOOKUP_BUDGET):
-                targets = await self._dir_targets(key)
-                blobs = await asyncio.gather(
-                    *(self._pkg_find_at(nid, key) for nid in targets),
-                    return_exceptions=True,
-                )
-        except (asyncio.TimeoutError, TimeoutError):
-            return list(found.values())
-        for blob in blobs:
-            if isinstance(blob, (bytes, bytearray)):
-                for raw in _pkg_decode(blob):
-                    absorb(raw)
+            merged.take(None, raw)
+        await directories.ask_all(
+            self._dir_targets_now(key), self._dir_targets(key),
+            lambda nid: self._pkg_find_at(nid, key), merged.add,
+            budget=_DIR_LOOKUP_BUDGET)
+        found = [row["record"] for row in merged.results()]
         if found:
             self._note_change("packages")
-        return list(found.values())
+        return found
+
+    def _parse_app_record(self, raw: bytes) -> dict | None:
+        """``None`` for version 1's own releases too: see `updates.md`."""
+        record = _pkg_parse(raw, self._identity.verify)
+        return record if record is not None and record["kind"] == _PKG_APP else None
+
+    def _take_package_answer(self, record: dict, raw: bytes,
+                             source: NodeID) -> None:
+        # cache → we re-serve it
+        if self._package_book.offer(record, raw, source.raw, asked=True):
+            self._persist_packages()
 
     def find_packages(self, query: str, limit: int = 20) -> list[dict]:
         """Packages whose name matches ``query``, from what this node holds.
@@ -9817,7 +8571,7 @@ Hints come first (the ``have`` byte on an announce, from an
         return {
             "id": entry["id"].hex(),
             "node_id": entry["node_id"].hex(),
-            "kind": "core" if entry["kind"] == _PKG_CORE else "app",
+            "kind": "app",
             "published": entry["published"],
             # The key the *release* is signed by, when this node proved it holds
             # it. That key — not the node, not a publisher id — is what a reader
@@ -9830,12 +8584,7 @@ Hints come first (the ``have`` byte on an announce, from an
             "release": entry["release"].hex(),
             "src": entry["src"].hex(),
             "ts": entry["ts"],
-            # "Pinned" against the record in front of the reader: for node
-            # software that means the key may replace this program, for an app
-            # it means the operator chose that key. Answering the wider question
-            # for a core release would paint a pinned badge over an install that
-            # then refuses — the refusal naming a key they had just pinned.
-            "trusted": self._publisher_trusted(entry),
+            "trusted": signer is not None and self._chose_publisher(signer),
             "mine": entry["node_id"] == self._id.raw,
             "attesters": len(parties),
             # What this operator watches, and how far the code they watch
@@ -9853,17 +8602,9 @@ Hints come first (the ``have`` byte on an announce, from an
                                                             entry["name"]),
             "agreeing": agreeing,
             "needed": needed,
-            "equivocated": self._package_book.equivocated(
+            "equivocated": entry["contradicted"] or self._package_book.equivocated(
                 entry["node_id"]) is not None,
         }
-
-    def _publisher_trusted(self, entry: dict) -> bool:
-        """Is this record's signing key pinned for what this record is?"""
-        signer = entry["signer"]
-        if signer is None:
-            return False
-        return (self._trusts_publisher(signer) if entry["kind"] == _PKG_CORE
-                else self._chose_publisher(signer))
 
     def package_entry(self, record_id_hex: str) -> dict | None:
         """One record by its directory id, as a page reads it."""
@@ -9882,59 +8623,38 @@ Hints come first (the ``have`` byte on an announce, from an
     # content. Nothing here decides trust — the pins do that, and an install
     # from an unpinned publisher is refused exactly where it always was.
 
-    async def _resolve_record(self, record_id_hex: str):
-        """Pull and verify the signed descriptor a record points at.
-
-        Returns ``(described, release)``: what a page may read, and — for a core
-        release — the entry an install runs on. ``(None, None)`` for anything
-        that does not resolve.
-
-        Two return values because they are two different things, and the
-        difference is not cosmetic. ``described`` is text and numbers, bound for
-        a JSON response; ``release`` is the descriptor's own view, full of raw
-        bytes, and belongs only to code in this process. Handing one object to
-        both readers put bytes in an HTTP body, and `json.dumps` raising inside
-        a handler does not answer 500 — it closes the socket, and the page that
-        asked spins for ever.
-
-        For a core release this is also what puts the release in the book the
-        installer reads, so a package found by name becomes installable without
-        anybody having gossiped it at us."""
-        entry = self._package_book.entry(bytes.fromhex(record_id_hex)) \
+    def _package_record(self, record_id_hex: str) -> dict | None:
+        return self._package_book.entry(bytes.fromhex(record_id_hex)) \
             if _HEX_PKG.fullmatch(record_id_hex or "") else None
-        if entry is None or entry["release"] == b"\x00" * 20:
-            return None, None
+
+    async def _package_release(self, entry: dict) -> dict | None:
+        """The descriptor this record points at, fetched and verified. None for
+        anything that does not resolve, or that is not what the record says."""
+        if entry["release"] == b"\x00" * 20:
+            return None
         raw = await self._descriptor_for(entry)
-        if raw is None:
-            return None, None
-        if entry["kind"] == _PKG_CORE:
-            try:
-                doc = _core_parse_release(raw, self._identity.verify)
-            except Exception:
-                return None, None
-            self._releases.offer(raw, self._identity.verify,
-                                 self._trusts_publisher)
-            # Carried out of here rather than looked up again by signing key:
-            # a key is not a name for a release, so re-resolving through one
-            # would hand back whatever it signed most recently instead of the
-            # release this record names.
-            return ({"kind": "core", "version": doc["version"],
-                     "publisher_id": doc["publisher_id"].hex(),
-                     "publisher": doc["publisher"].hex(),
-                     "size": doc["size"], "sha256": doc["sha256"],
-                     "notes": doc["notes"]},
-                    _core_catalogue_entry(
-                        doc, raw, self._trusts_publisher(doc["publisher"])))
         try:
             doc = _app_parse_release(raw, self._identity.verify)
+            if (_pkg_canonical_name(doc["name"]) != entry["name"]
+                    or doc["version"] != entry["version"]
+                    or entry["published"] and doc["author"] != entry["signer"]):
+                return None
         except Exception:
-            return None, None
+            return None
         if self._catalog.offer(raw, self._identity.verify):
             await self._gossip_catalog(raw)
+        return doc
+
+    async def package_descriptor(self, record_id_hex: str) -> dict | None:
+        """The release a record points at, as text and numbers for a page."""
+        entry = self._package_record(record_id_hex)
+        doc = await self._package_release(entry) if entry is not None else None
+        if doc is None:
+            return None
         return {"kind": "app", "version": doc["version"],
                 "name": doc["name"], "app_id": doc["app_id"].hex(),
                 "publisher_id": _pkg_identity_id(doc["author"]).hex(),
-                "publisher": doc["author"].hex()}, None
+                "publisher": doc["author"].hex()}
 
     async def _descriptor_for(self, entry: dict) -> bytes | None:
         """The signed descriptor a record points at, asked of **whoever said
@@ -9970,142 +8690,71 @@ Hints come first (the ``have`` byte on an announce, from an
                 return value
         return await self.dht_get(key)
 
-    async def package_descriptor(self, record_id_hex: str):
-        """What a page may read about the release a record points at.
-
-        Text and numbers only — every value here goes into a JSON body. The
-        entry an install runs on is :meth:`package_release`, and the two are
-        deliberately not one call."""
-        described, _release = await self._resolve_record(record_id_hex)
-        return described
-
-    async def package_release(self, record_id_hex: str):
-        """The signed core release a record points at, as the installer reads
-        it. ``None`` for an app, or for anything that does not resolve.
-
-        Raw bytes: for code in this process, never for a response."""
-        _described, release = await self._resolve_record(record_id_hex)
-        return release
-
     async def fetch_package(self, record_id_hex: str):
-        """Get a package's bytes, verified end to end. ``(entry, blob, name)``.
-
-        The blob is what an operator downloads to open by hand: for a core
-        release the ``tar.gz`` the publisher signed, for an app a ``tar.gz``
-        this node builds from the verified files. Either way every byte has
-        been checked against a hash the author signed before it is handed
-        over."""
+        """A package's verified files as one ``tar.gz``, to open by hand:
+        ``(entry, blob, file name)``."""
         entry = self.package_entry(record_id_hex)
-        if entry is None:
+        if entry is None or await self.package_descriptor(record_id_hex) is None:
             return None
-        described, release = await self._resolve_record(record_id_hex)
-        if described is None:
-            return None
-        if entry["kind"] == "core":
-            fetched = await self.fetch_release_entry(release)
-            if fetched is None:
-                return None
-            catalogued, _files = fetched
-            package = self._packages.get(catalogued["release_id"].hex())
-            if package is None:
-                return None
-            return entry, package, f"nmesh-{catalogued['version']}.tar.gz"
-        record = self._package_book.entry(bytes.fromhex(record_id_hex))
-        result = await self.fetch_signed_app(record["release"])
+        result = await self.fetch_signed_app(bytes.fromhex(entry["release"]))
         if result is None:
             return None
         meta, files = result
-        blob = _core_build_package(files)
         safe = re.sub(r"[^A-Za-z0-9._-]", "-", meta["name"])[:40] or "app"
-        return entry, blob, f"{safe}-{meta['version']}.tar.gz"
+        return entry, _pkg_tarball(files), f"{safe}-{meta['version']}.tar.gz"
 
-    async def install_package(self, record_id_hex: str) -> dict:
-        """Install what a record points at. Raises with the reason if it cannot.
-
-        The two kinds part company here and nowhere else: a core release
-        replaces this node's program (and needs the key that signed it pinned),
-        an app is written into its own directory.
-
-        Installing is also holding: whatever ends up on this machine is filed as
-        a record saying so, which is how a node that installed something becomes
-        somewhere the next node can get it."""
-        entry = self.package_entry(record_id_hex)
+    async def install_package(self, record_id_hex: str,
+                              release: bytes | None = None) -> dict:
+        """Install the app a record points at. Raises with the reason.
+        ``release`` is the one a person was shown: a record is replaced by the
+        next its node signs, under the same id."""
+        entry = self._package_record(record_id_hex)
         if entry is None:
-            raise ReleaseError("no such package")
-        described, release = await self._resolve_record(record_id_hex)
-        if described is None:
-            raise ReleaseError("the package could not be fetched")
-        if entry["kind"] == "core":
-            result = await self.install_release_entry(release)
-            self._note_package_version(entry)
-            return result
-        installed = await self.install_app(described["app_id"])
+            raise PackageDirError("no such package")
+        if release is not None and entry["release"] != release:
+            raise PackageDirError("another version was published meanwhile: "
+                                  "open it again")
+        return await self._install_record(entry)
+
+    async def _install_record(self, entry: dict, unasked: bool = False) -> dict | None:
+        """What is installed is also offered: a record saying we hold it makes
+        this node somewhere the next one can get it."""
+        doc = await self._package_release(entry)
+        if doc is None:
+            raise PackageDirError("the package could not be fetched")
+        held = self._installed.get(doc["app_id"].hex())
+        if unasked and held is not None and held.get("ts", 0) >= doc["ts"]:
+            return None           # an old record, said again: only a person goes back
+        # That one, not the newest its author signed: it is what was looked at,
+        # and what a quorum agreed on.
+        installed = await self._install_app_release(doc, entry["release"])
         if installed is None:
-            raise ReleaseError("the app could not be installed")
-        self._note_package_version(entry)
-        self._offer_to_serve(entry)
-        return installed
-
-    def _note_package_version(self, entry: dict) -> None:
-        """Remember that a watched package has been dealt with at this version.
-
-        Written under the **package**, like the subscription itself. Under the
-        record id it wrote nothing at all, so a version installed here went on
-        announcing itself as newly offered on every sweep."""
-        self._subscriptions.note_package_version(
-            _PKG_CORE if entry["kind"] == "core" else _PKG_APP,
-            entry["name"], entry["version"])
-
-    def _offer_to_serve(self, entry: dict) -> None:
-        """Say we hold what we just installed, so the next node can ask us.
-
-        This is the whole of how a release stays reachable once its publisher
-        stops being special: everyone who installed it is a source, and saying
-        so is one signed record. Never fatal — a node that cannot file the
-        record still runs the code."""
+            raise PackageDirError("the app could not be installed")
+        self._subscriptions.note_package_version(_PKG_APP, entry["name"],
+                                                 entry["version"])
         try:
             self.sign_package_record(
-                _PKG_CORE if entry["kind"] == "core" else _PKG_APP,
-                entry["name"], entry["version"],
-                bytes.fromhex(entry["release"]), bytes.fromhex(entry["src"]),
-                notes=entry["notes"])
+                _PKG_APP, entry["name"], entry["version"],
+                entry["release"], entry["src"], notes=entry["notes"])
         except Exception:
             self._activity.note("warn", "could not offer to serve "
                                 + entry["name"])
+        return installed
 
     def trust_package_signer(self, record_id_hex: str, *,
-                             auto: bool = False,
                              endorsed: bool = False) -> dict:
-        """Pin **the key that signed this release**, in one act.
-
-        The record carries that key in full when its holder proved it also
-        signed the descriptor — that is what the second signature is — so there
-        is nothing for an operator to copy across from anywhere. What was a hex
-        string pasted from a channel nobody could vouch for becomes a key that
-        arrived with the thing it signed. It is still a decision, and still
-        theirs: the console asks before calling this, and shows the id.
-
-        A record from a node that only *holds* the release carries no such key,
-        and there is nothing here to pin. That is the point rather than a gap:
-        serving bytes is not a claim about them, and pinning whoever handed you
-        a copy would hand the machine to a mirror.
-
-        **What the key is pinned for follows the record it came from.** From an
-        app, this pins a party to that app; only a record of the node's own
-        software pins somebody who may replace the node's own software. The two
-        are one button and one list, and without that distinction the button on
-        an app's page would have been a way to hand over the machine — an app
-        author is not somebody an operator decided to take a program from."""
+        """Pin the key that signed this app, taken from the record it proved it
+        with: nothing is copied by hand. A record from a node that only *holds*
+        the app carries no such key, and pinning whoever hands over a copy would
+        pin a mirror."""
         entry = self._package_book.entry(bytes.fromhex(record_id_hex)) \
             if _HEX_PKG.fullmatch(record_id_hex or "") else None
         if entry is None:
-            raise ReleaseError("no such package")
+            raise PackageDirError("no such package")
         if not entry["published"]:
-            raise ReleaseError("this node holds that release, it did not sign "
-                               "it — open the release to see who did")
-        return self.trust_publisher(entry["signer"].hex(), entry["name"],
-                                    auto, endorsed,
-                                    code=entry["kind"] == _PKG_CORE)
+            raise PackageDirError("this node holds that release, it did not sign "
+                                  "it — open the release to see who did")
+        return self.pin_app_publisher(entry["signer"], entry["name"], endorsed)
 
     # -- subscriptions -----------------------------------------------------
 
@@ -10122,7 +8771,7 @@ Hints come first (the ``have`` byte on an announce, from an
             raise SubscriptionError("no such package")
         subscription = self._subscriptions.add(
             entry["kind"], entry["name"], auto=auto, quorum=quorum)
-        self._wake_release_pass()
+        self._app_watch_wake.set()
         self._note_change("packages")
         return subscription
 
@@ -10227,9 +8876,7 @@ Hints come first (the ``have`` byte on an announce, from an
         guide both say it means, "install what it finds". Counting endorsements
         alone left the default asking for a decision nobody is prompted to make:
         the row read ``0 of 1`` for ever, and an install marked *without asking*
-        never happened. It widens nothing — a quorum only ever withholds, and a
-        core release still has to be signed by a key pinned for automatic
-        install before anything runs unattended (:meth:`may_auto_install`)."""
+        never happened. It widens nothing — a quorum only ever withholds."""
         subscription = self._subscriptions.for_package(entry["kind"],
                                                        entry["name"])
         needed = subscription["quorum"] if subscription else 1
@@ -10240,231 +8887,8 @@ Hints come first (the ``have`` byte on an announce, from an
         # firmly this operator pinned them.
         signer = entry["signer"]
         if signer in parties and self._chose_publisher(signer):
-            counted.add(_core_publisher_id(signer).hex())
+            counted.add(_pkg_identity_id(signer).hex())
         return len(counted), needed
-
-    async def _subscription_pass(self) -> None:
-        """Ask the directory what each watched package is offered at now.
-
-        This is the half an announcement cannot cover: a release whose announce
-        never reached us, or a node we met long after it filed its record.
-        Asked **by name**, because that is what a subscription names — so a new
-        signer of a watched package is found without anybody having subscribed
-        to them. Bounded by the subscription count, which an operator sets.
-
-        A key pinned for automatic install is a subscription to this node's own
-        software in all but name, and it is looked for the same way
-        (:meth:`_seek_pinned_releases`): an update an operator asked to take on
-        its own must not depend on an announce happening to reach this node."""
-        try:
-            await self._seek_pinned_releases()
-        except Exception:
-            pass          # the watched packages are still worth asking after
-        for subscription in self._subscriptions.list():
-            try:
-                await self._lookup_package_key(
-                    _pkg_name_key(subscription["name"]))
-            except Exception:
-                pass          # one unreachable name is not the whole sweep
-        for subscription in self._subscriptions.list():
-            entry = self._best_for_subscription(subscription)
-            if entry is None or entry["version"] == subscription["version_seen"]:
-                continue
-            if entry["kind"] == _PKG_CORE and not _is_newer(
-                    entry["version"], _running_version()):
-                continue
-            self._subscriptions.note_version(subscription["id"],
-                                             entry["version"])
-            self._activity.note(
-                "release", f"{entry['name']} {entry['version']} is offered")
-            self._note_change("packages")
-
-    async def _seek_pinned_releases(self) -> int:
-        """Go and look for node software signed by a key pinned ``auto``.
-
-        Announces are gossip: a node that was offline, or reached through a
-        peer that does not relay releases, never hears one, and the sweep used
-        to cover only what had already been gossiped into the book. So it asks
-        the directory, by this software's name, and follows the records whose
-        publication proof is a key this operator pinned for automatic install
-        to their descriptor — which puts the release in the book, where the
-        install pass and every one of its gates take over. A record from any
-        other key is not followed: a name anybody may file under must not buy
-        a lookup per record. Returns how many descriptors it fetched."""
-        if not any(entry["auto"] and entry["code"]
-                   for entry in self._publishers.list()):
-            return 0
-        records = await self._lookup_package_key(_pkg_name_key(_CORE_NAME))
-        fetched = 0
-        for record in records:
-            if fetched >= _SEEK_RESOLVE_MAX:
-                break
-            if (record["kind"] != _PKG_CORE or not record["published"]
-                    or record["signer"] is None
-                    or not self._publishers.auto_for(record["signer"])
-                    or not _is_newer(record["version"], _running_version())
-                    or self._releases.get(record["release"]) is not None):
-                continue
-            fetched += 1
-            described, _release = await self._resolve_record(
-                _pkg_entry_key(record).hex())
-            if described is not None:
-                self._wake_release_pass()
-        return fetched
-
-    async def _subscribed_install_pass(self) -> None:
-        """Install what a subscription is allowed to install on its own.
-
-        One package per pass, like the release sweep beside it: an install ends
-        in a restart, and a loop that could start two has one too many."""
-        from . import updater
-        if updater.pending_version():
-            return
-        for subscription in self._subscriptions.list():
-            if not subscription["auto"]:
-                continue
-            entry = self._best_for_subscription(subscription)
-            if entry is None or not entry["published"]:
-                continue          # nothing to check a signature against
-            agreeing, needed = self._package_agreement(entry)
-            if agreeing < needed:
-                continue
-            if entry["kind"] == _PKG_APP:
-                # The app id follows from the author key and the name, exactly
-                # as the release descriptor derives it — so "do we already have
-                # this?" is answered here rather than by a DHT round trip per
-                # subscription per sweep.
-                app_id = _app_deployed_id(entry["signer"], entry["name"]).hex()
-                installed = self._installed.get(app_id)
-                if installed is not None and installed.get("version") == entry["version"]:
-                    continue
-                try:
-                    if needed > 1:
-                        # What was agreed on is a digest the record *says* its
-                        # package has. Read the package before believing it.
-                        fetched = await self.fetch_signed_app(entry["release"])
-                        if (fetched is None or
-                                _pkg_source_digest(fetched[1]) != entry["src"]):
-                            continue
-                    await self.install_package(entry["id"].hex())
-                except Exception:
-                    continue
-                return
-            # A core release goes through the same three gates as any other:
-            # the key that signed it is pinned, the version is strictly newer,
-            # and every byte verifies. `install_release_entry` refuses
-            # otherwise, and a subscription does not widen any of them.
-            if not _is_newer(entry["version"], _running_version()):
-                continue
-            try:
-                release = await self.package_release(entry["id"].hex())
-            except Exception:
-                continue
-            if release is None:
-                continue
-            allowed, _why = self.may_auto_install(release)
-            if not allowed or not self._may_try(release["release_id"]):
-                continue
-            if self._auto_journal.exhausted(release["release_id"].hex(),
-                                            release["version"]):
-                continue      # the release pass says so, once
-            await self._install_unattended(release)
-            return
-
-    async def _recommend_pass(self) -> None:
-        """Serve the release this node runs, and say so — on by default.
-
-        A recommendation is a **package**, not a publisher, and saying it is a
-        promise: whoever finds this record can ask this node for those bytes.
-        So the bytes come first. A node holds its release when it fetched it
-        from the mesh; one that updated any other way — from GitHub, by hand —
-        packs the tree it runs, and if that packs to exactly what a signed
-        descriptor names (the archive is deterministic, so the same tree is the
-        same bytes on any machine) it holds that release too, and serves it.
-        This is what makes every node running a version somewhere the next
-        node can get it, instead of only the ones that happened to download it.
-
-        What makes the record worth anything on top is the **source digest of
-        the tree actually running here** — a second party saying "this code is
-        what I am executing", which is the one thing in a supply chain an
-        attacker cannot obtain by minting identities.
-
-        A release nobody signed is not recommended at all, and neither is one
-        whose bytes this node cannot produce: a record whose pointer resolves to
-        nothing, or to bytes this node does not have, is a source that wastes
-        everybody's round trip.
-
-        Once per version: reading and packing the tree is not free, and the
-        answer cannot change while the version does not. Both run off the event
-        loop."""
-        if not self._recommend_version:
-            return
-        version = _running_version()
-        if self._recommended == version:
-            return
-        candidates = []
-        for listed in self._releases.list():
-            if listed["version"] != version:
-                continue
-            held = self._releases.get(listed["key"])
-            if held is not None:
-                candidates.append(held)
-        if not candidates:
-            return          # nobody signed what we run, or we have not heard yet
-        from . import updater
-        try:
-            digest, packed_sha = await self._own_tree_facts(version)
-        except Exception:
-            return          # a tree we cannot read is not a tree we can vouch for
-        chosen = next((entry for entry in candidates
-                       if self._packages.has(entry["release_id"].hex())), None)
-        if chosen is None:
-            chosen = next((entry for entry in candidates
-                           if entry["sha256"] == packed_sha), None)
-            if chosen is None:
-                return      # signed releases of this version, none of them ours
-            try:
-                package = await updater._bounded(
-                    lambda: _core_build_package(
-                        _core_read_tree(updater.install_root())),
-                    _OWN_TREE_TIMEOUT, what="packing this node's own tree")
-            except Exception:
-                return
-            if not self._packages.put(chosen["release_id"].hex(), package,
-                                      chosen["sha256"]):
-                return      # the tree moved under us; next pass reads it again
-        # The descriptor's own content key, not the package's: a record points
-        # at something `dht_get` can resolve, and the package moves on the
-        # release transfer instead. Keeping it locally is what makes the pointer
-        # good — the directory sweep replicates it a moment later.
-        release = chosen["key"]
-        self._dht_store.put(release, chosen["release"])
-        try:
-            self.sign_package_record(_PKG_CORE, _CORE_NAME, version, release,
-                                     digest, notes=chosen.get("notes") or "")
-        except Exception:
-            return
-        self._recommended = version
-        self._activity.note("release", "serving the version this node runs ("
-                            + version + ")")
-
-    async def _own_tree_facts(self, version: str) -> tuple[bytes, str]:
-        """``(source digest, sha256 of its package)`` for the tree running here,
-        read once per version, off the event loop."""
-        cached = self._own_tree
-        if cached is not None and cached[0] == version:
-            return cached[1], cached[2]
-        from . import updater
-
-        def read():
-            files = _core_read_tree(updater.install_root())
-            return (_pkg_source_digest(files),
-                    hashlib.sha256(_core_build_package(files)).hexdigest())
-
-        digest, packed_sha = await updater._bounded(
-            read, _OWN_TREE_TIMEOUT, what="reading this node's own tree")
-        self._own_tree = (version, digest, packed_sha)
-        return digest, packed_sha
 
     # -- application packages ---------------------------------------------
 
@@ -10477,12 +8901,12 @@ Hints come first (the ``have`` byte on an announce, from an
         can have arbitrarily many files."""
         _, manifest, chunks = _app_build(name, version, files)
         from .dht import MAX_VALUE
-        await self.dht_put_many(list(chunks.values()))
+        await self.dht_put_many(list(chunks.values()), keep=True)
         root_bytes, manifest_chunks = _app_pack_root(manifest)
         if len(root_bytes) > MAX_VALUE:
             raise AppPackageError("app has too many files even after chunking")
-        await self.dht_put_many(list(manifest_chunks.values()))
-        return await self.dht_put(root_bytes)
+        await self.dht_put_many(list(manifest_chunks.values()), keep=True)
+        return await self.dht_put(root_bytes, keep=True)
 
     async def publish_signed_app(self, name: str, version: str,
                                  files: dict[str, bytes],
@@ -10497,19 +8921,19 @@ Hints come first (the ``have`` byte on an announce, from an
         _, manifest, chunks = _app_build(name, version, files)
         from .dht import MAX_VALUE
         for value in chunks.values():
-            await self.dht_put(value)
+            await self.dht_put(value, keep=True)
         root_bytes, manifest_chunks = _app_pack_root(manifest)
         if len(root_bytes) > MAX_VALUE:
             raise AppPackageError("app has too many files even after chunking")
         for value in manifest_chunks.values():
-            await self.dht_put(value)
-        root_key = await self.dht_put(root_bytes)
+            await self.dht_put(value, keep=True)
+        root_key = await self.dht_put(root_bytes, keep=True)
         release_bytes, app_id = _app_build_release(
             root_key, hashlib.sha256(root_bytes).hexdigest(), name, version,
             self._identity.dsa_public_key, self._identity.sign, ts)
         if len(release_bytes) > MAX_VALUE:
             raise AppPackageError("release descriptor too large")
-        release_id = await self.dht_put(release_bytes)
+        release_id = await self.dht_put(release_bytes, keep=True)
         return {"release_id": release_id.hex(), "app_id": app_id.hex()}
 
     async def fetch_signed_app(self, release_id: bytes):
@@ -10530,11 +8954,16 @@ Hints come first (the ``have`` byte on an announce, from an
                 "version": doc["version"], "author": doc["author"].hex()}
         return meta, files
 
-    async def fetch_app(self, app_id: bytes) -> tuple[dict, dict[str, bytes]] | None:
-        """Fetch and verify an app by id. Returns (manifest, files) or None."""
+    async def fetch_app(self, app_id: bytes, *,
+                        keep: bool = False) -> tuple[dict, dict[str, bytes]] | None:
+        """Fetch and verify an app by id. Returns (manifest, files) or None.
+
+        ``keep`` is for one being installed: what it is made of goes on being
+        served by this node after a restart."""
         root_bytes = await self.dht_get(app_id)
         if root_bytes is None:
             return None
+        parts = [root_bytes]
         root = _app_parse_root(root_bytes)
         mchunks: dict[bytes, bytes] = {}
         for h in root["chunks"]:
@@ -10550,6 +8979,10 @@ Hints come first (the ``have`` byte on an announce, from an
             if value is not None:
                 fetched[ck] = value
         files = _app_reassemble(manifest, fetched.get)  # verifies every hash
+        if keep:
+            for value in (*parts, *mchunks.values(), *fetched.values()):
+                self._dht_store.put(_content_key(value), value, keep=True)
+            self._wake_state_writer()
         return manifest, files
 
     # -- per-app local secure store ("drawers") ---------------------------
@@ -10979,6 +9412,8 @@ Hints come first (the ``have`` byte on an announce, from an
             # anything probes at the new rate.
             self._spawn_bounded(self._announce_keepalive(peer))
             self._catch_up(peer)
+            if self._speaks_releases(peer):
+                self.releases.on_link(node_id.raw)
         # This peer connected to us (server side) and authenticated → positive,
         # zero-cost evidence that we are reachable on this transport. Never let
         # this observability bookkeeping break the handshake (zero crash).
@@ -11135,6 +9570,8 @@ Hints come first (the ``have`` byte on an announce, from an
         if peer.authenticated_id is not None and peer.agreed != changed:
             self._update_bundles()
             self._wake_keepalive()
+            if self._speaks_releases(peer):
+                self.releases.on_link(peer.authenticated_id.raw)
 
     def peer_speaks(self, peer: '_Peer', feature: str) -> bool:
         """May we use ``feature`` with this peer?
@@ -12027,9 +10464,6 @@ _HANDLERS = {
     REACH_PROBE_ACK:   MeshNode._handle_reach_probe_ack,
     CATALOG_ANNOUNCE:  MeshNode._handle_catalog_announce,
     PSEUDO_ANNOUNCE:   MeshNode._handle_pseudo_announce,
-    RELEASE_ANNOUNCE:  MeshNode._handle_release_announce,
-    RELEASE_FETCH:     MeshNode._handle_release_fetch,
-    RELEASE_DATA:      MeshNode._handle_release_data,
     DIR_STORE:         MeshNode._handle_dir_store,
     DIR_FIND:          MeshNode._handle_dir_find,
     DIR_FOUND:         MeshNode._handle_dir_found,
@@ -12037,15 +10471,16 @@ _HANDLERS = {
     PKG_FIND:          MeshNode._handle_pkg_find,
     PKG_FOUND:         MeshNode._handle_pkg_found,
     PKG_ANNOUNCE:      MeshNode._handle_pkg_announce,
-    KEY_OFFER:         MeshNode._handle_key_offer,
-    KEY_ACCEPT:        MeshNode._handle_key_accept,
-    KEY_GRANT:         MeshNode._handle_key_grant,
     ECHO_REQUEST:      MeshNode._handle_echo_request,
     SPEED_PROBE:       MeshNode._handle_speed_probe,
     SPEED_ECHO:        MeshNode._handle_speed_echo,
     STOP_RELAY:        MeshNode._handle_stop_relay,
     LINK_RELEASE:      MeshNode._handle_link_release,
     HAVE:              MeshNode._handle_have,
+    RELEASE2_ANNOUNCE: MeshNode._handle_release2,
+    RELEASE2_ASK:      MeshNode._handle_release2,
+    RELEASE2_SLICE:    MeshNode._handle_release2,
+    RELEASE2_ANSWER:   MeshNode._handle_release2,
     ECHO_REPLY:        MeshNode._handle_echo_reply,
     CERT_RENEW:        MeshNode._handle_cert_renew,
     CERT_RENEWED:      MeshNode._handle_cert_renewed,
@@ -12069,12 +10504,8 @@ _MESSAGE_PLANE = {
     DIR_FOUND: features.DIRECTORY,
     PKG_STORE: features.PACKAGES, PKG_FIND: features.PACKAGES,
     PKG_FOUND: features.PACKAGES, PKG_ANNOUNCE: features.PACKAGES,
-    KEY_OFFER: features.HANDOVER, KEY_ACCEPT: features.HANDOVER,
-    KEY_GRANT: features.HANDOVER,
     PSEUDO_ANNOUNCE: features.PSEUDO,
     CATALOG_ANNOUNCE: features.CATALOG,
-    RELEASE_ANNOUNCE: features.RELEASE, RELEASE_FETCH: features.RELEASE,
-    RELEASE_DATA: features.RELEASE,
     REACH_PROBE: features.REACH, REACH_PROBE_ACK: features.REACH,
     CERT_RENEW: features.RENEW, CERT_RENEWED: features.RENEW,
     CERT_REVOKE: features.REVOKE,
@@ -12084,4 +10515,6 @@ _MESSAGE_PLANE = {
     STOP_RELAY: features.STOP_RELAY,
     LINK_RELEASE: features.LINK_RELEASE,
     HAVE: features.HAVE,
+    RELEASE2_ANNOUNCE: features.RELEASE2, RELEASE2_ASK: features.RELEASE2,
+    RELEASE2_SLICE: features.RELEASE2, RELEASE2_ANSWER: features.RELEASE2,
 }

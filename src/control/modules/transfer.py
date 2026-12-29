@@ -32,7 +32,6 @@ should: nothing here had to learn what a job is, and neither did any page.
 from __future__ import annotations
 
 from ...app_package import AppPackageError
-from ...core_release import ReleaseError
 from ..context import on_loop
 from ..errors import ControlError
 from ..params import param
@@ -227,7 +226,7 @@ class TransferModule:
             self._context.node.publish_store_app(
                 name, version, files,
                 notes=notes if isinstance(notes, str) else ""), _WORK,
-            "publishing an app", mistakes=(AppPackageError, ReleaseError))
+            "publishing an app", mistakes=(AppPackageError,))
         return {"ok": True, **(info if isinstance(info, dict) else {})}
 
     @staticmethod

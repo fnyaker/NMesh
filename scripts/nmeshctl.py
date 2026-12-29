@@ -1634,9 +1634,9 @@ def cmd_link(args, console: Console) -> int:
 
 FLEET_ACTIONS = ("requests", "approve", "deny", "operators", "grant", "revoke",
                  "managed", "request", "drop", "caps")
-COMMANDS = ("login", "logout", "status", "ops", "call", "remote", "fleet", "link",
-            "update", "rollback")
-KEYS_ACTIONS = ("list", "add", "remove")    # the others are the `keys` module's
+COMMANDS = ("login", "logout", "status", "ops", "call", "remote", "fleet",
+            "update", "rollback", "keys", "link")
+KEYS_ACTIONS = ("list", "add", "remove")
 NETWORK_ACTIONS = ("status", "create", "adopt", "rename", "leave")
 MEMBER_ACTIONS = ("list", "ban", "unban", "accept", "designate", "retire", "drop")
 # The role the node gives a row, for a reader.
@@ -1800,11 +1800,8 @@ def main(argv=None) -> int:
         index += 1
     rest = argv[index:]
     try:
-        known = rest and (rest[0] in COMMANDS or rest[0] == "keys"
-                          and rest[1:2] and (rest[1] in KEYS_ACTIONS
-                                             or rest[1] in ("-h", "--help")))
-        if rest and not known and not rest[0].startswith("-") \
-                and not is_shortcut(rest):
+        if (rest and rest[0] not in COMMANDS and not rest[0].startswith("-")
+                and not is_shortcut(rest)):
             args = parser.parse_args(head)
             args.words = rest
             args.command = "operation"

@@ -59,14 +59,12 @@ MANAGED = frozenset({
     "keepalive_fast_min_ms", "keepalive_fast_max_ms",
     "keepalive_slow_min_ms", "keepalive_slow_max_ms",
     "veil", "spool", "pseudo", "language", "no_chat", "fleet",
-    "update_check_minutes", "update_when_active", "recommend_version",
+    "update_check_minutes", "update_when_active",
 })
 # The same question asked of an app, whose rights are permissions rather than a
 # distance: what decides this machine's program is `control.updates`, and what
 # decides whose word counts is `control.trust`, never `control.config`.
 _APP_NEEDS = {"updates": "control.updates",
-              "release_quorum": "control.updates",
-              "release_auto_publish": "control.updates",
               "update_branch": "control.updates",
               "no_abuse_gossip": "control.trust"}
 
@@ -81,10 +79,7 @@ _KEEPALIVE = ("keepalive_fast_min_ms", "keepalive_fast_max_ms",
               "keepalive_slow_min_ms", "keepalive_slow_max_ms")
 _MLO = ("mlo_skew_ms", "mlo_drop_percent")
 _UPDATES = {"update_check_minutes": "check_minutes",
-            "update_when_active": "when_active",
-            "release_quorum": "quorum",
-            "release_auto_publish": "auto_publish",
-            "recommend_version": "recommend"}
+            "update_when_active": "when_active"}
 # Read from the file each time it is needed (`updater.update_branch`), so
 # writing the file is the whole of applying it.
 _FROM_FILE = ("updates", "update_branch", "language")

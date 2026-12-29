@@ -19,7 +19,7 @@ from . import (console_apps, console_config, console_developer, console_diagnost
 
 _ADVANCED = (("network", "console.adv_network", "Network", console_network.HTML),
              ("trust", "console.adv_trust", "Trust", console_trust.HTML),
-             ("publishing", "console.adv_publishing", "Publishing", console_publishing.HTML),
+             ("publishing", "console.adv_publishing", "Keys and publishing", console_publishing.HTML),
              ("config", "console.configuration", "Configuration", console_config.HTML),
              ("diagnostics", "console.diagnostics", "Diagnostics", console_diagnostics.HTML),
              ("developer", "console.adv_developer", "Developer", console_developer.HTML))
@@ -54,6 +54,7 @@ INDEX_HTML = """<!doctype html>
       <h1 data-i18n="console.unlock_this_node">Open the console of this machine</h1>
     </div>
     <p class="muted small" data-i18n="console.the_password_is_checked_on_this">The machine that shows this page checks the password. It opens everything, restarting and updating included.</p>
+    <p id="login-back" class="notice" role="status" data-i18n="console.restarted_password" hidden>NMesh has restarted on this machine. Enter the password again to go on where you were.</p>
     <label class="field"><span data-i18n="console.console_password">Console password</span>
       <input id="password" type="password" autocomplete="current-password" autofocus>
     </label>
@@ -544,13 +545,24 @@ const confirmHere = (options) =>
   confirmAction(Object.assign({danger: true, machine: actingOn()}, options));
 
 // ---- gate ------------------------------------------------------------------
+// A restart ends the sessions of the machine: whoever was waiting for it here
+// finds the password asked again, and is told why.
+const AWAITED = {
+  KEY: "nmesh.awaited",
+  get(){ try{ return !!sessionStorage.getItem(this.KEY); }catch(_){ return false; } },
+  set(on){
+    try{ on ? sessionStorage.setItem(this.KEY, "1") : sessionStorage.removeItem(this.KEY); }catch(_){}
+  },
+};
 function showGate(){
   REFRESH.stop();
   $("shell").classList.add("hidden");
   $("login").classList.remove("hidden");
+  $("login-back").hidden = !AWAITED.get();
   $("password").focus();
 }
 function enterConsole(){
+  AWAITED.set(false);
   $("login").classList.add("hidden");
   $("shell").classList.remove("hidden");
   ROUTER.start(onRoute);

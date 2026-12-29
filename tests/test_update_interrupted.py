@@ -1,7 +1,7 @@
 """
 An installation cut at any instant, repeated, or run twice at once.
 
-The promise (`src/updater.py`, `src/boot_guard.py`): whatever happens while the
+The promise (`old_updater.py`, `src/boot_guard.py`): whatever happens while the
 tree is being replaced, the next start finds a whole tree, old or new, never a
 mixture and never nothing; and the version to go back to is always the last one
 that proved itself.
@@ -12,7 +12,8 @@ import threading
 import pytest
 
 from src import boot_guard as guard
-from src import safe_file, updater
+from src import safe_file
+from tests import old_updater as updater
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 GUARD = open(os.path.join(ROOT, "src", "boot_guard.py"), "rb").read()
@@ -20,7 +21,6 @@ GUARD = open(os.path.join(ROOT, "src", "boot_guard.py"), "rb").read()
 
 @pytest.fixture(autouse=True)
 def _installable(monkeypatch):
-    monkeypatch.setattr(updater, "updatable", lambda: (True, ""))
     monkeypatch.setattr(updater, "preflight", lambda _root: "")
 
 
@@ -275,14 +275,6 @@ class TestInstallingTwice:
         leave.set()
         first.join(20)
         assert _labels(root) == _whole("one")
-
-    def test_the_version_waiting_to_prove_itself_is_named(self, tmp_path):
-        root = _installed(tmp_path)
-        assert updater.pending_version(str(root)) == ""
-        _install(root, "new")
-        assert updater.pending_version(str(root)) == "new"
-        guard.confirm(str(root))
-        assert updater.pending_version(str(root)) == ""
 
 
 class TestWhatCountsAsAFailedStart:
