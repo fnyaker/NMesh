@@ -452,13 +452,6 @@ const SCHEME_FACTS = {
 // a redraw on every tick would wipe the field someone is typing in.
 async function loadTransportOptions(){
   const holder = $("transport-blocks");
-  const open = new Set($$("#transport-blocks details[open]")
-    .map((element) => element.dataset.scheme));
-  const views = {};
-  $$("#transport-blocks [data-scheme]").forEach((block) => {
-    const chosen = block.querySelector('[data-view][aria-selected="true"]');
-    if(chosen) views[block.dataset.scheme] = chosen.dataset.view;
-  });
   const declared = {};
   let persisted = true;
   try{
@@ -471,6 +464,15 @@ async function loadTransportOptions(){
     holder.innerHTML = errorHTML(t("console.transports_unavailable"), t("console.the_node_did_not_answer"));
     return;
   }
+  // Read now, not before asking: a block opened while the node was answering
+  // would have been folded again under the person's hand.
+  const open = new Set($$("#transport-blocks details[open]")
+    .map((element) => element.dataset.scheme));
+  const views = {};
+  $$("#transport-blocks [data-scheme]").forEach((block) => {
+    const chosen = block.querySelector('[data-view][aria-selected="true"]');
+    if(chosen) views[block.dataset.scheme] = chosen.dataset.view;
+  });
   const schemes = [...new Set([
     ...((STATE && STATE.transport_details) || []).map((item) => item.scheme),
     ...Object.keys(declared),

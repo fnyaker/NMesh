@@ -173,7 +173,7 @@ _COPY_BUDGET = 120 * 1024         # well under the 200 KiB older versions cut at
 _LEFT_OUT_KEY = "fleet-left-out"  # what that copy had no room for
 _STATUS_KEY = "fleet-status"      # last reports: rebuildable, so kept apart
 _NOTICES_KEY = "fleet-notices"    # endings a machine may not have heard yet
-_PASSWORDS_KEY = "fleet-passwords"  # generated console passwords nobody has read
+_UNREAD_KEY = "fleet-passwords"   # generated console passwords nobody has read
 _STATUS_BUDGET = 200 * 1024
 _STATUS_ENTRY_MAX = 8 * 1024
 _STATUS_SAVE_EVERY = 60.0         # seconds; a report must not cost a disk write
@@ -822,12 +822,12 @@ class FleetState:
         if self._store is None:
             return
         if not self._passwords:
-            self._erase(_PASSWORDS_KEY)
-        elif not self._put(_PASSWORDS_KEY, _dumps(self._passwords)):
+            self._erase(_UNREAD_KEY)
+        elif not self._put(_UNREAD_KEY, _dumps(self._passwords)):
             self._report(f"a console password is not saved: {self._refusal}")
 
     def _load_passwords(self) -> None:
-        _found, held = self._read_json(_PASSWORDS_KEY)
+        _found, held = self._read_json(_UNREAD_KEY)
         for node, entry in list((held or {}).items())[:MAX_PASSWORDS]:
             if (_is_node_hex(node) and isinstance(entry, dict)
                     and isinstance(entry.get("password"), str)):

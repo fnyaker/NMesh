@@ -28,7 +28,7 @@ def _free_udp_port() -> int:
         return sock.getsockname()[1]
 
 
-@pytest.mark.parametrize("scenario", ["tabs", "moved", "adding", "udp", "listeners", "config", "login"])
+@pytest.mark.parametrize("scenario", ["tabs", "moved", "adding", "udp", "slow", "listeners", "config", "login"])
 async def test_in_a_browser(scenario, tmp_path):
     await _run(SUITE, scenario, tmp_path)
 
