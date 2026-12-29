@@ -67,7 +67,7 @@ class TestFindingAPackage:
         assert pinned["key"] == publisher._identity.dsa_public_key.hex()
 
         installed = await node.install_package(entry["id"])
-        assert node._installed.is_installed(installed["app_id"])
+        assert node._installed.get(installed["app_id"])
         # Whoever installed it is somewhere the next node can get it.
         ours, = await node.packages_of(node.id, wide=False)
         assert ours["release"] == entry["release"] and ours["published"] is False
