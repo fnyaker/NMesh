@@ -644,6 +644,18 @@ liboqs_writable_by_others() {
     [ -n "$(find "$1" -maxdepth 3 ! -user "$(id -u)" ! -user 0 -print 2>/dev/null | head -n 1)" ]
 }
 
+# The program directory of an older install belonged to the node's account, and
+# handing it to root since does not say who wrote the library in it. Root loads
+# none of those.
+liboqs_was_the_nodes() {
+    [ "$(id -u)" = 0 ] || return 1
+    case "$1" in
+        */envs/legacy/oqs) return 0;;
+        */_oqs) [ -d "${1%/_oqs}/src" ] || [ -d "${1%/_oqs}/versions" ];;
+        *) return 1;;
+    esac
+}
+
 liboqs_unproven_at() {
     liboqs_in_prefix "$1" && ! liboqs_proven_at "$1"
 }
@@ -774,6 +786,7 @@ adopt_liboqs() {
         [ -n "$candidate" ] || continue
         liboqs_proven_at "$candidate" || continue
         liboqs_writable_by_others "$candidate" && continue
+        liboqs_was_the_nodes "$candidate" && continue
         liboqs_usable_at "$candidate" || continue
         mkdir -p "$OQS_PREFIX"
         # lib on most systems, lib64 on Fedora/openSUSE — copy whichever exist,

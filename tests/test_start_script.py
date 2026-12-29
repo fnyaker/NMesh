@@ -7,6 +7,7 @@ names everywhere. We source start.sh in library mode (NMESH_START_LIB=1):
 nothing is installed, nothing is launched.
 """
 
+import os
 import shutil
 import subprocess
 import textwrap
@@ -871,6 +872,15 @@ class TestTheProvenLibrary:
         prefix = self._prefix(tmp_path, stamp=self._current())
         (prefix / "lib" / "liboqs.so").symlink_to("liboqs.so.9")
         assert self._ask(tmp_path, "liboqs_writable_by_others", prefix) == "no"
+
+    @pytest.mark.skipif(os.getuid() != 0, reason="the rule is root's")
+    def test_root_never_loads_what_the_node_account_wrote(self, tmp_path):
+        """Given to root since, an older install's library is still the node's."""
+        for name in ("versions", "envs/legacy/oqs", "envs/ab12/oqs", "_oqs"):
+            (tmp_path / name).mkdir(parents=True)
+        said = {name: self._ask(tmp_path, "liboqs_was_the_nodes", tmp_path / name)
+                for name in ("envs/legacy/oqs", "envs/ab12/oqs", "_oqs")}
+        assert said == {"envs/legacy/oqs": "yes", "envs/ab12/oqs": "no", "_oqs": "yes"}
 
 
 # ── the start is counted before anything can fail ───────────────────────────

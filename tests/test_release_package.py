@@ -185,7 +185,7 @@ HOSTILE = {
     "empty": _raw(),
     "says 8 GiB": _raw((_patched(124, b"77777777777\0"), b"")),
     **{f"reserved {name}": _raw((f"{name}/x", b""))
-       for name in [*rp.RESERVED, "Data", ".ready", ".git"]},
+       for name in [*sorted(rp.RESERVED), "Data", ".ready", ".git"]},
 }
 
 
