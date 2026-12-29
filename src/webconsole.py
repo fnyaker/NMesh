@@ -900,6 +900,8 @@ class WebConsole:
             # wrong. `unauthorized` here is *that* node's session, never ours —
             # which is why this never travels as an HTTP 401 to the page.
             note = _parse_json(payload) or {}
+            if note.get("ok") is False and isinstance(note.get("code"), str):
+                return payload          # a refusal of that node's plane: a frame
             message = note.get("error") if isinstance(note.get("error"), str) else ""
             code = _CODE_BY_STATUS.get(int(status), "failed")
             # A `conflict` is also an ordinary answer of a node that is there

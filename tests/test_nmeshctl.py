@@ -709,7 +709,8 @@ class Far:
 def far(monkeypatch):
     """``far(here, there={...})``: this node, and those it manages."""
     def build(here, **there):
-        rows = [{"id": name * 40, "label": name, "caps": ["manage"], "passwordless": True}
+        rows = [{"id": name * 40, "label": name, "passwordless": True,
+                 "caps": getattr(there[name], "caps", ["manage", "govern"])}
                 for name in there]
         monkeypatch.setattr(ctl, "signed_in", lambda: ctl.Console("https://127.0.0.1:1"))
         monkeypatch.setattr(ctl, "targets", lambda _console: rows)
@@ -789,7 +790,30 @@ class TestUpdating:
         far(here, a=Noted("a"), b=Noted("b", ends="it crashed"), c=Noted("c"))
         code, out, err = run("update", "--all", "--yes")
         assert code == ctl.EXIT_FAILED and order == ["a", "b"]
-        assert "it crashed" in err and "not touched: c, this node" in err
+        assert "it crashed" in err and "not touched: c (cccccccc), this node" in err
+
+    def test_a_file_no_newer_than_what_runs_stops_nothing(self, far, tmp_path):
+        (tmp_path / "nmesh-2.0.0.json").write_bytes(b"envelope")
+
+        class Newer(Far):
+            def answer(self, op, params):
+                if op == "updates.send":
+                    raise ctl.refused({"code": "conflict", "error": "2.0.0 is not newer",
+                                       "detail": {"why": "nothing"}})
+                return super().answer(op, params)
+        far(Newer(), a=Newer(), b=Newer())
+        code, out, err = run("update", "--all", "--yes",
+                             "--file", str(tmp_path / "nmesh-2.0.0.json"))
+        assert code == 0, err
+        assert out.count("is up to date") == 3
+
+    def test_all_says_who_did_not_allow_it_and_updates_the_rest(self, far):
+        here, a, b = Far(), Far(), Far()
+        a.caps = ["manage"]
+        far(here, a=a, b=b)
+        code, out, err = run("update", "--all", "--yes")
+        assert code == ctl.EXIT_FAILED and "a (aaaaaaaa)" in err and "govern" in err
+        assert not a.asked and "b (bbbbbbbb) runs" in out and "this node runs" in out
 
     @pytest.mark.parametrize("modules, proven", [((), "without saying so"),
                                                  (("updates",), "proved itself")])
@@ -887,3 +911,11 @@ class TestSigningKeys:
         with pytest.raises(SystemExit) as stop:
             ctl.main(["keys", "--help"])
         assert stop.value.code == 0 and "--name" in capsys.readouterr().out
+
+
+def test_a_password_nobody_can_type_is_said_plainly(monkeypatch):
+    def closed(_prompt):
+        raise EOFError
+    monkeypatch.setattr(ctl.getpass, "getpass", closed)
+    with pytest.raises(ctl.CtlError, match="terminal"):
+        ctl._password("Console password: ")

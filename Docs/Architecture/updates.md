@@ -249,7 +249,7 @@ of any other prefix go with it.
 |---|---|
 | `nmeshctl update` | look, show the version, its signers and notes, ask, install, wait, say how it ended |
 | `nmeshctl update --file F` / `--check` / `--yes` / `--unsigned` | from a file / look only / do not ask / see above |
-| `nmeshctl update --all` | every node this one manages, one at a time, this one last; stops at the first that does not come back proven |
+| `nmeshctl update --all` | every node that granted this one `manage` and `govern`, one at a time, this one last; stops at the first that does not come back proven, and names those that did not grant `govern` |
 | `nmeshctl rollback` | back to `previous` |
 
 Operations, for the console and Fleet alike: `updates.status`, `updates.check`,

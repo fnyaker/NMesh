@@ -79,6 +79,14 @@ class CtlError(Exception):
         self.kind = kind
 
 
+def _password(prompt: str) -> str:
+    try:
+        return getpass.getpass(prompt)
+    except EOFError:
+        raise CtlError("nobody to type the password: run this in a terminal",
+                       EXIT_USAGE) from None
+
+
 # ---------------------------------------------------------------------------
 # Where things are kept
 # ---------------------------------------------------------------------------
@@ -363,7 +371,7 @@ def connect(console: Console, target: dict, password: str | None = None) -> None
         return
     if password is None and not target.get("passwordless"):
         name = target.get("label") or target.get("pseudo") or target["id"][:12]
-        password = getpass.getpass(f"Console password of {name}: ")
+        password = _password(f"Console password of {name}: ")
     status, answer = console.request("POST", "/api/remote/connect",
                                      {"node": target["id"], "password": password},
                                      here=True)
@@ -531,7 +539,7 @@ def cmd_login(args) -> int:
     if args.password_stdin:
         password = sys.stdin.readline().rstrip("\n")
     else:
-        password = os.environ.get("NMESH_PASSWORD") or getpass.getpass(
+        password = os.environ.get("NMESH_PASSWORD") or _password(
             "Console password: ")
     console = Console(url, fingerprint=fingerprint)
     seconds = parse_duration(args.for_)
@@ -663,7 +671,7 @@ def cmd_remote(args) -> int:
     target = resolve_node(console, args.target)
     if args.action == "connect":
         connect(console, target, None if target.get("passwordless") else
-                getpass.getpass("Console password: "))
+                _password("Console password: "))
         print(f"ok  session open on {target['id']}")
     else:
         console.request("POST", "/api/remote/disconnect", {"node": target["id"]},
@@ -692,8 +700,11 @@ class Node:
     def __init__(self, console: Console, target: dict | None = None) -> None:
         self.console, self.target, self._password = console, target, None
         self.refusal = ""           # why the last `look` saw nothing
-        self.name = "this node" if target is None else (
-            target.get("label") or target.get("pseudo") or target["id"][:12])
+        self.name = "this node"
+        if target is not None:      # two machines may go by one name
+            called = target.get("label") or target.get("pseudo")
+            self.name = (f"{called} ({target['id'][:8]})" if called
+                         else target["id"][:12])
 
     def open(self) -> None:
         """A session there. It ends with the node, so it is opened again after
@@ -702,7 +713,7 @@ class Node:
             return
         self.console.node = None
         if not self.target.get("passwordless") and self._password is None:
-            self._password = getpass.getpass(f"Console password of {self.name}: ")
+            self._password = _password(f"Console password of {self.name}: ")
         connect(self.console, {**self.target, "connected": False}, self._password)
         self.console.node = self.target["id"]
 
@@ -913,7 +924,13 @@ def _update_one(node: Node, args) -> str:
     if state.get("blocked") and not args.check:
         raise CtlError(f"{node.name}: {state.get('blocked_reason')}", kind=state["blocked"])
     if args.file:
-        _send_package(node, args.file)
+        try:
+            _send_package(node, args.file)
+        except CtlError as exc:
+            if exc.kind != "nothing":
+                raise
+            print(f"{node.name} is up to date ({state.get('version')})")
+            return ""           # with --all, the next may still want it
         state = node.ask("updates.status")
     else:
         state = node.ask("updates.check")
@@ -947,7 +964,13 @@ def cmd_update(args, node: Node) -> int:
         if wanted:
             print(f"ok  {node.name} runs {wanted}, and it has proved itself")
         return EXIT_OK
-    rows = [row for row in targets(node.console) if "manage" in (row.get("caps") or [])]
+    rows, without = [], []
+    for row in targets(node.console):
+        caps = set(row.get("caps") or [])
+        if "full" in caps or {"manage", "govern"} <= caps:
+            rows.append(row)
+        elif "manage" in caps:
+            without.append(Node(node.console, row).name)
     # This one last: it is the way to all the others.
     waiting = [Node(Console(node.console.url, token=node.console.token,
                             fingerprint=node.console.fingerprint), row)
@@ -964,6 +987,8 @@ def cmd_update(args, node: Node) -> int:
         if wanted:
             print(f"ok  {current.name} runs {wanted}, and it has proved itself")
         waiting.pop(0)
+    if without:
+        raise CtlError("not updated, they did not grant govern: " + ", ".join(without))
     return EXIT_OK
 
 
