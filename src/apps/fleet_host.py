@@ -32,8 +32,6 @@ import threading
 import time
 from dataclasses import asdict, dataclass, field
 
-from . import fleet_console
-
 # Package managers we know how to drive, most specific first. Each entry maps to
 # the argv (never a shell string — no quoting surface) for refresh and upgrade.
 _PACKAGE_MANAGERS = [
@@ -138,6 +136,8 @@ class HostWorker:
         becomes of the caller: ``late(result)`` is handed the result nobody was
         waiting for any more, and ``unused()`` is called instead when the call
         will never run at all. Both run in a thread of their own or the call's."""
+        # Here, not at the top: `scripts/nmesh_sudoers.py` loads this file alone.
+        from . import fleet_console
         deadline = time.monotonic() + self.timeout
         try:
             while not self._take():

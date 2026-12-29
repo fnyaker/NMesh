@@ -2613,7 +2613,7 @@ to the new row, where somebody is there to hear it, and never shortens what it
 already accepted. **What a stranger can make you store is bounded apart** from
 what you decided to keep. The chat's history had the same shape: one budget for
 everybody, the oldest half dropped when it was spent, so five long messages from
-a stranger erased a year of a friend's (`ChatBridge._trim_locked`).
+a stranger erased everybody else's (`ChatBridge._trim_locked`).
 
 ## "Off the receive loop" was still on the event loop
 
