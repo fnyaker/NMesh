@@ -18,8 +18,10 @@ import sys
 from html.parser import HTMLParser
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-PAGES = ("ui", "channel", "console", "nodeview", "chat", "contacts", "fleet",
-         "terminal", "packages")
+# The console is one page in several files: its parts are whatever is there.
+PAGES = ("ui", "channel",
+         *sorted(path.stem for path in (ROOT / "src" / "webassets").glob("console*.py")),
+         "nodeview", "chat", "contacts", "fleet", "terminal", "packages")
 SAME = frozenset({
     "nmesh", "mcp", "api", "ssh", "docker", "portainer", "github", "udp", "tcp",
     "ipv4", "ipv6", "nat", "mlo", "mrlo", "hmlo", "json", "url", "uri", "stun", "dht",
@@ -27,7 +29,8 @@ SAME = frozenset({
     "compose", "yaml", "tls", "https", "http", "lan", "qr", "id", "ed25519", "rsa"})
 
 _WORD = re.compile(r"[A-Za-z][A-Za-z'’]+")
-_CODE = re.compile(r"[{}=;]|^/\S*$|^[.#\[(:]|--|::|\w_\w|\w\.\w|^[a-z][\w-]*(?: [a-z][\w-]*)*-[\w -]*$")
+_CODE = re.compile(r"[{}=;]|^/\S*$|^[.#\[(:]|--|::|\w_\w|\w\.\w|^[a-z][\w-]*(?: [a-z][\w-]*)*-[\w -]*$"
+                   r"|^/?[a-z][\w.-]*(?:/[a-z][\w.-]*)+$")
 _REGEX_AFTER = set("(,=:[!&|?{};+\n")
 _SILENT = ("script", "style", "code", "pre", "kbd", "samp")
 

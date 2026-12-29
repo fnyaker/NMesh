@@ -78,8 +78,10 @@ const CHANNEL = {
 
   // What a refusal from *over there* means for the context we are in.
   //   unauthorized — that node dropped our session; nothing here will work
-  //   conflict     — there is no session to that node any more (or no fleet
-  //                  app to carry one), which is the same dead end
+  //   conflict     — no session to that node any more (or no fleet app to
+  //                  carry one), or simply its own refusal: a port taken, a
+  //                  file somebody changed. The word is the same, so this
+  //                  console is asked whether the session is still there
   //   unavailable  — it did not answer *this time*; said in the strip, and
   //                  handed back only after `MISSES` in a row spanning
   //                  `LOST_AFTER`
@@ -87,12 +89,9 @@ const CHANNEL = {
   judge(reply){
     if(!CONTEXT.node) return;
     if(reply.ok || reply.code !== "unavailable"){
-      if(reply.code === "unauthorized" || reply.code === "conflict"){
-        this.misses = 0; this.failingSince = 0;
-        CONTEXT.lost(reply.error || "");
-        return;
-      }
       this.misses = 0; this.failingSince = 0;
+      if(reply.code === "unauthorized"){ CONTEXT.lost(reply.error || ""); return; }
+      if(reply.code === "conflict") CONTEXT.recheck(reply.error || "");
       CONTEXT.trouble(false);
       return;
     }
@@ -140,15 +139,16 @@ const CHANNEL = {
       if(!here && CONTEXT.epoch !== at) throw new StaleContext();
       throw error;
     }
-    // An HTTP 401 is this console's own session, and only ever that: a managed
-    // node's refusal comes back as a 200 carrying `unauthorized`.
-    if(response.status === 401 && !CONTEXT.node){
+    // An HTTP 401 is this console's own session, and only ever that, whichever
+    // node was asked: a managed one's refusal comes back as a 200 carrying
+    // `unauthorized`.
+    if(response.status === 401){
       SESSION.clear(); SESSION.onLost(); throw new Error("unauthorized");
     }
     let reply = null;
     try{ reply = await response.json(); }catch(_){ reply = null; }
     if(!reply || typeof reply !== "object"){
-      throw new Refused({code:"failed", error:"the console answered with nothing"});
+      throw new Refused({code:"failed", error:t("ui.the_console_answered_with_nothing")});
     }
     // A reply belongs to the node that was being driven when it was asked for,
     // and must not paint over the one that replaced it.
@@ -189,7 +189,7 @@ const CHANNEL = {
     const started = await this.call("jobs.start", {op, params: params || {}},
                                     options);
     const ticket = started.job;
-    if(!ticket) throw new Refused({code:"failed", error:"that node started no job"});
+    if(!ticket) throw new Refused({code:"failed", error:t("ui.that_machine_started_no_job")});
     const until = Date.now() + this.JOB_FOR;
     for(;;){
       await new Promise((wake) => setTimeout(wake, this.JOB_EVERY));
@@ -199,11 +199,10 @@ const CHANNEL = {
       if(state.state === "done") return state.result || {};
       if(state.state !== "running"){
         throw new Refused({code: state.code || "failed", detail: state.detail,
-                           error: state.error || (op + " did not finish")});
+                           error: state.error || t("ui.op_did_not_finish", {op})});
       }
       if(Date.now() > until){
-        throw new Refused({code:"unavailable", error:
-          "that node is still working on it — it is listed under its jobs"});
+        throw new Refused({code:"unavailable", error:t("ui.still_working_on_it")});
       }
     }
   },
@@ -335,7 +334,12 @@ const CHANNEL = {
       (data.modules || []).forEach((entry) => { out[entry.module] = entry.operations; });
       this.catalogue = out;
       this.catalogueAt = CONTEXT.epoch;
-    }catch(_){ this.catalogue = {}; this.catalogueAt = CONTEXT.epoch; }
+    }catch(error){
+      // Only an answer is remembered. A read that failed says nothing about what
+      // the node can do: kept, it hid half the page until the next reload.
+      if(!isRefused(error) || error.code === "unavailable") return this.catalogue || {};
+      this.catalogue = {}; this.catalogueAt = CONTEXT.epoch;
+    }
     return this.catalogue;
   },
 

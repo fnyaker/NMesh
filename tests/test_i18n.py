@@ -5,6 +5,7 @@ same keys everywhere, the same parameters in every translation, the plural
 forms each language needs. The browser reads the same files, so its plural rule
 and its parameter filling are held to the Python ones by running both.
 """
+import glob
 import json
 import os
 import random
@@ -430,7 +431,12 @@ class TestEveryKeyAPageAsksForIsDefined:
 
 import html as _html
 
-_PAGES = ("chat", "console", "contacts", "fleet", "nodeview", "packages", "terminal", "ui")
+# The console is one page in several files, so its parts are asked of the
+# directory: a screen added tomorrow is held to the catalogue too.
+_CONSOLE = tuple(sorted(os.path.basename(path)[:-3] for path in glob.glob(
+    os.path.join(os.path.dirname(ui.__file__), "console*.py"))))
+_PAGES = ("channel", "chat", *_CONSOLE, "contacts", "fleet", "nodeview", "packages",
+          "terminal", "ui")
 _SOURCES = {name: open(os.path.join(os.path.dirname(ui.__file__), name + ".py"),
                        encoding="utf-8").read() for name in _PAGES}
 _LEAF = re.compile(

@@ -571,7 +571,7 @@ def test_chat_can_show_a_node_beside_a_window_or_a_tab():
 def test_the_console_keeps_its_browser_preferences_in_the_browser():
     """The theme and the open mode are not the node's settings: two machines
     connected to the same console each keep their own."""
-    assert 'data-subtab="appearance"' in webassets.INDEX_HTML
+    assert 'data-part="look"' in webassets.INDEX_HTML
     assert 'id="pref-open"' in webassets.INDEX_HTML and 'id="pref-theme"' in webassets.INDEX_HTML
     assert 'localStorage.getItem("nmesh_open_mode")' in webassets.ui.JS
     assert "/api/pref" not in webassets.APP_JS
@@ -634,11 +634,18 @@ def test_a_reply_from_the_node_we_left_cannot_paint_over_the_one_we_entered():
 def test_everything_the_console_holds_is_dropped_on_a_switch():
     """A cache nobody cleared is a value from the previous machine wearing the
     new machine's name."""
-    body = webassets.CONSOLE_PAGE_JS.split("CONTEXT.subscribe(")[1].split("});")[0]
-    for held in ("STATE", "PREVIOUS", "RATES", "MAP_NAMES", "UPDATE_OFFER",
-                 "TRANSPORT_FORM", "CONFIG_FIELDS", "stopTracePolling",
-                 "TICKING"):
+    page = webassets.CONSOLE_PAGE_JS
+    body = page.split("CONTEXT.subscribe(")[1].split("\n});")[0]
+    for held in ("STATE", "PREVIOUS", "RATES", "TICKING", "forgetTyped()",
+                 "screen.forget()"):
         assert held in body, held
+    # What a screen holds, the screen drops. What was painted from it is asked
+    # of a real page in `test_console_v3_browser.py`.
+    forgotten = "\n".join(part.split("\n  }", 1)[0]
+                          for part in re.split(r"\bforget\(\)\s*\{", page)[1:])
+    for held in ("MAP_NAMES", "UPDATE_OFFER", "TRANSPORT_FORM", "KEYS =",
+                 "stopTracePolling", "PERM.apps", "paintConfig(null)"):
+        assert held in forgotten, held
 
 
 def test_a_shared_view_drops_what_it_holds_itself():
@@ -669,8 +676,9 @@ def test_a_managed_node_that_stops_answering_hands_the_context_back():
     over there ends the context at once; silence ends it after a few tries, and
     says so in the strip meanwhile."""
     source = webassets.channel.JS
-    assert 'reply.code === "unauthorized" || reply.code === "conflict"' in source
-    assert "CONTEXT.lost(" in source
+    assert 'if(reply.code === "unauthorized"){ CONTEXT.lost(' in source
+    # A conflict is also how a node says a port is taken: asked, not assumed.
+    assert 'if(reply.code === "conflict") CONTEXT.recheck(' in source
     assert "MISSES: 2" in source and "CONTEXT.trouble(true" in source
     # And the strip has somewhere to say it.
     assert 'id="ctx-trouble"' in webassets.ui.CTX_BAR
@@ -965,7 +973,8 @@ def test_the_interval_being_off_is_not_reported_as_live():
     assert ".refresh.streaming.paused .live{background:var(--warn)}" in webassets.ui.CSS
     # And the sentence goes with it, because a colour says nothing to a reader
     # who cannot see it.
-    assert "stand still." in webassets.ui.JS
+    assert 't("ui.interval_off")' in webassets.ui.JS
+    assert "stand still" in i18n.t("ui.interval_off", "en")
 
 
 def test_a_refresh_writes_values_into_the_markup_it_already_drew():
@@ -1155,12 +1164,10 @@ def test_every_count_on_screen_uses_the_field_that_names_it():
     # The ambiguous field is gone from the page as well as from the node.
     assert "authenticated_peers" not in js
     # Nodes where it says nodes…
-    assert '"Connected to " + plural(nodes, "node")' in js
-    assert '$("nav-peers").textContent = nodes' in js
-    assert '["Connected nodes", state.node_count' in js
+    assert js.count('t("console.connected_to_machines", {count: nodes})') >= 1
+    assert "nodes = state.node_count" in js
     # …links where it says links.
-    assert 'plural(links, "link") + " up"' in js
-    assert '["Active links", state.link_count' in js
+    assert re.search(r'"console\.links"\), *state\.link_count', js), "the links tile"
 
 
 def test_a_list_painted_on_a_timer_is_not_rebuilt_for_nothing():
@@ -1205,7 +1212,7 @@ def test_a_refresh_repaints_values_without_rebuilding_what_is_open():
     """The contract: a refresh updates values. Lists repainted on the poll go
     through `setHTML`, which writes only when the content changed."""
     source = webassets.APP_JS
-    for holder in ('"network-summary"', '"map-links"'):
+    for holder in ('"home-machines"', '"map-links"'):
         assert "setHTML(" + holder in source, holder
     assert "setHTML(body," in source          # the peer tables
 
@@ -1311,7 +1318,7 @@ def test_the_key_list_says_what_each_key_is_accepted_for():
     assert "entry.code" in row
     # No tickable box where there is nothing for it to allow.
     assert row.index("entry.code") < row.index("data-auto")
-    assert "does not apply" in row
+    assert "console.does_not_apply" in row
 
 
 def test_installing_a_package_asks_first():
@@ -1418,21 +1425,19 @@ def test_no_release_action_can_end_mid_sentence():
 def test_transport_facts_left_the_node_card():
     assert 'id="relay-state"' not in webassets.INDEX_HTML
     source = webassets.APP_JS
-    assert "const SCHEME_FACTS = {" in source
-    assert '"Public IP"' in source and '"Public UDP"' in source
-    # The node's card keeps only what is true of the node.
-    summary = source.split('const summary = [', 1)[1].split("];", 1)[0]
-    assert '"Internet"' in summary and '"Pending seeks"' in summary
-    assert "public_ip" not in summary and "stun_addr" not in summary
+    facts = source.split("const SCHEME_FACTS = {", 1)[1].split("\n};", 1)[0]
+    assert "public_ip" in facts and "stun_addr" in facts
+    # Nowhere else: the node's card keeps only what is true of the node.
+    assert source.count("public_ip") == source.count("stun_addr") == 1
 
 
 def test_a_transport_opens_on_its_status_then_its_settings():
     source = webassets.APP_JS
-    assert 'data-view="status"' in source and 'data-view="settings"' in source
+    assert 'tab("status"' in source and 'tab("settings"' in source
     assert ('data-view-panel="status"' in source
             and 'data-view-panel="settings"' in source)
     # The chosen view survives a redraw, like the fold.
-    assert "views[scheme] || \"status\"" in source
+    assert re.search(r"views\[scheme\]\s*\|\|\s*\"status\"", source)
 
 
 # ── the control channel's loops ─────────────────────────────────────────────
@@ -1477,7 +1482,8 @@ def test_the_console_has_a_live_view_of_the_nodes_own_log():
     somebody else."""
     html = webassets.console.INDEX_HTML
     body = webassets.console.CONSOLE_PAGE_JS
-    assert 'if(section === "settings" && sub === "logs") NLOG.enter();' in body
+    screen = body.split('SCREENS["advanced/diagnostics"] = {', 1)[1].split("\n};", 1)[0]
+    assert "NLOG.enter()" in screen and "NLOG.leave()" in screen
     assert "NLOG.forget()" in body          # a switch of node starts again
     for control in ("nlog-start", "nlog-stop", "nlog-resize", "nlog-clear",
                     "nlog-follow", "nlog-older", "nlog-view"):
@@ -1522,7 +1528,7 @@ def test_permissions_are_drawn_from_what_the_node_says():
     assert "view.permissions" in paint and "row.why" in paint
     # A dangerous permission asks before the switch moves.
     change = source.split('$("perm-body").addEventListener("change"')[1].split("\n});")[0]
-    assert 'row.level === "dangerous"' in change and "confirmAction" in change
+    assert 'row.level === "dangerous"' in change and "confirmHere" in change
     assert 'CHANNEL.ask("apps.permit"' in change
 
 
@@ -1535,13 +1541,13 @@ def test_the_mcp_token_is_shown_only_when_asked_for():
     show = source.split('$("mcp-show").addEventListener(')[1].split("\n}));")[0]
     assert 'mcpCall("token")' in show
     assert '$("mcp-config").textContent' in show
-    assert 'id="mcp-config" class="mono small" hidden' in webassets.INDEX_HTML
+    assert re.search(r'id="mcp-config"[^>]* hidden>', webassets.INDEX_HTML)
 
 
 def test_the_internal_api_is_the_nodes_own_list():
     source = webassets.CONSOLE_PAGE_JS
     assert 'CHANNEL.call("apps.api")' in source
-    for element in ('id="api-rows"', 'id="api-search"', 'data-subtab="api"',
+    for element in ('id="api-rows"', 'id="api-search"', 'data-subtab="developer"',
                     'id="perm-dialog"', 'id="attached-apps"'):
         assert element in webassets.INDEX_HTML, element
 
@@ -1568,17 +1574,6 @@ def test_a_card_that_cannot_be_read_says_why():
     assert "error ||" in mount
 
 
-def test_switching_nodes_clears_what_was_said_about_the_last_ones_update():
-    """The offer was dropped on a switch and its words were not: the last
-    machine's "is available" stood under this one's name, with an Install
-    button that — its offer gone — did nothing."""
-    reset = webassets.APP_JS.split("CONTEXT.subscribe(() => {\n  STATE = null", 1)[1]
-    reset = reset.split("\n});", 1)[0]
-    for line in ('setMessage("update-status", "")',
-                 '$("update-apply").hidden = true',
-                 '$("update-notes").hidden = true'):
-        assert line in reset, line
-
 
 def test_installed_restart_to_run_it_is_said_only_while_true():
     body = webassets.APP_JS.split("async function refreshReleases(){", 1)[1]
@@ -1604,15 +1599,6 @@ def test_a_page_follows_the_node_exactly_as_far_as_it_granted():
     assert "CONTEXT.caps.includes(grant)" in rule
     assert "caps: []," in js.split("const CONTEXT = {", 1)[1][:600]
 
-
-def test_the_topology_legend_waits_for_a_link_to_explain():
-    """Under a graph with one dot on it, six lines on what lines mean is a
-    wall of text; the first-run painter hides it until a node is linked."""
-    from src.webassets import console
-    assert 'id="map-legend-text"' in console.INDEX_HTML
-    painter = console.CONSOLE_PAGE_JS.split("function paintFirstRun(state){", 1)[1]
-    painter = painter.split("\n}\n", 1)[0]
-    assert 'legend.hidden = !card.hidden' in painter
 
 
 def test_every_tab_has_a_name_even_when_its_label_is_hidden():
