@@ -6,6 +6,7 @@ left one behind would fail at teardown, which is what the last class proves.
 import asyncio
 import os
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -53,9 +54,10 @@ class TestWhatIsRefused:
         ["ssh", "-l", "bob", "192.0.2.5"],
         ["/usr/bin/scp", "a", "bob@192.0.2.5:"],
         ["sftp", "192.0.2.5"],
+        ["ssh-keyscan", "-p", "22", "192.0.2.5"],
         ["sudo", "-n", "ssh", "192.0.2.5"],
         ["sh", "-c", "cd /tmp && ssh 192.0.2.5 true"],
-    ], ids=["ssh", "scp", "sftp", "behind sudo", "inside sh -c"])
+    ], ids=["ssh", "scp", "sftp", "keyscan", "behind sudo", "inside sh -c"])
     def test_a_remote_shell(self, refusals, argv):
         with pytest.raises(RealMachineContact):
             subprocess.run(argv, capture_output=True, timeout=30)
@@ -69,6 +71,14 @@ class TestWhatIsRefused:
 
 
 class TestWhatIsLeftAlone:
+    @pytest.mark.skipif(shutil.which("ssh-keyscan") is None, reason="needs ssh-keyscan")
+    def test_reading_this_machine_s_own_host_keys(self, contact_attempts):
+        with socket.create_server(("127.0.0.1", 0)) as server:
+            port = server.getsockname()[1]
+            subprocess.run(["ssh-keyscan", "-T", "1", "-p", str(port), "127.0.0.1"],
+                           capture_output=True, timeout=30)
+        assert contact_attempts == []
+
     def test_this_machine(self, contact_attempts):
         with socket.create_server(("127.0.0.1", 0)) as server:
             socket.create_connection(server.getsockname(), timeout=5).close()
