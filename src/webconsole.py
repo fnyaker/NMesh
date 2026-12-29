@@ -366,6 +366,12 @@ class _WebSurface:
     # file browser is the `shell` right through another door.
     _BUNDLES = {"/chat": ("CHAT_JS",), "/contacts": ("CONTACTS_JS",), "/fleet": ("FLEET_JS", "TERM_JS")}
 
+    # What a program is not offered although the page does it: giving a right
+    # over this machine, and installing on another with a password, are answers
+    # a person gives in front of the page.
+    PERSON_ONLY = frozenset({"/api/fleet/approve", "/api/fleet/caps-set",
+                             "/api/fleet/provision"})
+
     def __init__(self, console) -> None:
         self._console = console
 
@@ -385,7 +391,8 @@ class _WebSurface:
             pairs = app_web.routes_in(bundle, "/api/" + str(app.get("id")) + "/")
             out.append({"app": app.get("id"), "title": app.get("name"),
                         "routes": [{"method": method, "path": path}
-                                   for method, path in pairs]})
+                                   for method, path in pairs
+                                   if path not in self.PERSON_ONLY]})
         return out
 
     def call(self, method: str, path: str, body):

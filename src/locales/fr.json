@@ -703,7 +703,6 @@
   "console.new_token_made": "Le jeton est remplacé",
   "console.next": "Suivant",
   "console.nm": "NM",
-  "console.nmesh": "nmesh",
   "console.nmesh_console": "Console NMesh",
   "console.nmesh_packet_bytes_excluding": "Octets de paquets NMesh, hors surcharge du transport",
   "console.no": "non",

@@ -688,7 +688,6 @@
   "console.new_token_made": "令牌已替换",
   "console.next": "下一页",
   "console.nm": "NM",
-  "console.nmesh": "nmesh",
   "console.nmesh_console": "NMesh 控制台",
   "console.nmesh_packet_bytes_excluding": "NMesh 数据包字节数，不含传输开销",
   "console.no": "否",

@@ -165,6 +165,11 @@ class InstalledApps:
         self._apps_dir = apps_dir
         self._max = max_installed
         self._apps: dict[str, dict] = self._load()
+        for app_id in self._apps if apps_dir else ():
+            try:
+                self._put_back(os.path.join(apps_dir, app_id))
+            except OSError:
+                pass
 
     def _load(self) -> dict[str, dict]:
         doc = self._file.read_json() if self._file is not None else None
@@ -221,16 +226,36 @@ class InstalledApps:
         d = self.app_dir(app_id_hex)
         if not d:
             return
-        if os.path.isdir(d):
-            shutil.rmtree(d, ignore_errors=True)
-        for path, content in files.items():
-            safe = _safe_rel(path)
-            if safe is None:
-                continue
-            dest = os.path.join(d, safe)
-            os.makedirs(os.path.dirname(dest) or d, exist_ok=True)
-            with open(dest, "wb") as f:
-                f.write(content)
+        # Whole or not at all: the new files are written beside the old ones and
+        # change places with them once the last is there.
+        staged, old = d + ".new", d + ".old"
+        shutil.rmtree(staged, ignore_errors=True)
+        try:
+            os.makedirs(staged)
+            for path, content in files.items():
+                safe = _safe_rel(path)
+                if safe is None:
+                    continue
+                dest = os.path.join(staged, safe)
+                os.makedirs(os.path.dirname(dest), exist_ok=True)
+                with open(dest, "wb") as f:
+                    f.write(content)
+            self._put_back(d)
+            shutil.rmtree(old, ignore_errors=True)
+            if os.path.isdir(d):
+                os.replace(d, old)
+            os.replace(staged, d)
+        except BaseException:
+            shutil.rmtree(staged, ignore_errors=True)
+            self._put_back(d)
+            raise
+        shutil.rmtree(old, ignore_errors=True)
+
+    @staticmethod
+    def _put_back(d: str) -> None:
+        """The version set aside, when an update stopped between the two."""
+        if not os.path.isdir(d) and os.path.isdir(d + ".old"):
+            os.replace(d + ".old", d)
 
 
 def _safe_rel(path: str) -> str | None:

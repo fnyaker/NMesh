@@ -733,7 +733,6 @@
   "console.new_token_made": "Token zastąpiono",
   "console.next": "Następna",
   "console.nm": "NM",
-  "console.nmesh": "nmesh",
   "console.nmesh_console": "Konsola NMesh",
   "console.nmesh_packet_bytes_excluding": "Bajty pakietów NMesh, bez narzutu transportu",
   "console.no": "nie",
