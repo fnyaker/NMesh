@@ -2323,8 +2323,7 @@ document.body.addEventListener("click", async (event) => {
 // Shown once. The console holds it until the page collects it and then forgets
 // it — a code re-served to every poll is a code sitting on the screen of
 // whoever opens this page next.
-const INVITE_WINDOWS = [["300", "5 minutes"], ["3600", "1 hour"],
-                        ["21600", "6 hours"]];
+const INVITE_WINDOWS = [["300", "5 minutes"], ["3600", "1 hour"]];
 
 function inviteDialog(id){
   const who = managedLabel(id);

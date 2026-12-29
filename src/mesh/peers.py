@@ -98,6 +98,10 @@ class _Peer:
         # operator and never strikes an address off. See `_handle_challenge`.
         self.claimed_self: bool = False
         self.invite_accepted: bool = False
+        # The code that was proved on this link, from the proof until the far
+        # end has shown it received its certificate. Set beside
+        # `invite_accepted`, and what the reservation is made on.
+        self.invite_code: str | None = None
         self.invite_sent: bool = False
         # Our code came back rejected. Read only by the join that presented it,
         # to tell an operator the one thing that goes wrong most: a code is used
@@ -105,6 +109,7 @@ class _Peer:
         # discloses nothing new — throwing it away only cost the person holding
         # a dead ticket any way of finding out.
         self.invite_refused: bool = False
+        self.invite_refusal: str = ""     # …and why, when it said
         # We presented an invitation code on THIS link and it was accepted.
         # Only then may the answer's issued certificate make its self-signed
         # root a root of ours: the alternative — believing whoever we happen to
@@ -443,6 +448,11 @@ class RelayedTransport(BaseTransport):
         carrier = Packet.create(RELAY_CARRY, self._node.id.raw,
                                 self._remote.raw, packet.pack(), ttl=_SEEK_TTL)
         await self._via.send(carrier)
+
+    @property
+    def via(self) -> '_Peer':
+        """The link that carries this one."""
+        return self._via
 
     def feed(self, inner: Packet) -> None:
         if self._closed:

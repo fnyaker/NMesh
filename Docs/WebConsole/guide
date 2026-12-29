@@ -695,7 +695,8 @@ skeleton. A spinner with no end is a bug report nobody can act on.
   resource (no CDN), a cap on request size.
 - **One header policy** for the console and chat's server
   (`src/http_headers.py`): the CSP above, `nosniff`, no referrer, `no-store`,
-  a `Permissions-Policy` refusing camera, microphone, location, USB, serial,
+  a `Permissions-Policy` refusing camera (except to the console's own page, which
+  scans invitations), microphone, location, USB, serial,
   HID, payment and screen capture (the terminal keeps its own
   clipboard), and cross-origin isolation (`COOP`/`CORP` same-origin, `COEP`
   `require-corp`). The `Server` line says `nmesh-console` and nothing about the
@@ -782,7 +783,7 @@ now answers `{"error": …}` with the same status.
 | GET     | `/api/app-api`   | what the installed apps declare they can do (name, summary, parameters, whether it changes anything, whether it may be driven from a remote console) — `apps.catalogue`, filtered by who is asking |
 | POST    | `/api/app-call`  | `{app, op, args}` — calls one declared operation. Nothing undeclared, every argument coerced and bounded, and from a remote console only what the app itself let travel — `apps.call`. **404** when the operation does not exist (including an app that is not running) |
 | POST    | `/api/invite`    | generates an invitation code — `join.invite`. A code this node issues is a credential rather than a setting, so from a remote console it needs the fleet's `govern` right (asking a *managed* node to mint one on its own behalf is the separate `invite` capability) |
-| POST    | `/api/join`      | `{uri, code}` or `{ticket}` — joins a network — `join.network`, one of the two here a console *managing* this node may ask for: pointing a machine at a network is what provisioning one is. **Waits for the session**, not for the socket: `200 {node}` once the far end has authenticated, **503** with the reason it did not (`that address could not be reached`, `the invitation was refused`, `the other node closed the link`, `this node refused the answer`, `the handshake was never finished`) |
+| POST    | `/api/join`      | `{uri, code}` or `{ticket}` — joins a network — `join.network`, one of the two here a console *managing* this node may ask for: pointing a machine at a network is what provisioning one is. **Waits for the session**, not for the socket: `200 {node}` once the far end has authenticated, **503** with the reason it did not (`that address could not be reached`, `the invitation was refused`, `the other node closed the link`, `this node refused the answer`, `the handshake was never finished`). A join that takes longer than 12 s is answered `200 {pending: true}`, which is neither: `join.status` has the outcome, and the page follows it |
 | POST    | `/api/ticket`    | `{ttl}` → one invitation (direct endpoint, relay, or both) + QR SVG; **409** if the node has neither route in — `join.ticket`, local only, and a silly lifetime is clamped by the ticket format rather than refused. Minting leaves a rendezvous with a relay first, so it is a round trip over the mesh rather than a local read |
 | GET     | `/api/invite/issuers` | which managed nodes granted this one the fleet `invite` capability — who else can let somebody in |
 | GET     | `/api/rootcert`  | our root certificate (hex) to share — `node.rootcert` |
@@ -1263,10 +1264,12 @@ interface says so next to every ticket issued.
   leaves that with the relay and the string carries the relay's address and the
   inviter's node id; the joiner then sends 40 bytes. See
   [`../Architecture/security.md`](../Architecture/security.md).
-- **Lifetime chosen by the operator** (1 minute to 6 hours), bounded on the
-  node: an absurd value is brought back into range, never obeyed.
+- **Lifetime chosen by the operator** (up to 1 hour, which is as long as a relay
+  holds an invitation), bounded on the node: an absurd value is brought back
+  into range, never obeyed.
 - **Single use**, like every invitation code: a ticket photographed by two people
-  does not let two in.
+  does not let two in. It is used up when a machine has *joined*: one whose link
+  is cut halfway can try again with the same string, and no other machine can.
 - The QR is rendered by the node, in SVG, from the ticket it has just issued.
   There is **no** endpoint that turns arbitrary text into a QR code.
 

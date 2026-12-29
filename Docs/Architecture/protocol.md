@@ -113,7 +113,7 @@ and gone once they update.
 | FIND_VALUE / FOUND_VALUE | 0x05 / 0x06 | DHT lookup by key |
 | STORE | 0x07 | store a DHT value (content-addressed) |
 | HANDSHAKE / HANDSHAKE_ACK | 0x08 / 0x09 | per-hop session (ML-KEM + ML-DSA + cert) |
-| INVITE / INVITE_ACK | 0x0A / 0x0B | (legacy) presenting an invitation code |
+| INVITE / INVITE_ACK | 0x0A / 0x0B | presenting an invitation code: `HMAC(code, challenge)`, answered `status(1)`, or `status(1) ‖ reason(1)` on a refusal. An older node reads the first byte only (see [`security.md`](security.md#invitation-invitepy)) |
 | CHALLENGE | 0x0C | authentication challenge |
 | E2E_HANDSHAKE / _ACK | 0x0D / 0x0E | end-to-end session (re-keying with a live session: the candidate is probed by DATA, see `security.md`) |
 | OBSERVED_ADDR | 0x0F | "here is the IP I see you from" (public address discovery) |
@@ -141,7 +141,7 @@ and gone once they update.
 | SPEED_ECHO | 0x32 | the same padding back, **one for one and byte for byte**. The handler copies the payload rather than producing one, because a reflector that answers more than it was sent is an amplifier — which is the single worst thing this pair could be. The answering side keeps its own ceiling per identity; the asking side cannot raise it |
 | STOP_RELAY | 0x33 | a destination's **signed** "stop relaying that node to me", for at most `stop_relay.MAX_TTL` — **direct**, re-stamped at each hop: a relay passes the same record back to the link that fed it the refused traffic. Honoured only for the destination that signed it (see [`security.md`](security.md#refusing-a-node-all-the-way-back-stop_relaypy)), negotiated as `stoprelay` |
 | LINK_RELEASE | 0x34 | **direct**, empty: "I am closing this link on purpose". The receiver only stops treating its end as a loss to chase (`peer.released`, read by `_note_node_lost`); a payload is charged as abuse and ignored. Sent by `_prune_idle_links` to a peer that announced `linkrelease`, never to one that did not |
-| INVITE_OFFER | 0x30 | a **rendezvous** an inviter leaves with a relay: "expect a seek for this code, and here is the proof I authorised it". Authenticated link only, and only ever about its own sender. It is what lets an invitation reach a node with no address of its own out of a string short enough for a QR code — the ML-DSA key and signature a relayed invitation needs stay with the relay, and the joiner sends 40 bytes |
+| INVITE_OFFER | 0x30 | a **rendezvous** an inviter leaves with a relay: "expect a seek for this code, and here is the proof I authorised it". Authenticated link only, and only ever about its own sender. It is what lets an invitation reach a node with no address of its own out of a string short enough for a QR code — the ML-DSA key and signature a relayed invitation needs stay with the relay, and the joiner sends 40 bytes. A 33-byte payload is the relay's **answer**, `status(1) ‖ h_code(32)` (0 = held), sent only to a peer that announced `rdvanswer` and believed only from the relay that was asked, while it is being waited for |
 
 Groupings (constants):
 - `_DIRECT_TYPES`: a single authenticated hop → **they require an authenticated

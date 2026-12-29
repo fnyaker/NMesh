@@ -19,7 +19,7 @@ import time
 import zlib
 
 from src import (accusation, app_auth, app_package, app_perms, console_feed,
-                 core_release, features, join_ticket, key_share, lan_discovery,
+                 core_release, features, invite, join_ticket, key_share, lan_discovery,
                  pkg_dir, pseudo_dir, revocation, stop_relay, stun)
 from src.apps import call, fleet_provision
 from src.cert import Certificate
@@ -334,6 +334,8 @@ TARGETS = [
            max_len=16384),
     Target("addresses", codecs._decode_addresses, (ValueError,), _seeds(_addresses_seeds)),
     Target("entries", _decode_entries, (ValueError,), _seeds(_entries_seeds)),
+    Target("invite_refusal", invite.refusal_text, (),
+           _seeds(lambda: [lambda: bytes([1, invite.WHY_TAKEN])])),
     Target("seek", codecs._decode_seek, (), _seeds(_seek_seeds)),
     Target("punch", _decode_punch, (), _seeds(_punch_seeds)),
     Target("cert_hints", _decode_hints, (), _seeds(_hints_seeds)),

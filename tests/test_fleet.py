@@ -1717,11 +1717,11 @@ class TestPreauth:
         from scripts.nmesh_node import _adopt_operator
 
         class _Node:
-            async def join(self, uri, code):
-                pass
+            def trust_status(self):
+                return {"standing": "none"}
 
-            async def wait_for_session(self, timeout):
-                pass
+            async def console_join(self, uri, code, timeout=None):
+                return {"ok": True}
 
         claimed = []
 

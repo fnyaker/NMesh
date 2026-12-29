@@ -226,8 +226,9 @@ def _release_publishers(node) -> list:
 # A provisioned machine redeems its invitation only after installing its
 # dependencies, which on a small box can take far longer than the 5 minutes a
 # hand-typed code lives. This one is single-use, delivered over an authenticated
-# SSH channel to one machine, and deleted after use — so a longer window is the
-# right trade, and it is bounded by `invite._MAX_TTL`.
+# SSH channel to one machine, and deleted once used or expired — so a longer
+# window is the right trade, and it is bounded by `_INVITE_MAX_TTL`. It never
+# leaves with a relay, which would hold it for an hour at most.
 PROVISION_INVITE_TTL = 3 * 3600
 
 
@@ -256,20 +257,36 @@ async def _mesh_invitation(node, ttl=None, ticket=False) -> dict:
             "ticket": "", "expires_at": time.time() + window, "ttl": window}
 
 
+# The first attempts come quickly — a cable, a router still starting — and then
+# one every quarter of an hour until the invitation runs out.
+ADOPT_RETRY_FIRST = 15.0
+ADOPT_RETRY_MAX = 900.0
+
+
 async def _join_mesh(node, preauth) -> bool:
     """Redeem the invitation left by the provisioner, and wait for the session.
 
-    ``join`` returning is not proof of anything: the handshake that issues our
-    certificate completes afterwards. We wait for a live session before saying
-    we joined, and we try each advertised address in turn — the provisioner may
-    advertise several and only the LAN one is reachable from here."""
-    for uri in preauth.get("join_uris") or []:
+    Opening the link is not proof of anything: the handshake that issues our
+    certificate completes afterwards, and `console_join` answers once it has. We
+    try each advertised address in turn — the provisioner may advertise several
+    and only the LAN one is reachable from here.
+
+    A machine that is already a member got its certificate on an earlier try, so
+    what it needs is a link and not the code, which that try used up."""
+    if node.trust_status()["standing"] == "member":
         try:
-            await node.join(uri, preauth.get("join_code") or "")
             await node.wait_for_session(timeout=30.0)
             return True
         except Exception:
-            continue          # unreachable address, or a code already redeemed
+            pass              # nobody it knows answers: try the invitation
+    for uri in preauth.get("join_uris") or []:
+        try:
+            outcome = await node.console_join(uri, preauth.get("join_code") or "",
+                                              timeout=30.0)
+            if outcome.get("ok"):
+                return True
+        except Exception:
+            continue          # an address this build cannot even dial
     return False
 
 
@@ -292,39 +309,75 @@ def _pin_publishers(node, preauth) -> int:
     return pinned
 
 
-async def _adopt_operator(node, host, preauth, path,
-                          console_password: str | None = None) -> None:
-    """First start after provisioning: accept the operator's publishers, join
-    the mesh they named, adopt them as an operator, prove which provisioning run
-    we came from — handing them the console password generated on this start,
-    if there is one — and delete the pre-authorisation.
+def _preauth_expired(preauth, path, started: float) -> bool:
+    """Has the invitation in this file run out?
 
-    The file is removed whatever happens. It is single-use by construction — the
-    operator only honours the token once — so keeping it around after the
-    attempt would leave a stale secret on disk for no benefit."""
+    Two clocks, because a small box may have none that is right: how long this
+    process has been trying, and how old the file says it is."""
+    if time.monotonic() - started > PROVISION_INVITE_TTL:
+        return True
+    issued = preauth.get("issued_at") or 0
+    if not issued:
+        try:
+            issued = os.path.getmtime(path)
+        except OSError:
+            return True       # no file left to keep
+    return time.time() - issued > PROVISION_INVITE_TTL
+
+
+def _delete_preauth(path) -> None:
     try:
-        pinned = _pin_publishers(node, preauth)
-        if pinned:
-            print(f"  Updates       : accepting releases from {pinned} "
-                  f"publisher(s) named by the operator")
-        joined = await _join_mesh(node, preauth)
-        if not joined:
-            # Claiming would go nowhere with no route to anyone. Say so plainly
-            # rather than leaving a machine that looks provisioned and is not.
-            print("  Fleet         : could not join the mesh — not adopted")
-            return
+        os.unlink(path)
+    except OSError:
+        pass
+
+
+async def _adopt_operator(node, host, preauth, path,
+                          console_password: str | None = None) -> bool:
+    """One attempt at the first start after provisioning: join the mesh the
+    operator named, adopt them, and prove which provisioning run we came from —
+    handing them the console password generated on this start, if there is one.
+
+    Returns whether it is over. The pre-authorisation is deleted then and not
+    before: it holds the only invitation this machine will ever be given, and a
+    first attempt fails for reasons as small as a cable."""
+    try:
+        if not await _join_mesh(node, preauth):
+            # Claiming would go nowhere with no route to anyone.
+            print("  Fleet         : could not join the mesh yet — not adopted")
+            return False
         app = host.app("fleet")
-        if app is not None:
-            await app.claim_preauth(preauth, console_password)
-            print(f"  Fleet         : joined the mesh and adopted operator "
-                  f"{preauth['operator_id'].hex()[:16]}…")
+        if app is None:
+            print("  Fleet         : joined the mesh, but the fleet app is not "
+                  "running — not adopted yet")
+            return False
+        adopted = await app.claim_preauth(preauth, console_password)
     except Exception as exc:
         print(f"  Fleet         : pre-authorisation failed ({type(exc).__name__})")
-    finally:
-        try:
-            os.unlink(path)
-        except OSError:
-            pass
+        return False
+    _delete_preauth(path)
+    print(f"  Fleet         : joined the mesh and adopted operator "
+          f"{preauth['operator_id'].hex()[:16]}…" if adopted else
+          "  Fleet         : joined the mesh, but the pre-authorisation grants "
+          "nothing — not adopted")
+    return True
+
+
+async def _keep_adopting(node, host, preauth, path,
+                         console_password: str | None, started: float) -> None:
+    """Try again, less and less often, until it works or the invitation is dead.
+
+    At least one attempt has been made by the time this runs, so a clock that is
+    wrong costs the retries and never the first try."""
+    wait = ADOPT_RETRY_FIRST
+    while not _preauth_expired(preauth, path, started):
+        await asyncio.sleep(wait)
+        wait = min(wait * 2, ADOPT_RETRY_MAX)
+        if await _adopt_operator(node, host, preauth, path, console_password):
+            return
+    _delete_preauth(path)
+    print("  Fleet         : the invitation expired before this machine could "
+          "join — install it again, or invite it by hand", flush=True)
 
 
 def _apply_transport_settings(manager, values: dict) -> list:
@@ -645,9 +698,19 @@ async def main() -> None:
     node.set_restart_hook(console.restart)
     _settle_the_trial(node)
 
+    adopting = None
     if preauth is not None and host is not None:
-        await _adopt_operator(node, host, preauth, preauth_path,
-                              console.generated_password)
+        started = time.monotonic()
+        # The publishers first, and once, whatever the mesh does next.
+        pinned = _pin_publishers(node, preauth)
+        if pinned:
+            print(f"  Updates       : accepting releases from {pinned} "
+                  f"publisher(s) named by the operator")
+        if not await _adopt_operator(node, host, preauth, preauth_path,
+                                     console.generated_password):
+            adopting = asyncio.create_task(_keep_adopting(
+                node, host, preauth, preauth_path, console.generated_password,
+                started))
 
     print("=" * 60)
     print(f"  NMesh node    : {node.id.raw.hex()[:16]}…  listening tcp://{listen_addr}")
@@ -702,6 +765,8 @@ async def main() -> None:
     except (KeyboardInterrupt, asyncio.CancelledError):
         pass
     finally:
+        if adopting is not None:
+            adopting.cancel()
         console.stop()
         if host is not None:
             await host.stop_all()   # stops each app + its console bridge

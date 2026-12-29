@@ -1167,8 +1167,7 @@ const NODEVIEW = {
         "Single use, and it stops working when the window closes.</p>" +
         '<label class="field"><span data-i18n="fleet.stays_live_for">Stays live for</span><select id="nv-ttl">' +
         '<option value="300" data-i18n="node.5_minutes">5 minutes</option>' +
-        '<option value="3600" data-i18n="node.1_hour">1 hour</option>' +
-        '<option value="21600" data-i18n="node.6_hours">6 hours</option></select></label>' +
+        '<option value="3600" data-i18n="node.1_hour">1 hour</option></select></label>' +
         '<label class="check"><input id="nv-ticket" type="checkbox" checked>' +
         "<span>Also make it scannable, if that node has a public address</span></label>",
     });

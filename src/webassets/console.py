@@ -405,7 +405,6 @@ INDEX_HTML = """<!doctype html>
                     <option value="300" data-i18n="node.5_minutes">5 minutes</option>
                     <option value="600" selected data-i18n="console.10_minutes">10 minutes</option>
                     <option value="3600" data-i18n="node.1_hour">1 hour</option>
-                    <option value="21600" data-i18n="console.6_hours_maximum">6 hours (maximum)</option>
                   </select></label>
                 <button id="tk-make" class="primary" data-i18n="console.create_invitation">Create invitation</button>
                 <div id="tk-qr" class="qr-holder"></div>
@@ -1540,7 +1539,7 @@ function onRoute(section, sub){
   if(section !== "network" || sub !== "join") stopScan();
   // Who else can let somebody in. Read on entry rather than on a timer: the
   // grants behind it change when a human accepts one, not second by second.
-  if(section === "network" && sub === "join") loadIssuers();
+  if(section === "network" && sub === "join"){ loadIssuers(); followJoin("tk-scan-status", true); }
   if(section === "network" && sub === "peers") refreshPeers();
   if(section === "network" && sub === "reach") loadTransportOptions();
   if(section === "settings" && sub === "appearance") paintPrefs();
@@ -4819,7 +4818,9 @@ function ticketRoutes(data){
     ? " Nobody has connected to this node yet, so the address is untried: if the "
       + "other machine cannot reach it, check that its port is open here."
     : "";
-  return "It works " + routes.join(", and ") + "." + untried;
+  const unheld = data.relay_uri && data.relay_confirmed === false
+    ? " " + t("console.relay_not_confirmed") : "";
+  return "It works " + routes.join(", and ") + "." + untried + unheld;
 }
 
 $("tk-make").addEventListener("click", (event) => withBusy(event.target, async () => {
@@ -4863,8 +4864,6 @@ $("tk-copy").addEventListener("click", () => copyText($("tk-text").textContent))
 // to be refused. The node names which one it was (see `console_join`); this
 // adds the only thing it cannot know, which is what the person does next.
 const JOIN_NEXT = {
-  "the invitation was refused":
-    "Ask for a new ticket: each one works once, and expires.",
   "that address could not be reached":
     "Check the other node is running, and reachable from this network.",
   "the other node closed the link":
@@ -4880,7 +4879,48 @@ function joinFailure(answer){
   const parts = [reason.charAt(0).toUpperCase() + reason.slice(1) + "."];
   if(detail) parts.push("(" + detail + ")");
   if(JOIN_NEXT[reason]) parts.push(JOIN_NEXT[reason]);
+  if(reason === "the relay in that invitation did not answer")
+    parts.push(t("console.join_next_relay"));
+  if(reason === "the relay could not reach the node that invited you")
+    parts.push(t("console.join_next_inviter"));
   return parts.join(" ");
+}
+// A join that outlasts its request goes on in the node, which keeps the outcome.
+// Nothing here says "joined" before the node does. `quiet` is a look on arrival:
+// it picks up a join still running and repeats a failure, and says nothing else.
+let JOIN_FOLLOW = 0;
+async function followJoin(where, quiet){
+  const turn = ++JOIN_FOLLOW;
+  for(let missed = 0; missed < 10;){
+    let answer = null;
+    try{ answer = await CHANNEL.ask("join.status"); }catch(_){}
+    if(turn !== JOIN_FOLLOW) return;
+    if(answer && answer.ok){
+      const join = answer.data || {};
+      if(!join.running){ showJoinResult(where, join, quiet); return; }
+      missed = 0; quiet = false;
+      setMessage(where, join.current ? t("console.join_trying", {address: join.current})
+        : t("console.joining_the_handshake_is_post"));
+    }else missed += 1;
+    await new Promise((done) => setTimeout(done, 1000));
+    if(turn !== JOIN_FOLLOW) return;
+  }
+  if(!quiet) setMessage(where, t("console.join_result_unknown"), true);
+}
+function showJoinResult(where, join, quiet){
+  if(join.connected){
+    if(quiet) return;
+    if(where === "tk-scan-status") $("tk-in").value = "";
+    setMessage(where, join.node ? t("console.joined_node", {node: shortId(join.node)})
+      : t("console.joined_the_network"));
+    toast(t("console.joined_the_network"));
+    tick(false);
+    return;
+  }
+  if(!join.reason) return;
+  const tried = (join.tried || []).slice(0, 4).map((row) => row.uri + " — " + row.error);
+  setMessage(where, joinFailure({error: join.reason, detail: {detail: join.detail}}) +
+    (tried.length > 1 ? " " + t("console.join_tried", {list: tried.join("; ")}) : ""), true);
 }
 // One field, and the page works out what was pasted into it. An invitation is
 // base32 and short; a block is base64 and long. Making somebody choose between
@@ -4895,7 +4935,7 @@ $("tk-join").addEventListener("click", (event) => withBusy(event.target, async (
   try{
     const answer = looksLikeTicket(text)
       ? await CHANNEL.ask("join.network", {ticket:text})
-      : await CHANNEL.ask("join.use_block", {block:text});
+      : await CHANNEL.ask("join.use_block", {block:text.replace(/\s+/g, "")});
     const {ok, data} = answer;
     if(!ok){
       // A block this node does not recognise as one of ours may still be a
@@ -4904,6 +4944,8 @@ $("tk-join").addEventListener("click", (event) => withBusy(event.target, async (
       setMessage("tk-scan-status", joinFailure(answer), true);
       return;
     }
+    if(data.pending || data.candidates != null){ followJoin("tk-scan-status"); return; }
+    JOIN_FOLLOW += 1;
     $("tk-in").value = "";
     setMessage("tk-scan-status", data.through === "relay"
       ? t("console.joined_through_a_relay")
@@ -4918,9 +4960,9 @@ async function joinThroughRelay(block){
   try{
     const {ok} = await apiJson("/api/relay/join", "POST", {block});
     if(!ok) return false;
-    $("tk-in").value = "";
     setMessage("tk-scan-status",
       t("console.looking_for_a_relay_that_can_reach"));
+    followJoin("tk-scan-status");
     return true;
   }catch(_){ return false; }
 }
@@ -5402,8 +5444,8 @@ $("cx-complete").addEventListener("click", (event) => withBusy(event.target, asy
   if(!block){ setMessage("connect-status", t("console.paste_the_reply_first"), true); return; }
   try{
     const {ok, data} = await apiJson("/api/connect/complete", "POST", {block});
-    setMessage("connect-status", ok ? "Trying " + data.candidates + " candidate address(es)…"
-      : (data.error || "Connect failed"), !ok);
+    if(ok) followJoin("connect-status");
+    else setMessage("connect-status", data.error || "Connect failed", true);
   }catch(_){ setMessage("connect-status", t("console.connect_failed"), true); }
 }));
 $("gen-invite").addEventListener("click", (event) => withBusy(event.target, async () => {
