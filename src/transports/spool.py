@@ -84,6 +84,8 @@ def _parse_records(data: bytes) -> tuple[list[bytes], int]:
 class SpoolTransport(BaseTransport):
 
     SCHEME = "spool"
+    # The address is a path, and dialling it creates it: never on a peer's word.
+    DIAL_FROM_GOSSIP = False
 
     OPTIONS = (
         option("priority", "int", -50,

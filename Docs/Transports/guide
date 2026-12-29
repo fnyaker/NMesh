@@ -37,14 +37,17 @@ BaseServer
 └── close()           — stops accepting
 ```
 
+`listen()` raises `ListenError` (`src/transports/contract.py`) when the address
+cannot be had, keeps nothing in that case, and works when called again.
+
 The callback to set before listen():
 
     server.on_new_connection = async def(transport: BaseTransport) -> None
 
-A server also carries four optional capabilities, which the core *asks* for
+A server also carries five optional capabilities, which the core *asks* for
 rather than reaching into your object. Most media implement none of them and
 inherit the defaults; a datagram medium that wants NAT traversal implements
-some. All four are documented on `BaseServer` in `src/transports/contract.py`:
+some. All five are documented on `BaseServer` in `src/transports/contract.py`:
 
 | capability | default | what it is for |
 |---|---|---|
@@ -52,6 +55,7 @@ some. All four are documented on `BaseServer` in `src/transports/contract.py`:
 | `send_raw(data, remote) -> bool` | `False` (does nothing) | one datagram out of the listener's own socket, for signals with no link yet |
 | `holds(remote) -> bool` | `False` | is a link to `remote` already live here? |
 | `adopt(remote) -> transport \| None` | `None` | a link carried by this listener's socket |
+| `async dial(address) -> transport \| None` | `None` | the same for `host:port` where the host may be a name; resolve it off the event loop |
 
 Never override one to do something a stream cannot: return the default and the
 traversal it would have enabled does not happen, which is the correct outcome.
@@ -66,6 +70,15 @@ against a medium with no link-level liveness simply ends:
 |---|---|---|
 | `is_closed() -> bool` | `False` | has this link been torn down? so a burst stops instead of sleeping out its count |
 | `keepalive() -> bool` | `False` (does nothing) | one link-level keepalive on the wire, before there is a session |
+
+### Addresses that come from the network
+
+Nodes announce their addresses to each other, so by default an address of your
+scheme may be dialled because a peer named it. If your addresses name something
+on the machine itself — a path, a device — set `DIAL_FROM_GOSSIP = False` on the
+transport class: they are then taken from the local configuration only. If they
+hold a host name, never let the socket resolve it: `src/transports/resolve.py`
+does it off the event loop, bounded.
 
 ### What `send()` promises
 

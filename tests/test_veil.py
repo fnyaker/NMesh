@@ -212,23 +212,84 @@ class TestAProber:
         finally:
             await server.close()
 
-    async def test_the_silent_ones_are_bounded(self, monkeypatch):
-        monkeypatch.setattr(veil, "MAX_SILENT", 2)
-        server, port, _ = await _serve()
-        try:
-            held = [await asyncio.open_connection("127.0.0.1", port) for _ in range(2)]
-            await asyncio.sleep(0.2)
-            reader, writer = await asyncio.open_connection("127.0.0.1", port)
-            writer.write(b"x")
-            await writer.drain()
+    async def _silent(self, port, source, count):
+        return [await asyncio.open_connection("127.0.0.1", port,
+                                              local_addr=(source, 0))
+                for _ in range(count)]
+
+    async def _still_open(self, held):
+        await asyncio.sleep(0.2)
+        alive = []
+        for reader, _writer in held:
             try:
-                closed = await asyncio.wait_for(reader.read(10), 2) == b""
-            except ConnectionResetError:
-                closed = True
-            assert closed, "the third is closed at once"
-            for _, w in held:
-                w.close()
+                await asyncio.wait_for(reader.read(1), 0.02)
+                alive.append(False)
+            except asyncio.TimeoutError:
+                alive.append(True)
+            except OSError:
+                alive.append(False)
+        return alive
+
+    async def test_the_silent_ones_are_bounded(self, monkeypatch):
+        """In all, whoever they come from: the oldest goes, not the newcomer."""
+        monkeypatch.setattr(veil, "VEIL_SILENT_MAX", 2)
+        server, port, _ = await _serve()
+        held = []
+        try:
+            for source in ("127.0.0.2", "127.0.0.3", "127.0.0.4"):
+                held += await self._silent(port, source, 1)
+                await asyncio.sleep(0.05)
+            assert await self._still_open(held) == [False, True, True]
+            assert len(server._unproven) == 2
         finally:
+            for _, writer in held:
+                writer.close()
+            await server.close()
+
+    async def test_one_address_is_held_to_its_share(self, monkeypatch):
+        monkeypatch.setattr(veil, "VEIL_SILENT_PER_SOURCE_MAX", 3)
+        server, port, _ = await _serve()
+        held = []
+        try:
+            held += await self._silent(port, "127.0.0.3", 1)
+            held += await self._silent(port, "127.0.0.2", 6)
+            assert await self._still_open(held) == [
+                True, False, False, False, True, True, True]
+        finally:
+            for _, writer in held:
+                writer.close()
+            await server.close()
+
+    async def test_the_source_holding_the_most_pays_for_a_newcomer(self, monkeypatch):
+        monkeypatch.setattr(veil, "VEIL_SILENT_MAX", 5)
+        server, port, _ = await _serve()
+        held = []
+        try:
+            held += await self._silent(port, "127.0.0.3", 1)
+            held += await self._silent(port, "127.0.0.2", 4)
+            await asyncio.sleep(0.05)
+            held += await self._silent(port, "127.0.0.4", 1)
+            assert await self._still_open(held) == [True, False, True, True, True, True]
+        finally:
+            for _, writer in held:
+                writer.close()
+            await server.close()
+
+    async def test_silence_does_not_keep_out_who_has_the_key(self):
+        """One machine opening more silent connections than there are places used
+        to close the listener to everybody, without knowing the key."""
+        server, port, arrived = await _serve()
+        client, held = VeilTransport(), []
+        try:
+            held += await self._silent(port, "127.0.0.2", veil.VEIL_SILENT_MAX + 5)
+            await asyncio.sleep(0.2)
+            assert len(server._unproven) == veil.VEIL_SILENT_PER_SOURCE_MAX
+            await client.connect(f"127.0.0.1:{port}")
+            assert await asyncio.wait_for(arrived.get(), 3)
+        finally:
+            for _, writer in held:
+                writer.close()
+            await client.close()
             await server.close()
 
 

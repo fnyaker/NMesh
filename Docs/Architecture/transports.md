@@ -1,7 +1,7 @@
 # Transports, NAT & reachability
 
 Source: `transports/` (`contract.py`, `manager.py`, `medium.py`, `registry.py`,
-`tcp.py`, `udp.py`, `spool.py`, `bundle.py`), `stun.py`, `net_monitor.py`, and
+`tcp.py`, `udp.py`, `veil.py`, `resolve.py`, `spool.py`, `bundle.py`), `stun.py`, `net_monitor.py`, and
 inside `node.py`: hole punching, reachability, keepalive.
 
 ## The abstraction
@@ -42,6 +42,46 @@ The failure mode is silent, so a new scheme is not done until
 `test_transport_registry.py` asserts it arrives:
 `register_all(TransportManager())._registry` must contain what `BUILT_IN`
 declares.
+
+### A listener that cannot open
+
+`listen()` raises **`ListenError`** (`contract.py`, an `OSError` with the
+system's `errno`, the `address` asked for and a sentence to show: "cannot listen
+on 0.0.0.0:9000: the port is already in use"). It holds nothing afterwards, and
+the same server object, or the same URI on the manager, can be asked again once
+the port is free. `ValueError` is an address that is not one; veil without a key
+raises `ConnectionError`, also an `OSError`. `UDPServer.close()` waits for the
+loop to really close the socket, which it does a turn later: without that, a
+listener closed and opened again on its own port found it in use.
+
+### An address that came from the network
+
+`BaseTransport.DIAL_FROM_GOSSIP` (default `True`) says whether an address of
+this medium may be dialled when a peer named it. `spool` says `False`: its
+address is a path on this machine, and dialling it creates directories and
+files there. Asked through `TransportManager.dialable_from_gossip(uri)`, which
+also says no to an unregistered scheme, to what is not a URI, and to a medium
+that answers with something other than `True`. A URI an operator typed or
+configured does not go through it.
+
+### Names and numbers (`transports/resolve.py`)
+
+- **A name is looked up off the loop, bounded** (`resolve`). `getaddrinfo`
+  cannot be cancelled, so it runs in a daemon thread the caller walks away from
+  after `DNS_TIMEOUT` — never asyncio's default executor, which a few dead names
+  fill and which is joined at shutdown. One lookup per name however many callers
+  want it, `DNS_LOOKUPS_MAX` names at a time, `DNS_ADDRESSES_MAX` addresses kept:
+  the name may be a peer's. A literal address costs no thread. A failure is a
+  `ResolveError` (an `OSError`) that names the host.
+- **A socket is only ever given a number.** A dial tries the addresses in the
+  resolver's order; a TCP one shares its `connect_timeout` between the lookup
+  and them.
+- `numeric(host, port)` is the check on an address a peer may have chosen: a
+  literal, unicast IP and a port from 1 to 65535, or `None`.
+- `canonical(addr)` gives a remote one spelling whatever socket saw it (IPv4
+  mapped into IPv6 is IPv4; the scope stays only on a link-local address), and
+  `source_key(host)` is who a per-source limit counts: an IPv4 address, or an
+  IPv6 /64.
 
 ## Configuring itself: `OPTIONS` / `configure()`
 
@@ -673,9 +713,14 @@ confirms it by connecting. `veil://` is the same stream with that removed:
   cannot be filled by someone without the key), a minute outside
   `CLOCK_WINDOW` either side, or a truncated hello gets no byte back: the
   connection is read and discarded for 10–40 s and closed. The tag comparison
-  does not exit early on a match. Connections that have not proved the key —
-  from accept until proved or closed — are held to `MAX_SILENT`; past that, a
-  new one is closed at once.
+  does not exit early on a match.
+* **Silence does not take the door.** Connections that have not proved the key —
+  from accept until proved or closed — are held to `VEIL_SILENT_MAX` in all and
+  `VEIL_SILENT_PER_SOURCE_MAX` per source. Past either, the **oldest** goes: of
+  the source over its share, or of the one holding the most (`_hold`). A
+  newcomer is never refused, because a hello takes a round trip and silence
+  costs nothing: refusing it let one address hold every place and shut out
+  everybody who had the key, without knowing it.
 * **The key is a setting of the medium** (`key`, at least 12 characters), the
   same on every node of a circle, read at each hello so a change applies to the
   next one. It is a network-wide secret: whoever holds it can recognise the
@@ -859,6 +904,40 @@ UDP is connectionless and unreliable → a **reliability layer**:
   the arrival and deliver nothing — the branch in `process_incoming` that says
   so was unreachable from the transport until they did. A DATA frame declaring
   no payload is the one frame dropped before it is seen: no sender builds one.
+- **Opening survives a loss, with no change to the wire format.** Three pieces,
+  each a single lost datagram that used to end the connection:
+  - `connect()`'s keepalive is what makes the far side create the link, and
+    nothing acknowledges it. It is sent again after each of `UDP_OPENING_WAITS`
+    until the far end is heard (`_opening_loop`);
+  - the receiver takes its cursor from the first frame it sees, so a second
+    frame that overtakes a lost first one put the cursor past it, and the resend
+    was then refused as old *and acknowledged as delivered*. Until the far end
+    is known to have a cursor (`_ReliableLink.opened`: it acknowledged a frame,
+    or the point just before the first), **one data frame is in flight at a
+    time** (`opening_clear`), which costs one round trip once per link;
+  - a frame without data carries the next sequence, and could do the same. While
+    the opening frame may be lost it carries that frame's own (`_control_seq`).
+  All of it is on the sending side: an old receiver is protected too, and an old
+  sender facing a new receiver behaves as it did.
+- **A finished link gives back its socket and its tasks when it ends**
+  (`_release`), not when somebody calls `close()`: a link the far end closed, or
+  that went silent, was "closed" already, so `close()` returned at once and the
+  descriptor was never freed.
+- **The listener cannot be closed by an address.** `_wire` turns every
+  destination into what this socket can be given, or refuses it: asyncio answers
+  a port it cannot encode by closing the socket, and a host name would be
+  resolved by `sendto` on the loop. If the socket goes away all the same
+  (`_socket_lost`), it is opened again on the same port (`_reopen`,
+  `UDP_REOPEN_FIRST` doubling to `UDP_REOPEN_MAX`), its links move to the new one
+  and `faults` has the reason; `bound_endpoint()` is `None` meanwhile.
+- **IPv6.** Bound to `[::]` the listener is dual-stack; bound to one address it
+  has that family. Its table is keyed by `canonical` addresses, and a raw
+  datagram's source is handed on as the same `(host, port)` pair. `dial()`
+  picks, among a name's addresses, one its socket can reach.
+- **A full table makes room** (`_make_room`): one datagram opens a link, so when
+  `_MAX_PEERS_UDP` is reached the oldest link the far end opened and never
+  acknowledged anything on is let go, from the source holding the most. A link
+  that answered, or that this node opened, never is.
 - `UDPServer`: **one shared socket**, multiplexed by source `(ip, port)`. A
   datagram from an unknown source creates a `UDPTransport` +
   `on_new_connection` — like a TCP accept. `NPPB`/`NPAK`/STUN datagrams are
@@ -881,6 +960,9 @@ UDP is connectionless and unreliable → a **reliability layer**:
   fault worth seeing rather than silence.
 
 ## Store-and-forward (`transports/spool.py`)
+
+A `spool://` address is taken from this node's configuration only
+(`DIAL_FROM_GOSSIP`, above).
 
 The mesh also runs over a **directory/file** (`spool://DIR`): each node writes
 its outgoing packets to a file and polls (`_POLL = 0.02 s`) the peer's file. For
@@ -910,7 +992,8 @@ rather than inspects (`src/transports/contract.py`):
 | `bound_endpoint()` | `udp_port`, the join check | the port a peer must reach — read off the socket, so a port-0 listener reports the real one |
 | `send_raw(data, remote)` | probes, acks, STUN keepalives, hole-openers | signals that have no link yet, so no `send()`; best-effort, never raises |
 | `holds(remote)` | the hole-opener | "is a link forming?" — so opening stops the moment one is |
-| `adopt(remote)` | join, `_complete_punch` | a link over the *listener's* socket (a fresh socket traverses nothing); idempotent, so one link per address |
+| `dial(address)` | join | `adopt` for `host:port` as a person writes it: resolves a name off the loop, and answers `None` when the listener's socket cannot reach it, so the caller dials an ordinary link |
+| `adopt(remote)` | `dial`, `_complete_punch` | a link over the *listener's* socket (a fresh socket traverses nothing); idempotent, so one link per address |
 
 A medium that cannot punch inherits the defaults, which make the traversal
 simply not happen — the honest answer for a stream or a file. This is why the
