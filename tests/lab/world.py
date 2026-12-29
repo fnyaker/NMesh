@@ -9,7 +9,7 @@
 
 Every machine is a Linux network namespace with its own addresses and firewall,
 running the real launcher and answering on its real HTTPS console. The whole lab
-sits in one user, mount and process namespace that has no way out: it needs no
+sits in namespaces of its own (user, network, mount, process) that has no way out: it needs no
 root, two labs never share a port, no packet reaches a real machine, and closing
 it (or killing the test) leaves nothing behind.
 
@@ -19,6 +19,7 @@ it would not do for the documentation ranges, and they belong to nobody.
 from __future__ import annotations
 
 import concurrent.futures
+import functools
 import itertools
 import json
 import os
@@ -42,21 +43,36 @@ class LabError(RuntimeError):
     pass
 
 
-def _unshare() -> list[str]:
-    return ["unshare", "--user", "--map-root-user", "--net", "--mount", "--pid", "--fork",
-            "--mount-proc", "--kill-child"]
+_PATH = os.environ.get("PATH", "") + ":/usr/sbin:/sbin"      # where Debian keeps `ip`
+
+
+def _own_kernel_namespaces(user: bool) -> list[str]:
+    return ["unshare", *(["--user", "--map-root-user"] if user else []), "--net", "--mount",
+            "--pid", "--fork", "--mount-proc", "--kill-child"]
+
+
+@functools.cache
+def _find_a_way() -> tuple[list[str], str]:
+    """(the command that opens a lab, why there is none).
+
+    A user namespace first: it asks for no privilege and gives none. Some
+    containers forbid one, and root there can do without."""
+    missing = [tool for tool in _TOOLS if not shutil.which(tool, path=_PATH)]
+    if missing:
+        return [], f"missing: {', '.join(missing)} (Debian: iproute2 iptables util-linux)"
+    for user in (True, False) if os.geteuid() == 0 else (True,):
+        command = _own_kernel_namespaces(user)
+        probe = subprocess.run(
+            [*command, "sh", "-c", "mount -t tmpfs lab /run && ip netns add x"],
+            env={**os.environ, "PATH": _PATH}, capture_output=True, text=True)
+        if probe.returncode == 0:
+            return command, ""
+    return [], f"no namespaces here: {probe.stderr.strip()}"
 
 
 def unavailable() -> str:
     """Why the lab cannot run on this machine, or ''."""
-    # Debian keeps ip and iptables where an ordinary account's PATH does not look.
-    path = os.environ.get("PATH", "") + ":/usr/sbin:/sbin"
-    missing = [tool for tool in _TOOLS if not shutil.which(tool, path=path)]
-    if missing:
-        return f"missing: {', '.join(missing)} (Debian: iproute2 iptables util-linux)"
-    probe = subprocess.run([*_unshare(), "sh", "-c", "mount -t tmpfs lab /run && ip netns add x"],
-                           env={**os.environ, "PATH": path}, capture_output=True, text=True)
-    return "" if probe.returncode == 0 else f"no namespaces here: {probe.stderr.strip()}"
+    return _find_a_way()[1]
 
 
 def until(check, timeout: float, what: str, every: float = 0.25):
@@ -86,13 +102,13 @@ class Lab:
     def __enter__(self) -> "Lab":
         if why := unavailable():
             raise LabError(why)
-        env = {**os.environ, "PATH": os.environ.get("PATH", "") + ":/usr/sbin:/sbin",
+        env = {**os.environ, "PATH": _PATH,
                "NMESH_CONSOLE_PASSWORD": PASSWORD}
         for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
             env.pop(name, None), env.pop(name.lower(), None)
         self._errors = open(self.directory / "lab.log", "w")
         self._process = subprocess.Popen(
-            [*_unshare(), sys.executable, "-I", str(pathlib.Path(__file__).with_name("inside.py"))],
+            [*_find_a_way()[0], sys.executable, "-I", str(pathlib.Path(__file__).with_name("inside.py"))],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self._errors, text=True, env=env)
         threading.Thread(target=self._listen, daemon=True).start()
         try:
