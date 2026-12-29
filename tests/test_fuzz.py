@@ -252,9 +252,10 @@ class TestNodeHandlerFuzz:
         flooder, honest = node._peers[0], node._peers[1]
         _auth_peer_at(flooder)
         _auth_peer_at(honest)
+        flooder.sealed = object()       # so that only it can have sent this
 
         rng = random.Random(0x999)
-        for _ in range(500):
+        for _ in range(2000):
             pkt = Packet.create(rng.choice(_ALL_TYPES), flooder.authenticated_id.raw,
                                 node.id.raw, _random_bytes(rng, 256))
             await node._handle_packet(flooder, pkt)
@@ -271,8 +272,9 @@ class TestNodeHandlerFuzz:
         await node._handle_packet(flooder, Packet.create(
             PING, flooder.authenticated_id.raw, b"\xff" * 20, addresses))
         assert not any(p.type == PONG for p in flooder_link.sent)
-        assert node._reputation.is_suspect(flooder.authenticated_id)
-        assert flooder.tarpit_until    # held, not closed: it learns nothing
+        assert node._conduct.refused(flooder.authenticated_id)
+        await asyncio.sleep(0)
+        assert flooder.cut and flooder not in node._peers
         await node.stop()
 
     async def test_tampered_msg_id_dropped(self):

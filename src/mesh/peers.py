@@ -13,12 +13,13 @@ from collections import deque
 
 from .. import faults, features
 from ..transports import medium
+from ..conduct import UNREADABLE
 from ..crypto import SessionKey
 from ..metrics import Counters, LinkQuality
 from .constants import *  # noqa: F401,F403
 from .messages import (CAPABILITIES, CHALLENGE, GOV, HANDSHAKE, HANDSHAKE_ACK,
                        KA_PROPOSE, KA_REQUEST, LINK2, LINK_RELEASE,
-                       OBSERVED_ADDR, PING, PONG, STOP_RELAY)
+                       OBSERVED_ADDR, PING, PONG)
 from .sending import Outgoing, Patience
 from ..node_id import NodeID
 from ..packet import (MSG_ID_BLAKE2B, MSG_ID_SHA256, Packet, SEALED_OVERHEAD,
@@ -36,7 +37,7 @@ from ..transports.contract import LinkBusy
 # What the link itself lives on: ahead of whatever it carries.
 _URGENT = frozenset((PING, PONG, CHALLENGE, HANDSHAKE, HANDSHAKE_ACK, LINK2, GOV,
                      KA_PROPOSE, KA_REQUEST, LINK_RELEASE, OBSERVED_ADDR,
-                     CAPABILITIES, STOP_RELAY))
+                     CAPABILITIES))
 
 # Numbers the links this process opens, so a line in the log and a line in a
 # trace can be said to be about the same link. Process-local and meaningless
@@ -172,30 +173,15 @@ class _Peer:
         # The address of this machine the link runs from, as it came up
         # (`ip_utils.link_source`). ``None`` where the medium has none.
         self.local_source: str | None = None
-        # When this link stopped being served. Non-zero means everything that
-        # arrives is dropped without a word — the link stays open and quiet
-        # rather than closing, so the far end cannot tell "I have been found
-        # out" from "the network is bad today", and keeps spending its effort
-        # on a socket that leads nowhere. Cleared only by the link ending.
-        self.tarpit_until: float = 0.0
+        # This node is closing it: what still arrives on it is not read, and
+        # getting it back is not a goal.
+        self.cut: bool = False
         # What this peer said it can speak, and what that leaves us both able to
         # use. `None` — not an empty set — means it has said nothing, which is a
         # node from before the negotiation existed and must keep working exactly
         # as it did. Absence is never read as refusal (see `features.py`).
         self.features: frozenset | None = None
         self.agreed: frozenset | None = None
-        # What the behavioural sweep reads. Three integers, incremented in the
-        # receive loop and nowhere else: everything they feed is computed later,
-        # on a timer that already runs. A detector that costs the hot path
-        # anything has already done more damage than what it detects.
-        self.undeclared: int = 0        # messages of a plane it said it lacks
-        self.found_entries: int = 0     # routing candidates it has handed us
-        self.found_self: int = 0        # …of which it named itself
-        # Rule E2: answers we could hold beside other peers' answers to the
-        # same question, and how many of them shared almost nothing with any of
-        # them. Incremented once per lookup round, never per packet.
-        self.answers_judged: int = 0
-        self.answers_disjoint: int = 0
         # Handshakes this link has been allowed to make us verify. A joiner
         # legitimately needs more than one (the invite exchange re-drives it,
         # and a lost packet is retried), but not without end: the work is a
@@ -223,8 +209,6 @@ class _Peer:
         # accord's floor: that is the one refusal the protocol allows, and it
         # is what keeps "I want the fast lane back" from looking like silence.
         self.ka_next_ms: int | None = None
-        self.ka_asked_ms: int | None = None
-        self.ka_asked_at: float = 0.0
         # What the far end asked *us* for, and when. Only ever slower than what
         # we were doing — a request can never make this node spend more (see
         # `_handle_ka_request`) — and it lapses at `_KA_TOLD_TTL` rather than
@@ -247,11 +231,6 @@ class _Peer:
         # every link to find out whether this one has a twin — ten times a
         # second, per link.
         self.ka_wanted_ms: int | None = None
-        # Counters the behaviour sweep reads (rules K1–K3). Integers bumped in
-        # the two handlers, never anything computed there.
-        self.ka_outside: int = 0
-        self.ka_ignored: int = 0
-        self.ka_impossible: int = 0
         self.connected_at: float = time.monotonic()
         self.counters = Counters()   # per-link throughput
         self.total = None            # node-wide Counters, set by the node
@@ -262,15 +241,9 @@ class _Peer:
         # Invoked when the receive loop exits on its own (dead link or abuse),
         # so the node can prune this peer. Cleared on intentional stop().
         self.on_dead = None
-        # Invoked when a *frame* would not decode. The link's own counter below
-        # is all this object can keep, and `AGENTS.md` is explicit that a count
-        # kept per link is a count a peer sheds by reconnecting — so the node
-        # hangs its identity-wide book here. Set by `MeshNode._new_peer`; a peer
-        # nobody owns simply counts locally, which is the honest fallback.
+        # ``(peer, reason) -> refused``: the count kept per identity, which
+        # reconnecting does not shed (`conduct.py`). Set by `MeshNode._new_peer`.
         self.on_abuse = None
-        # Called when an authenticated link has used up its allowance: the
-        # node mutes it (`MeshNode._tarpit`) rather than have it closed here.
-        self.on_overflow = None
         self._task: asyncio.Task | None = None
         # The link failed under a packet nobody was waiting for, or was too full
         # for one. Set by the node.
@@ -314,29 +287,22 @@ class _Peer:
             except Exception:
                 # Malformed frame on a still-live link (e.g. bad length prefix,
                 # oversized payload). One bad packet must never kill the link:
-                # drop it, count the abuse, and keep serving. Persistent garbage
-                # is treated as hostile and the peer is cut.
-                self._charge_identity()
+                # drop it, count it against the link, and keep serving.
                 if self.note_abuse():
-                    if not self._muted_instead():
-                        self.end_reason = "cut: too many frames that would not decode"
-                        return
-                    await asyncio.sleep(_MUTED_READ_PAUSE)
+                    self.end_reason = "cut: too many frames that would not decode"
+                    return
                 continue
-            # …and what came back has to *be* a packet. Everything below counts
-            # its length, traces it and hands it to a handler, all three of
-            # which assumed one — so a transport answering `None` raised
-            # outside this guard, took the link down and left an unretrieved
-            # task behind it. A medium that answers nonsense is charged for it
-            # exactly like a frame that would not decode (`src/transports/medium.py`).
+            # A medium is somebody else's code. What it hands back is checked and
+            # never trusted for its annotated type: a transport that returned
+            # ``None`` at the end of a stream (the obvious thing to write, and an
+            # exact reading of nothing in the contract) used to kill this task
+            # silently, and the link stayed in the peer list with no receive
+            # task behind it (`src/transports/medium.py`).
             packet = medium.received(packet)
             if packet is None:
-                self._charge_identity()
                 if self.note_abuse():
-                    if not self._muted_instead():
-                        self.end_reason = "cut: the medium handed back no packet"
-                        return
-                    await asyncio.sleep(_MUTED_READ_PAUSE)
+                    self.end_reason = "cut: the medium handed back no packet"
+                    return
                 continue
             nbytes = packet.wire_len
             link = self.sealed or self.opening
@@ -357,8 +323,9 @@ class _Peer:
                 try:
                     packet = Packet.unpack(data)
                 except Exception:
-                    self._charge_identity()
-                    if self.note_abuse() and not self._muted_instead():
+                    # Sealed under a key only the far end holds: this one is its.
+                    if self.charge(UNREADABLE):
+                        self.cut = True
                         self.end_reason = "cut: too many frames that would not decode"
                         return
                     continue
@@ -382,46 +349,21 @@ class _Peer:
                 except Exception:            # noqa: BLE001 — never the reason
                     pass
 
-    def _muted_instead(self) -> bool:
-        """Past its allowance, an authenticated link is muted, not closed.
+    def charge(self, reason: str) -> bool:
+        """Count one thing the far end did that a correct node never does, and
+        say whether this link is to be closed for it.
 
-        A close is the one signal a detected peer can read — it changes
-        identity and starts again — so the link is handed to the node's tarpit,
-        which drops what it sends and lets it go at a random moment. A link
-        with no identity has nothing to hide that from, and closing it is what
-        bounds the connections a stranger can hold open. Never raises."""
-        if self.tarpit_until:
-            return True
-        hook = self.on_overflow
-        if hook is None or self.authenticated_id is None:
-            return False
+        Against the identity, which reconnecting does not change, when only that
+        machine can have sent it: on a sealed link. A version-1 link is in the
+        clear, and anybody on the path can write a message in its name, so there
+        the link is all that answers for it."""
+        over = self.note_abuse()
+        if self.on_abuse is None or self.sealed is None:
+            return over
         try:
-            hook(self)
+            return bool(self.on_abuse(self, reason))
         except Exception:                       # noqa: BLE001 — never the reason
-            return False
-        return bool(self.tarpit_until)
-
-    def _charge_identity(self) -> None:
-        """Tell the node a frame would not decode, so the *identity* is charged.
-
-        Every other violation in this product goes through
-        `MeshNode._charge_abuse`, which charges the link **and** the node's
-        reputation book. Frames that fail to decode were the exception: they
-        were counted here, on the link, and nowhere else — so an authenticated
-        peer could send noise up to the cut, reconnect, and start again, for
-        ever, without its standing ever moving. That is exactly the shape
-        `AGENTS.md` names when it says a count is kept per identity and not per
-        link.
-
-        Never raises: this is the receive loop, and a bookkeeping failure must
-        not be a way to end one."""
-        hook = self.on_abuse
-        if hook is None or self.authenticated_id is None:
-            return          # nothing better than the link counter to charge
-        try:
-            hook(self)
-        except Exception:                       # noqa: BLE001 — never the reason
-            pass
+            return over
 
     def note_handshake_attempt(self) -> bool:
         """Claim one handshake attempt on this link. False once they run out."""
@@ -429,14 +371,10 @@ class _Peer:
         return self._handshake_attempts <= _MAX_HANDSHAKE_ATTEMPTS
 
     def note_abuse(self) -> bool:
-        """Count one thing this peer did that a correct node never does, and say
-        whether it has now earned being cut.
-
-        The receive loop counts frames it could not even decode; handlers count
-        what decoded but was a lie — a claim signed by nobody, a name in a form
-        the protocol forbids. Both are the same judgement ("this peer is not
-        playing the protocol") so both feed the same counter, and the console
-        shows it under one heading."""
+        """Count one thing wrong with this link, and say whether it is one too
+        many. On its own it is what bounds a stranger, and a medium that hands
+        back what no node can be blamed for: anybody on the path can write a
+        frame that does not decode."""
         self._malformed += 1
         return self._malformed > _MAX_MALFORMED
 

@@ -947,12 +947,11 @@ class DataConnector:
             target = NodeID(body[:20])
         except ValueError:
             return
-        weight, kind = body[20], body[21]
+        weight = body[20]           # body[21] was a kind nothing reads any more
         reason = body[22:_ABUSE_REASON_MAX + 22].decode("utf-8", "replace")
         try:
             self._node.report_abuse(target, float(weight),
-                                    f"{reason} ({app_id.hex()[:8]})".strip(),
-                                    kind=kind)
+                                    f"{reason} ({app_id.hex()[:8]})".strip())
         except Exception:
             pass          # a report must never break the client's connection
 
@@ -2184,7 +2183,7 @@ class ConnectorClient:
         return {k: v for k, v in out.items()
                 if isinstance(k, str) and isinstance(v, str)} if isinstance(out, dict) else {}
 
-    async def report_abuse(self, node, weight: int = 1, *, kind: int = 0,
+    async def report_abuse(self, node, weight: int = 1, *,
                            reason: str = "") -> None:
         """Tell the node that a peer is abusing *this* app.
 
@@ -2195,11 +2194,11 @@ class ConnectorClient:
 
         Fire and forget, and never fatal: a report that cannot be sent must not
         take down the app that noticed."""
-        raw = bytes.fromhex(node) if isinstance(node, str) else bytes(node)
+        raw = (node.raw if isinstance(node, NodeID)
+               else bytes.fromhex(node) if isinstance(node, str) else bytes(node))
         if len(raw) != _ID_LEN:
             return
-        body = (raw + bytes([max(0, min(int(weight), 255)),
-                             max(0, min(int(kind), 255))])
+        body = (raw + bytes([max(0, min(int(weight), 255)), 0])
                 + reason.encode("utf-8")[:_ABUSE_REASON_MAX])
         try:
             await _write_frame(self._writer, _ABUSE, body)

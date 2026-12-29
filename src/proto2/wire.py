@@ -20,6 +20,11 @@ class Refused(Exception):
     """The input is not what the document allows. The text is for the log."""
 
 
+class Later(Refused):
+    """It says it is of a version or of a kind this one does not know: not
+    taken, and not a lie of whoever sent it either."""
+
+
 def H(data: bytes) -> bytes:
     return hashlib.sha256(data).digest()
 
@@ -139,8 +144,9 @@ class Reader:
             raise Refused("not UTF-8") from None
 
     def version(self, expected: int = 1) -> None:
-        if self.u8() != expected:
-            raise Refused("unknown version")
+        said = self.u8()
+        if said != expected:
+            raise (Later if said > expected else Refused)("unknown version")
 
     @property
     def at(self) -> int:

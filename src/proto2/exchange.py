@@ -34,7 +34,7 @@ S_INIT, S_RESP, S_FIN, S_WELCOME, S_REFUSE = 1, 2, 3, 4, 5
 S_REKEY, S_REKEY_ACK, S_JOINED, S_EMPTY, S_RETRY = 6, 7, 8, 9, 10
 
 (R_BUSY, R_NOT_EXPECTED, R_NO_INVITE, R_USED, R_BANNED, R_NOT_MEMBER,
- R_TOO_OLD) = range(1, 8)           # §8.6
+ R_TOO_OLD, R_REFUSED) = range(1, 9)           # §8.6
 
 JOINED = u8(S_JOINED)
 KIND_JOINING = 255                  # the credential of who has none yet
@@ -169,7 +169,7 @@ def parse_welcome(msg: bytes, join: bool) -> tuple[bytes, bytes | None]:
 
 
 def encode_refuse(code: int) -> bytes:
-    if not R_BUSY <= code <= R_TOO_OLD:
+    if not R_BUSY <= code <= R_REFUSED:
         raise ValueError("no such reason")
     return u8(S_REFUSE) + u8(code)
 
@@ -179,7 +179,7 @@ def parse_refuse(msg: bytes) -> int:
     r = _step(msg, S_REFUSE)
     code = r.u8()
     r.end()
-    if not R_BUSY <= code <= R_TOO_OLD:
+    if not R_BUSY <= code <= R_REFUSED:
         raise Refused("unknown reason")
     return code
 

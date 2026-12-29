@@ -112,7 +112,7 @@ class TestOneForOne:
         finally:
             await node.stop()
 
-    async def test_a_probe_larger_than_one_chunk_is_charged_not_echoed(self):
+    async def test_a_probe_larger_than_one_chunk_is_not_echoed(self):
         node = await _node()
         try:
             link = _Link(node)
@@ -120,7 +120,7 @@ class TestOneForOne:
                 link, _probe(link.authenticated_id.raw, node.id.raw,
                              b"x" * (_SPEED_CHUNK + 1)))
             assert link.sent == []
-            assert link._malformed == 1
+            assert link._malformed == 0, "a newer build may load a link with more"
         finally:
             await node.stop()
 
@@ -226,12 +226,6 @@ class TestItIsNegotiated:
         the whole argument for a feature set rather than a version number."""
         assert features.SPEEDTEST in features.SPOKEN
         assert features.SPEEDTEST in features.SINCE_NEGOTIATION
-
-    def test_both_messages_are_gated_on_it(self):
-        from src.node import _MESSAGE_PLANE
-
-        assert _MESSAGE_PLANE[SPEED_PROBE] == features.SPEEDTEST
-        assert _MESSAGE_PLANE[SPEED_ECHO] == features.SPEEDTEST
 
     async def test_a_node_that_never_heard_of_it_is_not_asked(self):
         node = await _node()

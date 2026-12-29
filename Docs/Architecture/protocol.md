@@ -124,7 +124,6 @@ and gone once they update.
 | PSEUDO_ANNOUNCE | 0x21 | gossip of a **signed claim** binding a node's chosen name to its id (see [`routing.md`](routing.md)) |
 | CERT_RENEW / _RENEWED | 0x22 / 0x23 | version 1 only: "re-issue the membership you signed for me", and the fresh certificate — **routable**, the issuer is rarely still a neighbour a year on. In version 2 a renewal is a `GOV` message inside a session ([`network.md`](network.md)) |
 | CERT_REVOKE | 0x24 | gossip of a **signed revocation**: an issuer taking back a membership it granted (see [`security.md`](security.md)) |
-| ABUSE_REPORT | 0x25 | gossip of a **signed accusation**: one node's opinion that another is misbehaving. Carries no authority — the receiver weighs it (see [`security.md`](security.md)) |
 | CAPABILITIES | 0x26 | "here is what I can speak": a **set of feature names**, not a version. Sent on version-1 links only, before authentication and again after; silence means the classic set (see [`security.md`](security.md)). A sealed link carries the same names inside its signed exchange |
 | KA_PROPOSE | 0x27 | "the cadences I can work with", a range per mode: `fast_min(I) ‖ fast_max(I) ‖ slow_min(I) ‖ slow_max(I)`. Both ends compute the same accord from the two declarations; nothing is exchanged to settle it. Four and not two because with one range the ceiling is a `min`, and a `min` is a lever anybody can pull (see [`transports.md`](transports.md)) |
 | KA_REQUEST | 0x28 | "slow your probes on this link to `wanted_ms(I)`, for now". Only ever *less* — a request that asks for more is dropped, or four bytes would buy somebody else's battery — and it lapses rather than sticking: the durable mechanism is the declaration above |
@@ -132,8 +131,7 @@ and gone once they update.
 | PKG_ANNOUNCE | 0x2C | gossip of the same record — the epidemic half of the plane, terminating on "only re-gossip when our view changed" like the others |
 | SPEED_PROBE | 0x31 | padding sent to measure a link by **loading** it. Answered only on a direct authenticated link, only when addressed to us, and only up to `_SPEED_CHUNK` — a stranger must never be able to make this node generate traffic, and a peer must never be able to make it answer *to somebody else* |
 | SPEED_ECHO | 0x32 | the same padding back, **one for one and byte for byte**. The handler copies the payload rather than producing one, because a reflector that answers more than it was sent is an amplifier — which is the single worst thing this pair could be. The answering side keeps its own ceiling per identity; the asking side cannot raise it |
-| STOP_RELAY | 0x33 | a destination's **signed** "stop relaying that node to me", for at most `stop_relay.MAX_TTL` — **direct**, re-stamped at each hop: a relay passes the same record back to the link that fed it the refused traffic. Honoured only for the destination that signed it (see [`security.md`](security.md#refusing-a-node-all-the-way-back-stop_relaypy)), negotiated as `stoprelay` |
-| LINK_RELEASE | 0x34 | **direct**, empty: "I am closing this link on purpose". The receiver only stops treating its end as a loss to chase (`peer.released`, read by `_note_node_lost`); a payload is charged as abuse and ignored. Sent by `_prune_idle_links` to a peer that announced `linkrelease`, never to one that did not |
+| LINK_RELEASE | 0x34 | **direct**, empty: "I am closing this link on purpose". The receiver only stops treating its end as a loss to chase (`peer.released`, read by `_note_node_lost`); a payload is a newer build's and is not read. Sent by `_prune_idle_links` to a peer that announced `linkrelease`, never to one that did not |
 | LINK2 | 0x35 | **direct**, both ids zero: every step of the version-2 link exchange, replacement of keys, and `JOINED` ([`links-and-sessions.md`](links-and-sessions.md#the-link-exchange)) |
 | GOV | 0x36 | **direct**, sealed links only: the signed documents of the network, compared (HAVE) and handed over (PUT) ([`network.md`](network.md#how-they-spread)) |
 | HAVE | 0x37 | **direct**, once per link: `type(1) ‖ count(2) ‖ count × 8 bytes` per kind of gossiped record we hold; the receiver sends the others. Negotiated as `have` ([`routing.md`](routing.md#catching-a-new-neighbour-up-meshcatchuppy)) |
@@ -143,7 +141,8 @@ and gone once they update.
 
 Retired numbers, never given to another message and ignored when they arrive: 0x0A,
 0x0B, 0x14, 0x15 and 0x30 (invitations of version 1), 0x1E to 0x20 (its releases),
-0x2D to 0x2F (its shared signing keys).
+0x2D to 0x2F (its shared signing keys),
+0x25 (accusations between nodes) and 0x33 (asking a relay to stop).
 
 Groupings (constants):
 - `_DIRECT_TYPES`: a single authenticated hop → **they require an authenticated
@@ -152,8 +151,8 @@ Groupings (constants):
   `KA_REQUEST` — a cadence is a property of the pair, so it can only ever be
   stated by the peer at the other end of it), `GOV`, `HAVE`, the four `RELEASE2_*` (an
   answer goes to the link that asked, so it cannot be aimed at a third party), and the
-  five gossip planes `CATALOG_ANNOUNCE` / `PSEUDO_ANNOUNCE` / `PKG_ANNOUNCE` /
-  `CERT_REVOKE` / `ABUSE_REPORT` (re-stamped at every hop during epidemic
+  four gossip planes `CATALOG_ANNOUNCE` / `PSEUDO_ANNOUNCE` / `PKG_ANNOUNCE` /
+  `CERT_REVOKE` (re-stamped at every hop during epidemic
   gossip).
 - `_ROUTABLE_TYPES`: **everything addressed to a `node id`** → relayed multi-hop
   towards `dst_id` (`_forward_packet`). Includes `DATA`, `E2E_HANDSHAKE`/`_ACK`,

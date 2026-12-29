@@ -46,7 +46,7 @@ class Wire:
             async def close(self):
                 pass
 
-            async def report_abuse(self, node, weight=1, *, kind=0, reason=""):
+            async def report_abuse(self, node, weight=1, *, reason=""):
                 wire.reports.append((who, node.hex() if isinstance(node, bytes) else node, reason))
 
         return Client()

@@ -44,8 +44,8 @@ works.
 
 Adding a machine is something done to the **machines**, not a setting: letting one in
 and entering with an invitation are the two halves of *Machines → Add a machine*, and the
-network itself is a line at the top of *Machines*. What only its root sets, machines under
-suspicion and what is left of version 1 are under *Advanced → Trust*.
+network itself is a line at the top of *Machines*. What only its root sets, machines kept
+out and what is left of version 1 are under *Advanced → Trust*.
 
 **An address given out before still works.** `ROUTER.moved` in
 [`console.py`](../../src/webassets/console.py) maps every old one to the screen
@@ -610,18 +610,12 @@ medium is backend work that has not been done.
 What belongs to no medium stays apart: the **Addressing** card says what this
 node claims about itself (advertised addresses, local IPs, schemes).
 
-**Nodes under suspicion** is what the applications and the core have reported.
-Being in the network is not being trusted: each app sets its own idea of too
-much and reports the sender, and this node decides what the reports add up to
-(the thresholds are `abuse_suspect` / `abuse_hostile` / `abuse_halflife` in
-`nmesh.conf`). A node past the first threshold **stops being served, silently** —
-it is told nothing, so it learns as late as possible — and past the second it is
-refused a fresh link too. Complaints fade on their own, so a node that
-misbehaved once and then behaved comes back with nobody doing anything;
-`Clear` drops everything held against one, because every entry here is a
-judgement made under pressure by software and some of them will be wrong about
-somebody's node. The card is hidden while the table is empty, which is its
-normal state.
+**Machines at fault** lists what is held against a machine: how many faults (things a
+correct machine never does), the last one in words, and, past the limit, how long
+this node still refuses it. Faults fade one a minute, a refusal lasts 30 minutes, and
+`Clear` drops both at once: some of these will be wrong about somebody's
+machine. The other machine is told it is refused, and shows it. The card is hidden while
+there is nothing to show, which is its normal state.
 
 **Refused handshakes** is the card to open when nothing will connect. A node
 drops anything it cannot verify — that is the design — but a mesh whose nodes
@@ -873,8 +867,6 @@ now answers `{"error": …}` with the same status.
 | POST    | `/api/trust/revoke`  | `{node, reason}` — takes back a membership **this node issued** and announces it to the mesh — `trust.revoke` |
 | POST    | `/api/trust/untrust` | `{node}` — stops trusting an anchor. Local only, and never our own id — `trust.untrust` |
 | POST    | `/api/trust/forgive` | `{node}` — drops everything held against a node — `trust.forgive` |
-| POST    | `/api/trust/accept-change` | `{node}` — "that was me": clears one entry of *Noticed, not judged* and the history behind it (the peer's profile, an issuer's admission rate, and the rule's charge) |
-| POST    | `/api/trust/witness` | `{node, remove?}` — counts a node's abuse reports as if we had seen it ourselves |
 | POST    | `/api/app/publish` | `{name, version, files:{path:b64}}` → `{app_id}`. The older spelling, answering for **this** node only: the console publishes through `transfer` now, which follows the context and is not capped by what one HTTP body may be |
 | POST    | `/api/app/fetch`   | `{app_id}` → `{name, version, files:{path:b64}}`. Two downloads at once (**503** past them), 64 MiB at most (**413**), stopped once nobody waits for it |
 | GET     | `/api/store`       | the local view: `{catalog, installed}` — `store.overview`, annotated by the node so a page renders rather than re-derives |
@@ -1362,7 +1354,7 @@ machine's trace under the other one's page.
 
 Right under Home's sentence, and hidden when there is nothing: one
 card listing what this node noticed about itself and about the machines it talks
-to — a peer whose standing crossed, a guard that swallowed a failure, a problem
+to — a peer refused for its faults, a guard that swallowed a failure, a problem
 an app reported about itself.
 
 Two things make it readable rather than a wall. It is **one row per problem**
@@ -1374,7 +1366,7 @@ wish they had been told about.
 *Seen* marks a row read and leaves it there, because "is it still happening?" is
 a question about the count. *Dismiss* forgets it; whatever raised it raises it
 again if it is still true. Nothing on this card acts on anything — it is a
-sentence for a person, and what acts on a peer is the reputation book.
+sentence for a person, and what acts on a peer is the count of its faults.
 
 ## The node's log (Advanced → Diagnostics)
 

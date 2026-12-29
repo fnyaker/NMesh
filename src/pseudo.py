@@ -89,6 +89,15 @@ def is_canonical(text) -> bool:
         return False
 
 
+def from_a_later_unicode(text) -> bool:
+    """Does it use a character this machine's Unicode tables do not know?
+
+    They come with Python, so two honest nodes can disagree about a recent
+    emoji. Such a name is not kept here, since nothing says what it would look
+    like, and it is not a lie either."""
+    return any(unicodedata.category(ch) == "Cn" for ch in text)
+
+
 def fold(text) -> str:
     """The search key of a pseudo: case- and accent-insensitive.
 

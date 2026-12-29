@@ -12,8 +12,7 @@ import re
 
 import pytest
 
-from src import app_perms, app_registry, config, power, update_service
-from src.behaviour import RULES
+from src import app_perms, app_registry, conduct, config, power, update_service
 from src.control import said
 from src.transports.manager import TransportManager
 from src.transports.registry import register_all
@@ -127,8 +126,8 @@ def _told():
             for value in (*call.args[1:2],
                           *(k.value for k in call.keywords if k.arg == "detail")):
                 yield from _arms(value)
-    for rule in RULES:
-        yield rule.summary
+    yield from (conduct.UNREADABLE, conduct.MALFORMED, conduct.FALSE_RECORD,
+                conduct.BAD_RELEASE, conduct.FROM_APP, conduct.REFUSED_HERE)
 
 
 def _of_updates():

@@ -346,7 +346,7 @@ class TestOnTheWire:
             await node._handle_cert_revoke(
                 node._peers[0],
                 Packet.create(CERT_REVOKE, member_id.raw, node._id.raw,
-                              b"\xff" * 120))
+                              bytes([revocation.VERSION]) + b"\xff" * 120))
             assert node._peers[0]._malformed > before
         finally:
             await node.stop()

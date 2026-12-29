@@ -9,6 +9,7 @@ else. See ``Docs/Architecture/updates.md`` ("Between nodes").
 from __future__ import annotations
 
 from .. import features, release_transfer
+from ..conduct import BAD_RELEASE
 from ..packet import Packet
 from .messages import RELEASE2_ANNOUNCE, RELEASE2_ANSWER, RELEASE2_ASK, RELEASE2_SLICE
 
@@ -51,7 +52,7 @@ class ReleasesMixin:
                  level="warn")
         for peer in self._authenticated_peers():
             if peer.authenticated_id.raw == node_id:
-                self._charge_abuse(peer)
+                self._charge_abuse(peer, BAD_RELEASE)
                 return
 
     async def _handle_release2(self, peer, packet: Packet) -> None:

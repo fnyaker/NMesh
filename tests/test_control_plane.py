@@ -1549,8 +1549,7 @@ class TestTrustAndNetwork:
                   for module in plane.catalogue(Origin.GOVERN)}
         # What it trusts is a second grant, not part of driving it.
         assert "trust" not in remote
-        assert govern["trust"] == {"add", "untrust", "revoke", "forgive",
-                                   "accept_change", "witness"}
+        assert govern["trust"] == {"add", "untrust", "revoke", "forgive"}
         assert "punch" in remote["network"] and "mlo" in remote["network"]
         assert "restart" in remote["node"]
 

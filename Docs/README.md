@@ -30,8 +30,8 @@ document **in the same commit**.
   themselves.
 - [`Architecture/network.md`](Architecture/network.md) — version 2 of belonging: who
   decides, bans, invitations, joining, the move from version 1.
-- [`Architecture/security.md`](Architecture/security.md) — identity, crypto, trust
-  and reputation, app identity and permissions, and the version-1 certificates,
+- [`Architecture/security.md`](Architecture/security.md) — identity, crypto, trust,
+  budgets and faults, app identity and permissions, and the version-1 certificates,
   handshake and sessions.
 - [`Architecture/routing.md`](Architecture/routing.md) — routing table,
   Kademlia, DHT, pseudo and package directories, neighbourhood maintenance,
@@ -45,9 +45,6 @@ document **in the same commit**.
 - [`Architecture/logging.md`](Architecture/logging.md) — the log engine: what is
   kept, when, and by whom.
 - [`Architecture/alerts.md`](Architecture/alerts.md) — the notice board.
-- [`Architecture/behaviour-rules.md`](Architecture/behaviour-rules.md) — the
-  detection catalogue: what is measured, what is implemented, and the rules that
-  must never become signals.
 - [`Architecture/scale.md`](Architecture/scale.md) — what grows with the mesh,
   and what must not.
 - [`Architecture/gotchas.md`](Architecture/gotchas.md) — the traps, with a

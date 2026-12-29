@@ -10,10 +10,9 @@ import time
 
 import pytest
 
-from src import accusation
 from src.mesh.constants import V2_ORPHAN_SECONDS
 from src.mesh.links import LOST
-from src.node import ABUSE_REPORT, MeshNode
+from src.node import MeshNode
 from src.packet import Packet
 from src.proto2 import documents as docs
 from src.proto2.registry import NotAllowed
@@ -382,19 +381,8 @@ class TestClosingVersion1:
         await until(lambda: not linked(deputy, old), what="the end of v1")
 
 
-def _against(subject, *, by) -> bytes:
-    return accusation.build(subject.id, by._identity.dsa_public_key,
-                            by._identity.sign, kind=accusation.KIND_FLOOD)
-
-
-async def _accuse(node, neighbour, raw: bytes) -> None:
-    peer = next(p for p in node._peers if p.authenticated_id == neighbour.id)
-    await node._handle_abuse_report(peer, Packet.create(
-        ABUSE_REPORT, neighbour.id.raw, node.id.raw, raw, ttl=1))
-
-
 class TestTheMeshBehindIt:
-    """What the routing and the reputation ask of a membership."""
+    """What the routing asks of a membership."""
 
     async def test_a_lookup_finds_a_member_nobody_told_us_about(self, air):
         root, one, two = await _network(air, ONE, TWO)
@@ -410,18 +398,6 @@ class TestTheMeshBehindIt:
                           stranger._identity.dsa_public_key)
         await one._kad_query_node(root.id, stranger.id)
         assert not one._routing.contains(stranger.id)
-
-    async def test_a_member_s_word_against_somebody_is_heard(self, air):
-        root, one, two = await _network(air, ONE, TWO)
-        subject = air.node(THREE)
-        await _accuse(root, one, _against(subject, by=one))
-        assert root._reputation.score(subject.id) > 0
-
-    async def test_a_stranger_s_is_not(self, air):
-        root, one = await _network(air, ONE)
-        subject, stranger = air.node(THREE), air.node(TWO)
-        await _accuse(root, one, _against(subject, by=stranger))
-        assert root._reputation.score(subject.id) == 0
 
     async def test_a_neighbour_proves_the_address_we_listen_on(self, air):
         """The greeting of a v2 node names nobody, so the one that dials back has

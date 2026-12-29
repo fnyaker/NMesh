@@ -159,9 +159,9 @@ class TestWhichIdentitiesAreNamed:
         node._note_failing_links()
         assert not node._link_book.wants(TARGET, RESCUE)
 
-    def test_measured_and_tarpitted_links_are_not_ours_to_rescue(self):
+    def test_measured_and_cut_links_are_not_ours_to_rescue(self):
         for attribute, value in (("probation", True),
-                                 ("tarpit_until", time.monotonic() + 60)):
+                                 ("cut", True)):
             node = _node()
             peer = _link(node, TARGET, loss=0.9)
             setattr(peer, attribute, value)

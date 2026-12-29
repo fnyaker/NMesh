@@ -84,32 +84,15 @@ _E2E_HEADER  = struct.Struct('!32sHHH')
 # through relays (A→…→X), not just a direct peer.
 _DIRECT_TYPES    = {GOV, HAVE, PING, PONG, OBSERVED_ADDR, REACH_PROBE, REACH_PROBE_ACK, CATALOG_ANNOUNCE,
                     PSEUDO_ANNOUNCE, PKG_ANNOUNCE,
-                    CERT_REVOKE, ABUSE_REPORT,
+                    CERT_REVOKE,
                     # The keepalive accord is about *this link* and nothing
                     # else: a cadence is a property of the pair, so it can only
                     # ever be stated by the peer at the other end of it.
                     KA_PROPOSE, KA_REQUEST,
-                    # Re-stamped at each hop like a revocation: the record
-                    # inside is signed by the destination it speaks for.
-                    STOP_RELAY,
                     # About this link only, like the keepalive accord.
                     LINK_RELEASE,
                     # To and from the far end alone: an answer goes to the link.
                     RELEASE2_ANNOUNCE, RELEASE2_ASK, RELEASE2_SLICE, RELEASE2_ANSWER}
-# Stop-relay (`stop_relay.py`). How long a request asks to be honoured, how long
-# a relay is given to act on one before still being fed counts against it, the
-# rules a relay holds (in all, and for one destination), how many requests one
-# link may send per window, and the largest record read before any parse.
-_STOP_RELAY_TTL       = 900
-_STOP_RELAY_GRACE     = 10.0
-_STOP_RULES_MAX       = 4096
-_STOP_RULES_PER_DST   = 64
-_STOP_RELAY_RATE_WINDOW = 60.0
-_STOP_RELAY_RATE_MAX  = 32
-_STOP_RELAY_MAX       = 8192
-# What refusing one weighs against a relay: weak on its own (a relay restarting
-# mid-rule forgets it), and counted at most once per rule and link.
-_STOP_RELAY_REFUSAL_WEIGHT = 1.0
 _CATALOG_RATE_WINDOW = 10.0     # seconds
 _CATALOG_RATE_MAX    = 128      # announces one link may push at us per window
 # The sweep for watched apps (`MeshNode._app_watch_loop`). "Never go looking"
@@ -161,28 +144,9 @@ _E2E_RATE_WINDOW     = 10.0
 _E2E_RATE_MAX        = 128
 _E2E_RATE_PER_SENDER = 8
 _REVOKE_SYNC_MAX     = 256      # revocations pushed at a peer when it authenticates
-_ABUSE_RATE_WINDOW   = 10.0     # seconds
-_ABUSE_RATE_MAX      = 32       # accusations one link may gossip at us per window
-# How long traffic from a peer we hold as suspect is dropped before the link is
-# quietly let go. Randomised per link so the delay itself is not a signal an
-# attacker can time — a fixed one is a message, just a slower one.
-_TARPIT_MIN          = 45.0
-_TARPIT_MAX          = 180.0
-# We say something about a node at most this often, however much it does. An
-# accusation is a broadcast: a node under attack must not answer by becoming the
-# flood itself.
-_ACCUSE_MIN_GAP      = 300.0
-_ACCUSE_TRACKED      = 256
-_ACCUSE_SEEN_MAX     = 4096     # accusation digests remembered (epidemic dedup)
-# How much of a quorum may descend from one issuer before it stops being a
-# quorum. Above half is the honest line: at half, two families disagree and a
-# human decides; above it, one family decides alone while looking like several.
-_FAMILY_SHARE        = 0.5
-_BEHAVIOUR_NOTICES   = 64       # findings held for the operator, never scored
-# Subjects whose arrival under an issuer we remember between two sweeps (rule
-# A1). A bound and not a target: a real window holds a handful, and a peer
-# pushing certificates at us must not be able to grow this one.
-_CERT_ARRIVALS_MAX   = 4096
+# Counts one node's budget is held in (`conduct.Budget`): every kind of message,
+# for every node that can hold a link and those that just left.
+_BUDGET_TRACKED      = 8192
 _MAX_DETACHED        = 64       # fire-and-forget tasks alive at once
 # Closing a link is not one of those: it is never refused, since a refused close
 # leaves a socket nobody owns and a far end that thinks it is linked. What
@@ -323,8 +287,8 @@ _DEAD_LINK_PROBES = 4
 # both tests, so the verdict means the same thing at any cadence.
 _DEAD_LINK_SILENCE = _DEAD_LINK_PROBES * _LINK_KEEPALIVE_INTERVAL
 # -- multi-link operation and the keepalive accord (see mlo.py) -------------
-# The sweep the keepalive loop has always done — reap the silent, expire the
-# tarpits, judge behaviour — still runs on `_LINK_KEEPALIVE_INTERVAL`. What
+# The sweep the keepalive loop has always done — reap the silent,
+# re-form the bundles — still runs on `_LINK_KEEPALIVE_INTERVAL`. What
 # changed is that each *link* now has its own due time, because a bundle
 # member needs a probe ten times a second and everything else must go on
 # costing exactly one wake-up every twenty seconds.
@@ -869,11 +833,6 @@ __all__ = [
     "_NETWORK_SETTLE",
     "_NETWORK_SETTLE_DIAL",
     "_PUNCH_WAIT",
-    "_ABUSE_RATE_MAX",
-    "_ABUSE_RATE_WINDOW",
-    "_ACCUSE_MIN_GAP",
-    "_ACCUSE_SEEN_MAX",
-    "_ACCUSE_TRACKED",
     "_ACK_HEADER",
     "_ADDR_GOSSIP_INTERVAL",
     "_ADDR_LEN",
@@ -888,11 +847,9 @@ __all__ = [
     "_AUTONAT_RETRY_MAX",
     "_AUTONAT_RETRY_MIN",
     "_BALANCE_DEFAULT",
-    "_BEHAVIOUR_NOTICES",
     "_BROADCAST_ID",
     "_CATALOG_RATE_MAX",
     "_CATALOG_RATE_WINDOW",
-    "_CERT_ARRIVALS_MAX",
     "_CERT_HINT_MAX",
     "_CERT_LEN",
     "_CERT_REF",
@@ -931,7 +888,6 @@ __all__ = [
     "_ENTRY_COUNT_MAX",
     "_ENTRY_HEADER",
     "_ENTRY_POOL_MAX",
-    "_FAMILY_SHARE",
     "_FIND_NODE_SCAN",
     "_FOUND_NODE_MAX_BYTES",
     "_GOSSIP_FANOUT",
@@ -976,6 +932,7 @@ __all__ = [
     "_MAX_DATA_QUEUE",
     "_MAX_DEFERRED_ROUTES",
     "_MAX_DETACHED",
+    "_BUDGET_TRACKED",
     "_MAX_E2E_SESSIONS",
     "_MAX_EXTRA_ADDRS",
     "_MAX_HANDSHAKE_ATTEMPTS",
@@ -1106,7 +1063,6 @@ __all__ = [
     "_SEEK_RATE_WINDOW",
     "_SLEEP_ENDS_LINKS",
     "_SLOW_HANDLER",
-    "_MUTED_READ_PAUSE",
     "_SPEED_CHUNK",
     "_SPEED_IDLE_PROBES",
     "_SPEED_INFLIGHT",
@@ -1121,17 +1077,7 @@ __all__ = [
     "_STATE_RETRY_INTERVAL",
     "_STATE_WRITE_INTERVAL",
     "_STORE_RATE_MAX",
-    "_STOP_RELAY_TTL",
-    "_STOP_RELAY_GRACE",
-    "_STOP_RULES_MAX",
-    "_STOP_RULES_PER_DST",
-    "_STOP_RELAY_RATE_WINDOW",
-    "_STOP_RELAY_RATE_MAX",
-    "_STOP_RELAY_MAX",
-    "_STOP_RELAY_REFUSAL_WEIGHT",
     "_STORE_RATE_WINDOW",
-    "_TARPIT_MAX",
-    "_TARPIT_MIN",
     "_UPGRADE_COOLDOWN",
     "_UPGRADE_MAX_TRACKED",
     "_UPGRADE_LINK_SOFT",

@@ -75,8 +75,7 @@ Kademlia with 160 buckets. `NodeEntry` = `node_id`, `addresses`, `dsa_pub`,
   bad minute, and the answer to that is patience. The counters live on the entry
   and are **carried across `add`**, which is the whole point — everyone on the
   mesh re-teaches a dead id, and an entry rebuilt with a clean sheet on every
-  answer never reaches any threshold. Nothing is held against the node and no
-  standing moves; we stop *naming* an id that answers nobody, which is how a
+  answer never reaches any threshold. Nothing is held against the node; we stop *naming* an id that answers nobody, which is how a
   dead one leaves the network instead of being handed round it for ever, and
   anyone who can still reach it goes on naming it.
 - `all_entries()`, `get_closest(target, k)` (sorted by XOR distance, silent
@@ -646,7 +645,7 @@ A node is wanted for any of five reasons, most urgent first:
   already under way for another reason, since its callers rely on it.
 - **Who is never dialled** is one test, `_never_dialled`, asked when a node is
   named and again when it falls due: ourselves, a node banned from the network,
-  one whose issuer took the membership back, one our own evidence calls suspect,
+  one whose issuer took the membership back, one refused here for its faults,
   one the operator told us to forget. The last holds until a link with that node
   comes up (it came to us, or an app of ours asked for it), and in memory only.
 - **What was true when it was named is read again when it falls due**
@@ -704,15 +703,10 @@ chased hard and then patiently:
   dead link from `_peers` *before* judging any of them: two dead links to one
   node would otherwise each see the other still listed and call the node
   reached.
-- **What is never chased.** A link we cut ourselves — tarpitted
-  (`peer.tarpit_until`) or cut for noise (`_malformed > _MAX_MALFORMED`) —
-  because dialling it back undoes the cut *and* tells it what we noticed, which
-  is the one thing worth taking away from it (see
-  [`security.md`](security.md)). Nor any node `_never_dialled` refuses: enforcing
+- **What is never chased.** A link we cut ourselves (`peer.cut`), because dialling it
+  back undoes the cut (see [`security.md`](security.md)). Nor any node `_never_dialled` refuses: enforcing
   a revocation tears its links down through the same reaper a dead socket uses,
-  so without that test revoking a node would have dialled it straight back. What
-  the crowd says is deliberately not asked, since accusations that could stop us
-  reconnecting would let anybody able to speak keep two nodes apart. Nor a
+  so without that test revoking a node would have dialled it straight back. Nor a
   `probation` link: it is not this node's link to that node.
 - **Bounds.** A peer disconnecting is what starts this, so on top of the book's
   own bounds an identity **already in it keeps its schedule**: a fresh loss
@@ -774,7 +768,7 @@ an interface that changed under the process. Every address we advertise is then
 wrong and the ladder above is patiently dialling out of a hole.
 
 `_note_loss_burst` counts it, and only over the population `_note_node_lost`
-has already filtered down to genuine involuntary losses: a tarpit expiring and
+has already filtered down to genuine involuntary losses: a node refused and
 a revocation enforced are this node cutting links **on purpose**, and counting
 those would have a node re-probing STUN every time it cut an abuser. On a burst
 it pokes the net monitor **urgently** (see

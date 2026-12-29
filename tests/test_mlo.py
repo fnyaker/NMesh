@@ -29,7 +29,8 @@ from src.metrics import LinkQuality
 from src.mesh.links import SECOND
 from src.node import (MeshNode, _Peer, KA_PROPOSE, KA_REQUEST, PING, PONG,
                       _ADDR_GOSSIP_INTERVAL, _NO_ADDRESSES,
-                      _KA_BOUNDS, _KA_GRACE, _KA_PROBE_DEADLINE, _KA_TOLD_TTL,
+                      _KA_BOUNDS, _KA_GRACE, _KA_PROBE_DEADLINE, _KA_REQUEST_MAX,
+                      _KA_TOLD_TTL,
                       _KA_TICK_FLOOR, _KA_TOKEN, _KA_WANTED,
                       _LINK_KEEPALIVE_INTERVAL,
                       _decode_addresses_at, _decode_ping_tail)
@@ -494,14 +495,11 @@ class TestNegotiatingTheCadence:
         assert peer.ka_accord.slow_ms == 15000      # our own idle floor
         await node.stop()
 
-    async def test_a_declaration_that_cannot_be_true_is_counted_and_dropped(self):
-        """Rule K3. Adopting a declaration we have just called impossible would be
-        the accusation and the compliance in one breath."""
+    async def test_a_declaration_that_cannot_be_true_is_dropped(self):
         node = _node()
         peer = _link(node)
         before = peer.ka_accord
         await _propose(node, peer, 9000, 100, 50, 20)
-        assert peer.ka_impossible == 1
         assert peer.ka_accord == before and peer._malformed == 0
         await node.stop()
 
@@ -519,7 +517,7 @@ class TestNegotiatingTheCadence:
         for index in range(40):
             await _propose(node, peer, 500 + index, 2000, 5000, 10000)
         # Whatever it sent, it did not get to move the accord forty times.
-        assert node._ka_request_rate
+        assert peer.ka_window.fast_min == 500 + _KA_REQUEST_MAX - 1
         await node.stop()
 
     async def test_a_silent_peer_is_never_proposed_to(self):
@@ -613,77 +611,16 @@ class TestAskingAPeerToSlowDown:
         await node.stop()
 
 
-class TestJudgingWhatAPeerAnnounces:
-    def _armed(self, node, peer):
-        """An accord old enough that a crossing cannot explain anything."""
-        peer.ka_accord_at = time.monotonic() - _KA_GRACE - 1.0
-
-    async def test_a_cadence_outside_the_accord_is_a_finding(self):
-        node = _node()
-        peer = _link(node)
-        await _propose(node, peer, 500, 2000, 5000, 10000)
-        self._armed(node, peer)
-        node._note_announced_cadence(peer, 50)
-        assert peer.ka_outside == 1
-
-    async def test_nothing_is_held_against_a_crossing(self):
-        """A proposal travels at the speed of the link, and both ends
-        re-propose before probing at a new cadence."""
-        node = _node()
-        peer = _link(node)
-        await _propose(node, peer, 500, 2000, 5000, 10000)
-        node._note_announced_cadence(peer, 50)          # inside the grace
-        assert peer.ka_outside == 0
-
-    async def test_a_peer_that_has_agreed_nothing_is_judged_by_nothing(self):
-        node = _node()
-        peer = _link(node, speaks=None)
-        node._note_announced_cadence(peer, 1)
-        assert peer.ka_outside == 0 and peer.ka_next_ms == 1
-
-    async def test_honouring_a_request_clears_it(self):
-        node = _node()
-        node.set_keepalive_bounds(slow_max_ms=60000)
-        peer = _link(node)
-        await _propose(node, peer, 100, 1000, 15000, 60000)
-        self._armed(node, peer)
-        peer.ka_asked_ms, peer.ka_asked_at = 45000, time.monotonic() - 60
-        node._note_announced_cadence(peer, 50000)
-        assert peer.ka_asked_ms is None and peer.ka_ignored == 0
-
-    async def test_announcing_the_floor_refuses_a_request_without_a_finding(self):
-        """"I want the fast lane back", said out loud and inside the accord."""
-        node = _node()
-        node.set_keepalive_bounds(slow_max_ms=60000)
-        peer = _link(node)
-        await _propose(node, peer, 100, 1000, 15000, 60000)
-        self._armed(node, peer)
-        peer.ka_asked_ms, peer.ka_asked_at = 45000, time.monotonic() - 60
-        node._note_announced_cadence(peer, peer.ka_accord.fast_ms)
-        assert peer.ka_asked_ms is None and peer.ka_ignored == 0
-
-    async def test_a_third_cadence_is_a_finding(self):
-        """Rule K2: neither the cadence asked for nor the announcement that
-        refuses it."""
-        node = _node()
-        node.set_keepalive_bounds(slow_max_ms=60000)
-        peer = _link(node)
-        await _propose(node, peer, 100, 1000, 15000, 60000)
-        self._armed(node, peer)
-        peer.ka_asked_ms, peer.ka_asked_at = 45000, time.monotonic() - 60
-        node._note_announced_cadence(peer, 20000)
-        assert peer.ka_ignored == 1
-        assert peer.ka_asked_ms is None      # counted once; asking re-arms it
-
-    async def test_a_request_just_made_is_given_time_to_arrive(self):
-        node = _node()
-        node.set_keepalive_bounds(slow_max_ms=60000)
-        peer = _link(node)
-        await _propose(node, peer, 100, 1000, 15000, 60000)
-        self._armed(node, peer)
-        peer.ka_asked_ms, peer.ka_asked_at = 45000, time.monotonic()
-        node._note_announced_cadence(peer, 20000)
-        assert peer.ka_ignored == 0 and peer.ka_asked_ms == 45000
+async def test_a_cadence_outside_the_accord_is_noted_and_held_against_nobody():
+    node = _node()
+    node.logs.start()
+    peer = _link(node)
+    await _propose(node, peer, 500, 2000, 5000, 10000)
+    peer.ka_accord_at = time.monotonic() - _KA_GRACE - 1.0
+    node._note_announced_cadence(peer, 50)
+    assert peer.ka_next_ms == 50 and peer._malformed == 0
+    assert node.abuse_status()["nodes"] == []
+    await node.stop()
 
 
 # ---------------------------------------------------------------------------
@@ -1257,7 +1194,7 @@ class TestANewerBuildIsNotAnOffender:
         await node._handle_ka_propose(peer, Packet.create(
             KA_PROPOSE, TARGET.raw, b"\xff" * 20,
             _KA_BOUNDS.pack(200, 1000, 15000, 20000) + b"\x00" * 8))
-        assert peer._malformed == 0 and peer.ka_impossible == 0
+        assert peer._malformed == 0
         assert peer.ka_window.fast_min == 200
         await node.stop()
 

@@ -17,6 +17,7 @@ import asyncio
 import time
 
 from .. import features
+from ..conduct import REFUSED_HERE
 from ..ip_utils import source_key
 from ..node_id import NodeID
 from ..packet import Packet
@@ -44,6 +45,7 @@ _WHY = {
     ex.R_BANNED: "this machine is banned from the network",
     ex.R_NOT_MEMBER: "it does not recognise this machine as a member",
     ex.R_TOO_OLD: "it no longer accepts this version",
+    ex.R_REFUSED: "it refuses this machine for a while",
 }
 _CODES = {Reason.BANNED: ex.R_BANNED}
 
@@ -91,7 +93,8 @@ class SealingMixin:
     async def _refuse(self, peer, code: int) -> None:
         """Tell them, then close. Sealed once somebody proved something; before
         that only for the reasons that are a hint for a display."""
-        self._note_refusal(_WHY[code] + " (said to it)", peer)
+        self._note_refusal(REFUSED_HERE if code == ex.R_REFUSED
+                           else _WHY[code] + " (said to it)", peer)
         if peer in self._peers:
             self._peers.remove(peer)
 
@@ -125,6 +128,8 @@ class SealingMixin:
     async def _on_resp(self, peer, going: LinkExchange, msg: bytes) -> None:
         who = going.side.on_resp(msg)
         peer.answered_as = NodeID.from_public_key(who.pub)
+        if self._conduct.refused(peer.answered_as):
+            raise ex.Denied(REFUSED_HERE)
         if peer.proof is not None:              # a witness: that was the question
             if not peer.proof.done.done():
                 peer.proof.done.set_result(True)
@@ -224,8 +229,8 @@ class SealingMixin:
         # From here on they proved an identity, or the code: answers are sealed.
         peer.sealed = SealedLink(going.side.root_key, False, peer.ordered)
         their_id = NodeID.from_public_key(who.pub)
-        if self._reputation.is_hostile(their_id):
-            return self._end_exchange(peer, "this node is held as hostile here")
+        if self._conduct.refused(their_id):
+            return await self._refuse(peer, ex.R_REFUSED)
         update, bundle = b"", None
         if going.hosted is not None:
             try:
@@ -317,8 +322,11 @@ class SealingMixin:
 
     def _sealed_up(self, peer, going: LinkExchange, how: str) -> None:
         who = going.who
+        their_id = NodeID.from_public_key(who.pub)
+        if self._conduct.refused(their_id):     # since it was asked, on another link
+            return self._end_exchange(peer, REFUSED_HERE)
         peer.pending_challenge = None
-        peer.authenticated_id = NodeID.from_public_key(who.pub)
+        peer.authenticated_id = their_id
         peer.dsa_pub, peer.credential = who.pub, who.credential
         peer.session = peer.sealed
         peer.judge_at = going.verdict.expires_at if going.verdict else None

@@ -33,7 +33,6 @@ class _FakePeer:
         self.authenticated_id = NodeID(os.urandom(20))
         self.session = object()
         self.sent = []
-        self.tarpit_until = 0.0
         self.features = None        # announced nothing: the classic set
         self.agreed = None
 

@@ -304,7 +304,7 @@ Three rules, and they are load-bearing:
    happens *before* anybody has proved anything, so a name that could weaken
    something would be the way in. What is negotiated is only which **optional
    messages** are worth sending — the gossip planes, the directory, renewal,
-   revocation, abuse reports, the keepalive accord, multi-link operation,
+   revocation, the keepalive accord, multi-link operation,
    releases — and which of two equally strong hashes a link's
    `msg_id` is sent under (below). A test asserts no feature name reads like a
    check.
@@ -416,235 +416,117 @@ wherever a grant is checked, so "holds `full`" and "holds everything" cannot be
 two answers. The question to ask before granting it is the charter's: *what
 would they do with this?* — everything this node can do, to it and through it.
 
-## Noise is charged to whoever sent it, not to the socket it arrived on
-
-`AGENTS.md` is explicit: *counted per identity, not per link — a peer that
-reconnects to shed an exhausted count is the whole point of counting.* Every
-violation in this product went through `MeshNode._charge_abuse`, which charges
-the link **and** the node's reputation book — every one except the first gate of
-all. A frame that would not *decode* was counted by `_Peer.note_abuse`, on the
-link, and nowhere else.
-
-So an authenticated peer could send noise up to the cut, reconnect, and begin
-again, indefinitely, with its standing never moving — which is exactly the
-sentence above, describing the one path it did not cover. The receive loop now
-tells the node through `_Peer.on_abuse`, hung there by `MeshNode._new_peer`, and
-`_charge_abuse` is expressed in terms of the same call rather than repeating it.
-A peer with no identity is still charged on the link alone, because there is
-nothing else to charge.
-
-**And only for what it answers for.** A record that does not verify is charged to
-the link it came down when it is of a direct type, which that peer re-sent in its
-own name after checking it (`_charge_author`). A routed packet is carried without
-being read, and its `src_id` is only a claim: nobody is charged for it. Nine bad
-records from a third party used to get an honest relay cut off.
-
-## Refusing a node all the way back (`stop_relay.py`)
-
-A node this one no longer serves — suspect or worse, the line `_tarpit` draws
-for a direct link — used to be refused only on a direct link. Through a relay,
-everything it sent arrived, was decrypted and handed on, and every relay on the
-path paid for traffic the destination had already decided to refuse.
-
-- **Dropped on the header.** `_refuse_routed` runs in `_handle_packet` before
-  the replay key is hashed, before anything is forwarded or decrypted: a
-  routed packet *to us* from a node we do not serve is dropped there.
-- **The relay is asked to stop.** The destination signs a `STOP_RELAY` record —
-  "stop relaying *that node* to *me*", for `_STOP_RELAY_TTL` (at most
-  `stop_relay.MAX_TTL`) — and sends it on the link that delivered the packet,
-  once per (node, link), renewed before it runs out.
-- **The request goes back along the path.** A relay holding the rule drops
-  matching packets as they arrive and hands the *same signed record* to the
-  link that fed them, once per link; that relay does the same. The rule is
-  re-stamped at each hop like a revocation, but it is the destination's
-  signature that a relay checks.
-- **It speaks only for the destination's own inbox.** A relay honours a record
-  for the key that signed it and nobody else, so nobody can have a node cut off
-  from anybody but themselves; and a relay never refuses to relay on its own
-  opinion of a node — only on a destination's request. Hearsay stays hearsay.
-- **Refusing is suspect.** A link that announced `stoprelay` and is still
-  delivering the refused traffic `_STOP_RELAY_GRACE` after being asked is
-  charged `_STOP_RELAY_REFUSAL_WEIGHT` by the node that asked — once per rule
-  and link, and on what it saw itself. A node that never announced the plane is
-  never sent a request and never judged for one.
-- **Bounded**: requests per link (`_STOP_RELAY_RATE_*`), rules per destination
-  (`_STOP_RULES_PER_DST`) and in all (`_STOP_RULES_MAX`); a full table forgets
-  its oldest rule rather than refusing a new one, since a refusal would get an
-  honest relay charged. `parse` never raises.
-
-## Zero trust: being in the network is not being trusted
-
-Source: `reputation.py`, `accusation.py`, and `MeshNode.report_abuse`.
+## Being in the network is not being trusted (`conduct.py`)
 
 A membership says an issuer vouched for an identity **once**. It says nothing
 about how that identity behaves afterwards, and an authenticated peer is exactly
-the adversary the threat model names — a relay that alters, replays, amplifies
-or floods. The only answer used to be `_Peer.note_abuse`, which counts frames a
-*link* could not decode and cuts that link: right as far as it goes, and it goes
-one hop. It forgets everything when the socket closes, so reconnecting shed the
-count; it cannot hear what an application saw; and it cannot tell one node
-holding four links from four nodes.
+the adversary the threat model names. What a node does about it is two things,
+both its own, both in memory, and neither of them said to anybody else.
 
-### Who decides what
+### A budget: how often we work for one node
 
-- **The applications own the thresholds.** Only chat knows what too many
-  messages is, only fleet knows what too many commands is. Each judges by its
-  own numbers and reports the sender — in-process through
-  `MeshNode.report_abuse`, or from another process through the connector's
-  `_ABUSE` frame, where the app id comes from the session and never the frame,
-  as for the drawer and the per-app DHT. `app_guard.AppGuard` is that loop
-  written once with the reporting attached, so each app stops writing it
-  slightly differently and stops forgetting the report — two of the three did.
-  Its limits are **per kind**, not one bucket: a typing notice and a file offer
-  are not comparable, and a shared ceiling sized for the loudest hands that same
-  allowance to the expensive ones. The numbers stay the app's.
-- **The node owns what the reports add up to.** Weighing one app's complaint
-  against another's is not something one app can do. Thresholds live in
-  `nmesh.conf` (`abuse_suspect`, `abuse_hostile`, `abuse_halflife`,
-  `no_abuse_gossip`) — a node on a hostile link and a node among machines its
-  operator installed want different numbers, and neither is one the code can
-  guess. Those four settings are the **source** for `reputation.py`'s defaults,
-  which read them back out rather than keeping a second copy.
-- **Nothing is reported about ourselves**: a bug in an app must never make a
-  node stop serving its own operator.
-- One report is never on its own decisive (`MAX_WEIGHT`, strictly below
-  `abuse_suspect` — when the two were equal, the strongest thing an app could
-  say landed exactly on the line and the first decay tick put it back under).
-  Evidence **fades** on a half-life, so a node that misbehaved once and then
-  behaved comes back with nobody doing anything.
+`Budget` counts one kind of message per node and per window (`_within_budget`,
+one table for every kind, `_BUDGET_TRACKED` entries). Past the ceiling the message
+is dropped, the log says so once a minute, and **nothing is held against anybody**:
+an honest node can be busy, and a hub is. The key is the authenticated identity
+where there is one, the remote address before that (`_rate_key`), so a fresh link
+does not give a fresh budget. The ceilings stay per kind (`_*_RATE_MAX`): the kinds
+are not comparable, and one shared count would let the cheapest spend what the
+others need.
 
-### What an accusation may not do
+### A count: what a correct node never does
 
-This is the dangerous part. If hearsay alone could get a node cut off, anybody
-able to speak on the mesh could cut anybody off it — a censorship primitive with
-a reputation label on it. So evidence lands in two buckets and they are not
-equal:
+`Conduct` keeps one number per identity, of things a correct node never does, seen on a
+sealed link:
 
-- **direct** — what we saw ourselves, plus a witness the *operator* designated
-  (`console_add_witness`; the natural entries are the Fleet operators this node
-  is enrolled with, which is already where "I trust this specific node" lives).
-  Only this bucket can reach hostile.
-- **rumour** — ordinary members of our own network accusing. Never counted as
-  how many *times*: repeating an accusation is free to send, so counting
-  repetitions would price the mechanism at whatever the loudest node feels like
-  paying. And no longer counted as how many *members* either — see below.
-  Hard-capped strictly below the **suspect** threshold, so a swarm can bring a
-  node to the edge of the judgement and never past it.
+| What is counted | Why it is certain | Where |
+|---|---|---|
+| a frame that opens under the link's own key and holds no packet | only the far end has that key | `_Peer._loop` |
+| a message too short to be what it says, or that carries what it may not | longer is a newer build, and is read | handlers, `_charge_abuse` |
+| a signed record that does not verify, on a plane re-sent in one's own name | an honest relay verifies before passing on | `_charge_author`, `_on_gov` |
+| a piece of a release that is not what was asked for | it answers our own question | `mesh/releases.py` |
+| what an app reports, up to half the limit | the app's word, see below | `report_abuse` |
 
-#### Two things that had to change here, and both were live
+One fault is forgotten every `DRAIN` = 60 s. At `LIMIT` = 32 the identity is
+**refused for `HOLD` = 30 minutes**, and then starts again from nothing:
 
-**The cap was one threshold too high.** It sat just below `hostile`, which read
-as "a swarm can make this node wary but never cut anyone off" — except that
-being wary is what `SUSPECT` *is*: a suspect peer has its traffic dropped and
-its link tarpitted, in silence, which from where it is standing is being cut
-off. Hearsay alone was decisive, and the price was eight certified identities.
-The cap is now `suspect` minus a margin: what we saw ourselves is what carries a
-node over, which is what "hearsay is never authority" was always supposed to
-mean. Rumour still matters, and matters a great deal — it is what makes a single
-first-hand observation enough.
+- every link with it is cut (`_Peer.cut`: what still arrives on one is not read,
+  and it is never chased, `_never_dialled`);
+- no new link is made with it, from either side and in either protocol version,
+  checked as soon as the exchange proves who it is and before anything else is
+  spent on it. It is told so in a sealed `REFUSE` (code 8): the person who runs that
+  machine reads why, in case it is only broken;
+- a routed packet *to us* from it is dropped on its header, whichever relay carried
+  it (`_refuse_routed`). What we hold against a node never decides what we relay to
+  somebody else.
 
-**A verdict reached on hearsay was re-broadcast under our own key.** The
-announcement fired on any crossing of the *combined* standing, so a crowd
-convinced us, we signed their conclusion ourselves, and our neighbours counted
-us as one more independent accuser. One node's opinion became as many as there
-are hops, which is exactly the number the receiver is trying to count.
-Announcing is now decided on the **direct** bucket alone and on its own
-crossing (`MeshNode._maybe_announce`, which only `report_abuse` calls, so
-nothing on the accusation-handling path can reach it). A designated witness is
-believed here as if we had seen it — its word goes in the direct bucket — and is
-still not repeated under our name: our neighbours did not designate it, and to
-them our signature would be a second independent observation of one event.
+The console shows each count, the reason of the last fault and how long a refusal
+lasts, under Advanced, Trust, and `trust.forgive` clears it. The alert board says
+when a machine is refused. A restart forgets everything here: a refusal is shorter
+than most of the reasons to restart, and a file of them would outlive the fault.
 
-#### How many voices a crowd is
+### What is not counted, and why
 
-"How many distinct members" was still the wrong count. It prices a voice at one
-certified identity, and one compromised issuer mints those in an afternoon. What
-makes several observations worth more than one is that they are **independent**,
-so that is what is counted: the most any one *family* says, summed over the
-families. A family is whoever heads that node's line just below a root
-(`CertStore.family`). Two hundred identities minted under
-one issuer are one voice.
+Every false alarm cuts a working machine off, so what is not certain is left out:
 
-Not because they are guilty of anything: a family is not a conspiracy. They are
-simply not two hundred independent observations, and independence is the only
-thing that made counting them mean anything. A node certified **directly** by a
-root is its own family — a root's direct children are as independent as the
-network can make them, each having cost the root a membership — and inserting
-levels buys nothing, because the family is read at the top of the line and not
-at the bottom.
+- **What anybody on the path can write.** A frame that does not open under the
+  link's key is dropped and counted nowhere. One the medium cannot read is counted on
+  the link (`_Peer.note_abuse`, `_MAX_MALFORMED`), which is closed and dialled again;
+  the identity owes nothing. The same count is all there is for a
+  link with no identity, and bounds what a stranger can hold open.
+- **What a relay carried.** A routed packet is passed on without being read, and its
+  `src_id` is only a claim. Nine bad records from a third party used to get an honest
+  relay cut off.
+- **Speed.** That is the budget's.
+- **What a newer version may mean.** A longer message, an unknown type, a signed
+  record of another version, kind or flag (`is_later`, `wire.Later`), and a name with a
+  character this machine's Unicode does not know (`from_a_later_unicode`: the tables
+  come with Python, and a recent emoji had an honest neighbour punished). None is kept.
+  A neighbour updated before this node hands over every record it holds when the link
+  comes up: charged one by one, that alone would refuse it.
+- **What is said on a version-1 link.** Its frames are in the clear, so a message in a
+  machine's name may have been written on the way. The link is counted and closed, the
+  identity is not refused (`_Peer.charge`); a hostile member of a version-1 network can
+  therefore come back, which ends with version 1.
+- **What another node says.** There are no accusations: nothing is announced about a
+  third node and nothing heard about one is listened to. If hearsay could get a node
+  cut off, anybody able to speak could cut anybody off.
 
-Two more ways a voice stops counting, both from the catalogue's F3:
+### An app reports, the node decides
 
-- **Volume.** An accuser that names more than `MAX_SUBJECTS` distinct nodes
-  inside a half-life is not testifying, it is voting. Its later accusations are
-  recorded at nothing — recorded, because the record is what its own reach is
-  counted from, and discarding it would let the flooder drop back under the
-  limit on its next accusation and be believed again. Shown nowhere, because a
-  table listing everybody a flooder named is a console it gets to write.
-- **Retaliation.** Two nodes accusing each other tell us that one of them is
-  lying and nothing about which, so **both** directions stop counting.
-  Symmetric on purpose: treating the later one as the retaliation would make
-  accusing first a shield, which is strictly better than behaving. And a voice
-  already discounted cannot cancel one that counts, or counter-accusing
-  everybody would silence the mesh one honest node at a time. The direct bucket
-  is untouched by any of it — accusing us back may not erase what we watched
-  happen.
+Only chat knows what too many messages is. Each app holds its senders to its own
+limits, **per kind**, drops what goes past them, and reports the sender once per spent
+window: `app_guard.AppGuard` is that loop written once, and the report reaches
+`MeshNode.report_abuse` through the connector's `_ABUSE` frame, where the app id comes
+from the session and never from the frame. What reports add up to is the node's:
 
-An accuser we already hold as suspect counts for nothing. A node we cannot place
-in our own network counts for nothing. An accusation naming *us* is neither
-acted on nor relayed — a node cannot be asked to spread the case against itself,
-and a receiver that did would make every accusation self-amplifying. Records
-carry a timestamp and are refused when stale (`MAX_AGE`) or ahead of us
-(`MAX_SKEW`): an old accusation is a replay, not evidence.
+- on their own they fill at most half the count (`FROM_APPS`), so an app that is
+  wrong, or that lies, turns nobody away. The app has already dropped the messages;
+- nothing is answered: an app that could read the count back would have a probe for
+  how much it can get away with;
+- nothing is ever held against ourselves.
 
-**One statement is absorbed once**, and passed on once, keyed on *what it says*
-— accuser, subject, moment — rather than on its bytes. Two things need it. An
-accusation stays valid for an hour, so a record re-gossiped unconditionally
-circulates between neighbours for that whole hour. And ML-DSA signatures are
-randomised, so signing one statement twice gives two different records: a
-byte-wise check would have stopped the relay loop and nothing else, leaving
-re-signing as a way to be counted again — which for a designated witness, whose
-word counts as direct evidence, was an unbounded score from one statement. The
-digest is claimed **after** the signature verifies, never before, so unsigned
-rubbish cannot evict live entries — the same rule as the app-auth nonce cache.
+### What was here before
 
-### What it costs the accused: as little information as possible
+Up to 0.5.0 this section held a reputation: signed accusations passed between nodes,
+witnesses, families of voices, eight behavioural rules, a silent hold on a link
+before it was let go, and signed requests asking relays to stop carrying a node. On
+a network of a few machines none of the rules could fire usefully, an accusation could
+decide nothing alone, and an honest node caught by the hold saw a dead link that
+nothing explained. The numbers 0x25 and 0x33 and the names `abuse` and `stoprelay`
+are never reused, and a node that still sends them is ignored and not charged. Settings
+of the old thresholds are ignored with a line that says so.
 
-`SUSPECT` **tarpits** the link. Not a close: everything it sends is dropped at
-the top of `_handle_packet`, nothing is answered, no error is returned, and the
-socket stays open and quiet. A node that is disconnected knows the moment it
-happens, changes identity and starts again — so the useful thing to take away is
-not the connection but the feedback. The link is let go after a delay drawn at
-**random** (`_TARPIT_MIN`…`_TARPIT_MAX`), because a fixed one is a message too,
-only slower. `HOSTILE` also refuses a fresh handshake, checked after the two
-SHA-256s that prove which identity is asking and before the post-quantum
-verification, so refusing costs us almost nothing and reconnecting is not a way
-to reset an allowance.
-
-The sweep that lets expired tarpits go rides the keepalive loop rather than a
-task per link: each would sit asleep for minutes holding one of the
-`_MAX_DETACHED` slots the whole node shares, so a flood from many identities
-would starve the fan-outs that budget exists for. **Closing a link is outside
-that budget** (`_spawn_closing`) and is never refused: a link taken out of the
-table whose close was dropped lived on as a ghost. What bounds it is
-`_LINK_CLOSE_TIMEOUT = 10 s` per close, and no link is accepted while
-`_MAX_PEERS` closes are pending.
-
-We say something to the network only about what we saw **ourselves**, at most
-once per node per `_ACCUSE_MIN_GAP` — an accusation is a broadcast, and a node
-under attack must not answer by becoming the flood — and never to the node it
-names: it will find out when its traffic stops being answered, but not from us,
-and not with a timestamp telling it which of the things it tried was noticed.
+**Closing a link is outside the budget of detached tasks** (`_spawn_closing`) and is
+never refused: a link taken out of the table whose close was dropped lived on as a
+ghost. What bounds it is `_LINK_CLOSE_TIMEOUT = 10 s` per close, and no link is
+accepted while `_MAX_PEERS` closes are pending.
 
 ### Equivocation: the one report that needs no trusted messenger
 (`equivocation.py`)
 
-Everything above is about weighing an opinion, and it has to be: an accusation
-is one node's word, and the accuser may simply be lying. That is why rumour is
-capped strictly below the threshold that cuts anybody off.
-
-There is exactly one shape of report that escapes this, and it is worth naming
-because it is the only one. An **equivocation proof** is two records *signed by
+What one node says about another is one node's word, and is not listened to.
+There is exactly one shape of report that escapes this. An **equivocation proof** is two records *signed by
 the same key* that cannot both have been meant:
 
 | Kind | The contradiction | Where it is caught |
@@ -677,7 +559,7 @@ showing the older half second is precisely how an attacker would arrange that.
 What it costs the accused, today, is narrow and deliberate: a watched app is no longer
 installed **unattended** from the record of a node caught contradicting itself, its card
 says so, and the node's activity feed notes it. A human may still install by hand.
-Nothing is cut off and no standing moves: the proof is about one key having lied once,
+Nothing is cut off and no count moves: the proof is about one key having lied once,
 not about how the node behaves on the wire. Both tables are bounded like everything else
 an outsider can grow (`_MAX_EQUIVOCATIONS`). The two directory
 books make room by the rank the node gives (`SignedBook._note_equivocation`): eight free
@@ -695,114 +577,10 @@ What this is **not** is two publishers disagreeing: honest publishers fork by ac
 and a quorum already counts only those who signed the same code. Equivocation is one key
 contradicting *itself*, which no accident produces.
 
-### Behavioural rules (`behaviour.py`)
-
-The core reports what it *sees*; this is what it *notices*. Named rules run over
-counters the links already keep, on the keepalive sweep — the receive loop's
-whole contribution is three integer increments, because a detector that costs
-latency has already done more damage than what it detects.
-
-Five things make it deployable rather than merely clever, and each is structural:
-
-- **A peer is compared to the median of its own transport class.** Absolute
-  thresholds are wrong on every deployment but the one they were tuned on, and
-  they punish the slow medium rather than the bad actor.
-- **A rule that fires on most peers disarms itself** (M1, `UNIVERSAL_SHARE`). If
-  most peers look wrong, we are wrong — our clock, our uplink, our config — and
-  a detector that keeps accusing then turns a local fault into a network-wide
-  fight. The console says a rule went quiet and why, because a detector that
-  goes silent without explaining looks exactly like one with nothing to report.
-- **No rule bans.** Each returns a weight, handed to `report_abuse`; the ledger
-  decides. A rule acting directly would be a rule whose false-positive rate is
-  an outage.
-- **Every rule states what would make it wrong** (`Rule.wrong_when`), and a test
-  asserts it is non-empty: a rule whose honest lookalike cannot be stated is a
-  superstition, and this is how that gets caught rather than argued about.
-- **A condition is charged once, not once per sweep** (M5, `RULE_RECHARGE`).
-  Every rule reads a counter that only goes up, so a rule that becomes true
-  stays true — and the sweep runs every twenty seconds against a ledger that
-  halves every hour. Charged per sweep, a rule worth 1.0 settles around **260**
-  against a hostile threshold of 20: "weak" and "strong" described nothing, and
-  D2 — whose own `wrong_when` says it means nothing on its own — would have cut
-  off a quiet consumer in under seven minutes. One charge per subject per rule
-  per half-life makes a permanently firing rule converge on *twice its weight*,
-  and `test_no_single_rule_can_reach_suspect` asserts that this is below the
-  point where anything happens. "No single rule ever bans" stops being a promise
-  and becomes arithmetic.
-
-Live today: **C1** (used a plane it announced it does not speak — only
-expressible because of the capability negotiation, and counted at zero for a
-peer that announced nothing), **D2** (traffic asymmetry against the group),
-**E1** (answers routing queries mostly with itself), **E2** and **A1** (below),
-and **D5** (below).
-
-**E2 — the peer whose view of the network nobody shares.** A Kademlia round
-already holds several answers to one question, so comparing them costs the
-lookup a set intersection over ids it has in hand and the receive loop nothing
-at all (`MeshNode._note_answer_overlap`). Overlap is measured as a *share* of
-the answer and never as an empty intersection: a peer steering us into a region
-it controls can pad its answer with one id everybody knows, and a test for
-emptiness is cleared by exactly that. Answers smaller than three ids are not
-judged — two honest nodes may name two different closest candidates — and an
-answer that reached us through relays is not charged to the node that signed it,
-because the path handled it too. The honest lookalike, a partitioned mesh,
-answers itself before the disarm has to: a majority that sees a different
-network *is* the median it would be compared against, so nobody is an outlier
-against it.
-
-**A1 — the burst under one signature.** Identities are free; a plausible
-ancestry is not, and the certificate store has always been a graph of who
-vouched for whom. `IssuerBook` keeps, per issuer, a slow average of how many
-subjects it certified that were new to us per sweep, and notices a window far
-beyond that issuer's own rate. Four things decide whether it defends or attacks:
-an issuer is compared to **itself** and never to other issuers (a hobbyist root
-admitting one node a month and a datacentre's admitting thirty a day are both
-correct); joining a network is itself a burst, so an issuer earns the right to
-be judged by being watched over `ISSUER_MATURITY` windows — which is also what
-gives a first-seen issuer no accusation, with no special case for it; a window
-in which an issuer admitted nobody is folded in at zero, or a burst hides behind
-the quiet before it; and it **notifies and never scores**, because the honest
-lookalike is a real deployment rolling out fifty machines on a Tuesday.
-
-An arrival is an `(issuer, subject)` **pair** held in a bounded set until the
-next sweep, and that is where the bound is: a peer that could make us count one
-subject twice — by offering it again after the store's own limits evicted it —
-could otherwise manufacture a burst under any issuer it chose. It can still cost
-that issuer a notice, which is all A1 ever produces.
-
-**D5 — the peer that was already trusted.** Every other rule detects a
-*stranger*. This one detects a compromise of something already accepted, and it
-is the only thing in the trust system that can: an attacker who steals a key
-gets the identity and not the habits. `ProfileBook` keeps a slow exponential
-average of three numbers read off counters already kept — packets per sweep,
-bytes out per byte in, mean inbound packet size — and a break needs *two of the
-three* to move together, because one number wandering is weather. Deltas, never
-totals, or the average flattens and stops noticing; an idle sweep teaches
-nothing, because a peer that said nothing has not changed its habits. It is held
-in memory only: a profile restored from disk would be compared against a network
-that moved on while we were away, so the first sweep back would accuse
-everybody.
-
-Its response class is different, and that is the point. D5 **notifies and never
-scores** — the honest lookalike is "the operator upgraded that machine", and
-scoring it would punish somebody for administering their own fleet. The console
-shows the change and offers the one answer this node cannot work out for itself
-(`console_accept_change`, "that was me"), which drops the notice and the history
-behind it — profile, issuer rate and the rule's charge alike — so what the peer
-does now becomes what it is expected to do. A1 lands in the same place and
-answers to the same button, which is why the console block says "noticed, not
-judged" rather than naming one of the two.
-
-The catalogue of what else is worth measuring, with the anti-rules that must
-never become signals, is [`behaviour-rules.md`](behaviour-rules.md).
-
-`console_forgive` drops everything held against a node. There has to be such a
-thing and it has to be local: every input to this table is a judgement made
-under pressure by software, and some of them will be wrong about somebody's
-node.
+### No table of keys seen first
 
 There is **no TOFU table**. There used to be one (`trust.py`, `NodeID → DSA
-key`), documented here as a live defence, wired to nothing and imported only by
+key`), wired to nothing and imported only by
 its own tests. It could not have helped anywhere it was offered: every identity
 in this tree — a certificate subject, an app-auth assertion, a pseudo claim, an
 app's signer — has its id *derived* from the key presented, so there is no
@@ -1093,16 +871,11 @@ input, it is a name engineered to render as somebody else's. Refusing before
 verifying also means a hostile name costs no signature check.
 
 **A peer that sends one is charged for it.** A claim that is oversized,
-unparseable, badly signed, or non-canonical is counted against the link it came
-on (`_Peer.note_abuse`), and the peer is cut once the count passes
-`_MAX_MALFORMED` — the same counter and the same ceiling as an undecodable
-frame, because it is the same judgement. For an authenticated link "cut" is the
-tarpit above, never a close (`_Peer._muted_instead`, `MeshNode._charge_abuse`):
-a close at the 33rd violation would tell the peer exactly what the tarpit
-withholds. Only a link with no identity is closed on the spot — it has nothing
-to hide that from, and closing is what bounds the links a stranger holds open. An honest relay verifies before
-re-sending, so whoever hands us a bad claim either forged it or forwarded
-without checking; neither is something to absorb quietly.
+unparseable, badly signed or non-canonical is a fault of the identity whose link
+brought it ([above](#a-count-what-a-correct-node-never-does)): an honest relay
+verifies before re-sending, so whoever hands us a bad claim either forged it or
+forwarded without checking. The exception is a character a later Unicode than ours
+may allow: that name is not kept, and nobody is charged.
 
 **A name only moves forward.** Claims carry a timestamp that must strictly
 increase per node id, so a relay replaying an old claim cannot roll somebody

@@ -29,13 +29,9 @@ from .crypto import CryptoIdentity, SessionKey
 from .cert import Certificate, FINGERPRINT_LEN
 from .cert_store import CertStore
 from . import revocation
-from . import stop_relay
 from .revocation import MAX_RECORD as _REVOCATION_MAX
-from . import accusation
-from .accusation import MAX_RECORD as _ACCUSATION_MAX
-from .reputation import (DEFAULT_HALFLIFE, DEFAULT_HOSTILE, DEFAULT_SUSPECT,
-                         HOSTILE, OK, SUSPECT, RateGate, Reputation)
-from . import behaviour
+from .conduct import (LIMIT as FAULT_LIMIT, FALSE_RECORD, FROM_APP, MALFORMED,
+                      REFUSED_HERE, Budget, Conduct, RateGate)
 from . import features
 from . import mlo
 from .features import MAX_RECORD as _FEATURES_MAX
@@ -70,6 +66,7 @@ from .pkg_dir import (PackageBook, PackageDirError, PackageStore,
                       KIND_APP as _PKG_APP,
                       build_record as _pkg_build, tarball as _pkg_tarball,
                       parse_record as _pkg_parse,
+                      is_later as _pkg_is_later,
                       entry_key as _pkg_entry_key,
                       encode_records as _pkg_encode,
                       decode_records as _pkg_decode,
@@ -79,11 +76,12 @@ from .pkg_dir import (PackageBook, PackageDirError, PackageStore,
                       identity_id as _pkg_identity_id,
                       source_digest as _pkg_source_digest,
                       canonical_name as _pkg_canonical_name)
-from .pseudo import canonical as _pseudo_canonical, fold as _pseudo_fold
+from .pseudo import (canonical as _pseudo_canonical, fold as _pseudo_fold)
 from .pseudo_dir import (PseudoBook, MAX_CLAIM as _MAX_CLAIM, dir_key as _dir_key,
                          dir_keys as _dir_keys,
                          build_claim as _dir_build_claim,
                          parse_claim as _dir_parse_claim,
+                         is_later as _dir_is_later,
                          encode_claims as _dir_encode, decode_claims as _dir_decode,
                          PseudoDirError)
 from .uri import _validate_uri, uri_scheme, _MAX_URI_LEN, _MAX_ADDRESSES
@@ -172,10 +170,6 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
                  release_dir: str | None = None,
                  pseudo: str | None = None,
                  dht_max_bytes: int | None = None,
-                 abuse_suspect: float = DEFAULT_SUSPECT,
-                 abuse_hostile: float = DEFAULT_HOSTILE,
-                 abuse_halflife: float = DEFAULT_HALFLIFE,
-                 gossip_abuse: bool = True,
                  update_check_minutes: int = 5,
                  update_when_active: bool = False) -> None:
         if identity_path:
@@ -204,7 +198,6 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
         self._autonat_rounds: int = 0
         self._autonat_at: float = float("-inf")
         self._autonat_asked: OrderedDict[bytes, float] = OrderedDict()
-        self._reach_probe_rate: OrderedDict[bytes, tuple] = OrderedDict()  # _rate_key(peer)->(n,win)
         self._reach_dials_active = 0                   # concurrent dial-backs (bounded)
         # (peer id, scheme) -> (expiry, port, asked at): probes we sent and are
         # still willing to believe an answer to. See _note_reach_probe.
@@ -220,43 +213,15 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
         self._cert_store = (CertStore.load(cert_store_path, self._id)
                             if cert_store_path else CertStore(self._id))
         self._cert_store.add(self._identity.self_signed_cert())
-        # What this node thinks of the nodes it talks to. A membership says an
-        # issuer vouched for an identity once; it says nothing about how that
-        # identity behaves afterwards, and an authenticated peer is precisely
-        # the adversary the threat model names. See `reputation.py`.
-        self._reputation = Reputation(suspect=abuse_suspect,
-                                      hostile=abuse_hostile,
-                                      halflife=abuse_halflife)
-        # Nodes whose accusations count as if we had seen it ourselves. Empty by
-        # default and only ever filled by a local decision — the natural entries
-        # are the operators this node is enrolled with in Fleet, which is where
-        # "I trust this specific node" already lives.
-        self._witnesses: set[bytes] = set()
-        self._accusations_sent: OrderedDict[bytes, float] = OrderedDict()
-        self._abuse_rate: OrderedDict[bytes, tuple] = OrderedDict()
-        # Accusations already absorbed, by digest. This is what makes the
-        # epidemic terminate — and what stops one record being counted twice,
-        # which for a designated witness would otherwise be an unbounded score
-        # from a single signature replayed all hour.
-        self._abuse_seen: OrderedDict[bytes, None] = OrderedDict()
-        self._gossip_abuse = gossip_abuse
+        # What a node may ask of us, and what is held against one that misbehaves
+        # (`conduct.py`). A membership says an issuer vouched for an identity
+        # once; it says nothing about how that identity behaves afterwards.
+        self._budget = Budget(_BUDGET_TRACKED)
+        self._conduct = Conduct()
         # How often this node asks after the apps it watches, and whether it
         # does while nobody is here (a phone in a pocket).
         self._update_check_seconds = max(0, int(update_check_minutes)) * 60
         self._update_when_active = bool(update_when_active)
-        # The behavioural rules, run on the keepalive sweep. Holds no per-peer
-        # state: the counters live on the links, and a second place for a peer's
-        # history would be a second answer.
-        self._behaviour = behaviour.BehaviourWatch()
-        # (node id, rule) → what to show the operator. Bounded and
-        # de-duplicated: a habit change stays visible for as long as the old
-        # average survives, and a notice repeated every sweep is one nobody
-        # reads.
-        self._behaviour_notices: OrderedDict[tuple, dict] = OrderedDict()
-        # (issuer, subject) pairs first seen since the last sweep — rule A1's
-        # only input, and drained by it. A set, so one subject counts once
-        # however many times it is offered.
-        self._cert_arrivals: set[tuple[bytes, bytes]] = set()
         self._seen_msgs = SeenSet(_MSG_DEDUP_MAX)
         self._data_queue: asyncio.Queue[tuple[NodeID, bytes]] = asyncio.Queue(
             _MAX_DATA_QUEUE)
@@ -335,7 +300,6 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
                           if app_store_dir else None)
         apps_dir = os.path.join(app_store_dir, "apps") if app_store_dir else None
         self._installed = InstalledApps(installed_path, apps_dir)
-        self._catalog_rate: OrderedDict[bytes, tuple] = OrderedDict()  # _rate_key(peer)->(n,win)
         # Whose apps this operator chose (`app_publishers.py`).
         self._publishers = AppPublishers(
             os.path.join(release_dir, "publishers.json") if release_dir else None)
@@ -353,7 +317,6 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
         # Echoes we have answered, per identity, per window. The speedtest is
         # the one plane whose purpose is to spend a link, so the side being
         # measured keeps its own ceiling and the side measuring cannot raise it.
-        self._speed_rate: OrderedDict[bytes, tuple] = OrderedDict()
         self._speed_seen: OrderedDict[bytes, float] = OrderedDict()
         # The same count kept by the side measuring, per target: see
         # _speed_spend.
@@ -365,8 +328,6 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
         self._pseudo = ""
         self._pseudo_claim: bytes | None = None
         self._pending_dir: dict[bytes, asyncio.Future] = {}   # query_id -> future
-        self._dir_rate: OrderedDict[bytes, tuple] = OrderedDict()      # _rate_key(peer)->(n,win)
-        self._pseudo_rate: OrderedDict[bytes, tuple] = OrderedDict()   # _rate_key(peer)->(n,win)
         # Packages: who publishes what, findable by name and by node. Same
         # shape as the pseudo book above, and for the same reason — a record is
         # signed by the key it names, so a stranger's is safe to hold and
@@ -377,9 +338,6 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
         self._standing_until = 0.0
         self._package_records: dict[bytes, bytes] = {}   # ours, by entry id
         self._pending_pkg: dict[bytes, asyncio.Future] = {}
-        self._pkg_rate: OrderedDict[bytes, tuple] = OrderedDict()
-        self._revoke_rate: OrderedDict[bytes, tuple] = OrderedDict()
-        self._e2e_rate: OrderedDict[bytes, tuple] = OrderedDict()
         # Oldest window first: an entry keeps its place while it counts.
         self._e2e_sender_rate: OrderedDict[tuple, tuple] = OrderedDict()
         self._detached: set = set()   # fire-and-forget tasks, bounded
@@ -526,12 +484,9 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
         self._ka_configured = mlo.Bounds()
         # Cadence requests, metered per link like every other plane that costs
         # the receiver something.
-        self._ka_request_rate: OrderedDict[bytes, tuple] = OrderedDict()
         self._transport_balance: int = _BALANCE_DEFAULT
         # Background route acquisitions started from a receive loop (bounded).
         self._deferred_routes: set = set()
-        self._query_rate: OrderedDict[bytes, tuple] = OrderedDict()  # _rate_key(peer)->(n,win)
-        self._store_rate: OrderedDict[bytes, tuple] = OrderedDict()
         self._last_announced: tuple[str, ...] | None = None
         # `advertised_uris` memoised on the three lists it derives from. See
         # there for why the key is the whole of the input and not a flag.
@@ -541,12 +496,6 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
         self._announce_tasks: set = set()
         # Per-target cooldown for relayed→direct path upgrade attempts
         self._upgrade_last: OrderedDict[NodeID, float] = OrderedDict()
-        # Stop-relay (`stop_relay.py`). As a relay: (blocked src, destination)
-        # -> the rule a destination signed. As a destination: (blocked src,
-        # the node that delivered it) -> when we asked. Both bounded.
-        self._stop_rules: OrderedDict[tuple[bytes, bytes], dict] = OrderedDict()
-        self._stops_asked: OrderedDict[tuple[bytes, bytes], dict] = OrderedDict()
-        self._stop_rate: OrderedDict[bytes, tuple] = OrderedDict()
         self._started_at = time.monotonic()
         # A join in progress (`mesh/invites.py`)
         self._join_task: asyncio.Task | None = None
@@ -1261,9 +1210,7 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
     # abuse here.
 
     def _speed_allowed(self, peer: '_Peer') -> bool:
-        return self._gossip_allowed(self._speed_rate, peer,
-                                    _SPEED_WINDOW, _SPEED_MAX_PER_WINDOW,
-                                    plane="speed")
+        return self._within_budget(peer, "speed", _SPEED_MAX_PER_WINDOW, _SPEED_WINDOW)
 
     async def _handle_speed_probe(self, peer: _Peer, packet: Packet) -> None:
         """Answer one probe with exactly what it carried, or answer nothing."""
@@ -1273,9 +1220,11 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
             return
         if packet.dst_id != self._id.raw:
             return          # not addressed to us: never reflected onward
-        if not packet.payload or len(packet.payload) > _SPEED_CHUNK:
+        if not packet.payload:
             self._charge_abuse(peer)
             return
+        if len(packet.payload) > _SPEED_CHUNK:
+            return          # a newer build may load a link with more
         if not self._speed_allowed(peer):
             return          # silently: a peer told it hit a ceiling learns it
         await peer.send(Packet.create(SPEED_ECHO, self._id.raw,
@@ -1610,8 +1559,8 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
           on costing one wake-up every twenty seconds. One interval could serve
           either of those, never both.
         - **The sweep stays on `_LINK_KEEPALIVE_INTERVAL`.** Reaping the silent,
-          expiring tarpits, re-forming the bundles and judging behaviour are
-          per-*node* work with nothing to do with how fast one link is probed,
+          re-forming the bundles and noting the failing links are per-*node*
+          work with nothing to do with how fast one link is probed,
           and running them ten times a second would make MLO cost more than what
           it buys.
 
@@ -1622,7 +1571,7 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
         job = self._activity.register(
             "keepalive",
             "probes each link on the cadence that link negotiated, then reaps"
-            " the silent ones, re-forms the bundles and sweeps behaviour",
+            " the silent ones and re-forms the bundles",
             "each link's own due time, a 20 s sweep timer, and the keepalive"
             " wake-up")
         next_sweep = time.monotonic() + _LINK_KEEPALIVE_INTERVAL
@@ -1637,8 +1586,8 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
             for peer in peers:
                 if peer.authenticated_id is None or peer.session is None:
                     continue
-                if peer.tarpit_until:
-                    continue     # a tarpitted link is not kept alive, only held
+                if peer.cut:
+                    continue
                 # A probe nobody answered is charged as lost rather than left
                 # pending: the recent window is what benches a bundle member,
                 # and a window that only ever grows by *answers* reads a link
@@ -1674,7 +1623,6 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
                 self._reap_silent_links()
                 self._prune_idle_links()
                 self._reap_mute_accepted()
-                self._reap_expired_tarpits()
                 self._update_bundles()
                 self._rebalance_probe_floor()
                 self._apply_traffic_profiles()
@@ -1684,7 +1632,6 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
                     # Here and not where they are named: that also runs from
                     # the console's thread, and an asyncio event is the loop's.
                     self._links_wakeup.set()
-                self._behaviour_sweep()
                 # Only nudge maintenance while it is still finding things. A
                 # mesh smaller than the floor is below it permanently, and
                 # nudging every keepalive there means a certificate-carrying
@@ -1727,7 +1674,7 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
         for peer in self._peers:
             if peer.authenticated_id is None or peer.session is None:
                 continue
-            if peer.tarpit_until:
+            if peer.cut:
                 continue
             if peer.ka_due < soonest:
                 soonest = peer.ka_due
@@ -2157,10 +2104,9 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
         return wanted / 1000.0
 
     def _note_announced_cadence(self, peer: '_Peer', next_ms: int) -> None:
-        """A peer said when its next probe is due. Rules K1 and K2 read this.
-
-        Runs in the receive loop, so it sets one integer and bumps at most one
-        counter — nothing is computed, nothing is sent, nothing is decided."""
+        """A peer said when its next probe is due. Outside the window we agreed on, it is said in the
+        log and nothing is held against anybody: what we do with it is bounded
+        by the accord whatever it says."""
         peer.ka_next_ms = int(next_ms)
         if peer.ka_accord is None:
             return          # nothing agreed: there is nothing to be outside of
@@ -2169,50 +2115,18 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
         if now - peer.ka_accord_at < _KA_GRACE:
             return          # the accord just moved; a crossing is not a lie
         if not mlo.inside(next_ms, window):
-            peer.ka_outside += 1
             self._log_throttled(("ka-outside", self._serial(peer)),
                                 "a peer announced a cadence outside the accord",
                                 level=logbook.WARN, topic="keepalive",
                                 node=self._short_id(peer.authenticated_id),
                                 link=self._label(peer), next_ms=int(next_ms),
                                 window=f"{window[0]}..{window[1]}")
-            return
-        if peer.ka_asked_ms is None:
-            return
-        if next_ms >= peer.ka_asked_ms:
-            peer.ka_asked_ms = None                 # honoured
-        elif next_ms <= window[0]:
-            # The one refusal the protocol allows: "I want the fast lane back",
-            # said out loud and inside the accord. It cancels the request.
-            peer.ka_asked_ms = None
-        elif now - peer.ka_asked_at >= _KA_GRACE:
-            # Neither the cadence we asked for nor the announcement that
-            # refuses it. Counted once — asking again is what re-arms it.
-            peer.ka_ignored += 1
-            peer.ka_asked_ms = None
 
     def _ka_negotiation_allowed(self, peer: '_Peer') -> bool:
-        """Per-link valve on the keepalive negotiation plane.
-
-        Every other plane that makes us change what we do on a peer's say-so
-        has one. This one is four bytes in and a change of cadence out, which
-        makes it the cheapest thing here to send and among the more annoying to
-        receive."""
-        now = time.monotonic()
-        for key in [k for k, (_, ws) in self._ka_request_rate.items()
-                    if now - ws > _KA_REQUEST_WINDOW]:
-            del self._ka_request_rate[key]
-        while len(self._ka_request_rate) > _MAX_PEERS:
-            self._ka_request_rate.popitem(last=False)
-        key = self._rate_key(peer)
-        count, started = self._ka_request_rate.get(key, (0, now))
-        if now - started > _KA_REQUEST_WINDOW:
-            count, started = 0, now
-        if count >= _KA_REQUEST_MAX:
-            self._ka_request_rate[key] = (count, started)
-            return False
-        self._ka_request_rate[key] = (count + 1, started)
-        return True
+        """Four bytes in and a change of cadence out: the cheapest thing here to
+        send, and among the more annoying to receive."""
+        return self._within_budget(peer, "keepalive", _KA_REQUEST_MAX,
+                                   _KA_REQUEST_WINDOW)
 
     async def _announce_keepalive(self, peer: '_Peer') -> None:
         """Tell one link what cadences this node can work with. Never fatal."""
@@ -2240,11 +2154,7 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
         declared = _KA_BOUNDS.unpack_from(packet.payload, 0)
         if not mlo.well_formed(*declared):
             # A mode whose floor is not below its ceiling, or a "fast" mode
-            # slower than the "slow" one: claims that cannot be true. Counted
-            # (rule K3) and the proposal dropped — adopting a declaration we
-            # have just called impossible would be the accusation and the
-            # compliance in one breath.
-            peer.ka_impossible += 1
+            # slower than the "slow" one: it cannot be true. Not adopted.
             self._log_throttled(("ka-impossible", self._serial(peer)),
                                 "keepalive window refused: it cannot be true",
                                 level=logbook.WARN, topic="keepalive",
@@ -2278,8 +2188,6 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
         ends, and a peer that says it and does not close costs us nothing."""
         if peer.authenticated_id is None or peer.session is None:
             return
-        if packet.payload:
-            return self._charge_abuse(peer)         # it carries nothing
         peer.released = True
 
     async def _handle_ka_request(self, peer: '_Peer', packet: Packet) -> None:
@@ -2324,8 +2232,6 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
                                           _KA_WANTED.pack(wanted)))
         except Exception:
             return False
-        peer.ka_asked_ms = wanted
-        peer.ka_asked_at = time.monotonic()
         return True
 
     # -----------------------------------------------------------------------
@@ -2359,7 +2265,7 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
         awake is `mlo_active`'s."""
         if peer.authenticated_id is None or peer.session is None:
             return False
-        if peer.probation or peer.tarpit_until:
+        if peer.probation or peer.cut:
             return False
         if not self.peer_announces(peer, features.MLO):
             return False
@@ -3412,7 +3318,6 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
                     answered.add(node_id)
                 else:
                     self._routing.note_unanswered(node_id)
-            self._note_answer_overlap(candidates, results)
             for r in results:
                 if isinstance(r, list):
                     for entry in r:
@@ -3441,51 +3346,6 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
                 break
             best_answered = closest
         return sorted(shortlist, key=lambda n: target.distance(n))
-
-    def _note_answer_overlap(self, asked, results) -> None:
-        """Rule E2: whose answer to this question shared almost nothing with
-        anybody else's.
-
-        Only ever asked once a round has already gone out to several peers, so
-        it costs the lookup nothing it was not already doing: the answers are in
-        hand and the comparison is a set intersection over at most a few dozen
-        ids, on the timer of a lookup rather than of a packet.
-
-        Three restrictions, all of them about accusing the right node:
-
-        *An answer of fewer than `MIN_ANSWER_SIZE` ids is not judged.* Two
-        honest nodes may name two different closest candidates, and there is
-        nothing to disagree about yet.
-
-        *Only a peer we hold a direct link to is counted.* An answer that
-        reached us through relays was handled by nodes other than the one that
-        signed it, and charging the far end for what the path did would name
-        whoever is innocent.
-
-        *Overlap is measured as a share, not as emptiness.* A peer steering us
-        into a region it controls can always pad its answer with one id
-        everybody knows, and a test for an empty intersection is cleared by
-        exactly that."""
-        answers = [(node_id, {e.node_id for e in entries})
-                   for node_id, entries in zip(asked, results)
-                   if isinstance(entries, list) and entries]
-        if len(answers) < 2:
-            return          # one answer is not disjoint from anything
-        for index, (node_id, mine) in enumerate(answers):
-            if len(mine) < behaviour.MIN_ANSWER_SIZE:
-                continue    # two nodes may legitimately name two closest ids
-            peer = self._link_to(node_id)
-            if peer is None or peer.authenticated_id is None:
-                continue
-            others: set = set()
-            for other, (_id, theirs) in enumerate(answers):
-                if other != index:
-                    others |= theirs
-            if not others:
-                continue
-            peer.answers_judged += 1
-            if len(mine & others) / len(mine) < behaviour.DISJOINT_OVERLAP:
-                peer.answers_disjoint += 1
 
     async def bootstrap(self) -> None:
         """Kademlia join: advertise own addresses then iteratively populate routing table."""
@@ -4914,8 +4774,7 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
         and an invite link carries the code it was opened with."""
         peer = _Peer(transport, is_client_side=is_client_side)
         peer.on_dead = on_dead if on_dead is not None else self._reap_peer
-        peer.on_abuse = self._charge_identity_abuse
-        peer.on_overflow = self._tarpit
+        peer.on_abuse = self._charge_identity
         peer.on_broken = self._drop_failed_peer
         peer.on_refused = self._note_busy_link
         peer.on_slow = self._on_slow_handler
@@ -5330,8 +5189,6 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
             # a node cannot know in advance which problem somebody will want to
             # have been told about (`src/alerts.py`).
             "alerts": section("alerts", lambda: self.alerts.status(),
-                               {}),
-            "behaviour": section("behaviour", lambda: self.behaviour_status(),
                                {}),
             "reachability": section("reachability", lambda: self.reachability(),
                                {}),
@@ -6066,33 +5923,10 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
 
     def _cert_add(self, cert: Certificate) -> bool:
         """Take one certificate and mark the store for writing."""
-        self._note_cert_arrival(cert)
         ok = self._cert_store.add(cert)
         if ok:
             self._note_cert_change()
         return ok
-
-    def _note_cert_arrival(self, cert: Certificate) -> None:
-        """Rule A1: one issuer admitted one subject we had never heard of.
-
-        Asked before the store is touched, because "new" means new *to us* and
-        a subject is only new once. One dict lookup and one set add — this sits
-        on the path that absorbs a routing answer, and the whole point of the
-        behavioural layer is that it costs the hot path integers.
-
-        A pair rather than a counter, and that is the bound: a peer that could
-        make us count the same subject twice — by handing it back after the
-        store's own limits evicted it — could manufacture a burst under any
-        issuer it liked. It can still cost the issuer a *notice*, which is all
-        A1 ever produces, and never a sanction."""
-        if cert.subject_id == cert.issuer_id or cert.issuer_id == self._id:
-            return          # a root vouching for itself admits nobody, and we
-                            # already know what we issued ourselves
-        if len(self._cert_arrivals) >= _CERT_ARRIVALS_MAX:
-            return
-        if self._cert_store.knows(cert.subject_id):
-            return
-        self._cert_arrivals.add((cert.issuer_id.raw, cert.subject_id.raw))
 
     def _trust_root(self, node_id: NodeID) -> None:
         """Pin a trust root and mark the store for writing.
@@ -6234,13 +6068,8 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
         self._defer_route(packet, decrement=True, exclude=from_peer)
 
     async def _handle_packet(self, peer: _Peer, packet: Packet) -> None:
-        # Before anything else, and before any work is spent: a peer this node
-        # holds as suspect gets its traffic dropped, silently. No error, no
-        # close, nothing it can measure — a node told it has been detected
-        # changes identity and starts again, so the one thing worth protecting
-        # here is how long it takes to notice. See `_tarpit`.
-        if peer.tarpit_until:
-            return
+        if peer.cut:
+            return          # being closed: what is still arriving is not read
         if packet.type == LINK2:
             await self._handle_link2(peer, packet)
             return
@@ -6282,14 +6111,6 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
             if packet.dst_id != self._id.raw and packet.dst_id != _BROADCAST_ID:
                 await self._forward_packet(peer, packet, key)
                 return
-        # One dict lookup and a set test, and only for a peer that has actually
-        # announced something — this is the whole hot-path cost of rule C1. A
-        # peer that announced nothing is counted at zero, because "I have never
-        # heard what you speak" is not evidence about you (see `features.py`).
-        if peer.agreed is not None:
-            plane = _MESSAGE_PLANE.get(packet.type)
-            if plane is not None and plane not in peer.agreed:
-                peer.undeclared += 1
         handler = _HANDLERS.get(packet.type)
         if handler:
             await handler(self, peer, packet)
@@ -6340,7 +6161,7 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
     def _off_net_peers(self) -> list['_Peer']:
         return [peer for peer in self._peers
                 if peer.authenticated_id is not None and peer.session is not None
-                and not (peer.probation or peer.tarpit_until)
+                and not (peer.probation or peer.cut)
                 and self._off_our_networks(peer)]
 
     def _listening_targets(self) -> list[tuple[str, int, tuple]]:
@@ -6573,21 +6394,8 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
         return (any_at if checked else off_at) >= since
 
     def _reach_probe_allowed(self, peer: '_Peer') -> bool:
-        now = time.monotonic()
-        for k in [k for k, (_, ws) in self._reach_probe_rate.items()
-                  if now - ws > _SEEK_RATE_WINDOW]:
-            del self._reach_probe_rate[k]
-        while len(self._reach_probe_rate) > _RDV_MAX:
-            self._reach_probe_rate.popitem(last=False)
-        key = self._rate_key(peer)
-        cnt, ws = self._reach_probe_rate.get(key, (0, now))
-        if now - ws > _SEEK_RATE_WINDOW:
-            cnt, ws = 0, now
-        if cnt >= _REACH_PROBE_RATE_MAX:
-            self._reach_probe_rate[key] = (cnt, ws)
-            return False
-        self._reach_probe_rate[key] = (cnt + 1, ws)
-        return True
+        return self._within_budget(peer, "reach probe", _REACH_PROBE_RATE_MAX,
+                                   _SEEK_RATE_WINDOW)
 
     async def _handle_reach_probe(self, peer: _Peer, packet: Packet) -> None:
         """A peer asks us to confirm it is reachable. We dial back the address
@@ -6865,26 +6673,11 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
             peer.quality.on_answer()
 
     def _query_allowed(self, peer: '_Peer') -> bool:
-        """Per-ingress-link rate limit for the expensive query replies
-        (FIND_NODE, FIND_VALUE): each buys a chain-building sweep or a DHT value
-        many times the size of the question, sent to an unverified src_id."""
-        now = time.monotonic()
-        for k in [k for k, (_, ws) in self._query_rate.items()
-                  if now - ws > _QUERY_RATE_WINDOW]:
-            del self._query_rate[k]
-        while len(self._query_rate) > _MAX_PEERS:
-            self._query_rate.popitem(last=False)
-        key = self._rate_key(peer)
-        cnt, ws = self._query_rate.get(key, (0, now))
-        if now - ws > _QUERY_RATE_WINDOW:
-            cnt, ws = 0, now
-        if cnt >= _QUERY_RATE_MAX:
-            self._query_rate[key] = (cnt, ws)
-            self._note_rate_limited(peer, "query", _QUERY_RATE_MAX,
-                                    _QUERY_RATE_WINDOW)
-            return False
-        self._query_rate[key] = (cnt + 1, ws)
-        return True
+        """The expensive query replies (FIND_NODE, FIND_VALUE): each buys a
+        chain-building sweep or a DHT value many times the size of the question,
+        sent to an unverified src_id."""
+        return self._within_budget(peer, "query", _QUERY_RATE_MAX,
+                                   _QUERY_RATE_WINDOW)
 
     async def _handle_find_node(self, peer: _Peer, packet: Packet) -> None:
         if len(packet.payload) < 20 + _QID_LEN:
@@ -6950,14 +6743,6 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
         # Who is speaking: the link it came in on, the one name here nobody can
         # forge. An answer relayed by it counts as its word.
         teller = peer.authenticated_id
-        # Two integers for rule E1. Counted over every entry offered, valid or
-        # not: what the rule asks is what this peer's answers are *made of*, and
-        # dropping the ones that failed verification would let a peer improve
-        # the ratio by padding it with rubbish.
-        peer.found_entries += len(entries)
-        if peer.authenticated_id is not None:
-            peer.found_self += sum(1 for e in entries
-                                   if e.node_id == peer.authenticated_id)
         for entry in entries:
             if not entry.cert_chain:
                 # Kept only for a node our own list says is a member. Its key is
@@ -7023,9 +6808,7 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
         self._dht_store.put(key, value, self._rate_key(peer))
 
     def _store_allowed(self, peer: '_Peer') -> bool:
-        return self._gossip_allowed(self._store_rate, peer,
-                                    _STORE_RATE_WINDOW, _STORE_RATE_MAX,
-                                    plane="store")
+        return self._within_budget(peer, "store", _STORE_RATE_MAX, _STORE_RATE_WINDOW)
 
     async def _handle_observed_addr(self, peer: _Peer, packet: Packet) -> None:
         # A peer that accepted our connection tells us the source IP it saw —
@@ -7177,26 +6960,15 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
 
     # -- app store: shared catalog (gossiped) + installed set -------------
 
-    def _gossip_allowed(self, table: 'OrderedDict[bytes, tuple]', peer: '_Peer',
-                        window: float, maximum: int, *, plane: str = "") -> bool:
-        """Per-ingress-link rate limit for a gossip plane (bounded, pruned) — a
-        peer cannot make us verify signatures without end. One implementation:
-        a second one would be a second place to get a bound wrong."""
-        now = time.monotonic()
-        for k in [k for k, (_, ws) in table.items() if now - ws > window]:
-            del table[k]
-        while len(table) > _MAX_PEERS:
-            table.popitem(last=False)
-        key = self._rate_key(peer)
-        cnt, ws = table.get(key, (0, now))
-        if now - ws > window:
-            cnt, ws = 0, now
-        if cnt >= maximum:
-            table[key] = (cnt, ws)
-            self._note_rate_limited(peer, plane, maximum, window)
-            return False
-        table[key] = (cnt + 1, ws)
-        return True
+    def _within_budget(self, peer: '_Peer', kind: str, maximum: int,
+                       window: float) -> bool:
+        """May this node have one more message of this kind worked on? The one
+        budget of every plane, by identity (`_rate_key`). Past it the message is
+        dropped, and nothing is held against anybody."""
+        if self._budget.allow(kind, self._rate_key(peer), maximum, window):
+            return True
+        self._note_rate_limited(peer, kind, maximum, window)
+        return False
 
     def _note_rate_limited(self, peer: '_Peer', plane: str, maximum: int,
                            window: float) -> None:
@@ -7214,9 +6986,7 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
                             allowance=f"{maximum} per {window:g} s")
 
     def _catalog_allowed(self, peer: '_Peer') -> bool:
-        return self._gossip_allowed(self._catalog_rate, peer,
-                                    _CATALOG_RATE_WINDOW, _CATALOG_RATE_MAX,
-                                    plane="catalog")
+        return self._within_budget(peer, "catalog", _CATALOG_RATE_MAX, _CATALOG_RATE_WINDOW)
 
     async def _handle_catalog_announce(self, peer: '_Peer', packet: Packet) -> None:
         from .dht import MAX_VALUE
@@ -7558,11 +7328,6 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
             "warn", f"{what} {bytes(subject).hex()[:16]} signed two "
                     "contradictory records")
 
-    def set_abuse_gossip(self, enabled: bool) -> bool:
-        """Whether this node sends, and acts on, other nodes' abuse reports."""
-        self._gossip_abuse = bool(enabled)
-        return self._gossip_abuse
-
     def linked(self) -> bool:
         """Is this node on the mesh: at least one authenticated link?"""
         return bool(self._authenticated_peers())
@@ -7614,8 +7379,7 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
             self._linked = {nid.raw for nid in self._direct_peer_ids()}
             self._members_known = {kh[:20] for kh in self._registry.known_keys()}
             self._standing_until = now + 1.0
-        close = (raw == self._id.raw or raw in self._witnesses
-                 or raw in self._linked)
+        close = (raw == self._id.raw or raw in self._linked)
         return close, (raw not in self._registry.banned_ids()
                        and (raw in self._members_known
                             or self._cert_store.knows(NodeID(raw))))
@@ -7735,25 +7499,23 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
         return self._pseudo_book.pseudo_of(bytes(raw)) or ""
 
     def _pseudo_allowed(self, peer: '_Peer') -> bool:
-        return self._gossip_allowed(self._pseudo_rate, peer,
-                                    _PSEUDO_RATE_WINDOW, _PSEUDO_RATE_MAX,
-                                    plane="pseudo")
+        return self._within_budget(peer, "pseudo", _PSEUDO_RATE_MAX, _PSEUDO_RATE_WINDOW)
 
     def _revoke_allowed(self, peer: '_Peer') -> bool:
-        return self._gossip_allowed(self._revoke_rate, peer,
-                                    _REVOKE_RATE_WINDOW, _REVOKE_RATE_MAX,
-                                    plane="revoke")
+        return self._within_budget(peer, "revoke", _REVOKE_RATE_MAX, _REVOKE_RATE_WINDOW)
 
-    def _charge_author(self, peer: '_Peer', packet: Packet) -> None:
+    def _charge_author(self, peer: '_Peer', packet: Packet, later: bool = False) -> None:
         """Charge a bad record to the link it came down, when that link's owner
         answers for it.
 
         It does for a plane it re-sends in its own name: an honest node verifies
         before passing one on. It does not for a routed packet, which a relay
         carries without reading and whose sender is only claimed — nine of
-        those from a third party had an honest relay cut off."""
-        if packet.type in _DIRECT_TYPES:
-            self._charge_abuse(peer)
+        those from a third party had an honest relay cut off. Nor for a
+        ``later`` one: a neighbour that runs a newer version than ours verified
+        what we cannot read."""
+        if packet.type in _DIRECT_TYPES and not later:
+            self._charge_abuse(peer, FALSE_RECORD)
 
     def _absorb_claim(self, peer: '_Peer', packet: Packet):
         """Verify a claim that arrived from ``peer`` and file it.
@@ -7762,13 +7524,13 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
         otherwise. One that does not verify is charged by `_charge_author`."""
         raw = packet.payload
         if not raw or len(raw) > _MAX_CLAIM:
-            self._charge_author(peer, packet)
+            self._charge_author(peer, packet, _dir_is_later(raw))
             return None
         if self._pseudo_book.heard(raw, self._rate_key(peer)):
             return None                  # verified when it came the first time
         claim = _dir_parse_claim(raw, self._identity.verify)
         if claim is None:
-            self._charge_author(peer, packet)
+            self._charge_author(peer, packet, _dir_is_later(raw))
             return None
         changed = self._pseudo_book.offer(claim, bytes(raw),
                                           self._rate_key(peer))
@@ -7781,139 +7543,21 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
         return claim
 
     # -----------------------------------------------------------------------
-    # Stop-relay: moving the drop to where the traffic enters
+    # What is dropped on its header
     # -----------------------------------------------------------------------
 
     def _refuse_routed(self, peer: '_Peer', packet: Packet) -> bool:
         """Drop a routed packet on its header alone. True when dropped.
 
-        Three cases, and only these. A packet from or to a node the network
-        banned is dropped. A packet **to us** from a node we no
-        longer serve (suspect or worse, the line `_tarpit` draws for a direct
-        link) — through a relay, since such a direct link is already
-        tarpitted — is dropped, and the relay is asked to stop delivering it
-        (`_ask_stop_relay`). A packet **through us** that a destination signed a
-        stop-relay rule against is dropped, and the request goes back to
-        whoever fed it (`_pass_stop_upstream`). What *we* think of a node never
-        decides what we relay to somebody else: only its destination may."""
+        Two cases, and only these: a packet from or to a node the network
+        banned, and a packet **to us** from a node refused here, whoever
+        carried it. What we hold against a node never decides what we relay to
+        somebody else."""
         src, dst = packet.src_id, packet.dst_id
         banned = self._registry.banned_ids()
         if banned and (src in banned or dst in banned):
             return True
-        if dst == self._id.raw:
-            if src == peer.authenticated_id.raw:
-                return False
-            if not self._reputation.is_suspect(NodeID(src)):
-                return False
-            self._ask_stop_relay(peer, src)
-            return True
-        if not self._stop_rules:
-            return False
-        rule = self._stop_rules.get((src, dst))
-        if rule is None:
-            return False
-        if time.monotonic() >= rule["until"]:
-            del self._stop_rules[(src, dst)]
-            return False
-        if src != peer.authenticated_id.raw:
-            self._pass_stop_upstream(peer, rule)
-        return True
-
-    def _ask_stop_relay(self, peer: '_Peer', src: bytes) -> None:
-        """Ask the link that delivered a refused node's packet to stop. Once
-        per (node, link) per request lifetime; a link that announced the plane
-        and is still delivering after `_STOP_RELAY_GRACE` is charged, once — a
-        refusal we asked for and watched ourselves."""
-        via = peer.authenticated_id
-        if not self.peer_announces(peer, features.STOP_RELAY):
-            return
-        now = time.monotonic()
-        key = (src, via.raw)
-        asked = self._stops_asked.get(key)
-        if asked is not None and now < asked["until"]:
-            if now - asked["at"] > _STOP_RELAY_GRACE and not asked["charged"]:
-                asked["charged"] = True
-                self.report_abuse(via, _STOP_RELAY_REFUSAL_WEIGHT,
-                                  "kept relaying a node it was asked to stop relaying")
-            return
-        try:
-            record = stop_relay.build(NodeID(src), self._identity.dsa_public_key,
-                                      self._identity.sign, ttl=_STOP_RELAY_TTL)
-        except (ValueError, TypeError):
-            return
-        # Asked again before the relay's copy runs out, so a rule that is still
-        # wanted never lapses between the two.
-        self._stops_asked[key] = {"at": now, "until": now + _STOP_RELAY_TTL * 0.8,
-                                  "charged": False}
-        self._stops_asked.move_to_end(key)
-        while len(self._stops_asked) > _STOP_RULES_MAX:
-            self._stops_asked.popitem(last=False)
-        self._spawn_bounded(self._send_stop_relay(peer, record))
-
-    async def _send_stop_relay(self, peer: '_Peer', record: bytes) -> None:
-        try:
-            await peer.send(Packet.create(STOP_RELAY, self._id.raw,
-                                          peer.authenticated_id.raw, record))
-        except Exception:
-            pass
-
-    def _pass_stop_upstream(self, peer: '_Peer', rule: dict) -> None:
-        """A link is still feeding us what a destination asked us not to
-        relay: hand it the destination's own request, once, and charge it once
-        if it goes on after `_STOP_RELAY_GRACE`."""
-        via = peer.authenticated_id.raw
-        now = time.monotonic()
-        told = rule["told"].get(via)
-        if told is None:
-            if self.peer_announces(peer, features.STOP_RELAY) and len(rule["told"]) < 16:
-                rule["told"][via] = now
-                self._spawn_bounded(self._send_stop_relay(peer, rule["record"]))
-            return
-        if now - told > _STOP_RELAY_GRACE and via not in rule["charged"]:
-            rule["charged"].add(via)
-            self.report_abuse(peer.authenticated_id, _STOP_RELAY_REFUSAL_WEIGHT,
-                              "kept relaying a node it was asked to stop relaying")
-
-    async def _handle_stop_relay(self, peer: '_Peer', packet: Packet) -> None:
-        """A destination's signed "stop relaying that node to me", from the
-        link it reached us on.
-
-        Honoured only for the destination that signed it, whoever handed it
-        over — which is why a relay can pass it on and why nobody can use it
-        against a third party. Bounded per link, per destination and in all;
-        a full table forgets the oldest rule rather than refusing a new one,
-        since a refusal would get an honest relay charged by the requester."""
-        if not self._gossip_allowed(self._stop_rate, peer, _STOP_RELAY_RATE_WINDOW,
-                                    _STOP_RELAY_RATE_MAX, plane="stop-relay"):
-            return
-        raw = packet.payload
-        if not raw or len(raw) > _STOP_RELAY_MAX:
-            return
-        parsed = stop_relay.parse(raw, self._identity.verify)
-        if parsed is None:
-            return          # forged, or expired on the way — nothing to honour
-        requester, blocked = parsed["requester"], parsed["blocked"]
-        if requester == self._id:
-            return          # about our own inbox, which `_refuse_routed` keeps
-        key = (blocked.raw, requester.raw)
-        until = time.monotonic() + max(0.0, parsed["expires_at"] - time.time())
-        now = time.monotonic()
-        for stale in [k for k, r in self._stop_rules.items() if r["until"] <= now]:
-            del self._stop_rules[stale]
-        rule = self._stop_rules.get(key)
-        if rule is None:
-            if sum(1 for _, dst in self._stop_rules
-                   if dst == requester.raw) >= _STOP_RULES_PER_DST:
-                return
-            while len(self._stop_rules) >= _STOP_RULES_MAX:
-                self._stop_rules.popitem(last=False)
-            self._stop_rules[key] = {"until": until, "record": raw, "told": {},
-                                     "charged": set()}
-        elif until > rule["until"]:
-            # A renewal: the links we passed the old one to get the new one the
-            # next time they feed us, so their copy does not lapse either.
-            rule["until"], rule["record"] = until, raw
-            rule["told"].clear()
+        return dst == self._id.raw and self._conduct.refused(NodeID(src))
 
     def _spawn_bounded(self, coro) -> None:
         """Run a coroutine detached from the caller.
@@ -7955,43 +7599,15 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
         task.add_done_callback(self._detached.discard)
         return task
 
-    def _charge_identity_abuse(self, peer: '_Peer') -> None:
-        """Charge a protocol violation against the *node*, not the link.
-
-        The half of `_charge_abuse` that outlives the socket, on its own,
-        because the receive loop already keeps the link's half and must not
-        keep it twice."""
-        if peer.authenticated_id is not None:
-            # Tested before the line is built, and only here: this runs once
-            # per violation, which under a flood is as often as an attacker
-            # likes. `record` would drop it anyway, but the hex conversion
-            # would already have been paid for.
-            if self.logs.enabled:
-                self.log("protocol violation charged to a peer", source="peers",
-                         level=logbook.WARN, topic="abuse",
-                         node=peer.authenticated_id.raw.hex()[:16])
-            self.report_abuse(peer.authenticated_id, 1.0,
-                              "protocol violations",
-                              kind=accusation.KIND_MALFORMED)
-
-    def _charge_abuse(self, peer: '_Peer') -> None:
-        """Count a protocol violation, against the link and against the node.
-
-        Two counters, because they answer different questions. The link's is
-        what cuts *this connection* when it turns to noise, and it is all we
-        have for a peer that has not authenticated. The node's outlives the
-        socket: a peer that reconnects to shed an exhausted count is exactly the
-        behaviour the per-link counter cannot see, and one node holding four
-        links used to get four separate allowances.
+    def _charge_abuse(self, peer: '_Peer', reason: str = MALFORMED) -> None:
+        """Count one thing a correct node never does, and close the link once it
+        is one too many: against the identity where there is one, against the
+        link otherwise (:meth:`_Peer.charge`).
 
         Never inline: we are inside that peer's own receive task, which must not
         be cancelled from here (see :meth:`_reap_peer`)."""
-        self._charge_identity_abuse(peer)
-        if not peer.note_abuse():
-            return
-        if peer.authenticated_id is not None:
-            self._tarpit(peer)          # silent: see `_Peer._muted_instead`
-        else:
+        if peer.charge(reason) and not peer.cut:
+            peer.cut = True
             self._spawn_closing(self._reap_peer(
                 peer, "cut: too many protocol violations on this link"))
 
@@ -8038,21 +7654,8 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
             exclude, _GOSSIP_FANOUT, features.PSEUDO))
 
     def _dir_allowed(self, peer: '_Peer') -> bool:
-        now = time.monotonic()
-        for k in [k for k, (_, ws) in self._dir_rate.items()
-                  if now - ws > _DIR_RATE_WINDOW]:
-            del self._dir_rate[k]
-        while len(self._dir_rate) > _MAX_PEERS:
-            self._dir_rate.popitem(last=False)
-        key = self._rate_key(peer)
-        cnt, ws = self._dir_rate.get(key, (0, now))
-        if now - ws > _DIR_RATE_WINDOW:
-            cnt, ws = 0, now
-        if cnt >= _DIR_RATE_MAX:
-            self._dir_rate[key] = (cnt, ws)
-            return False
-        self._dir_rate[key] = (cnt + 1, ws)
-        return True
+        return self._within_budget(peer, "directory", _DIR_RATE_MAX,
+                                   _DIR_RATE_WINDOW)
 
     async def _handle_dir_store(self, peer: '_Peer', packet: Packet) -> None:
         if not self._dir_allowed(peer):
@@ -8329,9 +7932,7 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
     # all. See :mod:`src.pkg_dir`.
 
     def _pkg_allowed(self, peer: '_Peer') -> bool:
-        return self._gossip_allowed(self._pkg_rate, peer,
-                                    _PKG_RATE_WINDOW, _PKG_RATE_MAX,
-                                    plane="pkg")
+        return self._within_budget(peer, "pkg", _PKG_RATE_MAX, _PKG_RATE_WINDOW)
 
     def _absorb_package(self, peer: '_Peer', packet: Packet):
         """Verify a record that arrived from ``peer`` and file it.
@@ -8340,13 +7941,13 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
         otherwise. One that does not verify is charged by `_charge_author`."""
         raw = packet.payload
         if not raw or len(raw) > _MAX_PKG_RECORD:
-            self._charge_author(peer, packet)
+            self._charge_author(peer, packet, _pkg_is_later(raw))
             return None
         if self._package_book.heard(raw, self._rate_key(peer)):
             return None                  # verified when it came the first time
         record = _pkg_parse(raw, self._identity.verify)
         if record is None:
-            self._charge_author(peer, packet)
+            self._charge_author(peer, packet, _pkg_is_later(raw))
             return None
         if record["kind"] != _PKG_APP:
             return None         # version 1's own releases: see `updates.md`
@@ -9189,8 +8790,7 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
         count, since = table.get(key, (0, now))
         if count >= _E2E_RATE_PER_SENDER:
             return False
-        if not self._gossip_allowed(self._e2e_rate, peer, _E2E_RATE_WINDOW,
-                                    _E2E_RATE_MAX, plane="e2e handshake"):
+        if not self._within_budget(peer, "e2e handshake", _E2E_RATE_MAX, _E2E_RATE_WINDOW):
             return False
         table[key] = (count + 1, since)
         return True
@@ -9376,10 +8976,8 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
         # purpose: after the two SHA-256s that prove which identity is asking,
         # and before the post-quantum verification, so the refusal costs us
         # almost nothing and reconnecting is not a way to reset an allowance.
-        if self._reputation.is_hostile(claimed_id):
-            # Said to whoever runs this node and never to the peer.
-            return self._refuse_handshake(
-                packet, "this node is held as hostile here")
+        if self._conduct.refused(claimed_id):
+            return self._refuse_handshake(packet, REFUSED_HERE)
         if not peer.note_handshake_attempt():
             return self._refuse_handshake(packet, "this link had used its tries")
         if not self._identity.verify(peer.pending_challenge + kem_pub + bob_dsa_pub,
@@ -9566,6 +9164,8 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
         if not server_chain:
             return self._refuse_handshake(
                 packet, "the answer presented no certificate chain")
+        if self._conduct.refused(server_id):
+            return self._refuse_handshake(packet, REFUSED_HERE)
         anchor = self._cert_store.verify_chain_of(server_id, server_chain)
         if anchor is None:
             return self._refuse_handshake(
@@ -9612,7 +9212,7 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
         authorisation — which is the whole reason nothing security-critical is
         allowed to be negotiable."""
         if len(packet.payload) > _FEATURES_MAX:
-            return self._charge_abuse(peer)
+            return              # more names than this version has room for
         theirs = features.decode(packet.payload)
         if theirs is None:
             return self._charge_abuse(peer)
@@ -9885,6 +9485,8 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
         if not self._revoke_allowed(peer):
             return
         raw = packet.payload
+        if revocation.is_later(raw):
+            return              # a newer neighbour's: it could verify it
         if not raw or len(raw) > _REVOCATION_MAX:
             return self._charge_abuse(peer)
         parsed = self._cert_store.revoke(raw, self._identity.verify)
@@ -9892,7 +9494,7 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
             # Either it does not verify — the peer's fault — or we already knew,
             # which is the ordinary end of an epidemic and nobody's fault.
             if revocation.parse(raw, self._identity.verify) is None:
-                self._charge_abuse(peer)
+                self._charge_abuse(peer, FALSE_RECORD)
             return
         self._note_cert_change()
         # A stranger's is kept — its certificate may reach us later — and goes
@@ -10004,416 +9606,62 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
     # -----------------------------------------------------------------------
 
     def report_abuse(self, node_id: NodeID, weight: float = 1.0,
-                     reason: str = "", *,
-                     kind: int = accusation.KIND_UNSPECIFIED) -> str:
-        """Record that a node did something a correct one does not. Returns its
-        standing afterwards (``ok`` / ``suspect`` / ``hostile``).
+                     reason: str = "") -> None:
+        """An application says a node went past one of its limits.
 
-        The one door for the whole product: the core calls it for protocol
-        violations it sees itself, and every application calls it through the
-        connector when its *own* thresholds are exceeded — only chat knows what
-        too many messages is, only fleet knows what too many commands is. What
-        an app does not get to decide is what happens next, because weighing one
-        app's complaint against another's is a node-wide judgement.
+        The app owns the limit, because only it knows what too many is. What
+        its reports add up to is this node's to decide, and on their own they
+        never turn anybody away (`conduct.FROM_APPS`)."""
+        self.log("an app reported a peer", source="peers", level=logbook.WARN,
+                 topic="abuse", node=node_id.raw.hex()[:16],
+                 reason=str(reason or "")[:120])
+        self._hold_against(node_id, FROM_APP, weight, from_app=True)
 
-        Never for ourselves: a bug in an app must not be able to make a node
-        stop serving its own operator."""
-        if node_id == self._id:
-            return OK
-        before = self._reputation.standing(node_id)
-        was_ours = self._reputation.direct_standing(node_id)
-        after = self._reputation.note(node_id, weight, reason)
-        if after != before:
-            self._on_standing_changed(node_id, after, reason, kind)
-        # Speaking is decided on its own evidence and its own crossing. It has
-        # to be separate: the combined standing may have crossed on hearsay
-        # long before we had seen anything, and a node whose own eyes caught up
-        # afterwards would then never say so.
-        self._maybe_announce(node_id, was_ours, kind)
-        return after
+    def _charge_identity(self, peer: '_Peer', reason: str) -> bool:
+        """One fault this node saw itself. True when the node is refused."""
+        node_id = peer.authenticated_id
+        if self.logs.enabled:           # once per fault: as often as they like
+            self.log("protocol violation charged to a peer", source="peers",
+                     level=logbook.WARN, topic="abuse",
+                     node=node_id.raw.hex()[:16], reason=reason)
+        self._hold_against(node_id, reason, spare=peer)
+        return self._conduct.refused(node_id)
 
-    def _on_standing_changed(self, node_id: NodeID, standing: str,
-                             reason: str, kind: int) -> None:
-        """A node has just crossed a threshold. Act, quietly — and locally.
-
-        Nothing here talks to the network, and that is the point: this is
-        reached from the accusation handler too, so anything it broadcast would
-        be somebody else's opinion going out under our signature. See
-        `_maybe_announce`, which only `report_abuse` calls."""
-        if standing == OK:
+    def _hold_against(self, node_id: NodeID, reason: str, weight: float = 1.0, *,
+                      from_app: bool = False, spare: '_Peer | None' = None) -> None:
+        """Never against ourselves: a fault in an app must not make a node stop
+        serving its own operator. ``spare`` is closed by whoever called."""
+        if node_id == self._id or not self._conduct.note(
+                node_id, weight, reason, from_app=from_app):
             return
-        # On the board as well as in the reputation book: a peer this node has
-        # decided to stop enduring is a sentence an operator wants without
-        # having had the foresight to start a log first. Keyed per identity, so
-        # a peer that goes on trying is one line with a count.
         short = node_id.raw.hex()[:16]
-        self.log(f"a peer's standing crossed to {standing}", source="peers",
-                 level=logbook.WARN, topic="abuse", node=short,
-                 reason=str(reason or "")[:120],
-                 score=round(self._reputation.score(node_id), 2))
-        self.alert(f"standing:{short}", f"a peer is {standing}",
-                   level=alerts.ERROR if standing != "suspect" else alerts.WARN,
-                   source="peers", node=node_id.raw.hex(),
-                   detail=str(reason or "")[:120])
-        for peer in [p for p in self._peers if p.authenticated_id == node_id]:
-            self._tarpit(peer)
-        self._note_change("links")
-
-    def _maybe_announce(self, node_id: NodeID, was: str, kind: int) -> None:
-        """Tell the network, if what *we* saw has just crossed a threshold.
-
-        Only what we saw ourselves, and that is a question about the evidence
-        rather than about which code path we arrived on. The announcement used
-        to fire on any crossing of the *combined* standing, hearsay included: a
-        crowd convinced us, we re-signed their verdict under our own key, and
-        our neighbours counted us as one more independent accuser. One node's
-        opinion became as many as there are hops — which is exactly the number
-        the receiver is trying to count.
-
-        A witness the operator designated is believed here as if we had seen it
-        (its word goes in the direct bucket), and is still not repeated under
-        our name: our neighbours did not designate it, and to them our signature
-        would be a second independent observation of one event."""
-        direct = self._reputation.direct_standing(node_id)
-        if direct == OK or direct == was:
-            return
-        if self._gossip_abuse and self._claim_accusation(node_id):
-            self._announce_accusation(node_id, direct, kind)
-
-    def _tarpit(self, peer: '_Peer') -> None:
-        """Stop serving a link, without telling it.
-
-        Not a close: a peer that is disconnected knows the moment it happens,
-        changes identity and starts again, so the useful thing to take away is
-        not the connection but the feedback. Everything it sends is dropped at
-        the top of `_handle_packet`, nothing is answered, and the link is let go
-        after a delay drawn at random — a fixed one is a message too, only
-        slower."""
-        if peer.tarpit_until:
-            return
-        hold = random.uniform(_TARPIT_MIN, _TARPIT_MAX)
-        peer.tarpit_until = time.monotonic() + hold
-        # Said here, because nothing else will: from now on everything this
-        # link sends is dropped without a word, and to a person reading the
-        # trace that looks exactly like a link losing every packet.
-        self.log("link tarpitted: its traffic is now dropped silently",
-                 source="peers", level=logbook.WARN, topic="abuse",
-                 node=self._short_id(peer.authenticated_id), link=self._label(peer),
-                 hold_s=round(hold), standing=self._reputation.standing(
-                     peer.authenticated_id) if peer.authenticated_id else "")
-
-    def _reap_expired_tarpits(self) -> None:
-        """Let go of the links whose hold has run out. Never raises, never
-        awaits — the keepalive sweep already walks every peer.
-
-        A task per tarpitted link would have been the obvious shape and the
-        wrong one: each would sit asleep for minutes holding one of the
-        `_MAX_DETACHED` slots the whole node shares, so a flood arriving from
-        many identities would starve the fan-outs and teardowns that budget
-        exists for. One timer that already runs costs nothing extra."""
-        now = time.monotonic()
+        self.log("a peer is refused for a while", source="peers",
+                 level=logbook.WARN, topic="abuse", node=short, reason=reason)
+        self.alert(f"refused:{short}", "a machine is refused for a while",
+                   level=alerts.WARN, source="peers", node=node_id.raw.hex(),
+                   detail=reason)
         for peer in [p for p in self._peers
-                     if p.tarpit_until and now >= p.tarpit_until]:
+                     if p.authenticated_id == node_id and p is not spare
+                     and not p.cut]:
+            peer.cut = True
             self._spawn_closing(self._reap_peer(
-                peer, "let go: its tarpit hold ran out"))
-
-    def _claim_accusation(self, node_id: NodeID) -> bool:
-        """One accusation per node per `_ACCUSE_MIN_GAP`.
-
-        An accusation is a broadcast, and the node making one is by definition
-        under pressure: a node being flooded must not answer by becoming the
-        flood itself."""
-        now = time.monotonic()
-        last = self._accusations_sent.get(node_id.raw)
-        if last is not None and now - last < _ACCUSE_MIN_GAP:
-            return False
-        self._accusations_sent[node_id.raw] = now
-        while len(self._accusations_sent) > _ACCUSE_TRACKED:
-            self._accusations_sent.popitem(last=False)
-        return True
-
-    def _announce_accusation(self, node_id: NodeID, standing: str,
-                             kind: int) -> None:
-        severity = accusation.MAX_SEVERITY if standing == HOSTILE else 1
-        try:
-            raw = accusation.build(node_id, self._identity.dsa_public_key,
-                                   self._identity.sign,
-                                   severity=severity, kind=kind)
-        except (ValueError, TypeError):
-            return
-        # Everyone but the node it names. It will find out — its traffic stops
-        # being answered — but not from us, and not with a timestamp it can use
-        # to work out which of the things it tried was the one that was noticed.
-        targets = [p for p in self._gossip_targets(None, _GOSSIP_FANOUT,
-                                                   features.ABUSE)
-                   if p.authenticated_id != node_id]
-        if not targets:
-            return
-        self._spawn_bounded(self._gossip_accusation(raw, targets))
-
-    async def _gossip_accusation(self, raw: bytes, targets) -> None:
-        pkt = Packet.create(ABUSE_REPORT, self._id.raw, _BROADCAST_ID, raw)
-        self._fan_out(pkt, targets)
-
-    def _abuse_allowed(self, peer: '_Peer') -> bool:
-        return self._gossip_allowed(self._abuse_rate, peer,
-                                    _ABUSE_RATE_WINDOW, _ABUSE_RATE_MAX,
-                                    plane="abuse")
-
-    def _behaviour_sweep(self) -> None:
-        """Judge every authenticated link, and every issuer we watch, once on
-        the timer that already runs.
-
-        Never raises: this loop dying would stop the keepalive with it, and a
-        detector is not worth a link. Nothing here decides anything — each
-        finding goes to the ledger as a weight, and the ledger decides, which is
-        the difference between a detector and a censor."""
-        try:
-            observations = [
-                behaviour.Observation(
-                    node_id=peer.authenticated_id,
-                    transport=self._peer_scheme(peer) or "",
-                    packets_in=peer.counters.pkts_in,
-                    packets_out=peer.counters.pkts_out,
-                    bytes_in=peer.counters.bytes_in,
-                    bytes_out=peer.counters.bytes_out,
-                    undeclared=peer.undeclared,
-                    found_entries=peer.found_entries,
-                    found_self=peer.found_self,
-                    answers_judged=peer.answers_judged,
-                    answers_disjoint=peer.answers_disjoint,
-                    ka_outside=peer.ka_outside,
-                    ka_ignored=peer.ka_ignored,
-                    ka_impossible=peer.ka_impossible,
-                )
-                for peer in self._peers
-                if peer.authenticated_id is not None and not peer.tarpit_until
-            ]
-            if observations:
-                self._behaviour.sweep(observations, self._on_behaviour_finding)
-            # Drained whether or not there was anybody to judge, and drained
-            # even when the sweep above found nothing: this is a window, and a
-            # window that is never emptied is a burst spread over the lifetime
-            # of the process — which is no burst at all.
-            arrivals: dict = {}
-            for issuer_raw, _subject_raw in self._cert_arrivals:
-                arrivals[issuer_raw] = arrivals.get(issuer_raw, 0) + 1
-            self._cert_arrivals.clear()
-            self._behaviour.sweep_issuers(
-                {NodeID(issuer): count for issuer, count in arrivals.items()},
-                self._on_behaviour_finding)
-        except Exception:
-            pass
-
-    def _on_behaviour_finding(self, node_id, weight: float, rule_id: str,
-                              summary: str, response: str) -> None:
-        """One rule, one peer. The id travels with the finding so an operator
-        reading "reported for C1" can go and read C1 and disagree.
-
-        Two classes, because two rules can be equally true and call for
-        opposite handling. Most score, and the ledger decides what the scores
-        add up to. A profile break only ever *notifies*: its honest lookalike
-        is "the operator upgraded that machine", and scoring it would punish
-        them for administering their own fleet."""
-        self.log(f"behaviour rule {rule_id} fired", source="peers",
-                 level=logbook.WARN if response != behaviour.NOTICE
-                 else logbook.INFO, topic="abuse",
-                 node=self._short_id(node_id), rule=rule_id,
-                 summary=summary[:120], weight=weight)
-        if response == behaviour.NOTICE:
-            self._note_behaviour(node_id, rule_id, summary)
-            return
-        self.report_abuse(node_id, weight, f"{rule_id}: {summary}",
-                          kind=accusation.KIND_UNSPECIFIED)
-
-    def _note_behaviour(self, node_id, rule_id: str, summary: str) -> None:
-        """Put something in front of the operator, once per node per rule.
-
-        Bounded and de-duplicated: a peer whose habits changed will keep
-        looking changed for as long as its old average survives, and a notice
-        repeated every twenty seconds is a notice nobody reads."""
-        key = (node_id.raw, rule_id)
-        if key in self._behaviour_notices:
-            self._behaviour_notices.move_to_end(key)
-            return
-        self._behaviour_notices[key] = {
-            "node": node_id.raw.hex(), "rule": rule_id,
-            "summary": summary, "at": time.time(),
-        }
-        while len(self._behaviour_notices) > _BEHAVIOUR_NOTICES:
-            self._behaviour_notices.popitem(last=False)
+                peer, "cut: this node is refused for a while"))
         self._note_change("links")
-
-    def console_accept_change(self, node_hex: str) -> bool:
-        """"That change was me." Drops the notice and the history behind it, so
-        what the node does now becomes what it is expected to do.
-
-        There has to be such a button and it has to be local: the whole point
-        of D5 is that it cannot tell a compromise from an upgrade, and the only
-        thing in the world that can is the person who did or did not perform
-        the upgrade."""
-        try:
-            node_id = NodeID.from_hex(node_hex)
-        except ValueError:
-            return False
-        dropped = [key for key in self._behaviour_notices
-                   if key[0] == node_id.raw]
-        for key in dropped:
-            del self._behaviour_notices[key]
-        self._behaviour.forget(node_id)
-        if dropped:
-            self._note_change("links")
-        return bool(dropped)
-
-    def behaviour_status(self) -> dict:
-        """What each rule did on the last sweep, for the console."""
-        return {**self._behaviour.status(),
-                "notices": list(reversed(self._behaviour_notices.values()))}
-
-    def _is_accusation_seen(self, parsed: dict) -> bool:
-        """Have we already absorbed this statement? Records it if not.
-
-        Keyed on **what it says** — accuser, subject, moment — and not on the
-        bytes. ML-DSA signatures are randomised, so signing one statement twice
-        gives two different records: a byte-wise check would have stopped a
-        relay loop and nothing else, while re-signing stayed a way to be counted
-        again. This way one accuser saying one thing at one moment is one
-        report, whoever carries it and however many times.
-
-        A digest rather than the fields, because this table is sized to survive
-        a flood and an accusation is ~5 kB of key and signature."""
-        digest = hashlib.sha256(
-            parsed["accuser_id"].raw + parsed["subject_id"].raw
-            + struct.pack("!Q", parsed["issued_at"])).digest()[:16]
-        if digest in self._abuse_seen:
-            return True
-        self._abuse_seen[digest] = None
-        while len(self._abuse_seen) > _ACCUSE_SEEN_MAX:
-            self._abuse_seen.popitem(last=False)
-        return False
-
-    def _accuser_family(self, accuser: NodeID) -> bytes | None:
-        """Whose line a member belongs to: who invited it, in version 2; the
-        issuer under the root, in version 1. None for a stranger."""
-        if accuser.raw in self._registry.banned_ids():
-            return None
-        issuer = self._registry.issuer_of(accuser.raw, int(time.time()))
-        if issuer is not None:
-            return issuer[:20]
-        if self._cert_store.get_chain_to_root(accuser) is None:
-            return None
-        return self._cert_store.family(accuser) or accuser.raw
-
-    async def _handle_abuse_report(self, peer: '_Peer', packet: Packet) -> None:
-        """Somebody says a node is misbehaving.
-
-        Weighed, never obeyed. An accusation from a node the operator
-        designated counts as if we had seen it ourselves; from an ordinary
-        member of our own network it counts as *one accuser*, capped strictly
-        below the threshold that cuts anybody off; from a node we cannot place
-        in our network, or one we already hold as suspect, it counts as
-        nothing. If hearsay alone could get a node cut off, anybody able to
-        speak could cut anybody off, and this would be a censorship primitive
-        with a reputation label on it."""
-        if not self._gossip_abuse or not self._abuse_allowed(peer):
-            return
-        raw = packet.payload
-        if not raw or len(raw) > _ACCUSATION_MAX:
-            return self._charge_abuse(peer)
-        parsed = accusation.parse(raw, self._identity.verify)
-        if parsed is None:
-            return self._charge_abuse(peer)
-        # Absorbed once, whoever brings it and however often. This is both what
-        # makes the epidemic die out — otherwise one accusation circulates
-        # between neighbours for the whole hour it stays valid — and what keeps
-        # a single signature worth a single report: without it, replaying one
-        # designated witness's record was an unbounded score from one signature.
-        # Claimed after the signature, never before: everything above it is
-        # anybody's to write, and claiming first would let unsigned rubbish
-        # evict live entries — the same rule as the app-auth nonce cache.
-        if self._is_accusation_seen(parsed):
-            return
-        accuser, subject = parsed["accuser_id"], parsed["subject_id"]
-        if subject == self._id:
-            # Somebody is telling the mesh we are the problem. Not something to
-            # act on and not something to relay: a node cannot be asked to
-            # spread the case against itself, and a receiver that did would make
-            # every accusation self-amplifying.
-            return
-        if self._reputation.is_suspect(accuser):
-            return
-        before = self._reputation.standing(subject)
-        label = accusation.KIND_NAMES.get(parsed["kind"], "")
-        if accuser.raw in self._witnesses:
-            after = self._reputation.note(subject, parsed["severity"],
-                                          f"{label} (witness)".strip())
-        elif (family := self._accuser_family(accuser)) is not None:
-            # Grouped by whose line it belongs to, not counted one by one. The
-            # rumour bucket is capped below the hostile threshold but not below
-            # the *suspect* one, so eight certified identities — an afternoon's
-            # work for one compromised issuer — used to be enough to make this
-            # node stop serving anybody they agreed to name.
-            after = self._reputation.note_accusation(
-                subject, accuser, 1.0, label,
-                family=family)
-        else:
-            return          # a stranger's opinion of a stranger is not evidence
-        if after != before:
-            self._on_standing_changed(subject, after, label, parsed["kind"])
-        self._spawn_bounded(self._gossip_accusation(
-            raw, [p for p in self._gossip_targets(peer, _GOSSIP_FANOUT,
-                                                  features.ABUSE)
-                  if p.authenticated_id != subject]))
-
-    def console_add_witness(self, node_hex: str) -> bool:
-        """Count this node's accusations as if we had seen it ourselves.
-
-        A local decision and only ever local. The natural entries are the
-        operators this node is enrolled with in Fleet — that is already where
-        "I trust this specific node" lives, and it is the one relationship a
-        human established deliberately."""
-        try:
-            node_id = NodeID.from_hex(node_hex)
-        except ValueError:
-            return False
-        if node_id == self._id or len(self._witnesses) >= 64:
-            return False
-        self._witnesses.add(node_id.raw)
-        return True
-
-    def console_remove_witness(self, node_hex: str) -> bool:
-        try:
-            node_id = NodeID.from_hex(node_hex)
-        except ValueError:
-            return False
-        if node_id.raw not in self._witnesses:
-            return False
-        self._witnesses.discard(node_id.raw)
-        return True
 
     def console_forgive(self, node_hex: str) -> bool:
-        """Drop everything held against a node — the operator overruling us.
-
-        There has to be one, and it has to be local: every input to this table
-        is a judgement made under pressure by software, and some of them will be
-        wrong about somebody's node."""
+        """Drop everything held against a node: the operator overruling us."""
         try:
             node_id = NodeID.from_hex(node_hex)
         except ValueError:
             return False
-        if not self._reputation.forgive(node_id):
+        if not self._conduct.forgive(node_id):
             return False
-        self._accusations_sent.pop(node_id.raw, None)
         self._note_change("links")
         return True
 
     def abuse_status(self) -> dict:
-        """The suspicion table, for the console."""
-        return {
-            "gossip": self._gossip_abuse,
-            "witnesses": sorted(raw.hex() for raw in self._witnesses),
-            "nodes": self._reputation.rows(),
-        }
+        """What is held against whom, for the console."""
+        return {"limit": FAULT_LIMIT, "nodes": self._conduct.rows()}
 
     def console_remove_root(self, node_hex: str) -> bool:
         """Stop trusting an anchor. A local decision, and only ever local:
@@ -10536,7 +9784,6 @@ _HANDLERS = {
     ECHO_REQUEST:      MeshNode._handle_echo_request,
     SPEED_PROBE:       MeshNode._handle_speed_probe,
     SPEED_ECHO:        MeshNode._handle_speed_echo,
-    STOP_RELAY:        MeshNode._handle_stop_relay,
     LINK_RELEASE:      MeshNode._handle_link_release,
     HAVE:              MeshNode._handle_have,
     RELEASE2_ANNOUNCE: MeshNode._handle_release2,
@@ -10547,36 +9794,7 @@ _HANDLERS = {
     CERT_RENEW:        MeshNode._handle_cert_renew,
     CERT_RENEWED:      MeshNode._handle_cert_renewed,
     CERT_REVOKE:       MeshNode._handle_cert_revoke,
-    ABUSE_REPORT:      MeshNode._handle_abuse_report,
     CAPABILITIES:      MeshNode._handle_capabilities,
     KA_PROPOSE:        MeshNode._handle_ka_propose,
     KA_REQUEST:        MeshNode._handle_ka_request,
-}
-
-# Which plane of the protocol each message belongs to — the map rule C1 reads.
-# Only the *optional* planes appear: `features.CORE` is never negotiable, so a
-# core message can never be "undeclared", and a type absent from this table is
-# one whose plane nobody has named yet. Absence means silence, not suspicion.
-_MESSAGE_PLANE = {
-    FIND_NODE: features.KADEMLIA, FOUND_NODE: features.KADEMLIA,
-    FIND_VALUE: features.KADEMLIA, FOUND_VALUE: features.KADEMLIA,
-    STORE: features.KADEMLIA,
-    E2E_HANDSHAKE: features.E2E, E2E_HANDSHAKE_ACK: features.E2E,
-    DIR_STORE: features.DIRECTORY, DIR_FIND: features.DIRECTORY,
-    DIR_FOUND: features.DIRECTORY,
-    PKG_STORE: features.PACKAGES, PKG_FIND: features.PACKAGES,
-    PKG_FOUND: features.PACKAGES, PKG_ANNOUNCE: features.PACKAGES,
-    PSEUDO_ANNOUNCE: features.PSEUDO,
-    CATALOG_ANNOUNCE: features.CATALOG,
-    REACH_PROBE: features.REACH, REACH_PROBE_ACK: features.REACH,
-    CERT_RENEW: features.RENEW, CERT_RENEWED: features.RENEW,
-    CERT_REVOKE: features.REVOKE,
-    ABUSE_REPORT: features.ABUSE,
-    KA_PROPOSE: features.KEEPALIVE, KA_REQUEST: features.KEEPALIVE,
-    SPEED_PROBE: features.SPEEDTEST, SPEED_ECHO: features.SPEEDTEST,
-    STOP_RELAY: features.STOP_RELAY,
-    LINK_RELEASE: features.LINK_RELEASE,
-    HAVE: features.HAVE,
-    RELEASE2_ANNOUNCE: features.RELEASE2, RELEASE2_ASK: features.RELEASE2,
-    RELEASE2_SLICE: features.RELEASE2, RELEASE2_ANSWER: features.RELEASE2,
 }

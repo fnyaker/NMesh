@@ -1113,6 +1113,7 @@ _JOIN_WHY = {
     ex.R_BUSY: "busy", ex.R_NOT_EXPECTED: "somebody_else",
     ex.R_NO_INVITE: "no_invitation", ex.R_USED: "used", ex.R_BANNED: "banned",
     ex.R_NOT_MEMBER: "refused", ex.R_TOO_OLD: "too_old",
+    ex.R_REFUSED: "refused_for_now",
 }
 
 __all__ = ["CannotInvite", "InvitesMixin", "Joining"]

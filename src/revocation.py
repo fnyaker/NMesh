@@ -95,6 +95,11 @@ def build(subject_id: NodeID, issuer_pub: bytes, sign, *,
             + issuer_pub + signature)
 
 
+def is_later(data: bytes) -> bool:
+    """Of a version this node does not know: whoever sent it may have verified it."""
+    return len(data) > 0 and data[0] > VERSION
+
+
 def parse(data, verify) -> dict | None:
     """Parse and cryptographically verify a revocation.
 

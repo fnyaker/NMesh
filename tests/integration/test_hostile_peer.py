@@ -1,13 +1,13 @@
 """
 An authenticated peer turned adversary, on real TCP links.
 
-The unit tests drive the reputation book and the tarpit through fakes; this is
-the same threat model with real nodes, real post-quantum handshakes and real
-sockets. A member the victim admitted itself floods it, replays what it sent,
-and speaks in another member's name, and the victim has to hold the charter's
-line through all of it: the adversary is muted without being told, its count
-follows its identity across reconnections, nothing it replays or forges is
-delivered, and an honest member beside it notices nothing.
+`tests/test_conduct.py` drives the count through fakes; this is the same threat
+model with real nodes, real post-quantum handshakes and real sockets. A member
+the victim admitted itself floods it, replays what it sent, and speaks in
+another member's name, and the victim has to hold the charter's line through all
+of it: the adversary is cut and refused with a reason both sides can read, its
+count follows its identity across reconnections and relays, nothing it replays
+or forges is delivered, and an honest member beside it notices nothing.
 """
 import asyncio
 import os
@@ -15,7 +15,8 @@ import time
 
 import pytest
 
-from src.node import DATA
+from src.conduct import REFUSED_HERE, UNREADABLE
+from src.node import DATA, FIND_NODE
 from src.packet import Packet
 from tests.integration import free_port
 from tests.integration.test_local import make_node
@@ -75,27 +76,34 @@ async def mesh():
             await node.stop()
 
 
-class TestAFlooder:
-    async def test_is_muted_without_being_told(self, mesh):
-        victim, hostile, _honest, _port = mesh
-        link = _link_to(hostile, victim)
-        await _junk(link, 60)
-        assert await _until(lambda: victim._reputation.is_suspect(hostile.id))
-        held = [p for p in victim._peers if p.authenticated_id == hostile.id]
-        assert held and all(p.tarpit_until for p in held)
-        # Long after the cut would have landed, the flooder still holds an
-        # open link it believes in: no close, no error, nothing to react to.
-        await asyncio.sleep(2.0)
-        assert link in hostile._peers
-        assert not link.transport.is_closed()
+def _refuses(victim, hostile):
+    return lambda: victim._conduct.refused(hostile.id)
 
-    async def test_is_no_longer_served(self, mesh):
-        victim, hostile, _honest, _port = mesh
+
+class TestAFlooder:
+    async def test_is_cut_and_a_person_can_read_why(self, mesh):
+        victim, hostile, honest, _port = mesh
+        await _junk(_link_to(hostile, victim), 60)
+        assert await _until(_refuses(victim, hostile))
+        assert await _until(lambda: not any(
+            p.authenticated_id == hostile.id for p in victim._peers))
+        row, = victim.abuse_status()["nodes"]
+        assert (row["node"], row["refused"], row["reason"]) == (
+            hostile.id.raw.hex(), True, UNREADABLE)
+        assert any(p.authenticated_id == honest.id for p in victim._peers)
+
+    async def test_is_no_longer_served_through_another_member_either(self, mesh):
+        victim, hostile, honest, port = mesh
         await hostile.send_data(victim.id, b"before")
         assert (await asyncio.wait_for(victim.receive_data(), timeout=10.0))[1] == b"before"
         await _junk(_link_to(hostile, victim), 60)
-        assert await _until(lambda: victim._reputation.is_suspect(hostile.id))
-        await hostile.send_data(victim.id, b"from the flooder")
+        assert await _until(_refuses(victim, hostile))
+        relayed = Packet.create(DATA, hostile.id.raw, victim.id.raw, os.urandom(60))
+        assert victim._refuse_routed(_link_to(victim, honest), relayed)
+        try:
+            await asyncio.wait_for(hostile.send_data(victim.id, b"flooder"), 3.0)
+        except (Exception, asyncio.TimeoutError):   # noqa: BLE001 — no way there
+            pass
         with pytest.raises(asyncio.TimeoutError):
             await asyncio.wait_for(victim.receive_data(), timeout=3.0)
 
@@ -110,19 +118,63 @@ class TestAFlooder:
         assert (src, data) == (victim.id, b"and so am I")
         await flood
 
-    async def test_reconnecting_does_not_shed_the_count(self, mesh):
-        """Counted per identity: a fresh link is the same adversary."""
+    async def test_coming_back_is_refused_and_it_is_told_why(self, mesh):
+        """Counted per identity: a fresh link is the same adversary. Whoever
+        runs the machine reads the reason there, in case it is only broken."""
         victim, hostile, _honest, port = mesh
         await _junk(_link_to(hostile, victim), 60)
-        assert await _until(lambda: victim._reputation.is_suspect(hostile.id))
-        for peer in list(hostile._peers):
-            await peer.stop()
+        assert await _until(_refuses(victim, hostile))
+        assert await _until(lambda: not any(
+            p.authenticated_id == victim.id for p in hostile._peers))
         await hostile._dial_uri(victim.id, f"tcp://127.0.0.1:{port}", 3.0)
-        await asyncio.sleep(2.0)
-        assert victim._reputation.is_suspect(hostile.id)
-        await hostile.send_data(victim.id, b"a fresh start")
-        with pytest.raises(asyncio.TimeoutError):
-            await asyncio.wait_for(victim.receive_data(), timeout=3.0)
+        assert await _until(lambda: any(
+            row["reason"] == "it refuses this machine for a while"
+            for row in hostile.handshake_refusals()))
+        assert any(row["reason"] == REFUSED_HERE for row in victim.handshake_refusals())
+        assert not any(p.authenticated_id == hostile.id for p in victim._peers)
+
+    async def test_an_address_that_turns_out_to_be_it_is_not_linked_either(self, mesh):
+        victim, hostile, _honest, _port = mesh
+        there = free_port()
+        await hostile.add_listen(f"tcp://127.0.0.1:{there}")
+        await _junk(_link_to(hostile, victim), 60)
+        assert await _until(_refuses(victim, hostile))
+        assert await _until(lambda: not any(
+            p.authenticated_id == hostile.id for p in victim._peers))
+        linked, up = [], hostile._sealed_up
+        hostile._sealed_up = lambda *args: (linked.append(args), up(*args))
+        await victim._dial_uri(hostile.id, f"tcp://127.0.0.1:{there}", 3.0)
+        assert await _until(lambda: any(
+            row["reason"] == REFUSED_HERE for row in victim.handshake_refusals()))
+        assert not any(p.authenticated_id == hostile.id for p in victim._peers)
+        assert linked == [], "ended before it is given anything"
+
+    async def test_the_operator_lets_it_back_in(self, mesh):
+        victim, hostile, _honest, port = mesh
+        await _junk(_link_to(hostile, victim), 60)
+        assert await _until(_refuses(victim, hostile))
+        assert victim.console_forgive(hostile.id.raw.hex())
+        await hostile._dial_uri(victim.id, f"tcp://127.0.0.1:{port}", 3.0)
+        assert await _until(lambda: any(
+            p.authenticated_id == hostile.id for p in victim._peers))
+        await hostile.send_data(victim.id, b"mended")
+        assert (await asyncio.wait_for(victim.receive_data(), 10.0))[1] == b"mended"
+
+    async def test_flooding_a_plane_buys_its_budget_and_nothing_held(self, mesh):
+        """Well-formed and far too fast: dropped past the budget, and speed
+        alone is never a fault."""
+        victim, hostile, honest, _port = mesh
+        link = _link_to(hostile, victim)
+        before = _link_to(victim, hostile).counters.pkts_out
+        for _ in range(2000):
+            await link.send(Packet.create(
+                FIND_NODE, hostile.id.raw, victim.id.raw, os.urandom(28)))
+        await asyncio.sleep(1.0)
+        answered = _link_to(victim, hostile).counters.pkts_out - before
+        assert answered < 1400
+        assert victim.abuse_status()["nodes"] == []
+        await honest.send_data(victim.id, b"still here")
+        assert (await asyncio.wait_for(victim.receive_data(), 10.0))[1] == b"still here"
 
 
 class TestWhatItSends:

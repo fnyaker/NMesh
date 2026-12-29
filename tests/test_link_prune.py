@@ -224,12 +224,12 @@ class TestBeingToldItWasOnPurpose:
         assert peer.released is True
         await node.stop()
 
-    async def test_a_release_that_carries_something_is_charged_and_ignored(self):
+    async def test_a_release_that_says_more_is_a_newer_build_s(self):
         node = MeshNode(transport_manager=make_manager())
         peer, _ = await _link(node, NodeID(os.urandom(20)))
         await node._handle_link_release(peer, Packet.create(
             LINK_RELEASE, peer.authenticated_id.raw, node.id.raw, b"x" * 10))
-        assert peer.released is False
+        assert peer.released is True and peer._malformed == 0
         await node.stop()
 
     async def test_a_release_before_authentication_is_ignored(self):

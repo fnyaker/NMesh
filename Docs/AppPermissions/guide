@@ -36,7 +36,7 @@ manifest that asks for something else is told which name it got wrong.
 | `readstate.alerts` | sensitive | the notice board |
 | `readstate.trace` | sensitive | the protocol trace |
 | `readstate.config` | sensitive | settings and transport options |
-| `readstate.trust` | sensitive | trust anchors, witnesses, membership |
+| `readstate.trust` | sensitive | trust anchors, membership |
 | `readstate.updates` | sensitive | versions of the program, packages, the installed set, transfers |
 | `readstate.apps` | sensitive | apps, their state, and their read-only operations |
 | `contacts` | sensitive | **everything below** — the address books ([`../Apps/contacts`](../Apps/contacts)) |
@@ -47,7 +47,7 @@ manifest that asks for something else is told which name it got wrong.
 | `control.network` | dangerous | probing, punching, listening, discovery, multi-link |
 | `control.config` | dangerous | settings and transports |
 | `control.diagnostics` | dangerous | starting the trace, keeping the log, clearing alerts |
-| `control.trust` | dangerous | trust, revocation, witnesses, invitations, joining a network |
+| `control.trust` | dangerous | trust, revocation, invitations, joining a network |
 | `control.updates` | dangerous | versions of the program and whose signature counts, packages, the store, transfers |
 | `control.apps` | dangerous | enabling apps and calling the operations they declare — **never** their permissions |
 | `control.appweb` | dangerous | the routes an app's own page calls, for an app that declares no operations |

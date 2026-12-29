@@ -70,7 +70,7 @@ which is the one grant whose meaning *is* "every other one".
 | `shell` | opening an interactive shell as the node's user — **and browsing, downloading and uploading its files**, which is the same authority through a different door |
 | `docker` | driving that machine's docker: containers, images, compose stacks, and the Portainer in front of them. **Equivalent to root** — the docker socket is |
 | `manage` | driving this node's **web console** remotely — **the target's console password is still required** |
-| `govern` | deciding what that node **trusts**: pinning signing keys, installing releases, minting invitations, pinning roots and witnesses, granting apps their permissions, exposing the console. Needs `manage` to be of any use |
+| `govern` | deciding what that node **trusts**: pinning signing keys, installing releases, minting invitations, pinning roots, granting apps their permissions, exposing the console. Needs `manage` to be of any use |
 | `passwordless` | opening this node's console **without** its password: the grant is the second key. Needs `manage` to be of any use |
 | `apps` | using this node's **apps** from a remote console: chat's page, and every operation an app declares — not only those it marked as travelling. Needs `manage` to be of any use |
 | `full` | **everything**: every capability above, every console operation answered as if the operator sat at this machine (those that never travel included), and the nodes this one manages, reached *through* it |
@@ -190,9 +190,9 @@ it is the handful of things that are not operation but judgement:
 | **installing** a version, going back, `updates.mode` | what program this machine becomes, and whether a person is asked |
 | pinning the signer of an **app**, installing and watching it | whose apps it takes |
 | making an **invitation**; creating, naming, banning in its **network** (`invite.*`, `members.*` but reading) | who is let into its network — a credential, not a setting |
-| **roots, witnesses**, revoking a membership, forgiving a node | whose word it takes, and what it holds against whom |
+| **roots**, revoking a membership, forgiving a node | whose word it takes, and what it holds against whom |
 | what an **app** may do there | a permission is given by whoever answers for the node |
-| the **settings** that decide any of it: automatic updates, the branch followed, abuse gossip, where the console listens and whether over TLS | the same decisions, under a setting's name |
+| the **settings** that decide any of it: automatic updates, the branch followed, where the console listens and whether over TLS | the same decisions, under a setting's name |
 
 Handing somebody the console so they can restart a service should not hand them
 the choice of what the machine is allowed to run next. So it is a second word,

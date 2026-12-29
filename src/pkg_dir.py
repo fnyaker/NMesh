@@ -82,7 +82,8 @@ import time
 
 from . import equivocation
 from .dht import SignedBook, fair_order
-from .pseudo import MAX_PSEUDO, canonical, fold, is_canonical, key_terms, rank_folded
+from .pseudo import (MAX_PSEUDO, canonical, fold, from_a_later_unicode, is_canonical,
+                     key_terms, rank_folded)
 
 # Version 2 of this plane. Version 1 filed records under a *publisher key* and
 # needed a second artefact (a two-halved pairing) to get from a node to the code
@@ -432,6 +433,19 @@ def parse_record(data: bytes, verify) -> dict | None:
         "ts": ts,
         "keys": ([node_key(node_id), release_key(release)] + name_keys(name)),
     }
+
+
+def is_later(data: bytes) -> bool:
+    """Refused only for being newer than this node (see `pseudo_dir.is_later`):
+    a version, a kind, a flag or a character it does not know."""
+    try:
+        version, kind, flags, _ts, node_len, name_len, *_ = _HDR.unpack_from(data, 0)
+        start = _HDR.size + node_len
+        return (version > RECORD_VERSION or kind > max(KINDS)
+                or bool(flags & ~_KNOWN_FLAGS) or from_a_later_unicode(
+                    bytes(data[start:start + name_len]).decode("utf-8")))
+    except (struct.error, ValueError):
+        return False
 
 
 def entry_key(record: dict) -> bytes:

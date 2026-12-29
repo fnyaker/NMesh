@@ -22,9 +22,9 @@ import socket
 import struct
 import zlib
 
-from src import (accusation, app_auth, app_package, app_perms, boot, console_feed,
+from src import (app_auth, app_package, app_perms, boot, console_feed,
                  dht, features, own_addresses, pkg_dir, pseudo_dir,
-                 release_package, release_transfer, revocation, stop_relay, stun,
+                 release_package, release_transfer, revocation, stun,
                  update_service)
 from src.apps import (call, chat, fleet, fleet_host, fleet_provision,
                       fleet_report)
@@ -290,16 +290,8 @@ def _parse_claim(data: bytes):
         pseudo_dir.parse_claim(claim, _trust_all)
 
 
-def _accusation_seeds():
-    return [lambda: accusation.build(NodeID(b"\x05" * 20), _pub(), _sign)]
-
-
 def _revocation_seeds():
     return [lambda: revocation.build(NodeID(b"\x05" * 20), _pub(), _sign)]
-
-
-def _stop_relay_seeds():
-    return [lambda: stop_relay.build(NodeID(b"\x05" * 20), _pub(), _sign, ttl=600)]
 
 
 def _assertion_seeds():
@@ -668,12 +660,11 @@ TARGETS = [
     Target("udp_frame", _udp_frame, (), _seeds(_udp_seeds)),
     # The signed planes, past their signature: what a peer that signs can send.
     Target("pseudo_claim", _parse_claim, (), _seeds(_claim_seeds)),
-    Target("accusation", lambda d: accusation.parse(d, _trust_all), (),
-           _seeds(_accusation_seeds)),
     Target("revocation", lambda d: revocation.parse(d, _trust_all), (),
            _seeds(_revocation_seeds)),
-    Target("stop_relay", lambda d: stop_relay.parse(d, _trust_all), (),
-           _seeds(_stop_relay_seeds)),
+    Target("revocation_later", revocation.is_later, (), _seeds(_revocation_seeds)),
+    Target("claim_later", pseudo_dir.is_later, (), _seeds(_claim_seeds)),
+    Target("pkg_later", pkg_dir.is_later, (), _seeds(_pkg_record_seeds)),
     Target("assertion", app_auth.parse_assertion, (), _seeds(_assertion_seeds)),
     Target("pkg_record", _pkg_record, (), _seeds(_pkg_record_seeds)),
     Target("directory_answer", _directory_answer, (), _seeds(_directory_answer_seeds)),

@@ -1,0 +1,243 @@
+[
+  {
+    "id": "conduct-limit",
+    "what": "A machine at fault is never refused.",
+    "file": "src/conduct.py",
+    "old": "if math.ceil(record.seen + record.told) < LIMIT:",
+    "new": "if True:",
+    "tests": [
+      "tests/test_conduct.py::TestTheCount::test_the_limit_refuses_once_and_for_a_while"
+    ]
+  },
+  {
+    "id": "conduct-drain",
+    "what": "Faults are never forgotten.",
+    "file": "src/conduct.py",
+    "old": "gone = (now - max(record.at, record.until)) / DRAIN",
+    "new": "gone = 0.0",
+    "tests": [
+      "tests/test_conduct.py::TestTheCount::test_a_fault_now_and_then_never_adds_up"
+    ]
+  },
+  {
+    "id": "conduct-apps",
+    "what": "What apps report can refuse a machine on its own.",
+    "file": "src/conduct.py",
+    "old": "record.told = min(FROM_APPS, record.told + weight)",
+    "new": "record.told += weight",
+    "tests": [
+      "tests/test_conduct.py::TestTheCount::test_apps_alone_never_refuse_and_count_for_half"
+    ]
+  },
+  {
+    "id": "conduct-room",
+    "what": "A crowd of new identities washes a refusal away.",
+    "file": "src/conduct.py",
+    "old": "self._records[raw].until > now,",
+    "new": "False,",
+    "tests": [
+      "tests/test_conduct.py::TestTheCount::test_a_crowd_of_new_identities_does_not_wash_a_refusal_away"
+    ]
+  },
+  {
+    "id": "budget-ceiling",
+    "what": "A budget has no ceiling.",
+    "file": "src/conduct.py",
+    "old": "if held[0] >= maximum:",
+    "new": "if False:",
+    "tests": [
+      "tests/test_conduct.py::TestTheBudget::test_so_many_per_window_then_again"
+    ]
+  },
+  {
+    "id": "budget-kind",
+    "what": "One kind of message spends the budget of another.",
+    "file": "src/conduct.py",
+    "old": "key = (kind, who)",
+    "new": "key = ('', who)",
+    "tests": [
+      "tests/test_conduct.py::TestTheBudget::test_one_node_or_one_kind_does_not_spend_another_s"
+    ]
+  },
+  {
+    "id": "conduct-links",
+    "what": "Only the link that brought the last fault is cut.",
+    "file": "src/node.py",
+    "old": "if p.authenticated_id == node_id and p is not spare\n                     and not p.cut]:",
+    "new": "if False]:",
+    "tests": [
+      "tests/test_conduct.py::TestTheNode::test_every_link_of_a_refused_node_is_cut_and_no_other"
+    ]
+  },
+  {
+    "id": "conduct-cut-read",
+    "what": "A link being cut is still read.",
+    "file": "src/node.py",
+    "old": "        if peer.cut:\n            return          # being closed: what is still arriving is not read\n",
+    "new": "",
+    "tests": [
+      "tests/test_conduct.py::TestTheNode::test_what_still_arrives_on_a_cut_link_is_not_read"
+    ]
+  },
+  {
+    "id": "conduct-routed",
+    "what": "A refused machine reaches us through a relay.",
+    "file": "src/node.py",
+    "old": "return dst == self._id.raw and self._conduct.refused(NodeID(src))",
+    "new": "return False",
+    "tests": [
+      "tests/test_conduct.py::TestTheNode::test_through_a_relay_it_reaches_us_no_more_and_others_still",
+      "tests/integration/test_hostile_peer.py::TestAFlooder::test_is_no_longer_served_through_another_member_either"
+    ]
+  },
+  {
+    "id": "conduct-routed-others",
+    "what": "A machine refused here is refused to everybody we relay for.",
+    "file": "src/node.py",
+    "old": "return dst == self._id.raw and self._conduct.refused(NodeID(src))",
+    "new": "return self._conduct.refused(NodeID(src))",
+    "tests": [
+      "tests/test_conduct.py::TestTheNode::test_through_a_relay_it_reaches_us_no_more_and_others_still"
+    ]
+  },
+  {
+    "id": "conduct-self",
+    "what": "A node can refuse itself.",
+    "file": "src/node.py",
+    "old": "if node_id == self._id or not self._conduct.note(",
+    "new": "if not self._conduct.note(",
+    "tests": [
+      "tests/test_conduct.py::TestTheNode::test_never_against_ourselves"
+    ]
+  },
+  {
+    "id": "conduct-v1",
+    "what": "A refused machine comes back over version 1.",
+    "file": "src/node.py",
+    "old": "if self._conduct.refused(claimed_id):",
+    "new": "if False:",
+    "tests": [
+      "tests/test_conduct.py::TestTheNode::test_a_version_1_handshake_from_it_is_refused_with_the_reason"
+    ]
+  },
+  {
+    "id": "conduct-v2",
+    "what": "A refused machine comes back on a fresh link.",
+    "file": "src/mesh/sealing.py",
+    "old": "if self._conduct.refused(their_id):\n            return await",
+    "new": "if False:\n            return await",
+    "tests": [
+      "tests/integration/test_hostile_peer.py::TestAFlooder::test_coming_back_is_refused_and_it_is_told_why"
+    ]
+  },
+  {
+    "id": "conduct-v2-dialled",
+    "what": "A refused machine is linked when we are the one who dials.",
+    "file": "src/mesh/sealing.py",
+    "old": "if self._conduct.refused(peer.answered_as):",
+    "new": "if False:",
+    "tests": [
+      "tests/integration/test_hostile_peer.py::TestAFlooder::test_an_address_that_turns_out_to_be_it_is_not_linked_either"
+    ]
+  },
+  {
+    "id": "conduct-sealed-junk",
+    "what": "Junk only the far end can have sent is held against nobody.",
+    "file": "src/mesh/peers.py",
+    "old": "if self.charge(UNREADABLE):",
+    "new": "if self.note_abuse():",
+    "tests": [
+      "tests/integration/test_hostile_peer.py::TestAFlooder::test_is_cut_and_a_person_can_read_why"
+    ]
+  },
+  {
+    "id": "conduct-path-junk",
+    "what": "Junk anybody on the path can write is held against the far end.",
+    "file": "src/mesh/peers.py",
+    "old": "                if self.note_abuse():\n                    self.end_reason = \"cut: too many frames that would not decode\"",
+    "new": "                if self.charge(UNREADABLE):\n                    self.end_reason = \"cut: too many frames that would not decode\"",
+    "tests": [
+      "tests/test_charter.py::TestNoiseIsChargedToWhoeverSentIt::test_what_anybody_can_write_ends_the_link_and_no_more"
+    ]
+  },
+  {
+    "id": "conduct-unicode",
+    "what": "A name from a later Unicode is held against whoever passed it on.",
+    "file": "src/node.py",
+    "old": "if packet.type in _DIRECT_TYPES and not later:",
+    "new": "if packet.type in _DIRECT_TYPES:",
+    "tests": [
+      "tests/test_pseudo_mesh.py::TestHostilePeers::test_a_name_from_a_later_unicode_is_neither_kept_nor_charged"
+    ]
+  },
+  {
+    "id": "conduct-app-door",
+    "what": "An app's report about a NodeID never reaches the node.",
+    "file": "src/data_connector.py",
+    "old": "raw = (node.raw if isinstance(node, NodeID)\n               else",
+    "new": "raw = (",
+    "tests": [
+      "tests/test_conduct.py::TestAnAppsReport::test_it_arrives_is_shown_and_cuts_nobody"
+    ]
+  },
+  {
+    "id": "conduct-clear-link",
+    "what": "What anybody can write on a version-1 link is held against the far end.",
+    "file": "src/mesh/peers.py",
+    "old": "if self.on_abuse is None or self.sealed is None:",
+    "new": "if self.on_abuse is None:",
+    "tests": [
+      "tests/test_conduct.py::TestTheNode::test_on_a_link_in_the_clear_the_link_alone_answers"
+    ]
+  },
+  {
+    "id": "conduct-later-claim",
+    "what": "A name record of a newer version is held against whoever passed it on.",
+    "file": "src/pseudo_dir.py",
+    "old": "return version > CLAIM_VERSION or from_a_later_unicode(",
+    "new": "return from_a_later_unicode(",
+    "tests": [
+      "tests/test_conduct.py::TestTheNode::test_what_a_newer_version_says_is_not_held_against_it"
+    ]
+  },
+  {
+    "id": "conduct-later-package",
+    "what": "A package record with an unknown flag is held against whoever passed it on.",
+    "file": "src/pkg_dir.py",
+    "old": "or bool(flags & ~_KNOWN_FLAGS) or from_a_later_unicode(",
+    "new": "or from_a_later_unicode(",
+    "tests": [
+      "tests/test_conduct.py::TestTheNode::test_what_a_newer_version_says_is_not_held_against_it"
+    ]
+  },
+  {
+    "id": "conduct-later-revocation",
+    "what": "A revocation of a newer version is held against whoever passed it on.",
+    "file": "src/revocation.py",
+    "old": "return len(data) > 0 and data[0] > VERSION",
+    "new": "return False",
+    "tests": [
+      "tests/test_conduct.py::TestTheNode::test_what_a_newer_version_says_is_not_held_against_it"
+    ]
+  },
+  {
+    "id": "conduct-later-document",
+    "what": "A network document of a newer version is held against whoever passed it on.",
+    "file": "src/proto2/wire.py",
+    "old": "raise (Later if said > expected else Refused)",
+    "new": "raise Refused",
+    "tests": [
+      "tests/test_conduct.py::TestTheNode::test_what_a_newer_version_says_is_not_held_against_it"
+    ]
+  },
+  {
+    "id": "conduct-during",
+    "what": "A refusal that falls during an exchange is not seen.",
+    "file": "src/mesh/sealing.py",
+    "old": "if self._conduct.refused(their_id):     # since",
+    "new": "if False:     # since",
+    "tests": [
+      "tests/test_conduct.py::TestTheNode::test_a_refusal_that_falls_during_an_exchange_ends_it"
+    ]
+  }
+]

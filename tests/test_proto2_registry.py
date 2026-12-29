@@ -670,6 +670,9 @@ def test_what_absorb_refuses_never_raises():
             assert done.refused and not done.new
     assert r.absorb(MEMBER, b"", T0).hostile
     assert not r.absorb(MEMBER, V["MEMBER"], T0).hostile        # another network
+    # What this version does not know is refused, and is not a lie.
+    assert not r.absorb(9, b"\x01", T0).hostile
+    assert not r.absorb(MEMBER, b"\x02" + V["MEMBER"][1:], T0).hostile
 
 
 # -- signing ------------------------------------------------------------------

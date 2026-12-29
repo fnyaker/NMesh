@@ -313,7 +313,7 @@
     "id": "xfer-liar-free",
     "what": "A node that sent false bytes of a release is not charged.",
     "file": "src/mesh/releases.py",
-    "old": "                self._charge_abuse(peer)\n                return",
+    "old": "                self._charge_abuse(peer, BAD_RELEASE)\n                return",
     "new": "                return",
     "tests": [
       "tests/test_refusals_network.py::test_a_node_that_lied_about_a_release_is_charged"

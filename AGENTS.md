@@ -60,11 +60,10 @@ design wish: it is the map a change has to agree with.
 - An authenticated peer may behave as an adversary. **Authentication is not
   trust, and joining a network is not being trusted.** Nothing is trusted by
   default; what trust exists is named, local and revocable — the anchors an
-  operator pinned, the capabilities a human granted in Fleet, the witnesses
-  they designated, the permissions a human granted an app.
-- **Hearsay is never authority.** A node's opinion of another node travels and
-  is weighed by whoever receives it — never obeyed. Only what we saw
-  ourselves, or what a witness the operator named saw, is decisive.
+  operator pinned, the capabilities a human granted in Fleet, the permissions a
+  human granted an app.
+- **Hearsay is never authority.** No node announces an opinion of another node, and
+  none is listened to. Only what we saw ourselves is held against anybody.
 - We defend against the device itself: sensitive keys in memory where
   possible, minimal attack surface, no secret in the clear on disk without a
   reason.
@@ -91,12 +90,13 @@ design wish: it is the map a change has to agree with.
 - **Zero crash. A crash is a security bug.** No input may kill a receive loop.
   If the unthinkable happens, the node repairs itself: purge the corrupted
   state, reconnect on demand, resume service.
-- **Active peer rejection.** Noise is counted **per identity**, not per link,
-  then the peer is cut off silently. A peer told it was detected changes
-  identity and starts again.
+- **Active peer rejection.** What a correct node never does is counted
+  **per identity**, not per link; past the limit the peer is refused for a while,
+  with a reason a person can read on both machines. Only what is certain is
+  counted: an honest node cut off by mistake is an outage we caused.
 - **Every app judges, the node decides.** An app sets its own thresholds and
   reports the sender; what the reports add up to belongs to the node, and an
-  app never reads the standing back.
+  app never reads the count back.
 - **Bounds everywhere.** Every queue, cache, buffer and counter has a hard
   limit in [`src/mesh/constants.py`](src/mesh/constants.py).
 - Works in degraded conditions: loss, enormous latency, partitions,

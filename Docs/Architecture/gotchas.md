@@ -1788,9 +1788,8 @@ one chain, and every link in it was a reasonable decision on its own.
   spent window as a flood. A console page, a node card and the change poll at
   two seconds were most of that; a second window, the duplicated polls above, or
   a file of a few megabytes in 24 kB slices were the rest. Four reports and the
-  managed node held its own operator *suspect*: their traffic dropped in
-  silence and their links let go at a random moment — by design, against an
-  adversary. A node a human here granted anything now has a ceiling of its own
+  managed node stopped serving its own operator, by design, against an
+  adversary. (Reports of apps can no longer do that alone, `conduct.FROM_APPS`.) A node a human here granted anything now has a ceiling of its own
   (`MAX_OPERATOR_REQUESTS`), read from the ledger and never from the frame, and
   a remote page asks less (5 s floor, 3 s change poll). **Before a limit reports
   abuse, compute what the product's own heaviest legitimate user sends.**
@@ -2231,7 +2230,7 @@ a fresh transport adopted our cursor, acknowledged our frames, kept us alive
 with its keepalives, and the node above it dropped every packet as
 unauthenticated. Both ends held a link that carried nothing, for as long as our
 probes took to give up (`_DEAD_LINK_SILENCE`, 80 s). Every close of a UDP link —
-a rescue's loser, a redundant twin, a tarpit let go — could leave one.
+a rescue's loser, a redundant twin — could leave one.
 
 A FIN now ends the link at once, believed only inside the peer's sequence
 window (the same 32-bit guess a data frame costs a spoofer), sent twice, and a
@@ -2652,19 +2651,21 @@ a mount, goes through `fleet_host.HostWorker`. Two traps in doing so:
 
 ## Miscellaneous
 
-- **A per-link ceiling that closed what the tarpit had muted.** The receive loop
-  (undecodable frames) and `_charge_abuse` (lies a handler caught) both closed
-  the link at `_MAX_MALFORMED`, so an authenticated peer sending 33 bad frames
-  saw "the peer closed the connection" within 0.1 s — the one signal the tarpit
-  exists to withhold, sent whether or not the identity had already been muted.
-  Past the ceiling an authenticated link is now handed to `_tarpit`; only an
-  unauthenticated one is closed. `tests/integration/test_hostile_peer.py`
-  watches the flooder's own side of the socket, which is the only place this
-  shows: from the victim's side a close and a tarpit both stop the traffic.
-  The close was also what bounded a medium that fails without awaiting: a muted
-  link's loop keeps reading, and on such a medium it spun the event loop until
-  the node stopped answering. It now waits `_MUTED_READ_PAUSE` after each bad
-  frame (`tests/test_charter.py`).
+- **A count anybody on the path could fill.** A frame the medium could not decode
+  was charged to the *identity* at the far end. Whoever can write on the wire could
+  then have an honest node refused for half an hour, one bad frame at a time. Only
+  what opens under the link's own key, or passed a check that names its author, is
+  charged to an identity; the rest closes the link (`tests/test_charter.py`).
+- **"I cannot read it" was held against whoever sent it.** A parser that answers `None`
+  for a false signature and for an unknown version makes the first release that changes
+  a record format cut the network in two: updated nodes get refused by the others, for
+  records they had verified. A gate that charges asks which of the two it was
+  (`is_later`, `wire.Later`), and a new record format adds its case to
+  `tests/test_conduct.py::test_what_a_newer_version_says_is_not_held_against_it`.
+- **A penalty that cuts silently looks like a broken network.** Links used to be
+  muted for one to three minutes and nothing said so at the far end, so a false alarm
+  could not be told from a bad connection, by either person. A refusal is now said to
+  the machine it concerns, with its reason, and shown with a way to clear it.
 
 - `console.stop()` blocked for 0.5 s: `ThreadingHTTPServer.serve_forever()` polls
   its shutdown flag every 0.5 s by default. We pass a tight `poll_interval`
@@ -3045,11 +3046,9 @@ something else from outside.
   terrible", look at `RESCUE` instead: a link that is *up* and losing a
   fifth of its probes is neither dead nor lost.
 - **A link *we* cut must never enter that book.** `_reap_peer` is the teardown
-  path for a dead socket **and** for a tarpitted peer whose hold expired
-  (`_reap_expired_tarpits`) — so `_note_node_lost` checks `peer.tarpit_until`
-  and `_malformed > _MAX_MALFORMED` before enrolling anything. Dialling back a
-  peer we just cut undoes the cut and tells it what we noticed, which is
-  precisely what the tarpit exists to withhold. **Revocation is the same trap
+  path for a dead socket **and** for a peer cut for its faults
+  — so `_note_node_lost` checks `peer.cut` before enrolling anything.
+  Dialling back a peer we just cut undoes the cut. **Revocation is the same trap
   one layer up**: `_enforce_revocation` tears down every link to the node it
   names through that same reaper, so a node whose membership was just taken
   back would have gone straight into the book. It is refused there

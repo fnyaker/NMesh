@@ -805,7 +805,7 @@
     "new": "",
     "tests": [
       "tests/test_links.py::TestTheBook::test_who_may_not_be_dialled_is_asked_both_times",
-      "tests/test_reconnect.py::TestWhatWeCutWeDoNotChase::test_our_own_evidence_decides_not_the_crowd_s"
+      "tests/test_reconnect.py::TestWhatWeCutWeDoNotChase::test_nor_is_a_node_refused_here"
     ]
   },
   {

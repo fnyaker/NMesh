@@ -391,8 +391,7 @@ What each of them covers:
 over the whole file, and while it asked for `manage` alone, `update_branch` was the
 first row of this table through another door. So `MANAGED` (`src/control/modules/settings.py`) names the
 settings `manage` may write; every other one — `update_branch`, `updates` (what
-installs with nobody asking), `no_abuse_gossip`,
-and what opens or moves the door the node is managed through (`console_host`,
+installs with nobody asking) and what opens or moves the door the node is managed through (`console_host`,
 `console_port`, `no_tls`, `connector_port`) — needs `govern`, and so does one
 added tomorrow until somebody classifies it. What counts is what *changes*: a
 form sends every field back, and leaving a value alone takes no right. A refused
@@ -510,7 +509,7 @@ keeps working, with one implementation behind it.
 | Module | Operations | Older route |
 |---|---|---|
 | `node` | `state` `list` `ping` `ping_node` `speedtest`~ `forget` `rootcert` `restart` `retry`~ | `/api/state`, `/api/nodes`, `/api/ping`, `/api/ping/node`, `/api/nodes/forget`, `/api/rootcert`, `/api/restart`, `/api/peers/retry` |
-| `trust` | `add`\* `untrust`\* `revoke`\* `forgive`\* `accept_change`\* `witness`\* | `/api/trust`, `/api/trust/*` |
+| `trust` | `add`\* `untrust`\* `revoke`\* `forgive`\* | `/api/trust`, `/api/trust/*` |
 | `network` | `probe` `recheck` `balance` `mlo` `punch` `udp` `listen` `unlisten` | `/api/reachability/probe`, `/api/net/recheck`, `/api/addressing/*`, `/api/mlo`, `/api/punch`, `/api/udp`, `/api/listen`, `/api/unlisten` |
 | `config` | `get` `save` `profile` | `/api/config` |
 | `transports` | `options` `save` | `/api/transports` |

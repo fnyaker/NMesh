@@ -475,8 +475,8 @@ def test_welcome_refuse_retry():
                           (b"\x04", False), (b"\x05\0\0\0\0", False), (b"", False)):
         with pytest.raises(Refused):
             x.parse_welcome(message, join)
-    assert [x.parse_refuse(x.encode_refuse(n)) for n in range(1, 8)] == list(range(1, 8))
-    for bad in (b"\x05\0", b"\x05\x08", b"\x05", b"\x05\x01\0"):
+    assert [x.parse_refuse(x.encode_refuse(n)) for n in range(1, 9)] == list(range(1, 9))
+    for bad in (b"\x05\0", b"\x05\x09", b"\x05", b"\x05\x01\0"):
         with pytest.raises(Refused):
             x.parse_refuse(bad)
     assert x.parse_retry(x.encode_retry(b"c" * 32)) == b"c" * 32

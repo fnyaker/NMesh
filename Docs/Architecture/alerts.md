@@ -57,15 +57,14 @@ is still true, which is what makes forgetting safe to offer.
 ## Never a reason to act
 
 Nothing here cuts a peer off, changes a setting, or writes to disk. What acts on
-a peer is the reputation book, fed by what this node **saw itself**
-(`src/reputation.py`); this is the notice board beside it, and
+a peer is the count of its faults (`src/conduct.py`); this is the notice board beside it, and
 `tests/test_alerts.py` reads the module's own call graph to hold it to that.
 
 ## Who raises one
 
-* **The node**, for the few conditions it is certain about — a peer whose
-  standing crossed (so a peer this node has stopped enduring is a sentence an
-  operator gets without having started a recording), and every failure a guard
+* **The node**, for the few conditions it is certain about — a peer
+  refused for its faults (a sentence an operator gets without having started a
+  recording), and every failure a guard
   swallows (`src/faults.py`), keyed by where it happened.
 * **The launcher**, for what it could not open and is still trying to: the
   console's address, a listener, the connector's port, a program to launch, a
