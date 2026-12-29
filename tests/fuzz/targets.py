@@ -32,6 +32,7 @@ from src.node_id import NodeID
 from src.packet import Packet, PacketError
 from src.transports import bundle, resolve, spool
 
+from . import v2_documents, v2_exchange, v2_invitations
 from .engine import Target
 
 
@@ -465,6 +466,8 @@ TARGETS = [
     Target("call_header", call.decode_header, (), _seeds(_call_seeds)),
     Target("chat_message", _chat_message, (), _seeds(_chat_seeds)),
     Target("console_have", _console_have, (), _seeds(_have_seeds)),
+    # Protocol v2 (`src/proto2`): each part keeps its targets beside its seeds.
+    *v2_documents.TARGETS, *v2_exchange.TARGETS, *v2_invitations.TARGETS,
 ]
 
 BY_NAME = {target.name: target for target in TARGETS}

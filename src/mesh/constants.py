@@ -1359,3 +1359,65 @@ __all__ = [
     "_UPGRADE_LINK_SOFT",
     "_is_ip_address",
 ]
+
+# ---------------------------------------------------------------------------
+# Protocol v2 (src/proto2, Docs/Design/protocol-v2.md)
+# ---------------------------------------------------------------------------
+V2_EXCHANGE_SECONDS = 10          # INIT to WELCOME, on a link
+V2_EXCHANGES = 64                 # link exchanges in progress, whole node
+V2_EXCHANGES_FOR_MEMBERS = 16     # of which kept for addresses of known members
+V2_INIT_PER_SOURCE = 10           # per V2_INIT_WINDOW, per IPv4 or IPv6 /64
+V2_INIT_WINDOW = 10
+
+V2_LINK_WINDOW = 1024             # replay window of a sealed link, in frames
+V2_REKEY_SECONDS = 3600
+V2_REKEY_FRAMES = 1 << 24
+V2_REKEY_BYTES = 64 << 30
+V2_REKEY_HARD = 4                 # times a limit: the link closes
+V2_REKEY_REPEAT = 5               # seconds between two copies of one REKEY
+V2_REKEY_OVERLAP = 30             # seconds the old receive keys are kept
+
+V2_SESSION_WINDOW = 4096          # replay window of an end-to-end session
+V2_SESSION_WAIT = 60              # seconds an end-to-end exchange may take
+V2_SESSION_EXCHANGES = 1024       # in progress, whole node
+V2_SESSION_EXCHANGES_PER_SOURCE = 4
+V2_SESSION_INIT_PER_SOURCE = 8    # a minute, counted after the cookie
+V2_SESSION_INIT_PER_LINK = 64     # a minute, counted after the cookie
+V2_SESSIONS_PER_PEER = 4
+V2_SESSIONS = 4096                # whole node, evicted by last reception
+V2_SESSION_SECONDS = 24 * 3600    # then a full new exchange
+V2_SESSION_OVERLAP = 300          # seconds the replaced session is kept
+V2_SESSION_ECHO_MISSES = 3
+V2_REPAIR_PER_SOURCE = 30         # seconds between two repairs of one source
+V2_REPAIR_PER_LINK = 8            # a minute
+V2_REPAIR_TOTAL = 32              # a minute
+V2_REPAIR_KNOWN = 4096            # NodeIDs remembered as having had a session
+V2_APP_MAX = 59_999               # one byte of the payload says what it carries
+
+V2_DESIGNATED = 16
+V2_BANS = 4608
+V2_BANS_PER_DESIGNATED = 256
+V2_LIFTS = 1024
+V2_MEMBERS = 4096
+V2_MEMBERS_PER_DESIGNATED = 1024
+V2_ADMITS = 1024
+V2_ADMITS_PER_INVITE = 2
+V2_ADMITS_PER_HOST = 128
+V2_COMMITS = 4096
+V2_GOV_VERIFY_PER_SECOND = 32     # signature checks one peer may cost
+V2_GOV_INTERVAL = 600             # seconds between two HAVE
+V2_MEMBER_DAYS = 365
+V2_MEMBER_DAYS_MAX = 400
+V2_PROVISIONAL_SECONDS = 30 * 86400   # after the end of the grant
+V2_ORPHAN_SECONDS = 60            # a link whose issuer alone was removed
+
+V2_HOSTED_INVITES = 64            # invitations one host keeps
+V2_SHORT_SLOTS = 7                # short codes live at once on one host
+V2_INVITE_HOSTS = 16
+V2_SHORT_SECONDS = 900
+V2_SHORT_SECONDS_MAX = 3600
+V2_LONG_SECONDS = 86400
+V2_LONG_SECONDS_MAX = 30 * 86400
+V2_CLOCK_TOLERANCE = 600          # a host's clock against a GRANT's
+V2_PROBES_PER_MINUTE = 10         # addresses a witness dials for one inviter
+V2_INVITE_TEXT_MAX = 8192         # characters between "nmesh2:" and ";"
