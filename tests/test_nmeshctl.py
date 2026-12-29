@@ -9,6 +9,7 @@ approval that may only narrow, a job waited out, a node named by its label.
 import asyncio
 import importlib.util
 import io
+import sys
 import json
 import os
 import stat
@@ -886,9 +887,3 @@ class TestSigningKeys:
         with pytest.raises(SystemExit) as stop:
             ctl.main(["keys", "--help"])
         assert stop.value.code == 0 and "--name" in capsys.readouterr().out
-
-    def test_the_keys_module_is_still_there(self, far, monkeypatch):
-        far(Far())
-        monkeypatch.setattr(ctl, "catalogue", lambda _console: [
-            {"module": "keys", "operations": [{"name": "overview", "params": []}]}])
-        assert run("keys", "overview")[0] == 0

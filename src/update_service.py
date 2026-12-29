@@ -30,7 +30,7 @@ import urllib.error
 import urllib.request
 from typing import NamedTuple
 
-from . import boot, boot_guard, release_keys, updater
+from . import boot, boot_guard, release_keys, safe_file, updater
 from . import release_package as package
 from .version import __version__
 
@@ -264,6 +264,7 @@ class UpdateService:
         self._lock = asyncio.Lock()
         self._wake = asyncio.Event()
         self._task: asyncio.Task | None = None
+        self._known_keys: tuple | None = None
         self._python = (3, 999)         # until it has been looked for
         self.blocked = self._why_blocked()
         if versions is not None and self._directory:
@@ -372,6 +373,19 @@ class UpdateService:
 
     def accepted_keys(self) -> dict:
         return {**self._shipped_keys(), **self._own_keys()}
+
+    def known_keys(self) -> dict:
+        """:meth:`accepted_keys`, read again only when a file changed: for what
+        asks at every message."""
+        def mark(path: str):
+            with contextlib.suppress(OSError):
+                found = os.stat(path)
+                return found.st_ino, found.st_mtime_ns, found.st_size
+        now = (mark(os.path.join(updater.install_root(), "scripts", "release-keys.json")),
+               mark(self._keys_file()) if self.versions else None)
+        if self._known_keys is None or self._known_keys[0] != now:
+            self._known_keys = now, self.accepted_keys()
+        return self._known_keys[1]
 
     def keys(self) -> list:
         shipped = self._shipped_keys()
@@ -656,7 +670,7 @@ class UpdateService:
                 raise UpdateProblem("download", "what was downloaded is not the "
                                                 "package that was signed")
             os.replace(part, artifact)
-        updater.safe_file.write_atomic(envelope, offer.envelope)
+        safe_file.write_atomic(envelope, offer.envelope)
         return envelope, artifact
 
     # -- a package handed over ------------------------------------------------------

@@ -1224,8 +1224,8 @@ class TestJoiningAndTheNetwork:
             await node.stop()
 
 
-class TestPackagesAndKeys:
-    """The directory, and the keys this node can sign with."""
+class TestPackages:
+    """The directory, and whose apps this node takes."""
 
     class _Node:
         pseudo = ""
@@ -1254,18 +1254,16 @@ class TestPackagesAndKeys:
         def package_entry(self, record):
             return self.records.get(record)
 
-        def key_share_overview(self):
-            return {"keys": [], "incoming": [], "outgoing": []}
+        def app_publishers(self):
+            return [{"id": "cc" * 20, "name": "ops", "endorsed": False}]
 
-        def create_publisher_key(self, passphrase, label=""):
-            self.asked.append(("create", passphrase, label))
-            return {"id": "cc" * 20, "label": label}
+        def unpin_app_publisher(self, publisher):
+            self.asked.append(("untrust", publisher))
+            return publisher == "cc" * 20
 
-        def forget_publisher_key(self, key):
-            return False
-
-        def refuse_publisher_key(self, offer):
-            return False
+        def endorse_app_publisher(self, publisher, endorsed):
+            self.asked.append(("endorse", publisher, endorsed))
+            return publisher == "cc" * 20
 
     def _channel(self, node, origin=Origin.LOCAL):
         return control.LocalChannel(control.build(control.Context(
@@ -1316,185 +1314,41 @@ class TestPackagesAndKeys:
                 {"record": "ab" * 20, "confirm": True})
             assert refused.ok is False and refused.code == "refused", op
 
-    async def test_only_the_key_overview_travels(self):
+    async def test_the_pinned_keys_are_read_from_afar_and_decided_with_govern(self):
         node = self._Node()
-        plane = control.build(control.Context(node=node,
-                                              loop=asyncio.get_event_loop()))
-        remote = {row["name"] for module in plane.catalogue(Origin.REMOTE)
-                  for row in module["operations"] if module["module"] == "keys"}
-        # A passphrase is typed at the machine that will hold the key.
-        assert remote == {"overview"}
-        there = control.LocalChannel(plane, Origin.REMOTE)
-        for op, params in (("create", {"passphrase": "x"}),
-                           ("adopt", {"path": "/tmp/k", "passphrase": "x"}),
-                           ("forget", {"key": "ab" * 20, "confirm": True})):
-            reply = await asyncio.to_thread(there.call, "keys." + op, params)
-            assert reply.ok is False and reply.code == "refused", op
-
-    async def test_a_key_passphrase_reaches_the_node_as_typed(self):
-        node = self._Node()
-        channel = self._channel(node)
-        reply = await asyncio.to_thread(channel.call, "keys.create",
-                                        {"passphrase": " kept as typed ",
-                                         "label": "  a label  "})
-        assert reply.ok is True
-        assert node.asked[-1] == ("create", " kept as typed ", "a label")
-
-    async def test_what_this_node_does_not_hold_cannot_be_forgotten(self):
-        channel = self._channel(self._Node())
-        for op, params in (("forget", {"key": "ab" * 20, "confirm": True}),
-                           ("refuse", {"offer": "ab" * 20})):
-            reply = await asyncio.to_thread(channel.call, "keys." + op, params)
-            assert reply.ok is False and reply.code == "not_found", op
-
-
-class TestReleases:
-    """The node's own code: what travels, what does not, and what a refusal
-    says. The most sensitive surface on the plane, and the one where almost
-    nothing is reachable from another operator's console."""
-
-    class _Node:
-        pseudo = ""
-
-        class _Id:
-            raw = bytes(range(20))
-
-        id = _Id()
-
-        def __init__(self):
-            self.pinned = {}
-            self.published = None
-
-        def release_overview(self):
-            return {"releases": [], "publishers": list(self.pinned)}
-
-        def trust_publisher(self, key_hex, name="", auto=False, endorsed=False):
-            self.pinned[key_hex] = {"name": name, "auto": auto,
-                                     "endorsed": endorsed}
-            return {"id": key_hex[:40], "name": name}
-
-        def untrust_publisher(self, publisher):
-            return self.pinned.pop(publisher, None) is not None
-
-        def set_publisher_auto(self, publisher, auto):
-            return False
-
-        def set_publisher_endorsed(self, publisher, endorsed):
-            return False
-
-        def publisher_key_path(self, key_id):
-            return None
-
-        async def publish_release(self, *, notes, key_path, passphrase):
-            self.published = {"notes": notes, "passphrase": passphrase}
-            return {"version": "9.9.9", "files": 3, "package_bytes": 10}
-
-    def _plane(self, node):
-        return control.build(control.Context(
-            node=node, loop=asyncio.get_event_loop(), restart=lambda: False))
-
-    async def test_deciding_what_this_node_runs_needs_the_second_grant(self):
-        """`manage` is "drive this console"; it was never "choose what program
-        this machine is allowed to become". So a console holding only that sees
-        the reads, and a console a human also granted `govern` sees the rest."""
-        plane = self._plane(self._Node())
-
-        def offered(origin):
-            return {row["name"] for module in plane.catalogue(origin)
-                    for row in module["operations"]
-                    if module["module"] == "releases"}
-
-        assert offered(Origin.REMOTE) == {"overview", "check"}
-        assert offered(Origin.GOVERN) == offered(Origin.LOCAL)
-        channel = control.LocalChannel(plane, Origin.REMOTE)
-        for op in ("trust", "untrust", "auto", "endorse", "publish", "install",
-                   "apply"):
-            reply = await asyncio.to_thread(channel.call, "releases." + op, {})
-            assert reply.ok is False and reply.code == "refused", op
-        assert (await asyncio.to_thread(channel.call, "releases.overview")).ok
+        there, governing = (self._channel(node, origin)
+                            for origin in (Origin.REMOTE, Origin.GOVERN))
+        read = await asyncio.to_thread(there.call, "packages.publishers")
+        assert read.ok and [row["name"] for row in read.result["publishers"]] == ["ops"]
+        for op, params, done in (
+                ("untrust", {"publisher": "cc" * 20}, ("untrust", "cc" * 20)),
+                ("endorse", {"publisher": "cc" * 20, "endorsed": True},
+                 ("endorse", "cc" * 20, True))):
+            refused = await asyncio.to_thread(there.call, "packages." + op, params)
+            assert refused.ok is False and refused.code == "refused", op
+            assert node.asked == [], op
+            assert (await asyncio.to_thread(governing.call, "packages." + op, params)).ok
+            assert node.asked.pop() == done
+            for bad, code in (("dd" * 20, "not_found"), ("zz", "bad_request")):
+                reply = await asyncio.to_thread(governing.call, "packages." + op,
+                                                {**params, "publisher": bad})
+                assert reply.ok is False and reply.code == code, (op, bad)
+            node.asked.clear()
 
     async def test_what_does_not_fit_the_relay_is_offered_as_a_job(self):
         """And says so, rather than timing out in the middle and telling the
         operator nothing — which is what these used to do."""
-        plane = self._plane(self._Node())
-        channel = control.LocalChannel(plane, Origin.GOVERN)
         reply = await asyncio.to_thread(
-            channel.call, "releases.install", {"release": "x", "confirm": True})
+            self._channel(self._Node(), Origin.GOVERN).call, "packages.install",
+            {"record": "ab" * 20, "confirm": True})
         assert reply.ok is False and reply.code == "refused"
         assert reply.detail.get("background") is True
-        assert reply.detail.get("job") == "releases.install"
+        assert reply.detail.get("job") == "packages.install"
 
-    async def test_a_passphrase_is_not_trimmed(self):
-        node = self._Node()
-        channel = control.LocalChannel(self._plane(node))
-        reply = await asyncio.to_thread(
-            channel.call, "releases.publish",
-            {"notes": "  a note  ", "passphrase": "  spaces matter  "})
-        assert reply.ok is True
-        # The note is a label and is trimmed; the passphrase is the passphrase.
-        assert node.published == {"notes": "a note",
-                                  "passphrase": "  spaces matter  "}
-
-    async def test_a_key_is_hex_before_the_node_sees_it(self):
-        node = self._Node()
-        channel = control.LocalChannel(self._plane(node))
-        for bad in ("zz", "abc", 7, None, ""):
-            reply = await asyncio.to_thread(channel.call, "releases.trust",
-                                            {"key": bad})
-            assert reply.ok is False and reply.code == "bad_request", bad
-        assert node.pinned == {}
-        good = await asyncio.to_thread(channel.call, "releases.trust",
-                                       {"key": "ab" * 32, "name": "me"})
-        assert good.ok and node.pinned["ab" * 32]["name"] == "me"
-
-    async def test_what_is_not_pinned_cannot_be_unpinned_or_armed(self):
-        channel = control.LocalChannel(self._plane(self._Node()))
-        for op, params in (("untrust", {"publisher": "ab" * 20}),
-                           ("auto", {"publisher": "ab" * 20, "auto": True}),
-                           ("endorse", {"publisher": "ab" * 20,
-                                        "endorsed": True})):
-            reply = await asyncio.to_thread(channel.call, "releases." + op,
-                                            params)
-            assert reply.ok is False and reply.code == "not_found", op
-
-    async def test_installing_needs_the_confirmation_and_the_name(self):
-        channel = control.LocalChannel(self._plane(self._Node()))
-        for params in ({"release": "", "confirm": True},
-                       {"release": "abc", "confirm": False}):
-            reply = await asyncio.to_thread(channel.call, "releases.install",
-                                            params)
-            assert reply.ok is False and reply.code == "bad_request", params
-
-    async def test_a_version_nobody_offers_any_more_is_refused(self, monkeypatch):
-        from src import updater
-        channel = control.LocalChannel(self._plane(self._Node()))
-        monkeypatch.setattr(updater, "updatable", lambda: (True, ""))
-
-        async def moved_on(branch=None):
-            return {"latest": "2.0.0", "available": True}
-
-        monkeypatch.setattr(updater, "check", moved_on)
-        reply = await asyncio.to_thread(channel.call, "releases.apply",
-                                        {"version": "1.0.0", "confirm": True})
-        # A tab left open for an hour must not install something nobody looked
-        # at, so the mismatch is a conflict rather than a silent upgrade.
-        assert reply.ok is False and reply.code == "conflict"
-        assert "2.0.0" in reply.error
-
-    async def test_github_not_answering_is_an_answer(self, monkeypatch):
-        from src import updater
-        channel = control.LocalChannel(self._plane(self._Node()))
-
-        async def unreachable(branch=None):
-            raise updater.UpdateError("github is not answering")
-
-        monkeypatch.setattr(updater, "check", unreachable)
-        reply = await asyncio.to_thread(channel.call, "releases.check")
-        # The page has to show it next to the version that is running, so it
-        # comes back as a result rather than as a refusal.
-        assert reply.ok is True
-        assert "not answering" in reply.result["error"]
-        assert reply.result["current"] == updater.__version__
+    async def test_what_is_gone_is_not_there_for_anybody(self):
+        """The program's own signing keys and versions are the `updates` module's."""
+        plane = control.build(control.Context(node=self._Node()))
+        assert not {"releases", "keys"} & {m["module"] for m in plane.catalogue()}
 
 
 class TestTheNodeTable:
@@ -1920,8 +1774,8 @@ class TestConsoleControlRoute:
             # is how it now travels — and a *decision* is not, until a human at
             # this node grants the capability that covers decisions.
             assert "node.retry" in names(here) and "node.retry" in names(there)
-            assert "releases.trust" not in names(there)
-            assert "releases.trust" in names(everywhere)
+            assert "packages.trust" not in names(there)
+            assert "packages.trust" in names(everywhere)
             assert names(there) < names(everywhere) <= names(here)
         finally:
             console.stop()
@@ -1939,7 +1793,7 @@ class TestConsoleControlRoute:
             async def trust(headers):
                 return await asyncio.to_thread(
                     _post, console,
-                    {"v": 1, "op": "releases.trust", "params": {}}, token,
+                    {"v": 1, "op": "packages.trust", "params": {}}, token,
                     headers)
 
             # A decision, refused to a console holding only `manage`…

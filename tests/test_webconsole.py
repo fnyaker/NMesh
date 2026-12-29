@@ -11,11 +11,13 @@ run_coroutine_threadsafe bridge.
 import asyncio
 import base64
 import http.client
+import io
 import json
 import os
 import ssl
 import stat
 import sys
+import tarfile
 import tempfile
 import threading
 import time
@@ -31,22 +33,6 @@ from src.apps.fleet_console import REPLAY_HEADER
 from tests.conftest import make_manager
 
 PW = "correct-horse-battery-staple"
-
-
-def _key_store(tmp_path):
-    """A key store whose scrypt cost is the test's, not the product's.
-
-    The real cost is deliberately expensive — a fraction of a second an operator
-    pays once and a guessing rig pays per attempt — and a suite that pays it per
-    key pays it for nothing."""
-    from src import publisher_key as pk
-
-    class _Cheap(pk.KeyStore):
-        def put(self, public_key, secret_key, passphrase, **kwargs):
-            kwargs.setdefault("n", 2 ** 8)
-            return super().put(public_key, secret_key, passphrase, **kwargs)
-
-    return _Cheap(str(tmp_path / "publisher-keys"))
 
 
 async def _make_console(**kwargs):
@@ -1768,41 +1754,6 @@ class TestRestartingOntoNewCode:
         finally:
             console.stop(); await node.stop()
 
-    @pytest.mark.parametrize("plan, restarting", [
-        (("", (), "no way back"), False),
-        ((updater.RESTART_REEXEC, ("/usr/bin/python3", ["x.py"], "/"), ""), True),
-    ])
-    async def test_a_mesh_install_says_whether_it_is_restarting(
-            self, monkeypatch, plan, restarting):
-        """The page prints the node's answer, so the answer has to be in it —
-        and *whether* means both answers, or a constant would pass.
-
-        `restart_plan` is pinned rather than left to the environment. It reads
-        `updater._LAUNCH`, captured at import from `sys.argv`, so under a test
-        runner it describes the runner: `python -m pytest` leaves an `argv[0]`
-        that exists on disk and reads as re-execable, while an xdist worker's
-        does not. Asserting on that is asserting on how the suite happened to be
-        invoked — the same trap the sibling above pins `_LAUNCH` to avoid."""
-        node, console = await _make_console()
-        try:
-            monkeypatch.delenv("NMESH_SERVICE_MANAGED", raising=False)
-            monkeypatch.setattr(updater, "restart_plan", lambda: plan)
-            monkeypatch.setattr(type(console), "_restart_worker",
-                                lambda self, mode: None)
-            _, token = await _login(console)
-
-            async def installed(release_key):
-                return {"applied": "9.9.9", "version": "9.9.9",
-                        "restart_required": True}
-
-            monkeypatch.setattr(node, "install_release", installed)
-            status, _, _, body = await asyncio.to_thread(
-                _request, console, "POST", "/api/releases/install", token,
-                {"release": "aa" * 20, "confirm": True})
-            assert status == 200 and body["restarting"] is restarting
-        finally:
-            console.stop(); await node.stop()
-
 
 class TestNodesAreNotLinks:
     """A node may hold several links at once, so the two are different numbers.
@@ -1968,135 +1919,20 @@ class TestPseudoEndpoints:
             console.stop(); await node.stop()
 
 
-class TestPublisherKeyEndpoints:
-    """Making a publisher key, handing one over, and taking one in.
-
-    A passphrase crosses this boundary, so the door is the whole of what this
-    layer owns: a session for every route, and an explicit confirmation on the
-    two that change what this machine can publish under."""
-
-    async def test_reading_needs_a_session(self):
+class TestRoutesThatAreGone:
+    async def test_they_answer_like_any_unknown_one(self):
         node, console = await _make_console()
         try:
-            status, _, _, _ = await asyncio.to_thread(
-                _request, console, "GET", "/api/keys", None)
-            assert status == 401
-        finally:
-            console.stop(); await node.stop()
-
-    async def test_every_write_needs_a_session(self):
-        node, console = await _make_console()
-        try:
-            for path in ("/api/keys/create", "/api/keys/import",
-                         "/api/keys/offer", "/api/keys/accept",
-                         "/api/keys/refuse", "/api/keys/forget"):
+            _, token = await _login(console)
+            for method, path in (("GET", "/api/releases"), ("GET", "/api/keys"),
+                                 ("GET", "/api/update/check"),
+                                 ("POST", "/api/update/apply"),
+                                 ("POST", "/api/releases/install"),
+                                 ("POST", "/api/keys/create")):
+                body = {} if method == "POST" else None
                 status, _, _, _ = await asyncio.to_thread(
-                    _request, console, "POST", path, None, {})
-                assert status == 401, path
-        finally:
-            console.stop(); await node.stop()
-
-    async def test_a_node_with_no_state_has_nowhere_to_keep_a_key(self):
-        """Said plainly rather than as a stack trace: a node started without
-        ``--data`` cannot hold a key, and that is a configuration answer."""
-        node, console = await _make_console()
-        try:
-            _, token = await _login(console)
-            status, _, _, body = await asyncio.to_thread(
-                _request, console, "POST", "/api/keys/create", token,
-                {"passphrase": "a passphrase"})
-            assert status == 400 and "nowhere" in body["error"]
-        finally:
-            console.stop(); await node.stop()
-
-    async def test_a_key_is_made_listed_and_forgotten(self, tmp_path):
-        node, console = await _make_console(state_dir=str(tmp_path))
-        node._publisher_keys = _key_store(tmp_path)
-        try:
-            _, token = await _login(console)
-            status, _, _, body = await asyncio.to_thread(
-                _request, console, "POST", "/api/keys/create", token,
-                {"passphrase": "a passphrase", "label": "release key"})
-            assert status == 200
-            key_id = body["key"]["id"]
-
-            _, _, _, listed = await asyncio.to_thread(
-                _request, console, "GET", "/api/keys", token)
-            assert [row["id"] for row in listed["keys"]] == [key_id]
-            assert listed["keys"][0]["label"] == "release key"
-            assert listed["incoming"] == [] and listed["outgoing"] == []
-
-            status, _, _, _ = await asyncio.to_thread(
-                _request, console, "POST", "/api/keys/forget", token,
-                {"key_id": key_id})
-            assert status == 400          # …not without saying so
-
-            status, _, _, body = await asyncio.to_thread(
-                _request, console, "POST", "/api/keys/forget", token,
-                {"key_id": key_id, "confirm": True})
-            assert status == 200 and body["ok"] is True
-        finally:
-            console.stop(); await node.stop()
-
-    async def test_offering_needs_a_confirmation_and_a_real_key(self, tmp_path):
-        node, console = await _make_console(state_dir=str(tmp_path))
-        node._publisher_keys = _key_store(tmp_path)
-        try:
-            _, token = await _login(console)
-            _, _, _, body = await asyncio.to_thread(
-                _request, console, "POST", "/api/keys/create", token,
-                {"passphrase": "a passphrase"})
-            key_id = body["key"]["id"]
-            target = NodeID.generate().raw.hex()
-
-            status, _, _, _ = await asyncio.to_thread(
-                _request, console, "POST", "/api/keys/offer", token,
-                {"node": target, "key_id": key_id, "passphrase": "a passphrase"})
-            assert status == 400          # no confirmation
-
-            status, _, _, _ = await asyncio.to_thread(
-                _request, console, "POST", "/api/keys/offer", token,
-                {"node": target, "key_id": "aa" * 20,
-                 "passphrase": "a passphrase", "confirm": True})
-            assert status == 404          # no such key
-
-            status, _, _, body = await asyncio.to_thread(
-                _request, console, "POST", "/api/keys/offer", token,
-                {"node": target, "key_id": key_id, "passphrase": "wrong",
-                 "confirm": True})
-            assert status == 400 and "passphrase" in body["error"]
-        finally:
-            console.stop(); await node.stop()
-
-    async def test_accepting_needs_a_confirmation_and_a_passphrase(self,
-                                                                   tmp_path):
-        node, console = await _make_console(state_dir=str(tmp_path))
-        node._publisher_keys = _key_store(tmp_path)
-        try:
-            _, token = await _login(console)
-            for payload, expected in (
-                ({"offer_id": "ab" * 16}, 400),                 # no confirm
-                ({"offer_id": "ab" * 16, "confirm": True}, 400),  # no passphrase
-                ({"offer_id": "ab" * 16, "passphrase": "x",
-                  "confirm": True}, 400),                      # no such offer
-            ):
-                status, _, _, _ = await asyncio.to_thread(
-                    _request, console, "POST", "/api/keys/accept", token, payload)
-                assert status == expected, payload
-        finally:
-            console.stop(); await node.stop()
-
-    async def test_publishing_can_name_a_held_key(self, tmp_path):
-        """Named by id, because a key this node was handed has no path its
-        operator ever chose."""
-        node, console = await _make_console(state_dir=str(tmp_path))
-        node._publisher_keys = _key_store(tmp_path)
-        try:
-            _, token = await _login(console)
-            status, _, _, _ = await asyncio.to_thread(
-                _request, console, "POST", "/api/releases/publish", token,
-                {"notes": "", "key_id": "aa" * 20, "passphrase": "x"})
-            assert status == 404
+                    _request, console, method, path, token, body)
+                assert status == 404, path
         finally:
             console.stop(); await node.stop()
 
@@ -2154,13 +1990,11 @@ class TestPackageEndpoints:
     refused, and the two acts that change what this machine runs (pin, install)
     both need an explicit confirmation."""
 
-    def _tree(self, root):
-        os.makedirs(os.path.join(root, "src"), exist_ok=True)
-        with open(os.path.join(root, "src", "version.py"), "w") as handle:
-            handle.write('__version__ = "9.9.9"\n')
-        with open(os.path.join(root, "start.sh"), "w") as handle:
-            handle.write("#!/bin/sh\n")
-        return root
+    async def _published(self, node):
+        """An app this node signed, and its record's id."""
+        await node.publish_store_app("Sketchpad", "9.9.9", {"main.py": b"print(1)\n"})
+        [row] = node.find_packages("sketch")
+        return row["id"]
 
     async def test_reading_needs_a_session(self):
         node, console = await _make_console()
@@ -2203,27 +2037,20 @@ class TestPackageEndpoints:
         finally:
             console.stop(); await node.stop()
 
-    async def test_a_published_package_is_found_read_and_watched(self, tmp_path):
+    async def test_a_published_package_is_found_read_and_watched(self):
         node, console = await _make_console()
         try:
             _, token = await _login(console)
-            await node.publish_release(self._tree(str(tmp_path / "tree")),
-                                       notes="what changed")
+            record_id = await self._published(node)
 
-            status, _, _, body = await asyncio.to_thread(
-                _request, console, "GET", "/api/packages?q=nme", token)
-            assert status == 200
-            found = body["results"]
-            assert [row["version"] for row in found] == ["9.9.9"]
-            assert found[0]["notes"] == "what changed"
-            record_id = found[0]["id"]
-
-            # …and by the id of the node that published it, which is what a
-            # details page has to hand.
-            status, _, _, body = await asyncio.to_thread(
-                _request, console, "GET",
-                "/api/packages?node=" + node.id.raw.hex(), token)
-            assert status == 200 and body["results"][0]["id"] == record_id
+            # By name, and by the id of the node that published it, which is
+            # what a details page has to hand.
+            for query in ("q=sketch", "node=" + node.id.raw.hex()):
+                status, _, _, body = await asyncio.to_thread(
+                    _request, console, "GET", "/api/packages?" + query, token)
+                assert status == 200
+                assert [(row["id"], row["version"]) for row in body["results"]] == [
+                    (record_id, "9.9.9")]
 
             status, _, _, body = await asyncio.to_thread(
                 _request, console, "GET", "/api/packages/" + record_id, token)
@@ -2236,204 +2063,58 @@ class TestPackageEndpoints:
 
             # A subscription is named by the package, not by the record it was
             # pressed on: one package is one row whoever signs or serves it.
-            _, _, _, overview = await asyncio.to_thread(
-                _request, console, "GET", "/api/releases", token)
-            watching = overview["subscriptions"]
-            assert [row["name"] for row in watching] == ["NMesh"]
-            assert watching[0]["package"]["id"] == record_id
+            [watching] = node.subscriptions()
+            assert watching["name"] == "Sketchpad"
+            assert watching["package"]["id"] == record_id
 
             status, _, _, body = await asyncio.to_thread(
                 _request, console, "POST", "/api/packages/subscribe", token,
                 {"id": record_id, "on": False})
-            assert status == 200 and body["ok"] is True
+            assert status == 200 and body["ok"] is True and node.subscriptions() == []
         finally:
             console.stop(); await node.stop()
 
-    async def test_pinning_and_installing_both_need_confirmation(self, tmp_path):
+    async def test_pinning_and_installing_both_need_confirmation(self):
         node, console = await _make_console()
         try:
             _, token = await _login(console)
-            await node.publish_release(self._tree(str(tmp_path / "tree")))
-            _, _, _, body = await asyncio.to_thread(
-                _request, console, "GET", "/api/packages?q=nmesh", token)
-            record_id = body["results"][0]["id"]
+            record_id = await self._published(node)
             for path in ("/api/packages/trust", "/api/packages/install"):
                 status, _, _, _ = await asyncio.to_thread(
                     _request, console, "POST", path, token, {"id": record_id})
                 assert status == 400, path
+            assert node.app_publishers() == []
         finally:
             console.stop(); await node.stop()
 
-    async def test_the_key_is_pinned_from_the_record_that_carries_it(self, tmp_path):
+    async def test_the_key_is_pinned_from_the_record_that_carries_it(self):
         node, console = await _make_console()
         try:
             _, token = await _login(console)
-            await node.publish_release(self._tree(str(tmp_path / "tree")))
-            _, _, _, body = await asyncio.to_thread(
-                _request, console, "GET", "/api/packages?q=nmesh", token)
-            record_id = body["results"][0]["id"]
-
+            record_id = await self._published(node)
             status, _, _, body = await asyncio.to_thread(
                 _request, console, "POST", "/api/packages/trust", token,
-                {"id": record_id, "confirm": True, "auto": False})
+                {"id": record_id, "confirm": True, "endorsed": True})
             assert status == 200
-            assert body["publisher"]["key"] == node._identity.dsa_public_key.hex()
-            assert body["publisher"]["auto"] is False
+            [pinned] = node.app_publishers()
+            assert body["publisher"] == pinned and pinned["endorsed"] is True
+            assert pinned["key"] == node.find_packages("sketch")[0]["signer"]
         finally:
             console.stop(); await node.stop()
 
-    async def test_a_package_downloads_as_an_opaque_archive(self, tmp_path):
+    async def test_a_package_downloads_as_an_opaque_archive(self):
         node, console = await _make_console()
         try:
             _, token = await _login(console)
-            await node.publish_release(self._tree(str(tmp_path / "tree")))
-            _, _, _, body = await asyncio.to_thread(
-                _request, console, "GET", "/api/packages?q=nmesh", token)
-            record_id = body["results"][0]["id"]
+            record_id = await self._published(node)
             status, headers, raw, _ = await asyncio.to_thread(
                 _request, console, "GET",
                 "/api/packages/" + record_id + "/download", token)
             assert status == 200
             assert headers["content-type"] == "application/octet-stream"
             assert headers["x-content-type-options"] == "nosniff"
-            from src import core_release as cr
-            assert cr.version_of(cr.open_package(raw)) == "9.9.9"
-        finally:
-            console.stop(); await node.stop()
-
-
-class TestReleaseEndpoints:
-    """Publishing, pinning and installing code over the mesh, from the console.
-
-    The console owns none of the decisions — the node does — so these check the
-    door: a session is required, a key that is not a key is refused, and
-    installing needs both a pinned publisher and an explicit confirmation."""
-
-    def _tree(self, root):
-        os.makedirs(os.path.join(root, "src"), exist_ok=True)
-        with open(os.path.join(root, "src", "version.py"), "w") as handle:
-            handle.write('__version__ = "9.9.9"\n')
-        with open(os.path.join(root, "start.sh"), "w") as handle:
-            handle.write("#!/bin/sh\n")
-        return root
-
-    async def test_reading_needs_a_session(self):
-        node, console = await _make_console()
-        try:
-            status, _, _, _ = await asyncio.to_thread(
-                _request, console, "GET", "/api/releases", None)
-            assert status == 401
-        finally:
-            console.stop(); await node.stop()
-
-    async def test_every_write_needs_a_session(self):
-        node, console = await _make_console()
-        try:
-            for path in ("/api/releases/publish", "/api/releases/install",
-                         "/api/releases/trust", "/api/releases/untrust",
-                         "/api/releases/auto"):
-                status, _, _, _ = await asyncio.to_thread(
-                    _request, console, "POST", path, None, {})
-                assert status == 401, path
-        finally:
-            console.stop(); await node.stop()
-
-    async def test_the_overview_says_what_this_node_can_do(self):
-        node, console = await _make_console()
-        try:
-            _, token = await _login(console)
-            status, _, _, body = await asyncio.to_thread(
-                _request, console, "GET", "/api/releases", token)
-            assert status == 200
-            assert body["publishers"] == [] and body["releases"] == []
-            # The key an operator hands to whoever wants to accept our releases.
-            assert body["publisher_key"] and body["current"]
-        finally:
-            console.stop(); await node.stop()
-
-    async def test_pinning_a_publisher_and_taking_it_back(self):
-        node, console = await _make_console()
-        try:
-            _, token = await _login(console)
-            key = node._identity.dsa_public_key.hex()
-            status, _, _, body = await asyncio.to_thread(
-                _request, console, "POST", "/api/releases/trust", token,
-                {"key": key, "name": "me", "auto": True})
-            assert status == 200 and body["publisher"]["auto"] is True
-            publisher_id = body["publisher"]["id"]
-
-            _, _, _, overview = await asyncio.to_thread(
-                _request, console, "GET", "/api/releases", token)
-            assert [p["name"] for p in overview["publishers"]] == ["me"]
-
-            status, _, _, body = await asyncio.to_thread(
-                _request, console, "POST", "/api/releases/auto", token,
-                {"publisher_id": publisher_id, "auto": False})
-            assert status == 200 and body["ok"] is True
-
-            status, _, _, body = await asyncio.to_thread(
-                _request, console, "POST", "/api/releases/untrust", token,
-                {"publisher_id": publisher_id})
-            assert status == 200 and body["ok"] is True
-        finally:
-            console.stop(); await node.stop()
-
-    async def test_a_key_that_is_not_a_key_is_refused_with_a_reason(self):
-        node, console = await _make_console()
-        try:
-            _, token = await _login(console)
-            for payload in ({}, {"key": ""}, {"key": "zz"}, {"key": 5}):
-                status, _, _, _ = await asyncio.to_thread(
-                    _request, console, "POST", "/api/releases/trust", token,
-                    payload)
-                assert status == 400, payload
-        finally:
-            console.stop(); await node.stop()
-
-    async def test_publishing_signs_the_tree_and_lists_it(self, tmp_path):
-        node, console = await _make_console()
-        try:
-            _, token = await _login(console)
-            from src import updater
-            root = self._tree(str(tmp_path))
-            original = updater.install_root
-            updater.install_root = lambda: root
-            try:
-                status, _, _, body = await asyncio.to_thread(
-                    _request, console, "POST", "/api/releases/publish", token,
-                    {"notes": "hello"})
-            finally:
-                updater.install_root = original
-            assert status == 200 and body["version"] == "9.9.9"
-            _, _, _, overview = await asyncio.to_thread(
-                _request, console, "GET", "/api/releases", token)
-            assert overview["releases"][0]["notes"] == "hello"
-            # Publishing is not pinning: our own release is not installable
-            # until this operator says that key is one they accept.
-            assert overview["releases"][0]["state"] == "untrusted"
-        finally:
-            console.stop(); await node.stop()
-
-    async def test_installing_needs_a_release_and_a_confirmation(self):
-        node, console = await _make_console()
-        try:
-            _, token = await _login(console)
-            for payload in ({}, {"release": 5}, {"release": "aa" * 20}):
-                status, _, _, _ = await asyncio.to_thread(
-                    _request, console, "POST", "/api/releases/install", token,
-                    payload)
-                assert status == 400, payload
-        finally:
-            console.stop(); await node.stop()
-
-    async def test_installing_something_nobody_announced_says_so(self):
-        node, console = await _make_console()
-        try:
-            _, token = await _login(console)
-            status, _, _, body = await asyncio.to_thread(
-                _request, console, "POST", "/api/releases/install", token,
-                {"release": "aa" * 20, "confirm": True})
-            assert status == 400 and "no such release" in body["error"]
+            with tarfile.open(fileobj=io.BytesIO(raw)) as archive:
+                assert "main.py" in archive.getnames()
         finally:
             console.stop(); await node.stop()
 

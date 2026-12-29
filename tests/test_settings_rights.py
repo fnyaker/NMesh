@@ -108,8 +108,7 @@ async def plane(tmp_path):
 
 # One value for each that is not its default, and what it decides.
 DECISIONS = {
-    "release_auto_publish": True,       # signs code in this node's name
-    "release_quorum": 1,                # whose code installs itself
+    "updates": "auto",                  # whether a program installs itself
     "update_branch": "somebody/else",   # where the program comes from
     "no_abuse_gossip": True,            # whose word counts
     "console_host": "0.0.0.0", "console_port": 9443, "no_tls": True,
@@ -135,10 +134,8 @@ class TestWhoMayDecide:
 
     async def test_nothing_was_put_in_force_by_the_refusal(self, plane):
         await plane("config.save", {"settings": {
-            "release_quorum": 1, "release_auto_publish": True,
-            "mlo_always": True}}, Origin.REMOTE)
-        assert plane.node._release_quorum == 0
-        assert plane.node._release_auto_publish is False
+            "no_abuse_gossip": True, "mlo_always": True}}, Origin.REMOTE)
+        assert plane.node._gossip_abuse is True
         assert plane.node._mlo_always is False
 
     async def test_a_managed_form_is_offered_what_it_may_write(self, plane):
@@ -157,17 +154,15 @@ class TestWhoMayDecide:
             name for name, spec in node_config.SETTINGS.items() if spec[2]}
 
     async def test_moving_the_update_cadence_settles_nothing_else(self, plane):
-        """A quorum written in the file by hand is not in force until a
+        """What was written in the file by hand is not in force until a
         restart, and somebody else moving a neighbour must not make it so."""
         node_config.save(plane.path, {**node_config.defaults(),
-                                      "release_quorum": 1,
-                                      "release_auto_publish": True})
+                                      "no_abuse_gossip": True})
         reply = await plane("config.save", {"settings": {
             "update_check_minutes": 60}}, Origin.REMOTE)
         assert reply.ok
         assert plane.node._update_check_seconds == 3600
-        assert plane.node._release_quorum == 0
-        assert plane.node._release_auto_publish is False
+        assert plane.node._gossip_abuse is True
 
     def test_a_setting_nobody_classified_needs_the_second_grant(self, monkeypatch):
         assert settings_module.MANAGED <= {
@@ -188,7 +183,7 @@ class TestWhoMayDecide:
             assert "launch" not in node_config.load(plane.path)[0]
 
     @pytest.mark.parametrize("name,need", [
-        ("release_quorum", "control.updates"),
+        ("updates", "control.updates"),
         ("no_abuse_gossip", "control.trust"), ("console_port", None)])
     async def test_an_app_needs_the_permission_that_names_it(self, name, need, plane):
         class Perms:

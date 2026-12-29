@@ -39,7 +39,7 @@ from src.node import (
     _MAX_MALFORMED,
     DATA, PING, PONG, FIND_NODE, FOUND_NODE,
     HANDSHAKE, HANDSHAKE_ACK, CHALLENGE, GOV,
-    E2E_HANDSHAKE, E2E_HANDSHAKE_ACK, CATALOG_ANNOUNCE, RELEASE_ANNOUNCE, PSEUDO_ANNOUNCE,
+    E2E_HANDSHAKE, E2E_HANDSHAKE_ACK, CATALOG_ANNOUNCE, RELEASE2_ANNOUNCE, PSEUDO_ANNOUNCE,
 )
 from src.node_id import NodeID
 from src.packet import Packet, PacketError
@@ -58,7 +58,7 @@ _ALL_TYPES = [DATA, PING, PONG, FIND_NODE, FOUND_NODE, HANDSHAKE, HANDSHAKE_ACK,
               # The three gossip planes: each carries a signed blob a peer
               # chose. One decides what code this node may run; another decides
               # what name a node is shown under.
-              CATALOG_ANNOUNCE, RELEASE_ANNOUNCE, PSEUDO_ANNOUNCE]
+              CATALOG_ANNOUNCE, RELEASE2_ANNOUNCE, PSEUDO_ANNOUNCE]
 
 
 def _random_bytes(rng: random.Random, max_len: int = 4096) -> bytes:

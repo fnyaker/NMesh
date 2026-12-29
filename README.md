@@ -46,8 +46,7 @@ cryptography; relays never see the content.
   front of it, open a shell — a real terminal, so `btop` and `vim` draw; full
   screen in a tab, usable from a phone, with the machine's files behind the same
   right — discover the LAN and install NMesh over SSH. A machine deployed this
-  way comes up trusting the operator who installed it, accepting their release
-  publishers, and reachable from their console without a password nobody ever
+  way comes up trusting the operator who installed it, and reachable from their console without a password nobody ever
   typed on it.
 - **App permissions** — an app asks in a manifest (`readstate.logs`,
   `control.network`, `modding`…), a person grants on the Apps page, and only what
@@ -170,26 +169,16 @@ Console password: changeable from the console (**Settings → Console password**
 the current one is required), or resettable on the machine itself with
 `./install.sh --reset-password` if you have lost it.
 
-The node can also update itself from GitHub: web console →
-**Settings → Updates**. Checking is manual, installing asks for a confirmation
-that names the version, and nothing is ever installed without that click.
-Details: [`Docs/Setup/guide`](Docs/Setup/guide).
+A node updates to a release that somebody it accepts has **signed**, from GitHub, from a
+linked node that already runs it, or from a file: `nmeshctl update`, or
+**Settings → Updates** in the console. The new version is installed beside the one that
+runs, has to stay up and find the mesh again, and otherwise the machine goes back alone.
+Nothing installs without you unless you ask for it, and then only what two accepted keys
+signed. See [`Docs/Updates/guide`](Docs/Updates/guide).
 
-Better: **updates over the mesh itself**. A node signs its own code into one
-package and announces it — publishing touches no network at all. Whoever pinned
-that publisher's key asks for the package, from the publisher or from any node
-that already kept a copy, checks every byte against the signature, and installs
-it — automatically if asked. One publisher becomes a swarm, and no web host is
-in the trusted set.
-
-Finding one is a question rather than a list: type part of a name, or open a
-node's details and see whether that machine publishes a version or simply says
-which one it runs. The record carries its publisher's key, so pinning is one
-press and a confirmation instead of a hex string copied from somewhere. A
-package's page shows what it says about itself, how many publishers signed the
-same code, and lets you download the archive to read it before installing it.
-Same page in the console; the mechanism is in
-[`Docs/Updates/guide`](Docs/Updates/guide).
+Apps are found by asking for a name, not by reading a list: a package's page says who
+signed it and how many others signed the same code, and lets you read it before
+installing it. See [`Docs/AppStore/guide`](Docs/AppStore/guide).
 
 Docker is still possible (`docker/`), but it is no longer the recommended route
 for a dedicated machine.

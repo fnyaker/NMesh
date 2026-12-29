@@ -16,15 +16,16 @@ trusted-first eviction) is a way of losing that fight more slowly.
 
 So nothing is listed. Finding an app works exactly the way finding a person by
 name works: you **ask** for a name, and signed records filed under it come back
-from the [package directory](../Updates/guide). Nothing to enumerate, nothing to
-flood, and the same view, the same page and the same three buttons as a node
-release — because it is the same problem twice.
+from the [package directory](../Architecture/routing.md#the-package-directory-who-publishes-what).
+Nothing to enumerate, nothing to flood.
 
 Modules: [`src/pkg_dir.py`](../../src/pkg_dir.py) (the directory record and its
 keys), [`src/app_package.py`](../../src/app_package.py) (content-addressed
 packages, signed releases), [`src/app_catalog.py`](../../src/app_catalog.py)
-(the installed registry, and the older gossiped catalogue), the package section
-of `src/node.py`.
+(the installed registry, and the older gossiped catalogue),
+[`src/app_publishers.py`](../../src/app_publishers.py) (the signers you pinned),
+[`src/subscriptions.py`](../../src/subscriptions.py) (the apps you watch), the package
+section of `src/node.py`.
 
 ## Finding one
 
@@ -38,19 +39,19 @@ it**.
 
 Installing asks for no pin: a person pressed the button. The pin is for the
 other half — a new version of a watched app landing on its own, which waits
-until enough of the keys this operator chose have signed the same code. It is
-recorded as a key accepted **for apps**: nothing signed by it may replace the
-node's own program, however many apps it signs
-([`../Updates/guide`](../Updates/guide#pinning-a-signing-key)).
+until enough of the keys this operator chose have signed the same code. How often the
+node looks is `update_check_minutes` ([`../Setup/guide`](../Setup/guide)).
 
-That is the same page a node release opens, and deliberately: an operator should
-not have to learn two ways to look at a signed package.
+Two decisions, both yours: a **pinned** key counts for the release it signed, an
+**endorsed** one counts for any app whose code it signed too, which is how a quorum of two
+or more is reached. Pins are for **apps** only: nothing signed by them can replace the
+node's own program ([`../Updates/guide`](../Updates/guide#pinning-a-signing-key)).
 
 ## Two layers
 
 - **The directory** (network-wide, asked rather than listed) — a signed record
-  per published app, filed under its author's publisher id and under its name's
-  prefixes. See [`../Updates/guide`](../Updates/guide) for the record format.
+  per published app, filed under the node that holds it, under the release and under
+  its name's prefixes. The format: [`routing.md`](../Architecture/routing.md#the-package-directory-who-publishes-what).
 - **Installed** (local, persisted) — what *this* node has actually installed
   (fetched + written to disk), distinct from what exists on the network.
 
@@ -106,6 +107,8 @@ await node.install_package(record_id_hex)   # fetch + verify + install
 await node.fetch_package(record_id_hex)     # (entry, blob, filename) — the bytes, verified
 node.subscribe_package(record_id_hex, auto=False, quorum=1)
 node.unsubscribe_package(ident_hex)    # the record id, or the subscription's own
+node.trust_package_signer(record_id_hex, endorsed=False)   # pin who signed it
+node.app_publishers()                  # the pins; endorse_app_publisher, unpin_app_publisher
 
 node.installed_list()                  # apps installed locally
 node.uninstall_app(app_id_hex)         # drops the record + the files → bool
@@ -121,7 +124,8 @@ back as watched. The front end only **renders** that view.
 
 The package routes are: `/api/packages` to ask,
 `/api/packages/<id>` to read, `…/download` to fetch the archive,
-`…/install`, `…/trust` and `…/subscribe` to act.
+`…/install`, `…/trust` and `…/subscribe` to act. The pins and the watched apps are
+`packages.publishers`, `untrust`, `endorse` and `subscriptions` on `POST /api/control`.
 
 What remains here is the installed set and publishing:
 

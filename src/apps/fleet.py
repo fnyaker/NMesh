@@ -522,13 +522,6 @@ class FleetApp:
     would push when provisioning; with none, the provision capability reports
     itself unavailable rather than half working.
 
-    ``release_publishers()`` returns this node's pinned release publishers as
-    ``[{"key", "name", "auto"}]`` — whose signed code it accepts. Provisioning
-    offers to hand that list to the machines it installs, because a headless box
-    has nobody to paste a publisher key into a console and would otherwise
-    accept nothing from the mesh for ever. Same shape and same reason as
-    ``mesh_invite``: a callable, so the app stays ignorant of the node.
-
     ``mesh_invite(form, seconds=…, lan=…, label=…)`` is the node's
     ``create_invitation``: a coroutine answering ``{"text", "form",
     "expires_at", …}``, one fresh single-use invitation to *this* node's
@@ -540,7 +533,7 @@ class FleetApp:
 
     def __init__(self, client, auth, *, state: FleetState | None = None,
                  repo_root: str | None = None, mesh_invite=None,
-                 release_publishers=None, state_dir: str | None = None,
+                 state_dir: str | None = None,
                  auto_status: bool = True, local_console=None) -> None:
         self._client = client
         self._auth = auth              # src.app_auth.AppAuth, scoped to our app id
@@ -553,7 +546,6 @@ class FleetApp:
         # wiped with them.
         self._state_dir = state_dir or ""
         self._mesh_invite = mesh_invite
-        self._release_publishers = release_publishers
         self._auto_status = auto_status
         self._facts: fleet_host.HostFacts | None = None
         self._events: asyncio.Queue = asyncio.Queue()
@@ -3160,7 +3152,6 @@ class FleetApp:
                                 sudo_password: str | None = None,
                                 mode: str = "system",
                                 caps: list[str] | None = None,
-                                publishers: list[dict] | None = None,
                                 options: dict | None = None,
                                 alone: bool = False) -> str:
         """Operator side: have ``target`` install NMesh on machines it can reach.
@@ -3171,11 +3162,6 @@ class FleetApp:
         already total — ``provision`` implies the far node runs code we send it —
         so this adds no exposure that enrolment did not already grant.
 
-        ``publishers`` are whose releases the new machines should accept. They
-        come from **this** node, not from the one doing the SSH: which code a
-        machine we are having installed will take is our decision, and a relay
-        holding `provision` never gets to add a key to it.
-
         ``alone``: install even where ``target`` can make no invitation. Without
         it such a machine is left untouched, and the result says why."""
         caps = _provision_caps(caps)
@@ -3185,7 +3171,6 @@ class FleetApp:
             "targets": _clean_targets(targets),
             "username": str(username)[:64],
             "caps": caps,
-            "publishers": fleet_provision.clean_publishers(publishers),
             "mode": "user" if str(mode) == "user" else "system",
             "can_sudo": bool(can_sudo),
             "alone": alone is True,
@@ -3266,15 +3251,12 @@ class FleetApp:
             return
 
         options = fleet_provision.clean_install_options(document.get("options"))
-        # The operator's list, re-cleaned here like anything else off the wire.
-        # This node relays it; it never adds to it.
-        publishers = fleet_provision.clean_publishers(document.get("publishers"))
         results = []
         try:
             for target in targets:
                 results.append(await self._provision_one(
                     src, rid, target, creds, payload, caps, mode,
-                    publishers=publishers, options=options,
+                    options=options,
                     alone=document.get("alone") is True))
         finally:
             creds.wipe()          # the secret does not outlive the run
@@ -3284,7 +3266,6 @@ class FleetApp:
     async def _provision_one(self, src: NodeID, rid: str, target: dict,
                              creds, payload: bytes, caps: list[str],
                              mode: str = "system",
-                             publishers: list[dict] | None = None,
                              options: dict | None = None,
                              alone: bool = False) -> dict:
         """Provision one machine, reporting each step as it happens.
@@ -3304,7 +3285,7 @@ class FleetApp:
         preauth, token = fleet_provision.make_preauth(
             src.raw, self._operator_key(src), capabilities=caps,
             invitation=invitation,
-            label=target.get("label", host), publishers=publishers)
+            label=target.get("label", host))
         self._reply(src, PROVISION_PROGRESS, {
             "rid": rid, "host": host, "step": "starting",
             "token_digest": fleet_provision.token_digest(token)})
@@ -3402,26 +3383,6 @@ class FleetApp:
                 "ssh_client": fleet_ssh.ssh_available(),
                 "keys": fleet_ssh.discover_private_keys()}
 
-    def local_publishers(self, *, auto: bool = True) -> list[dict]:
-        """Whose releases this node accepts — the list a machine we provision
-        can be handed, so it starts life accepting the same code we do.
-
-        ``auto`` decides what the *new* machine does with them, not what this
-        one does: the pins here keep their own flag, and the answer to "should
-        that box install them while nobody watches" belongs to the operator
-        deploying it. Empty when this node cannot answer, which is not an error
-        — a node that pins nobody has nothing to pass on."""
-        if self._release_publishers is None:
-            return []
-        try:
-            listed = self._release_publishers()
-        except Exception:                       # noqa: BLE001 — never crash a caller
-            return []
-        publishers = fleet_provision.clean_publishers(listed)
-        for entry in publishers:
-            entry["auto"] = bool(auto)
-        return publishers
-
     async def provision_local(self, targets: list[dict], *, username: str,
                               password: str | None = None,
                               key_path: str | None = None,
@@ -3432,7 +3393,6 @@ class FleetApp:
                               sudo_password: str | None = None,
                               mode: str = "system",
                               caps: list[str] | None = None,
-                              publishers: list[dict] | None = None,
                               options: dict | None = None,
                               alone: bool = False,
                               on_progress=None) -> list[dict]:
@@ -3458,7 +3418,6 @@ class FleetApp:
                 "account can sudo, or name one that can — or install under the "
                 "login account instead")
         payload = fleet_provision.build_payload(self._repo_root)
-        publishers = fleet_provision.clean_publishers(publishers)
         results = []
         try:
             for target in targets:
@@ -3469,8 +3428,7 @@ class FleetApp:
                 preauth, token = fleet_provision.make_preauth(
                     self.node_id.raw, self._auth.public_key,
                     capabilities=caps, invitation=invitation,
-                    label=target.get("label", target["ip"]),
-                    publishers=publishers)
+                    label=target.get("label", target["ip"]))
                 digest = fleet_provision.token_digest(token)
                 self.state.add_provisioned(digest, host=target["ip"], caps=caps,
                                            label=target.get("label", target["ip"]))

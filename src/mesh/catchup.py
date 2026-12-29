@@ -17,7 +17,7 @@ from ..packet import Packet
 from .constants import (_BROADCAST_ID, _HAVE_NAMES, _PKG_SYNC_MAX,
                         _PSEUDO_SYNC_MAX, _REVOKE_SYNC_MAX)
 from .messages import (CATALOG_ANNOUNCE, CERT_REVOKE, HAVE, PKG_ANNOUNCE,
-                       PSEUDO_ANNOUNCE, RELEASE_ANNOUNCE)
+                       PSEUDO_ANNOUNCE)
 
 _NAME = 8
 _HEAD = struct.Struct("!BH")            # the message it is about, how many names
@@ -25,12 +25,11 @@ _HEAD = struct.Struct("!BH")            # the message it is about, how many name
 
 class Shelf(NamedTuple):
     """One kind of record: what carries it, and what is worth sending of it, in
-    that order. ``wrap`` makes the payload of a record."""
+    that order."""
     message: int
     feature: str
     records: Callable[[], list]
     speaks: Callable[..., bool]
-    wrap: Callable[[bytes], bytes] = bytes
 
 
 def name_of(record: bytes) -> bytes:
@@ -72,9 +71,6 @@ class CatchUpMixin:
         self._shelves = (
             Shelf(CATALOG_ANNOUNCE, features.CATALOG,
                   lambda: self._catalog.releases(), self.peer_speaks),
-            Shelf(RELEASE_ANNOUNCE, features.RELEASE,
-                  lambda: self._releases.releases(), self.peer_speaks,
-                  lambda raw: self._release_have_byte(raw) + raw),
             Shelf(PSEUDO_ANNOUNCE, features.PSEUDO, self._names_to_share,
                   self.peer_speaks),
             Shelf(PKG_ANNOUNCE, features.PACKAGES, self._packages_to_share,
@@ -134,7 +130,7 @@ class CatchUpMixin:
                 try:
                     await peer.send(Packet.create(
                         shelf.message, self._id.raw, _BROADCAST_ID,
-                        shelf.wrap(record)))
+                        bytes(record)))
                 except Exception:               # noqa: BLE001 — the link went
                     return
 

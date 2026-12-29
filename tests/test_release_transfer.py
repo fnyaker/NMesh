@@ -15,6 +15,8 @@ from src import release_package as rp
 from src import release_transfer as rt
 
 MIB = 1024 * 1024
+# One kind on the wire, told apart here by what its number asked for.
+ENVELOPE, SLICE = "envelope", "slice"
 OURS, OTHER, STRANGER = (bytes([n]) * rp.KEY_LEN for n in (1, 2, 3))
 
 
@@ -65,11 +67,17 @@ class Mesh:
         self.slow = {}               # node -> more seconds for what it sends
         self.log = []                # (from, to, kind, payload)
         self.reports = []
+        self.asked = {}              # request number -> ENVELOPE or SLICE
 
     def add(self, name, keys=(OURS,), **more):
         node = name.encode()
 
         async def send(to, kind, payload):
+            number = payload[:rt.ID_LEN]
+            if kind in (rt.ENVELOPE_ASK, rt.SLICE_ASK):
+                self.asked[number] = ENVELOPE if kind == rt.ENVELOPE_ASK else SLICE
+            elif kind == rt.ANSWER:
+                kind = self.asked.get(number, SLICE)
             self.log.append((node, to, kind, payload))
             if node in self.lies:
                 payload = self.lies[node](kind, payload)
@@ -89,6 +97,8 @@ class Mesh:
         return source
 
     def deliver(self, node, to, kind, payload):
+        if kind in (ENVELOPE, SLICE):
+            kind = rt.ANSWER
         if to in self.nodes and not self.nodes[to].stopped:
             assert self.nodes[to].on_message(node, kind, payload), (node, kind)
 
@@ -136,7 +146,7 @@ async def _holders(net, package, *names):
 
 def _lie(kind, payload):
     """Answers in time, of the right length, with other bytes."""
-    if kind == rt.SLICE and payload[rt.ID_LEN] == rt.OK:
+    if kind == SLICE and payload[rt.ID_LEN] == rt.OK:
         return payload[:-1] + bytes([payload[-1] ^ 1])
     return payload
 
@@ -180,7 +190,7 @@ async def test_a_dead_source_costs_nothing_but_its_share(mesh, tmp_path):
     package = Package(tmp_path, size=MIB)
     net = mesh()
     await _holders(net, package, "good", "dead")
-    net.lies[b"dead"] = lambda kind, payload: None if kind == rt.SLICE else payload
+    net.lies[b"dead"] = lambda kind, payload: None if kind == SLICE else payload
     assert await _get(net.add("me"), package, tmp_path / "got") < 5
 
 
@@ -214,7 +224,7 @@ async def test_a_byte_at_a_time_is_no_answer(mesh, tmp_path):
     net = mesh()
     await _holders(net, package, "good", "drip")
     net.lies[b"drip"] = lambda kind, payload: (
-        payload[:rt.ID_LEN + 2] if kind == rt.SLICE else payload)
+        payload[:rt.ID_LEN + 2] if kind == SLICE else payload)
     await _get(net.add("me"), package, tmp_path / "got")
     assert net.reports == [(b"me", b"drip", "a slice of another length")]
 
@@ -239,7 +249,7 @@ async def test_a_single_lie_is_traced_by_having_the_piece_from_one_source(mesh, 
     told = []
 
     def lie_once(kind, payload):
-        if kind == rt.SLICE and not told:
+        if kind == SLICE and not told:
             told.append(payload)
             return _lie(kind, payload)
         return payload
@@ -272,9 +282,8 @@ async def test_an_answer_from_somebody_else_counts_for_nothing(mesh, tmp_path):
         if kind == rt.SLICE_ASK and to == b"good":
             number = payload[:rt.ID_LEN]
             asks.append(number)
-            for who, what in ((b"evil", rt.SLICE), (b"good", rt.ENVELOPE)):
-                assert source.on_message(
-                    who, what, number + bytes([rt.OK]) + bytes(rt.SLICE_LEN))
+            assert source.on_message(
+                b"evil", rt.ANSWER, number + bytes([rt.OK]) + bytes(rt.SLICE_LEN))
             assert number in source._waiting
         deliver(node, to, kind, payload)
 
@@ -349,7 +358,7 @@ async def test_a_source_that_turns_up_during_the_download_is_used(mesh, tmp_path
     source = net.add("me")
     late = net.add("late")
     getting = asyncio.ensure_future(_get(source, package, tmp_path / "got"))
-    await _until(lambda: net.sent(rt.SLICE, by=b"late"))     # it said it has nothing
+    await _until(lambda: net.sent(SLICE, by=b"late"))     # it said it has nothing
     await late.hold(package.envelope, package.path)
     await getting
 
@@ -421,7 +430,7 @@ async def test_over_its_budget_a_node_is_told_when_to_come_back(mesh, tmp_path):
         for _ in range(count):
             source.on_message(who, rt.SLICE_ASK, _ask(package, 0, rt.MAX_SLICE))
             await _until(lambda: not source._answering)
-        return [rt.parse_answer(p)[1:] for p in net.sent(rt.SLICE, to=who)]
+        return [rt.parse_answer(p)[1:] for p in net.sent(SLICE, to=who)]
 
     allowed = rt.NODE_RATE // rt.MAX_SLICE
     answers = await ask(b"greedy", allowed + 5)
@@ -443,7 +452,7 @@ async def test_a_busy_source_is_left_alone_and_then_used(mesh, tmp_path):
     refused, asked = [], []
 
     def busy(kind, payload):
-        if kind == rt.SLICE and len(refused) < 2:
+        if kind == SLICE and len(refused) < 2:
             refused.append(time.monotonic())
             return payload[:rt.ID_LEN] + bytes([rt.BUSY]) + (400).to_bytes(4, "big")
         return payload
@@ -486,9 +495,9 @@ async def test_only_the_slice_asked_for_is_read(mesh, tmp_path, monkeypatch):
 
     monkeypatch.setattr(rt._File, "read", counted)
     source.on_message(b"b", rt.SLICE_ASK, _ask(package, 70000, 1000))
-    await _until(lambda: net.sent(rt.SLICE))
+    await _until(lambda: net.sent(SLICE))
     assert read == [(70000, 1000)]
-    assert net.sent(rt.SLICE)[0][17:] == package.bytes[70000:71000]
+    assert net.sent(SLICE)[0][17:] == package.bytes[70000:71000]
 
 
 async def test_strangers_to_the_link_are_not_answered(mesh, tmp_path):
@@ -521,8 +530,8 @@ async def test_nothing_is_served_that_was_not_checked(mesh, tmp_path):
     package.path.write_bytes(bytes(len(package.bytes)))
     os.utime(package.path, ns=(1, 1))
     source.on_message(b"b", rt.SLICE_ASK, _ask(package, 0, 10))
-    await _until(lambda: net.sent(rt.SLICE))
-    assert rt.parse_answer(net.sent(rt.SLICE)[0])[1] == rt.NOT_HELD
+    await _until(lambda: net.sent(SLICE))
+    assert rt.parse_answer(net.sent(SLICE)[0])[1] == rt.NOT_HELD
 
 
 async def test_announcements_are_repeated_since_one_may_be_lost(mesh, tmp_path,
@@ -590,7 +599,7 @@ async def test_an_envelope_is_had_despite_loss_and_a_liar(mesh, tmp_path):
     source = net.add("me")
     await _holders(net, package, "liar", "good")
     net.lies[b"liar"] = lambda kind, payload: (
-        payload[:-1] + b"?" if kind == rt.ENVELOPE else payload)
+        payload[:-1] + b"?" if kind == ENVELOPE else payload)
     await _until(lambda: source._book)
     assert await source.latest() == package.envelope
     assert net.reports in ([], [
@@ -609,7 +618,7 @@ async def test_a_bad_envelope_is_read_once(mesh, tmp_path):
         source.on_message(b"a", rt.ANNOUNCE, rt.pack_announce("1.2.3", digest, None))
         await asyncio.sleep(0.02)
         for number in list(source._waiting):
-            source.on_message(b"a", rt.ENVELOPE, number + b"\0" + forged)
+            source.on_message(b"a", rt.ANSWER, number + b"\0" + forged)
         await _until(lambda: not source._wanted)
     assert len(net.sent(rt.ENVELOPE_ASK)) == 1
     assert not source._book and not net.sent(rt.ANNOUNCE)
@@ -682,7 +691,7 @@ async def test_strangers_are_passed_on_sparingly(mesh, tmp_path):
                           rt.pack_announce(package.release.version, digest, None))
         await _until(lambda: source._waiting)
         for number in list(source._waiting):
-            source.on_message(b"a", rt.ENVELOPE, number + b"\0" + package.envelope)
+            source.on_message(b"a", rt.ANSWER, number + b"\0" + package.envelope)
         await _until(lambda: not source._wanted)
     await asyncio.sleep(0.05)
     said = [rt.parse_announce(p).version for p in net.sent(rt.ANNOUNCE, to=b"b")]

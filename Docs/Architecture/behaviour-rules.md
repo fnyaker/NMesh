@@ -11,10 +11,11 @@ switch on — plus **M5**, **A1**, **C1**, **D2**, **E1**, **E2**, **D5** and th
 keepalive-accord family **K1**, **K2**, **K3**.
 **F3** (volume and retaliation) and **F4** live in the ledger
 (`reputation.py`), where the genealogy decides how many voices a crowd is.
-**G2**, **G3** and **G4** live in the release path
-(`MeshNode.may_auto_install`), and the genealogy half of **A2/G1** is there too,
-as the independence test on a quorum (`CertStore.ancestors` /
-`shared_ancestor`). Everything else below is still a description.
+**G2** and **G4** hold back the unattended installation of a watched app: enough signing
+keys the operator chose (`MeshNode._package_agreement`), and none from a node that signed
+two packages for one instant. For the node's own program, two accepted keys must sign
+([`updates.md`](updates.md#whose-signature-counts)). Everything else below is still a
+description.
 
 **D5 added a second response class.** Most rules score, and the ledger decides
 what the scores add up to. D5 can only ever *notify*: its honest lookalike is

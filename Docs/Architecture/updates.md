@@ -259,8 +259,8 @@ Operations, for the console and Fleet alike: `updates.status`, `updates.check`,
 carries a file in slices (`envelope`, whose last slice is answered with the artifact
 wanted, then `artifact`).
 
-They are `src/update_service.py`'s, which the launcher creates; `src/node.py` knows
-nothing of it. `install` and `rollback` answer that they have begun, and `status`
+They are `src/update_service.py`'s, which the launcher creates. `src/node.py` knows of it
+only which keys count (`update_keys`), for what neighbours announce. `install` and `rollback` answer that they have begun, and `status`
 says how it goes: the work takes minutes and ends in a restart, which `run` shows by
 changing. One operation at a time. A refusal carries a stable code in `detail.why`,
 a failure under way in `error`.
@@ -317,8 +317,10 @@ it is updated by replacing the image. The node runs as `nmesh` there too
 
 ## Between nodes
 
-`src/release_transfer.py`, `MeshSource`. A node keeps the envelope and artifact it
-runs and serves both; a download takes slices from several linked nodes at once.
+`src/release_transfer.py`, `MeshSource`, over the links `src/mesh/releases.py` gives it.
+A node keeps the envelope and artifact it runs (`<data>/update/package/`), checks them at
+its start and serves both; one whose version came unsigned, or from a checkout, has
+nothing to serve. A download takes slices from several linked nodes at once.
 It speaks to **linked** nodes that announced the feature `release2`, one hop: what
 says who sent a message is the authenticated link, never an address in a packet,
 so an answer cannot be aimed at a third party. A release crosses the mesh because
@@ -328,19 +330,23 @@ the artifact gets it elsewhere.
 ### The messages
 
 Integers are big-endian, digests are the 32 raw bytes of a SHA-256. Anything of
-another length or value is refused, and refusing has no other effect.
+another length or value is refused, and counted against the link it came on.
 
-| kind | payload |
+| type | payload |
 |---|---|
-| `announce` | `holds(1) ‖ envelope digest(32) ‖ artifact digest(32) ‖ version` (ASCII, at most 64). `holds` is 1 with the digest of the artifact the sender holds, else 0 with zeros |
-| `envelope?` | `number(16) ‖ envelope digest(32)` |
-| `slice?` | `number(16) ‖ artifact digest(32) ‖ offset(4) ‖ length(4)`, length 1 to 48 KiB, inside the artifact |
-| `envelope`, `slice` | `number(16) ‖ status(1) ‖ data` |
+| 0x38 `RELEASE2_ANNOUNCE` | `holds(1) ‖ envelope digest(32) ‖ artifact digest(32) ‖ version` (ASCII, at most 64). `holds` is 1 with the digest of the artifact the sender holds, else 0 with zeros |
+| 0x39 `RELEASE2_ASK` | `number(16) ‖ envelope digest(32)` |
+| 0x3A `RELEASE2_SLICE` | `number(16) ‖ artifact digest(32) ‖ offset(4) ‖ length(4)`, length 1 to 48 KiB, inside the artifact |
+| 0x3B `RELEASE2_ANSWER` | `number(16) ‖ status(1) ‖ data`, to either question |
 
 `status` is 0 with the bytes asked for, 1 "busy" with how many milliseconds to
 wait (4 bytes, read as 60 s when more), or 2 "not held" with nothing. The number is random,
-used once, and an answer counts only with it, of the kind asked for, from the
-node that was asked.
+used once, says which question is answered, and counts only from the node that was asked.
+
+Version 1 used 0x1E to 0x20 for its releases, 0x2D to 0x2F for shared signing keys, and
+the feature names `release` and `handover`. None of them is spoken any more, or ever
+reused. The records of kind `core` it filed in the package directory are dropped on
+arrival: a node on 0.4.x updates in its own way.
 
 ### Who has what
 
@@ -383,3 +389,11 @@ once; past that, or with 32 answers already on their way to it, a node is told
   Nothing else is written down. The whole is hashed before it takes its name.
 - It fails after 5 minutes without one good piece, or 1 minute without a linked
   node to ask. Pieces not complete take at most 8 MiB.
+
+## Apps are not updated here
+
+An app has its own signers, its own list of whom the operator chose
+(`src/app_publishers.py`, `<data>/publishers.json`) and its own watch
+(`_app_watch_loop`, `src/subscriptions.py`). A key accepted for an app says nothing about
+the program, and the other way round. See
+[`routing.md`](routing.md#watching-an-app) and [`../AppStore/guide`](../AppStore/guide).

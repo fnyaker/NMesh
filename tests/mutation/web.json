@@ -80,17 +80,6 @@
     ]
   },
   {
-    "id": "TA3",
-    "what": "An update installs whatever the release ships, data/ and .venv/ included.",
-    "file": "src/updater.py",
-    "old": "    incoming = [entry for entry in REPLACE_ENTRIES\n",
-    "new": "    incoming = [entry for entry in os.listdir(source)\n",
-    "tests": [
-      "tests/test_updater.py::TestApply::test_never_touches_state_or_the_virtualenv",
-      "tests/test_updater.py::TestApplyingVerifiedFiles::test_state_and_the_virtualenv_are_untouched"
-    ]
-  },
-  {
     "id": "TA4-needs",
     "what": "The image published as latest no longer waits for the suite.",
     "file": ".github/workflows/ci.yml",
@@ -289,5 +278,8 @@
     "tests": [
       "tests/test_settings_rights.py"
     ]
-  }
+  },
+  {"id": "pinned-key-is-found", "what": "Taking back a key that is not pinned is answered as done.",
+   "file": "src/control/modules/packages.py", "old": "        if not self._ask(on_loop(change, *args), _READ):", "new": "        if self._ask(on_loop(change, *args), _READ) is None:",
+   "tests": ["tests/test_control_plane.py::TestPackages::test_the_pinned_keys_are_read_from_afar_and_decided_with_govern"]}
 ]

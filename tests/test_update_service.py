@@ -519,6 +519,37 @@ class TestKeys:
         assert why(service.untrust, release_keys.key_id(BOB.dsa_public_key)) == "shipped"
 
 
+class TestKeysAskedAtEveryMessage:
+    def test_read_again_when_a_file_changed_and_not_otherwise(self, bench, monkeypatch):
+        service, path = bench.service(), bench.world._path("keys.json")
+        reads, real = [], package.load_keys
+        monkeypatch.setattr(package, "load_keys",
+                            lambda file: reads.append(file) or real(file))
+        shipped = set(service.known_keys())
+        assert ADA.dsa_public_key not in shipped
+        bench.accept(ADA)
+        assert set(service.known_keys()) == shipped | {ADA.dsa_public_key}
+        ada = release_keys.key_id(ADA.dsa_public_key)
+        bench.accept(BOB)
+        release_keys.remove(path, ada)
+        assert set(service.known_keys()) == shipped | {BOB.dsa_public_key}
+        read = len(reads)
+        for _ in range(50):
+            service.known_keys()
+        assert len(reads) == read
+
+    def test_the_ones_of_the_program_too(self, bench, monkeypatch):
+        """Both files are looked at, and there is no second one everywhere."""
+        os.makedirs(bench.root / "tree" / "scripts")
+        monkeypatch.setattr(updater, "install_root", lambda: str(bench.root / "tree"))
+        monkeypatch.setattr(updater, "layout", lambda: updater.OLD)
+        service = bench.service(versions=None)
+        assert service.known_keys() == {}
+        release_keys.add(str(bench.root / "tree" / "scripts" / "release-keys.json"),
+                         ADA.dsa_public_key, "k")
+        assert list(service.known_keys()) == [ADA.dsa_public_key]
+
+
 class TestWhereNothingCanBeInstalled:
     @pytest.mark.parametrize("setup, expected", [
         ([".git/x"], "checkout"), ([".venv/x"], "old_layout"), ([], "loose")])
@@ -704,20 +735,11 @@ class TestComingBack:
         assert updater.restart_plan()[0] == updater.RESTART_SERVICE
         monkeypatch.setenv("NMESH_WATCHED", "1")
         assert updater.restart_plan()[0] == updater.RESTART_WATCHED
-        assert updater.updatable()[0] is False       # never replaced in place
 
     def test_the_layout_before_too_so_that_it_is_converted(self, tmp_path, layout):
         write_tree(tmp_path, {".venv/x": ""})
         layout(tmp_path, tmp_path, "--data", "/d", "--fleet")
         assert updater.restart_plan()[1][1] == [str(tmp_path / "start.sh"), "--fleet"]
-        assert updater.updatable()[0] is True
-
-    def test_a_container_is_told_so_even_where_it_cannot_write(self, tmp_path, layout,
-                                                                monkeypatch):
-        layout(tmp_path, tmp_path)
-        monkeypatch.setattr(updater, "in_container", lambda: True)
-        monkeypatch.setattr(updater.os, "access", lambda *_: False)
-        assert "container" in updater.updatable()[1]
 
     def test_what_no_start_sh_started_is_started_as_it_was(self, tmp_path, layout):
         write_tree(tmp_path, {".venv/x": ""})

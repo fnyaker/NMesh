@@ -88,7 +88,7 @@ class TestTheNodeDeclaresItsLoops:
             await asyncio.sleep(0.05)
             names = {row["name"] for row in node._activity.jobs()}
             # The ones `start()` brings up unconditionally.
-            assert {"keepalive", "neighbours", "links", "e2e-retry", "releases",
+            assert {"keepalive", "neighbours", "links", "e2e-retry", "apps",
                     "cert-renewal"} <= names
         finally:
             await node.stop()

@@ -14,10 +14,8 @@ may still be an adversary.
 
 ## Open findings
 
-- **9 — high — `RELEASE_FETCH` blocks the receive loop and reflects 48 KB to an unverified id** — partly fixed
 - **93 — medium — A liboqs built before the lock, or left in a cache, is reused unproven** — open
 - **115 — medium — liboqs 0.16.0 carries four advisories, in code a node never calls** — fixed for new builds; open for libraries already built
-- **116 — low — The container runs as root** — open
 - **143 — high — No abuse report made by an app through the connector ever reaches the node** — open
 - **144 — medium — Fleet takes update output and installation progress from a node other than the one asked** — open
 - **145 — low — A chat receipt is believed whoever sent it** — open
@@ -27,59 +25,18 @@ may still be an adversary.
 - **165 — low — Reading the networks through `ip` or `ifconfig` blocks the loop** — open
 - **167 — low — A shared-directory peer known before the update is not dialled again** — open
 - **173 — medium — A version-1 link does not encrypt its frames** — fixed between upgraded nodes; open on every version-1 link
+- **175 — low — Two machines behind the hardest boxes stay relayed** — open, by nature
 - **192 — low — The UDP listener answers a forged source with more than it received** — open
 - **P20 — 128 MiB of DHT and 16 MiB of session store are large defaults** — partly fixed
 
-21 of 195 findings are open or partly open.
+14 of 200 findings are open or partly open, besides those told in
+[Found while repairing](#found-while-repairing-installation-and-updates-2026-12-29).
 
 ## Open findings in full
 
 The body of each entry is the audit text, written against the tree *before* its
 fix; its **Status** line is the current statement. Read the status first, then
 the invariant and reproduction.
-
-## 9 — high — `RELEASE_FETCH` blocks the receive loop and reflects 48 KB to an unverified id
-
-> **Status — partly fixed.** `blocking=False`, as every sibling handler does,
-> so the link no longer freezes. The reflection half is in the rate-limit pass.
-
-**Where** — `src/node.py`, `MeshNode._handle_release_fetch`.
-
-**Reach** — `_handle_packet` → `_ROUTABLE_TYPES` → `_handle_release_fetch`
-(any authenticated peer; `src_id` inside the packet is *not* authenticated).
-
-**What happens** — two defects in the same three lines:
-
-```python
-await self._route_outbound(Packet.create(
-    RELEASE_DATA, self._id.raw, packet.src_id,
-    payload[:_RELEASE_ID_LEN] + offset.to_bytes(4, "big") + slice_))
-```
-
-- `_route_outbound` is called **without `blocking=False`**. Every other handler
-  in the file passes it (`_handle_find_node`, `_handle_find_value`,
-  `_handle_dir_find`, `_handle_e2e_handshake`, `_handle_echo_request`) with the
-  comment "never inline, we are in a receive loop". Here it is missing, so when
-  no route exists the handler awaits `_ensure_route_to` — a Kademlia lookup plus
-  a dial plus a hole punch, up to `_ON_DEMAND_TIMEOUT` — inside `_Peer._loop`.
-  This is precisely the failure documented in `gotchas.md` §10 (measured there
-  at 4.95 s of frozen link per unroutable packet).
-- the reply is addressed to `packet.src_id`, which no gate verifies, and
-  carries `_RELEASE_SLICE = 48 KiB`. The request is 79 + 24 = 103 bytes.
-
-**Impact** — a ~475× reflection amplifier aimed at any node id the attacker
-names, rate-limited only by `_RELEASE_SERVE_MAX = 64` per 10 s **per ingress
-link** (≈ 307 kB/s per link, and an attacker may hold many links); and, with a
-src_id that has no route, a permanent freeze of the attacker-chosen ingress
-link — 64 requests × up to 5 s each, in a 10 s window.
-
-**Fixing it without breaking something** — pass `blocking=False`, as the sibling
-handlers do. Keep serving to `packet.src_id`: a release fetch legitimately
-arrives from a node several hops away, and the reply has to route back (that is
-why `RELEASE_FETCH`/`RELEASE_DATA` are in `_ROUTABLE_TYPES`). To close the
-reflection, prefer answering back down the link the request arrived on (the
-`_route_hints` reverse path already records it) and, failing that, drop rather
-than acquire a route for a stranger's slice.
 
 ---
 
@@ -264,15 +221,6 @@ audit will then report both exceptions as stale.
 
 ---
 
-## 116 — low — The container runs as root
-
-> **Status — fixed.** `docker/entrypoint.sh` hands the volume over, then becomes
-> `nmesh` (uid 9000) with no way back to root. A key mounted for root only, or a
-> Docker socket, is reached through `docker/entrypoint.sh`'s own rules; an image
-> has not been built and started with every one of those mounts yet.
-
----
-
 ## 143 — high — No abuse report made by an app through the connector ever reaches the node
 
 `AppGuard._report` hands `ConnectorClient.report_abuse` a `NodeID`, and the
@@ -440,12 +388,11 @@ nobody knew was load-bearing.
 - **`app_auth`'s signing-domain separation.** Nothing signs app-supplied bytes;
   free-form context enters only as a 32-byte hash; `app_id` comes from the
   session, never the frame. (The one defect is the nonce ordering — **33**.)
-- **The release install gates.** Pinned publisher, strictly newer version, and
-  the package checked against the signed SHA-256 in `ReleaseStore.put` before
-  `open_package` is even called. `open_package` refuses links, devices and
-  unusable paths rather than sanitising them, and bounds the unpacked size while
-  reading rather than after.
-- **`updater.safe_relative` and `_refuse_unsafe_members`.** Absolute paths,
+- **The release install gates.** Accepted signatures, a strictly newer version, and every
+  byte checked against the signed SHA-256 before anything is unpacked
+  (`release_package.py`). Links, devices and unusable paths are refused, not sanitised,
+  and the unpacked size is bounded while reading.
+- **`updater._refuse_unsafe_members`.** Absolute paths,
   `..`, NUL and links out of the tree are refused, not trimmed; the `data`
   filter is used where available and the pre-check makes the fallback safe.
 - **Fleet's three gates.** `_open_signed` binds the assertion to the exact body
@@ -529,7 +476,7 @@ Open. None of them costs a node its identity or its membership.
 | 6 | high | UDP decode queue unbounded; reorder buffer bounded in frames, not bytes | fixed |
 | 7 | high | `MeshNode._data_queue` is unbounded | fixed |
 | 8 | high | `CertStore` is unbounded and re-writes its whole file per certificate | fixed |
-| 9 | high | `RELEASE_FETCH` blocks the receive loop and reflects 48 KB to an unverified id | partly fixed |
+| 9 | high | `RELEASE_FETCH` blocks the receive loop and reflects 48 KB to an unverified id | fixed: gone, with the message. A slice goes to the linked node that asked, within a budget (`release_transfer.py`) |
 | 10 | high | `DIR_FIND` has no rate limit and reflects up to 56 KB | fixed |
 | 11 | high | A stranger's pseudo claim is re-gossiped to every peer | fixed |
 | 12 | medium | A corrupt identity file is silently replaced, then overwritten | fixed |
@@ -541,11 +488,11 @@ Open. None of them costs a node its identity or its membership.
 | 18 | medium | `RELAY_CARRY` / `INVITE_SEEK` give an unauthenticated peer a mesh injector | mitigated |
 | 19 | medium | One peer's word sets `_inbound_schemes` | fixed |
 | 20 | medium | `_handle_store` has no rate limit, and 128 MiB of LRU is an eviction lever | fixed |
-| 21 | medium | `RELEASE_DATA` slices are accepted from anyone | fixed |
+| 21 | medium | `RELEASE_DATA` slices are accepted from anyone | fixed; gone since, with the message |
 | 22 | low | `_decode_chain` does not bound the certificate count | fixed |
 | 23 | low | `RoutingTable._bucket_index(own_id)` indexes bucket `-1` | fixed |
 | 24 | low | `SpoolServer` has no peer cap and an unbounded `_seen` set | fixed |
-| 25 | low | `_note_release_source` bounds the outer table with the inner constant | fixed |
+| 25 | low | `_note_release_source` bounds the outer table with the inner constant | fixed; gone since |
 | 26 | low | `PseudoBook.offer` drains a bucket with an unbounded `while` | fixed |
 | 27 | critical | A chat file transfer can buffer gigabytes per peer | fixed |
 | 28 | high | Raw UDP punch probes buy an ML-DSA verify *and* a signature, unmetered | fixed; gone since: a meeting checks a MAC, never a signature (`proto2/meeting.py`) |
@@ -615,7 +562,7 @@ Open. None of them costs a node its identity or its membership.
 | 92 | high | liboqs was compiled from a tag nobody checked, or from `main` | fixed |
 | 93 | medium | A liboqs built before the lock, or left in a cache, is reused unproven | open |
 | 94 | high | The published image shipped 260 fixable HIGH/CRITICAL vulnerabilities | fixed |
-| 95 | low | A core release descriptor without `notes` raised `KeyError` before its signature was checked | fixed |
+| 95 | low | A core release descriptor without `notes` raised `KeyError` before its signature was checked | fixed; gone since, with that descriptor |
 | 96 | low | `PUNCH_RELAY` with an address that is not UTF-8 raised instead of being refused | fixed; gone since, with the message |
 | 97 | medium | An authenticated flooder was told it had been detected | fixed |
 | 98 | low | The console told every visitor its exact Python version | fixed |
@@ -636,7 +583,7 @@ Open. None of them costs a node its identity or its membership.
 | 113 | medium | A release published an image no test and no scan had seen | fixed |
 | 114 | low | The base image every test ran in was never traced to a build | fixed |
 | 115 | medium | liboqs 0.16.0 carries four advisories, in code a node never calls | fixed for new builds; open for libraries already built |
-| 116 | low | The container runs as root | open |
+| 116 | low | The container runs as root | fixed: `docker/entrypoint.sh`; not yet started with every kind of mount |
 | 117 | high | Fleet never recognised a Portainer stack, and updating one through Portainer erased its environment | fixed |
 | 118 | medium | A stack update was reported failed after 25 seconds while it went on running | fixed |
 | 119 | low | The Docker and Logs panels did not load when opened | fixed |
@@ -654,7 +601,7 @@ Open. None of them costs a node its identity or its membership.
 | 139 | medium | A revoked operator kept receiving the log and the links it followed | fixed |
 | 140 | medium | Five wrong passwords from anywhere locked the owner out | fixed (per address; behind a proxy that hides its clients they share one) |
 | 141 | medium | The console accepted a cookie-borne `POST` from another service on the same host | fixed |
-| 142 | medium | `NMESH_CONSOLE_PASSWORD` was inherited by every program the node started | fixed, except the update preflight in `updater.py` |
+| 142 | medium | `NMESH_CONSOLE_PASSWORD` was inherited by every program the node started | fixed: the update preflight that still did is gone (`tests/test_child_environment.py`) |
 | 143 | high | No abuse report made by an app through the connector ever reaches the node | open |
 | 144 | medium | Fleet takes update output and installation progress from a node other than the one asked | open |
 | 145 | low | A chat receipt is believed whoever sent it | open |
@@ -711,7 +658,7 @@ Open. None of them costs a node its identity or its membership.
 | P8 | perf | Persisting session state is a synchronous fsync on the event loop | fixed |
 | P9 | perf | The certificate store is rewritten in full for every certificate | fixed |
 | P10 | perf | `_EntryPacker.add` re-serialises every certificate up to three times | fixed |
-| P11 | perf | A release announce verifies the same signature three times | fixed |
+| P11 | perf | A release announce verifies the same signature three times | fixed; gone since, with the message |
 | P12 | perf | Pseudo search re-folds the whole book on every keystroke | fixed |
 | P13 | perf | The spool transport blocks the event loop on file I/O | fixed |
 | P14 | perf | TCP framing copies the whole packet on every send | fixed |

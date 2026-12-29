@@ -12,8 +12,7 @@ A node runs on TCP, UDP (with NAT hole punching), a keyed TCP medium (`veil`) an
 a shared directory or file (`spool`), with post-quantum E2E encryption, a
 self-rooted certificate PKI, Kademlia routing, multi-link operation, a web
 console and control plane, a data connector, built-in chat, contacts, Fleet and
-MCP apps, and two independent update routes (GitHub and signed releases over the
-mesh itself). The suite is unit + integration + guided fuzzing on every change.
+MCP apps, and signed updates from GitHub, from linked nodes or from a file. The suite is unit + integration + guided fuzzing on every change.
 
 The tree is at `0.4.x`; the exact version is in [`src/version.py`](src/version.py).
 It is the only place to read it.
@@ -30,8 +29,7 @@ The audit register lists what is still open or partly open
 - A liboqs built before the lock, or left in a cache, is reused unproven (93).
 - liboqs 0.16.0 carries two advisories in code a node never calls; fixed for
   new builds, open for libraries already built (115).
-- The container runs as root (116).
-- Partly open: the release fetch reflection path (9), and the default DHT/session-store sizes (P20).
+- Partly open: the default DHT/session-store sizes (P20).
 
 Separately, finding 121 leaves one remainder: a node's descriptor count is on
 no page, so the next shortage is again found by its symptom.
@@ -61,8 +59,6 @@ two that have been fixed and measured; use them as the pattern.
 
 ### Releases
 
-- **Sign GitHub releases too** (or drop that route once a node can always reach
-  a trusted publisher on the mesh).
 - **meshnet-daemon**: embed the library, listen on a socket, multi-client.
 
 ### Ideas, not commitments

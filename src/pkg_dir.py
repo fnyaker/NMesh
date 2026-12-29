@@ -72,9 +72,12 @@ for byte against the descriptor the operator chose.
 """
 from __future__ import annotations
 
+import gzip
 import hashlib
+import io
 import json
 import struct
+import tarfile
 import time
 from collections import OrderedDict
 
@@ -90,7 +93,7 @@ KEY_LEN = 20
 ID_LEN = 20
 RECORD_VERSION = 2
 
-KIND_CORE = 1          # the node's own code (see src/core_release.py)
+KIND_CORE = 1          # the node's own program, in version 1: read, never kept
 KIND_APP = 2           # a third-party application (see src/app_package.py)
 KINDS = (KIND_CORE, KIND_APP)
 
@@ -230,6 +233,18 @@ def source_digest(files: dict) -> bytes:
         parts[path] = hashlib.sha256(bytes(content)).hexdigest()
     material = json.dumps(parts, sort_keys=True).encode("utf-8")
     return hashlib.sha256(_DOMAIN + b":src:" + material).digest()
+
+
+def tarball(files: dict) -> bytes:
+    """An app's verified files as one ``tar.gz``, the same bytes everywhere: for
+    whoever wants to open a package by hand. Nothing here reads one."""
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w", format=tarfile.PAX_FORMAT) as tar:
+        for path in sorted(files):
+            info = tarfile.TarInfo(path)
+            info.size, info.mode = len(files[path]), 0o644
+            tar.addfile(info, io.BytesIO(files[path]))
+    return gzip.compress(buffer.getvalue(), mtime=0)
 
 
 # ---------------------------------------------------------------------------
@@ -550,7 +565,7 @@ class PackageBook:
         from . import equivocation
         try:
             self._equivocations[node_id] = equivocation.build(
-                equivocation.KIND_RELEASE, held, incoming)
+                equivocation.KIND_PACKAGE, held, incoming)
         except Exception:
             pass          # a proof we cannot frame is not a reason to fail the offer
 

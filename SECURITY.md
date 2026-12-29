@@ -18,7 +18,7 @@ Please include what an adversary gains, how to reproduce it, and the version
 203.0.113.0/24 and placeholder node names: never those of a live mesh.
 
 Only the latest release is supported; a fix ships as a new patch version, which
-nodes following GitHub pick up through the updater.
+nodes are offered from GitHub and from their neighbours.
 
 ## Checking what you downloaded
 
@@ -39,7 +39,7 @@ gh attestation verify oci://ghcr.io/fnyaker/nmesh:latest --repo fnyaker/NMesh \
 ```
 
 That proves where a file came from, not that its code is right; what a node
-installs from the mesh is decided by the publishers its operator pinned
+installs is decided by the signing keys it accepts
 ([`Docs/Updates/guide`](Docs/Updates/guide)).
 
 ## What the repository runs on its own

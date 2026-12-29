@@ -201,14 +201,14 @@ that every new route joined by default.
 **Everything that list holds can be done from here**, and getting there took two
 mechanisms rather than a wider permission:
 
-- **What takes longer than the relay can hold travels as a job.** Installing a
-  release is four hundred seconds and the relay carries fifteen, so the work
+- **What takes longer than the relay can hold travels as a job.** Installing an
+  app may take four hundred seconds and the relay carries fifteen, so the work
   stays there and a *ticket* comes back: `jobs.start` runs it, `jobs.poll` says
   what became of it. The page does not have to know — a node refusing a call
   because it is too long says so with a shape, and `CHANNEL.call` re-asks as a
   job by itself. A button simply takes as long as the thing behind it.
 - **What a node *trusts* is a second grant.** Pinning a signing key, installing
-  a release, minting an invitation, holding a private key, pinning a root,
+  a release, minting an invitation, pinning a root,
   exposing the console — those are not "drive this console", and folding them into `manage` would have made one grant mean
   two things. They need the fleet's **`govern`** capability as well, asked for
   and taken back like every other. Without it a console reaches every read and
@@ -776,7 +776,7 @@ node must not be something the network can do to it.
 | `/fleet`, `/fleet.css`, `/fleet.js` | the fleet app, if enabled |
 | `/term`, `/term.css`, `/term.js` | the terminal, full screen, under the fleet `shell` right |
 | `/node`, `/node.css`, `/node.js` | the node card as a page (`/node#<id>`) |
-| `/package`, `/package.css`, `/package.js` | one signed package, described (`/package#<record id>`) — mounted by Settings → Updates, Apps → Find an app and the node card, and served on its own for the window or tab an operator prefers |
+| `/package`, `/package.css`, `/package.js` | one signed package, described (`/package#<record id>`) — mounted by Apps → Find an app and the node card, and served on its own for the window or tab an operator prefers |
 | `/theme.js` | sets the chosen theme **before the first paint** (blocking in `<head>`) |
 | `/favicon.svg` | the icon; without it every load takes a 404 on `/favicon.ico` |
 
@@ -868,22 +868,12 @@ now answers `{"error": …}` with the same status.
 | POST    | `/api/fleet/provision` | SSH deployment: `{username, password?, key_id?, can_sudo, sudo_user?, sudo_password?, mode:system\|user, caps}` — `caps` defaults to `full` |
 | POST    | `/api/fleet/password` | `{node}` → the console password a machine provisioned from here generated and sent back, **read once** (404 after) ([`../Apps/fleet`](../Apps/fleet)) |
 | POST    | `/api/apps/enable` / `disable` / `install` / `uninstall` | `{id}` — **built-in** apps; the answer carries the new list — `apps.set` |
-| GET     | `/api/releases`  | mesh-native releases: what the network offers, the publishers pinned here, what this node watches, when it next looks, and its own publisher key — `releases.overview`, the one operation here a console *managing* this node may read |
-| POST    | `/api/releases/publish` | `{notes, key_id?, passphrase?}` — signs the installed tree with the node identity or with a publisher key held here, announces it, and files it in the package directory — `releases.publish`, local only, and the passphrase is the one field never trimmed |
-| POST    | `/api/releases/install` | `{release, confirm}` — fetches, verifies and installs one release, named by its descriptor's content key — `releases.install`, local only |
-| POST    | `/api/releases/trust` / `untrust` / `auto` / `endorse` | pin a publisher key, take it back, let their releases install by themselves (**404** for a key not accepted for this node's code — there is no such install to allow), or let their signature count towards a quorum. `releases.*`, **local only**: what a node accepts for replacing its own program is pinned by a human at that node |
 | GET     | `/api/packages`  | the package directory — `?q=<name>` asks by name (`packages.search`), `?node=<id>` asks what one node holds and serves (`packages.held`), `&wide=1` asks the *network* instead, which is its own operation with its own ceiling (`packages.lookup`, local only). Nothing is listed: it answers questions |
 | GET     | `/api/packages/<id>` | one signed record, as a page reads it (`packages.entry`); `?fetch=1` also pulls the descriptor it points at (`packages.describe`, local only — it fetches from whoever serves it) |
 | GET     | `/api/packages/<id>/download` | the package itself, every byte verified against the hash its author signed, served as an opaque `tar.gz`. Older spelling: a browser navigation cannot carry `X-NMesh-Node`, so this always answers for **this** node — the card downloads through `transfer` (kind `package`) instead |
-| POST    | `/api/packages/install` | `{id, confirm:true}` — fetch, verify, install (a node release restarts; an app does not) |
-| POST    | `/api/packages/trust` | `{id, confirm:true, auto?, endorsed?}` — pin the key that **signed the release**, carried inside that record's publication proof. What it is accepted for follows the record: node software pins a key that may replace this program, an app pins a party to that app. **400** when the node only holds the bytes: pinning a mirror would hand the machine to whoever handed you a copy |
+| POST    | `/api/packages/install` | `{id, confirm:true}` — fetch, verify and install the app |
+| POST    | `/api/packages/trust` | `{id, confirm:true, endorsed?}` — pin the key that **signed the app**, carried inside that record's publication proof. It says nothing about the node's own program. **400** when the node only holds the bytes: pinning a mirror would hand the choice to whoever handed you a copy |
 | POST    | `/api/packages/subscribe` | `{id, on, auto?, quorum?}` — watch the **package** that record names, and say how many of the signing keys this operator chose must agree on the code first. Stopping also accepts the subscription's own id: it is all the watching table has when this node holds no record for the package |
-| GET     | `/api/keys`      | publisher keys held here, offers made from here and still standing, offers waiting for an answer — `keys.overview`, and the **only** key operation a console managing this node may reach: a passphrase is typed at the machine that will hold the key |
-| POST    | `/api/keys/create` / `import` / `forget` | make a key under a passphrase, adopt an existing file by path, or drop one from this node (`forget` needs `confirm:true`) — `keys.create` / `keys.adopt` / `keys.forget`, all local only |
-| POST    | `/api/keys/offer` | `{node, key_id, passphrase, confirm:true, label?}` — offer the key to another node. Signed by the key itself; **nothing secret travels yet** |
-| POST    | `/api/keys/accept` / `refuse` | `{offer_id, …}` — accept (a passphrase of your own, `confirm:true`) and the secret is sealed to a fresh KEM key the acceptance carries, or refuse and it lapses |
-| GET     | `/api/update/check` | asks GitHub → `{current, latest, available, notes, source, branch, can_apply, blocked}`. `source` is `release` (the published releases) or `branch` (`src/version.py` at the branch `update_branch` names) — `releases.check`; GitHub not answering comes back *as the answer*, beside the version that is running |
-| POST    | `/api/update/apply` | `{version, confirm}` — installs that **exact** version; a mismatch with what GitHub offers is refused, and a branch that moved past it is refused again when its tree arrives — `releases.apply`, local only |
 | POST    | `/api/restart`   | `{confirm:true}` — restarts the node: it exits when a supervisor will start it again, and otherwise re-execs itself. **409** with the reason when neither is possible — `node.restart`, and under a remote context it is the *managed* node that restarts |
 | GET     | `/api/config`    | the node's settings: current values, editable or not, problems in the file — `config.get` |
 | POST    | `/api/config`    | `{settings:{…}}` — applies the changed live settings to the running node, then writes the file; answers `applied` (in force now), `pending` (wait for a restart) and `problems` (what the node would not take). One refused value applies and writes **nothing**, and the refusal names which — `config.save`. `config.profile {step}` (1–10) applies one step of the energy bar the same way. A value may not span two lines or carry a control character: the file is one `name = value` per line, so a line break in one would write a *second setting* rather than a longer value. From a remote console, the settings that decide what the node trusts or who can reach its console need `govern` (**403**, naming them) |
@@ -918,17 +908,16 @@ if it is still reachable — see `Docs/Architecture/gotchas.md`.
 
 The interface's **Apps (DHT)** section publishes an application (pick files → an
 identifier shared over the mesh) and fetches one by its identifier (files
-verified, then downloadable). See `Docs/AppSharing/guide`.
+verified, then downloadable). See `Docs/AppStore/guide`.
 
 **Find an app** does not list anything. A store is a list, and a list is a thing
 to flood — keeping one clean needs an authority nobody on a decentralised mesh
 can be. So it asks: you type part of a name and signed records filed under it
 come back from the package directory, each carrying its author's key. Opening one
-gives the same page a node release opens (`/package#<id>`): what it is, what it
+gives the package page (`/package#<id>`): what it is, what it
 says about itself, who else signed the same code, and download / install / watch.
 The **Installed** tab is still a list, because what is on this disk is a finite
-set this operator put there. See `Docs/AppStore/guide` and
-`Docs/Updates/guide`.
+set this operator put there. See `Docs/AppStore/guide`.
 
 Creating a network, its members, inviting and joining have no route of their own: they are
 the operations `members.*`, `invite.*` and `join.*` of `POST /api/control`
@@ -1073,7 +1062,7 @@ kept in a second list somebody has to remember to update.
 
 Overview also carries **Happening now**: the last handful of things this node
 did or was told — a link up or lost, a handshake refused and why, an address
-dropped for answering as somebody else, its own code published. It is written
+dropped for answering as somebody else, a watched app offered in a new version. It is written
 where the node already knows something happened, never per packet, and the text
 is always the node's own words: nothing a peer wrote reaches it, which is what
 keeps a log an adversary can write into from existing. Repeats coalesce onto one
@@ -1096,98 +1085,31 @@ own traffic in every number on the page. **CPU** and **Memory** are this
 process, never the machine.
 
 *Settings → Updates* opens by saying which version is running, because that is
-the question the page exists to answer. Under it the two channels are grouped
-apart, since they are independent and neither is a fallback for the other:
-**getting an update** (the project's releases, and the mesh's), **who may
-replace this node's code** (the publishers), and **giving one** (publishing this
-node's own tree).
-
-**From the project** carries a *Check for updates* button. If a newer GitHub release exists, it is shown with its notes; *Install*
-opens a confirmation that **names the version**, and the request sent repeats
-that same version — a mismatch with what GitHub offers at click time is refused
-rather than installing something the operator has not seen. No update ever
-happens without that click.
-
-What is checked depends on one setting: with `update_branch` empty (the default)
-it is the published releases, and with a branch named it is the `__version__`
-declared in `src/version.py` at that branch — the card says which, on every
-answer, since "up to date" means a different thing against each. See
-[`../Setup/guide`](../Setup/guide).
-
-A row says three separate things about a release and each says only what it
-knows: **this node** is who signed it, **pinned** is whether that key is one this
-node accepts *code* from — a key pinned from an app's page is on the list and is
-not that — and the state on the right is what can be done with it.
-A node that publishes its own code and has not pinned its own key is the ordinary
-case — publishing is not trusting — and the row shows both badges rather than
-leaving you to read "unpinned" against your own release. A version this node is
-already running says so, whoever signed it: there is nothing to install and no
-trust to decide.
-
-**From the mesh** lists releases **published by nodes**, signed with their own identity, with no web host in the way. Publishing
-signs the tree and announces it; the package itself moves only when someone asks
-for it, and whoever receives it can serve the next node. You pin the publisher
-keys this node accepts; a release from anyone else is shown and relayed but
-never installed, and pinning a publisher is a separate decision from letting
-them install while nobody is watching. **Signing keys you accept** lists what is
-pinned and, per key, what its signature is accepted for: this node's code, or
-only the apps it signs. This node's own code can be signed and
-offered from the same page. The full mechanism — the descriptor, the
-gossip, the three gates before anything touches disk:
+the question the page exists to answer. It says what is on offer, who signed it and what
+state an installation is in; *Install* asks for a confirmation that **names the version**,
+and the request repeats it, so a release that changed in between is refused. All of it is
+`updates.*` on `POST /api/control`. An installation ends in a restart, and the page follows
+the node through it. What counts as signed, automatic updates, going back:
 [`../Updates/guide`](../Updates/guide).
-
-Either way, installing replaces the files and then **restarts the node** so the
-new code is the code that runs — but only when a service manager is there to
-bring it back (`NMESH_SERVICE_MANAGED`). Without one, the node stays up and the
-page says to restart it yourself rather than pretending. An unattended install
-restarts on the same terms: a tree written and never started is an update that
-did not happen. What keeps that from looping is a record written **before** the
-node leaves — a release that installs and never becomes the running version is
-retried once and then abandoned, and the log on the page says so.
 
 ### A node's packages (the node card, and `/node`)
 
 The details window for any node carries a **Packages** section, and it is the
 only place in the console where a package is tied to a machine. What it lists is
 what that node signed about itself — *I hold this release and I serve it* — in
-four groups:
-
-```
-Node software it publishes     Node software it serves
-Apps it publishes              Apps it serves
-```
+two groups: **apps it publishes** and **apps it serves**. The node's own program is not
+among them ([`../Architecture/updates.md`](../Architecture/updates.md#between-nodes)).
 
 "Publishes" is the same sentence plus a proof that the node also holds the key
 which signed the release; "serves" is a node that has the bytes and will hand
 them over. Both mean the package can be had from there. Neither is authority:
-what may be installed is decided by the keys this console has pinned, never by
+what installs on its own is decided by the keys this operator pinned, never by
 which list a row landed in — and only a published row carries a key to pin,
 because pinning a mirror would hand the machine to whoever handed you a copy.
 
 Each row opens the package page (version, who signed it, the mini-readme, a
 download, install, and the watch toggle). *Ask the network* re-runs the lookup
 wide instead of answering from what this node already holds.
-
-### Publisher keys, and handing one to somebody else
-
-Below the publishing form, two cards say what this node can sign with and who
-else it has been shared with. **Publisher keys held here** lists each key by id
-and label, whether it was made here or received and from whom, and lets an
-operator create one, adopt an existing file by path, or forget one. The publish
-form then picks a signer — this node's identity, or one of those keys, in which
-case it asks for that file's passphrase at the moment of signing and keeps it
-nowhere.
-
-**Sharing a key** is the handover: choose a key, name the node to give it to,
-unlock it, confirm. Nothing secret leaves at that point — the offer only says "I
-hold this key and I offer it to you", signed *by the key itself* so the claim is
-not free. On the other side the offer appears with its id, who sent it, what
-they call it and how long it stands; *Accept* asks for a passphrase of the
-recipient's own choosing and a confirmation, and *Refuse* drops it silently. The
-secret travels only after that acceptance, sealed to a key the acceptance
-carried, which is why a human saying yes is not a check but the thing that makes
-the transfer possible at all. The three messages and their signatures:
-[`../Updates/guide`](../Updates/guide).
 
 ### Restarting on demand (⋯ → *Restart this node*)
 

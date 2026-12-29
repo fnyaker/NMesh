@@ -36,8 +36,8 @@ manifest that asks for something else is told which name it got wrong.
 | `readstate.alerts` | sensitive | the notice board |
 | `readstate.trace` | sensitive | the protocol trace |
 | `readstate.config` | sensitive | settings and transport options |
-| `readstate.trust` | sensitive | trust anchors, witnesses, membership, signing keys held (never the keys) |
-| `readstate.updates` | sensitive | releases, packages, the installed set, transfers |
+| `readstate.trust` | sensitive | trust anchors, witnesses, membership |
+| `readstate.updates` | sensitive | versions of the program, packages, the installed set, transfers |
 | `readstate.apps` | sensitive | apps, their state, and their read-only operations |
 | `contacts` | sensitive | **everything below** — the address books ([`../Apps/contacts`](../Apps/contacts)) |
 | `contacts.read` | sensitive | the books, the contacts in them and the names they were given; searching them |
@@ -48,7 +48,7 @@ manifest that asks for something else is told which name it got wrong.
 | `control.config` | dangerous | settings and transports |
 | `control.diagnostics` | dangerous | starting the trace, keeping the log, clearing alerts |
 | `control.trust` | dangerous | trust, revocation, witnesses, invitations, joining a network |
-| `control.updates` | dangerous | releases, packages, the store, signing keys, transfers |
+| `control.updates` | dangerous | versions of the program and whose signature counts, packages, the store, transfers |
 | `control.apps` | dangerous | enabling apps and calling the operations they declare — **never** their permissions |
 | `control.appweb` | dangerous | the routes an app's own page calls, for an app that declares no operations |
 | `modding` | dangerous | standing in front of the node's own operations — before, after, or instead of them |
@@ -181,8 +181,8 @@ permission book what that origin may call:
 
 The scope is the module's (`app_perms.MODULE_SCOPE`): `node` and `pseudo` are
 `node`; `config` and `transports` are `config`; `trace`, `logs`, `alerts` read as
-themselves and write as `diagnostics`; `trust`, `members`, `invite` and `join` are `trust`; `keys`,
-`releases`, `packages`, `store`, `transfer` are `updates`; `web` reads as `apps`
+themselves and write as `diagnostics`; `trust`, `members`, `invite` and `join` are `trust`; `updates`,
+`packages`, `store`, `transfer` are `updates`; `web` reads as `apps`
 and writes as `appweb`. A module that is not mapped is reachable by no app, and
 `tests/test_app_perms.py` fails the day the plane grows one.
 

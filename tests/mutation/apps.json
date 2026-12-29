@@ -156,8 +156,7 @@
     "old": "        for subscription in self._subscriptions.list():\n            if not subscription[\"auto\"]:\n                continue\n",
     "new": "        for subscription in ():\n            if not subscription[\"auto\"]:\n                continue\n",
     "tests": [
-      "tests/test_refusals_apps.py::TestAWatchedAppInstallsItself::test_it_installs_once_everybody_asked_for_agrees",
-      "tests/test_refusals_apps.py::TestWatchedNodeSoftwareInstallsItself::test_it_installs_what_a_key_pinned_for_it_signed"
+      "tests/test_refusals_apps.py::TestAWatchedAppInstallsItself::test_it_installs_once_everybody_asked_for_agrees"
     ]
   },
   {
@@ -182,13 +181,234 @@
     ]
   },
   {
-    "id": "TD7-pin",
-    "what": "Watched node software installs itself under a key pinned for manual installs only.",
+    "id": "app-digest-read",
+    "what": "An app installs itself on a digest its record claims, never compared with the bytes.",
     "file": "src/node.py",
-    "old": "            if not allowed or not self._may_try(release[\"release_id\"]):\n                continue\n            if self._auto_journal.exhausted(release[\"release_id\"].hex(),\n                                            release[\"version\"]):\n                continue      # the release pass says so, once\n            await",
-    "new": "            if not self._may_try(release[\"release_id\"]):\n                continue\n            if self._auto_journal.exhausted(release[\"release_id\"].hex(),\n                                            release[\"version\"]):\n                continue      # the release pass says so, once\n            await",
+    "old": "if (fetched is None or\n                            _pkg_source_digest(fetched[1]) != entry[\"src\"]):",
+    "new": "if fetched is None:",
     "tests": [
-      "tests/test_refusals_apps.py::TestWatchedNodeSoftwareInstallsItself::test_it_does_not_with_one_condition_missing[pinned for a person to press]"
+      "tests/test_app_packages_mesh.py::TestAnAppThatInstallsItself::test_the_digest_agreed_on_is_checked_against_the_bytes"
+    ]
+  },
+  {
+    "id": "app-stranger-newest",
+    "what": "A stranger signing last under a watched name takes the place of the pinned key.",
+    "file": "src/node.py",
+    "old": "return (signer is not None and self._chose_publisher(signer),\n                    entry[\"published\"], entry[\"ts\"])",
+    "new": "return (entry[\"published\"], entry[\"ts\"])",
+    "tests": [
+      "tests/test_app_packages_mesh.py::TestWhoIsBelievedForAName::test_a_stranger_signing_last_does_not_take_the_row"
+    ]
+  },
+  {
+    "id": "app-mirror-hides",
+    "what": "A mirror's record hides the publisher's.",
+    "file": "src/node.py",
+    "old": "self._chose_publisher(signer),\n                    entry[\"published\"], entry[\"ts\"])",
+    "new": "self._chose_publisher(signer),\n                    entry[\"ts\"])",
+    "tests": [
+      "tests/test_app_packages_mesh.py::TestWhoIsBelievedForAName::test_a_holder_does_not_hide_a_publisher"
+    ]
+  },
+  {
+    "id": "app-agreement-name",
+    "what": "A fork under another name counts as agreement.",
+    "file": "src/node.py",
+    "old": "            if row[\"kind\"] != entry[\"kind\"] or row[\"folded\"] != entry[\"folded\"]:\n                continue\n",
+    "new": "",
+    "tests": [
+      "tests/test_app_packages_mesh.py::TestAgreement::test_what_never_adds_to_it"
+    ]
+  },
+  {
+    "id": "app-agreement-endorsed",
+    "what": "A key that was only pinned counts in somebody else's quorum.",
+    "file": "src/app_publishers.py",
+    "old": "if self._entries.get(key_id, {}).get(\"endorsed\")]",
+    "new": "if key_id in self._entries]",
+    "tests": [
+      "tests/test_app_packages_mesh.py::TestAgreement::test_two_endorsed_keys_over_one_source_are_two",
+      "tests/test_app_publishers.py::TestEndorsement::test_only_an_endorsed_key_counts_and_only_once"
+    ]
+  },
+  {
+    "id": "app-agreement-empty",
+    "what": "A record that names no source agrees with itself.",
+    "file": "src/node.py",
+    "old": "if signer in parties and self._chose_publisher(signer):",
+    "new": "if self._chose_publisher(signer):",
+    "tests": [
+      "tests/test_app_packages_mesh.py::TestAgreement::test_a_record_that_read_nothing_agrees_with_nothing"
+    ]
+  },
+  {
+    "id": "app-reinstalled",
+    "what": "A watched app already here is installed again at every pass.",
+    "file": "src/node.py",
+    "old": "for app in self._installed.list()):\n                continue",
+    "new": "for app in self._installed.list()):\n                pass",
+    "tests": [
+      "tests/test_app_packages_mesh.py::TestAnAppThatInstallsItself::test_a_version_already_here_is_not_installed_again"
+    ]
+  },
+  {
+    "id": "app-newest-not-agreed",
+    "what": "The newest release its author signed is installed, not the one agreed on.",
+    "file": "src/node.py",
+    "old": "installed = await self._install_app_release(doc, release)",
+    "new": "installed = await self.install_app(doc[\"app_id\"].hex())",
+    "tests": [
+      "tests/test_app_packages_mesh.py::TestAnAppThatInstallsItself::test_what_is_installed_is_the_release_agreed_on"
+    ]
+  },
+  {
+    "id": "app-double-tongue",
+    "what": "An app whose publisher signed two different records installs by itself.",
+    "file": "src/node.py",
+    "old": "if self._package_book.equivocated(entry[\"node_id\"]) is not None:\n                continue ",
+    "new": "if False:\n                continue ",
+    "tests": [
+      "tests/test_app_packages_mesh.py::TestAnAppThatInstallsItself::test_a_publisher_that_says_two_things_installs_nothing"
+    ]
+  },
+  {
+    "id": "app-pin-a-mirror",
+    "what": "A node that only holds an app can be pinned as its publisher.",
+    "file": "src/node.py",
+    "old": "        if not entry[\"published\"]:\n            raise PackageDirError",
+    "new": "        if False:\n            raise PackageDirError",
+    "tests": [
+      "tests/test_app_packages_mesh.py::TestPinningFromAnAppsPage::test_a_node_that_only_holds_it_cannot_be_pinned"
+    ]
+  },
+  {
+    "id": "descriptor-is-what-was-named",
+    "what": "A holder may hand over another descriptor than the one its record names.",
+    "file": "src/node.py",
+    "old": "            value = await self._dht_find_value_at(node_id, key)\n            if value is not None and _content_key(value) == key:",
+    "new": "            value = await self._dht_find_value_at(node_id, key)\n            if value is not None:",
+    "tests": [
+      "tests/test_app_packages_mesh.py::TestADescriptorIsAskedOfWhoeverHoldsIt::test_a_holder_handing_back_another_release_is_not_believed"
+    ]
+  },
+  {
+    "id": "descriptor-holders-bounded",
+    "what": "One descriptor is asked of every node that claims to hold it.",
+    "file": "src/node.py",
+    "old": "for node_id in holders[:_DESCRIPTOR_HOLDERS_ASKED]:",
+    "new": "for node_id in holders:",
+    "tests": [
+      "tests/test_app_packages_mesh.py::TestADescriptorIsAskedOfWhoeverHoldsIt::test_the_holders_asked_are_bounded"
+    ]
+  },
+  {
+    "id": "core-record-announced",
+    "what": "The record of an older node's own release is kept and passed on.",
+    "file": "src/node.py",
+    "old": "        if record[\"kind\"] != _PKG_APP:\n            return None",
+    "new": "        if False:\n            return None",
+    "tests": [
+      "tests/test_app_packages_mesh.py::TestRecordsFromThePeers::test_an_older_nodes_core_release_is_dropped_and_is_no_offence"
+    ]
+  },
+  {
+    "id": "core-record-answered",
+    "what": "The record of an older node's own release is kept when it answers a question.",
+    "file": "src/node.py",
+    "old": "key not in record[\"keys\"]\n                    or record[\"kind\"] != _PKG_APP):",
+    "new": "key not in record[\"keys\"]):",
+    "tests": [
+      "tests/test_app_packages_mesh.py::TestRecordsFromThePeers::test_an_older_nodes_core_release_is_dropped_and_is_no_offence"
+    ]
+  },
+  {
+    "id": "watch-nobody-here",
+    "what": "A phone looks for app updates while nobody uses it.",
+    "file": "src/node.py",
+    "old": "if not woken and self._update_when_active and not self.awake():",
+    "new": "if False:",
+    "tests": [
+      "tests/test_app_packages_mesh.py::TestTheWatchLoop::test_with_nobody_here_only_a_wake_runs_it"
+    ]
+  },
+  {
+    "id": "watch-loop-survives",
+    "what": "One failed pass ends the watch on apps for good.",
+    "file": "src/node.py",
+    "old": "        with contextlib.suppress(Exception):\n            await work()",
+    "new": "        await work()",
+    "tests": [
+      "tests/test_app_packages_mesh.py::TestTheWatchLoop::test_it_looks_then_installs_and_a_failure_does_not_end_it"
+    ]
+  },
+  {
+    "id": "app-pin-id-derived",
+    "what": "A pin in the file is taken under an id its key does not give.",
+    "file": "src/app_publishers.py",
+    "old": "if not public or identity_id(public).hex() != key:",
+    "new": "if not public:",
+    "tests": [
+      "tests/test_app_publishers.py::TestAFileIsNotATrustedInput::test_a_row_that_does_not_check_out_is_dropped"
+    ]
+  },
+  {
+    "id": "app-pin-flag-strict",
+    "what": "Anything truthy in the file endorses a key.",
+    "file": "src/app_publishers.py",
+    "old": "value.get(\"endorsed\") is True",
+    "new": "bool(value.get(\"endorsed\"))",
+    "tests": [
+      "tests/test_app_publishers.py::TestAFileIsNotATrustedInput::test_a_flag_is_true_or_it_is_not_set"
+    ]
+  },
+  {
+    "id": "app-pins-bounded",
+    "what": "The list of pinned keys has no end.",
+    "file": "src/app_publishers.py",
+    "old": "if key_id not in self._entries and len(self._entries) >= self._max:",
+    "new": "if False:",
+    "tests": [
+      "tests/test_app_publishers.py::TestPinning::test_the_list_and_the_labels_are_bounded"
+    ]
+  },
+  {
+    "id": "app-pins-bounded-on-disk",
+    "what": "A file may pin any number of keys.",
+    "file": "src/app_publishers.py",
+    "old": "if entry is not None and len(out) < self._max:",
+    "new": "if entry is not None:",
+    "tests": [
+      "tests/test_app_publishers.py::TestAFileIsNotATrustedInput::test_it_is_bounded_on_the_way_in"
+    ]
+  },
+  {
+    "id": "subscription-core",
+    "what": "The node's own program can be watched as an app.",
+    "file": "src/subscriptions.py",
+    "old": "        if kind != KIND_APP:\n            raise",
+    "new": "        if False:\n            raise",
+    "tests": [
+      "tests/test_subscriptions.py::TestAddingAndRemoving::test_a_row_that_names_nothing_real_is_refused"
+    ]
+  },
+  {
+    "id": "equivocation-instant",
+    "what": "A new version of a package is called a contradiction.",
+    "file": "src/equivocation.py",
+    "old": "entry_key(one) != entry_key(two)\n            or one[\"ts\"] != two[\"ts\"]):",
+    "new": "entry_key(one) != entry_key(two)):",
+    "tests": [
+      "tests/test_equivocation.py::TestWhatIsNotAContradiction::test_an_honest_node_says_both"
+    ]
+  },
+  {
+    "id": "equivocation-name",
+    "what": "Two apps of one node are called a contradiction.",
+    "file": "src/equivocation.py",
+    "old": "two is None or entry_key(one) != entry_key(two)\n            or one[\"ts\"]",
+    "new": "two is None\n            or one[\"ts\"]",
+    "tests": [
+      "tests/test_equivocation.py::TestWhatIsNotAContradiction::test_an_honest_node_says_both"
     ]
   },
   {

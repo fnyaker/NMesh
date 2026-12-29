@@ -13,7 +13,8 @@ from tests.lab.world import ROOT, until
 
 INSTALL = """
 import pathlib, sys
-from src import updater
+sys.path.append(sys.argv.pop())       # this repository, after the tree itself
+from tests import old_updater
 root = pathlib.Path.cwd()
 files = {str(path.relative_to(root)): path.read_bytes()
          for name in ("src", "scripts", "start.sh", "pyproject.toml", "requirements.txt")
@@ -23,7 +24,7 @@ old, new = sys.argv[1:]
 text = files["src/node.py"].decode()
 assert text.count(old) == 1, "the code moved: move this line with it"
 files["src/node.py"] = text.replace(old, new).encode()
-updater.apply_files_sync(files, "9.9.9")
+old_updater.apply_files_sync(files, "9.9.9", root=str(root))
 """
 
 
@@ -115,7 +116,7 @@ def test_a_new_version_that_dies_on_an_error_is_undone(lab, installed):
     second.stop()
     line = "        self._announce_own_pseudo()   # peers that were already up learn our name\n"
     subprocess.run([sys.executable, "-c", INSTALL, line,
-                    line + "        raise RuntimeError('a mistake in the new version')\n"],
+                    line + "        raise RuntimeError('a mistake in the new version')\n", str(ROOT)],
                    cwd=installed, check=True, timeout=60)
     deaths = 0
     while (installed / ".nmesh-trial.json").exists():       # the service manager

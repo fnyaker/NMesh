@@ -617,32 +617,25 @@ them in this order.
 Until step 5 the network keeps the weaknesses of version 1, its unencrypted links
 between machines not updated included.
 
-## Updating from GitHub
+## Updating
 
-A node can check whether a newer release exists and install it — **never without
-the operator's explicit confirmation**.
-
-Web console → **Settings → Updates**: *Check for updates* queries GitHub's
-releases API; if a newer version exists it is shown with its notes, and
-*Install* asks for a confirmation that **names the version**. The install
-request repeats that version: if GitHub changed between the display and the
-click, the mismatch is refused rather than installing something nobody has seen.
-
-The matching API: `GET /api/update/check`, `POST /api/update/apply` (see
-[`../WebConsole/guide`](../WebConsole/guide)).
+A node updates to a release that somebody it accepts has signed, from GitHub, from a
+linked node or from a file, and goes back alone if the new version does not hold.
+**Settings → Updates** in the console, or `nmeshctl update` in a terminal. The whole of
+it, keys and automatic updates included: [`../Updates/guide`](../Updates/guide).
 
 ### What an update replaces
 
-An update swaps whole entries, listed in `boot_guard.REPLACE_ENTRIES`:
-`src`, `scripts`, `start.sh`, `install.sh`, `requirements.txt`,
-`pyproject.toml`, `Docs`, `docker`, `README.md`, `AGENTS.md`, `CLAUDE.md` and
-`LICENSE`. Anything not listed is left alone — which is what keeps the state
-directory, the venv and an operator's own files out of it.
+Nothing in place. A version is a directory of its own under `<prefix>/versions/`, and
+installing it moves the link `<prefix>/current`. The state directory, `nmesh.conf` and the
+environments of the other versions are left alone; the version before stays, and is what
+`nmeshctl rollback` returns to. The layout: [`../Architecture/updates.md`](../Architecture/updates.md#on-disk).
 
-A **new top-level directory** in the repository that this list does not name
-will not ship to nodes updating from GitHub. Add its entry in the same commit
-as the directory; `src/` and `scripts/` are already listed, so code inside them
-travels without a change.
+A node on 0.4.x still swaps the entries it knows, `boot_guard.REPLACE_ENTRIES`, for the
+first update that brings it here. A **new top-level directory** in the repository must be
+named there in the same commit, or it does not reach those nodes.
+
+A node running from a container image or a git checkout installs nothing and says so.
 
 ### Following a branch instead of the releases
 
@@ -652,44 +645,22 @@ happens next. With a branch set, "is there a newer version?" is answered by the
 `__version__` declared in `src/version.py` at that branch —
 `raw.githubusercontent.com/<repo>/<branch>/src/version.py`, read with a regular
 expression and never executed — and *Install* takes that branch's tree rather
-than a tag's. It is for a fleet that tracks development instead of waiting for a
+than a release. It is for a fleet that tracks development instead of waiting for a
 release to be published.
 
-A branch **moves under its own name**, which a tag does not, so the version is
-checked twice more: when the install request arrives, and again against the
-`src/version.py` inside the downloaded tree. A branch that has moved past the
-version the operator confirmed is refused, not installed under the name that was
-on screen.
+Nobody signed what a branch holds. So only a person installs it, by saying so
+(`nmeshctl update --unsigned`), and only while this node accepts no signing key and root
+does not own the program. It then trusts TLS, GitHub, and whoever can push there. While a
+branch is followed, GitHub's releases are not looked at.
+
+A branch **moves under its own name**, which a tag does not, so the version is read again
+from the `src/version.py` inside the downloaded tree: one that is not the version the
+operator confirmed is refused.
 
 The name is validated where it is stored (`src/config.py`), because it lands in
 a URL path: anything that could walk out of the repository's own namespace — a
 `..`, a leading slash, a space — is refused rather than escaped, and a value the
 file would refuse means "follow the releases" rather than a guess.
-
-What is replaced: **only** the code and documentation directories of the
-installed tree. The node's state, the venv and everything else are left intact.
-The previous tree is moved to `.nmesh-previous` and restored if the replacement
-fails halfway — or if the new tree does not import (the launcher is run from it
-with `--help` before anything restarts), or does not stay up after the restart
-(put back after three starts that did not last two minutes). The same checks
-apply whichever way the release arrived; see
-[`../Updates/guide`](../Updates/guide#when-the-new-version-does-not-start).
-
-Explicit refusals (`updatable()`), rather than breaking an installation:
-
-- the current tree has no `src/`;
-- the installation directory is not writable;
-- the node runs from a container image → update the image, not the tree.
-
-The trust model, said plainly: this path trusts TLS, GitHub, and whoever can
-publish a release in the pinned repository. There is no signature over a GitHub
-release that the node verifies.
-
-**That is why the mesh path exists.** A node can also publish its own code as a
-package signed with its ML-DSA identity, and a node installs such a release only
-from a publisher key its operator pinned by hand — no web host in the trusted
-set at all. See [`../Updates/guide`](../Updates/guide). The GitHub route remains
-how a node with no peers yet gets its first version.
 
 The current version: `src/version.py` (a test binds that file to
 `pyproject.toml`, so the two cannot diverge).
@@ -697,7 +668,8 @@ The current version: `src/version.py` (a test binds that file to
 A release is a tag: `0.4.120` (or `v0.4.120`). `release.yml` runs on that push
 alone, refuses a tag that is not the tree's version
 (`.github/scripts/check-tag.sh`), runs the suite, then attaches `nmesh.pyz` and
-publishes the image under the tag.
+publishes the image under the tag. Signing it is two people's work, on their own machines:
+[`../Updates/guide`](../Updates/guide#signing-a-release-two-people).
 
 ## Docker
 
@@ -761,7 +733,7 @@ NMESH_SETUP_ONLY=1 ./start.sh  # installs and verifies, without running the node
 ```
 
 Before anything else — a definition, the system, Python — it counts this start
-against a tree an update has just put **on trial** (`src/boot_guard.py`, run as a
+against a tree an update of 0.4.x has just put **on trial** (`src/boot_guard.py`, run as a
 file with any Python already here — importing the package would import the very
 code on trial). A tree
 started three times without staying up two minutes is replaced by the previous
@@ -973,40 +945,25 @@ pl sk`, else English). Set to one of those codes it wins over the browser, for
 every page and every app. It applies **live** and is read from the file on every
 page load. See [`../I18n/guide`](../I18n/guide).
 
+### `updates` — whether anything installs on its own
+
+`manual` (the default): the node looks when somebody asks, and installs what they confirm.
+`auto`: it also looks by itself and installs a release two different accepted keys signed.
+See [`../Updates/guide`](../Updates/guide#automatic-updates).
+
 ### `update_check_minutes` / `update_when_active` — when the node goes looking
 
-`update_check_minutes` (5) is how often the node sweeps for an installable
-update; **0 means it never goes looking**. `update_when_active` (off) holds that
-sweep back while nobody is using the node — no console open, no app attached, no
-call.
+`update_check_minutes` (5) is how often the node looks for new versions of the apps it
+watches and, with `updates = auto`, of itself; GitHub is asked once an hour at most.
+**0 means it never goes looking.** `update_when_active` (off) holds that back while nobody
+is using the node: no console open, no app attached, no call.
 
-Neither touches what *arrives*: an announcement from the mesh still wakes the
-node, so an operator who publishes an update and is watching for it to land does
-not have to wait for anything. What these control is the node going to look on
-its own, which on a phone is where the battery goes. An hourly sweep that skips
-while the screen is off is a different machine from one checking every five
-minutes in a pocket:
+On a phone this is where the battery goes:
 
 ```
 update_check_minutes = 60
 update_when_active = true
 ```
-
-### `recommend_version` — serving the version this node runs
-
-**On by default.** The node serves the release it runs to whoever asks, and
-files a signed record saying so, carrying the **source digest of the tree
-actually running here**. A node that updated from GitHub or by hand holds that
-release too, as long as its tree packs to exactly the bytes a publisher signed
-(the archive is deterministic); one whose tree differs offers nothing.
-
-It publishes no code and authorises nothing: whoever installs from this node
-still checks the publisher's signature against their own pins. What it is worth
-is twofold — every node running a version is somewhere the next node can get it,
-instead of the publisher alone, and a second party saying "this code is what I
-am executing" is the one thing in a supply chain an attacker cannot obtain by
-minting identities. It does say which version this node runs; set
-`recommend_version = false` to keep that to yourself.
 
 One report is worth at most 4, so it always takes several to reach either
 threshold. What the numbers mean, and why an accusation from a stranger counts

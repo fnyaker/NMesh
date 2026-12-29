@@ -36,11 +36,13 @@ an unreadable file, move it aside and restart.
 | the names file | `PseudoStore` | |
 | `<app_id>.drawer` | `AppStorage` | See below. |
 | `apps.json`, the permission book | `AppRegistry`, `PermissionBook` | Over its ceiling, the permission book drops what apps say about themselves, never a grant. |
-| subscriptions, installed apps, publisher key index | `Subscriptions`, `InstalledApps`, `KeyStore` | A key whose label could not be written is still kept. |
+| `publishers.json`, `subscriptions.json`, `appstore/installed.json` | `AppPublishers`, `Subscriptions`, `InstalledApps` | The app signers pinned here, the apps watched, the apps installed. An entry whose id does not follow from its key is dropped. |
+| `update/` | `UpdateService`, read by `boot.py` | Requests, notes and the package this node serves; the program and `state.json` are elsewhere. See [`updates.md`](updates.md#on-disk). |
 | `nmesh.conf` | `config` | See below. |
 
 The formats are unchanged: a node on an older version reads what this one
-writes, and ignores the backup.
+writes, and ignores the backup. `autoinstall.json` and
+`publisher-keys/`, which 0.4.x kept there, are neither read nor deleted.
 
 ## The certificate store
 

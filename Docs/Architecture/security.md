@@ -304,16 +304,13 @@ Three rules, and they are load-bearing:
    happens *before* anybody has proved anything, so a name that could weaken
    something would be the way in. What is negotiated is only which **optional
    messages** are worth sending — the gossip planes, the directory, renewal,
-   revocation, abuse reports, the keepalive accord, multi-link operation, the
-   publisher-key handover — and which of two equally strong hashes a link's
+   revocation, abuse reports, the keepalive accord, multi-link operation,
+   releases — and which of two equally strong hashes a link's
    `msg_id` is sent under (below). A test asserts no feature name reads like a
    check.
 
-   That test is blunt on purpose, and it should stay blunt. The handover plane
-   was first called `keyshare`, which the guard refuses because "key" is one of
-   the words a name may not contain. The name is `handover`, and the plane is
-   the same plane: a guard that grows an exemption list stops being a guard, and
-   renaming cost nothing.
+   That test is blunt on purpose: it refuses any name containing "key", among
+   others. A plane that trips it is renamed, never exempted.
 
    The accord is worth a second look against this rule, because it is the first
    negotiated thing that changes what a node *does* rather than what it sends.
@@ -565,8 +562,7 @@ certified identity, and one compromised issuer mints those in an afternoon. What
 makes several observations worth more than one is that they are **independent**,
 so that is what is counted: the most any one *family* says, summed over the
 families. A family is whoever heads that node's line just below a root
-(`CertStore.family`) — the same independence test the release quorum already
-applies to signers, asked here of witnesses. Two hundred identities minted under
+(`CertStore.family`). Two hundred identities minted under
 one issuer are one voice.
 
 Not because they are guilty of anything: a family is not a conspiracy. They are
@@ -653,7 +649,7 @@ the same key* that cannot both have been meant:
 
 | Kind | The contradiction | Where it is caught |
 |---|---|---|
-| `KIND_RELEASE` | one publisher, one version number, two different programs | `ReleaseCatalog.offer` |
+| `KIND_PACKAGE` | one node, one instant, two different packages under one name | `PackageBook.offer` |
 | `KIND_PSEUDO` | one node, one instant, two different names | `PseudoBook.offer` |
 
 Forging either half needs the private key of the node it accuses. So the
@@ -675,19 +671,15 @@ Three properties keep it that way:
   proof somebody could argue with.
 
 Both detections run **before** their anti-rollback check, deliberately. A
-catalogue that dropped the older descriptor first would never see the pair, and
+book that dropped the older descriptor first would never see the pair, and
 showing the older half second is precisely how an attacker would arrange that.
 
-What it costs the accused, today, is narrow and deliberate: a publisher caught
-contradicting itself can no longer install anything on this node **unattended**
-(`may_auto_install`), the row on the Updates page says so, and the node's
-activity feed notes it. A human may still install by hand — they are told
-first. Nothing is cut off and no standing moves: the proof is about one key
-having lied once, not about how the node behaves on the wire, and those are
-different questions. Both tables are bounded like everything else an outsider
-can grow (`MAX_EQUIVOCATIONS`); when the release table is full, a proof about a
-publisher this operator never pinned makes way for one about a publisher they
-did, since refusing an unattended install is the whole use of it.
+What it costs the accused, today, is narrow and deliberate: a watched app is no longer
+installed **unattended** from the record of a node caught contradicting itself, its card
+says so, and the node's activity feed notes it. A human may still install by hand.
+Nothing is cut off and no standing moves: the proof is about one key having lied once,
+not about how the node behaves on the wire. Both tables are bounded like everything else
+an outsider can grow (`_MAX_EQUIVOCATIONS`).
 
 **It does not travel yet.** Both proofs are built and kept locally, and the
 consequence is local. Passing one to a neighbour is the obvious next step and is
@@ -697,10 +689,9 @@ and rate limiting every other flood on this mesh has before it is worth having.
 The format is the part that had to exist first, because it is what makes the
 report checkable at all.
 
-What this is **not** is two publishers disagreeing. `ReleaseCatalog.contradicts`
-answers that one, and it is right to treat it as a reason to stop rather than to
-blame: honest publishers fork by accident. Equivocation is one key contradicting
-*itself*, which no accident produces.
+What this is **not** is two publishers disagreeing: honest publishers fork by accident,
+and a quorum already counts only those who signed the same code. Equivocation is one key
+contradicting *itself*, which no accident produces.
 
 ### Behavioural rules (`behaviour.py`)
 
@@ -811,8 +802,8 @@ node.
 There is **no TOFU table**. There used to be one (`trust.py`, `NodeID → DSA
 key`), documented here as a live defence, wired to nothing and imported only by
 its own tests. It could not have helped anywhere it was offered: every identity
-in this tree — a certificate subject, an app-auth assertion, a pseudo claim, a
-release publisher — has its id *derived* from the key presented, so there is no
+in this tree — a certificate subject, an app-auth assertion, a pseudo claim, an
+app's signer — has its id *derived* from the key presented, so there is no
 id that can disagree with its key and nothing for a first-use table to catch.
 The check that matters is the derivation itself, and it is made at every gate.
 
@@ -1010,10 +1001,11 @@ presented, so there is no id to lie about (the same invariant as the handshake).
 **The signing domains, in one place.** One identity key signs everything, so
 each use gets its own domain and none of them can be replayed as another:
 `nmesh-app-auth-v1` (assertions), `nmesh-app-release-v1` (app packages),
-`nmesh-core-release-v1` (a release of the node's own code — see
-[`Docs/Updates/guide`](../Updates/guide)), `nmesh-pseudo-v2` (a node's claim to
-a name — see below), plus the certificate body and the handshake input. Adding a
-seventh use means adding a seventh domain, not reusing the nearest one.
+`nmesh-pseudo-v2` (a node's claim to a name — see below), the two halves of a package
+record ([`routing.md`](routing.md#the-package-directory-who-publishes-what)), plus the
+certificate body and the handshake input. A new use means a new domain, not reusing the
+nearest one. A release of the program is signed by other keys altogether, under
+`nmesh-release-v2` ([`updates.md`](updates.md#the-package)).
 
 `verify_assertion` orders its checks from cheapest to most expensive, and burns
 the anti-replay nonce **after the signature**, not before it. Everything ahead of

@@ -1,9 +1,9 @@
 [
   {
     "id": "xfer-number",
-    "what": "An answer counts whoever sends it, and of whatever kind.",
+    "what": "An answer counts whoever sends it.",
     "file": "src/release_transfer.py",
-    "old": "if node == src and expected == kind:",
+    "old": "if node == src:",
     "new": "if node is not None:",
     "tests": [
       "tests/test_release_transfer.py::test_an_answer_from_somebody_else_counts_for_nothing"
@@ -277,6 +277,46 @@
     "new": "await self.mesh.send(source.node, SLICE_ASK, request)\n            if False:",
     "tests": [
       "tests/test_release_transfer.py::test_a_link_that_takes_nothing_is_not_waited_for"
+    ]
+  },
+  {
+    "id": "xfer-greet",
+    "what": "A link that comes up tells nothing: a release waits for the next repeat.",
+    "file": "src/node.py",
+    "old": "                self.releases.on_link(node_id.raw)\n",
+    "new": "                pass\n",
+    "tests": [
+      "tests/integration/test_release_transfer.py::test_a_new_neighbour_is_told_and_fetches_it"
+    ]
+  },
+  {
+    "id": "xfer-unspoken",
+    "what": "A node that never said it speaks this is sent it.",
+    "file": "src/mesh/releases.py",
+    "old": "                and self.peer_announces(peer, features.RELEASE2))",
+    "new": "                )",
+    "tests": [
+      "tests/integration/test_release_transfer.py::test_a_node_that_does_not_speak_it_is_told_nothing"
+    ]
+  },
+  {
+    "id": "xfer-malformed-free",
+    "what": "A malformed release message costs its sender nothing.",
+    "file": "src/mesh/releases.py",
+    "old": "                                        _KINDS[packet.type], packet.payload):\n            self._charge_abuse(peer)",
+    "new": "                                        _KINDS[packet.type], packet.payload):\n            pass",
+    "tests": [
+      "tests/test_refusals_network.py::test_a_malformed_release_message_is_charged"
+    ]
+  },
+  {
+    "id": "xfer-liar-free",
+    "what": "A node that sent false bytes of a release is not charged.",
+    "file": "src/mesh/releases.py",
+    "old": "                self._charge_abuse(peer)\n                return",
+    "new": "                return",
+    "tests": [
+      "tests/test_refusals_network.py::test_a_node_that_lied_about_a_release_is_charged"
     ]
   }
 ]

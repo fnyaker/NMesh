@@ -731,14 +731,6 @@ class WebConsole:
                          "description": ""})
         return apps
 
-    def _update_branch(self) -> str:
-        """Which branch *this* node follows for updates, or "" for releases.
-
-        Read from this console's own configuration file rather than from
-        wherever the default would be: a node started with ``--config``
-        elsewhere must not be told what some other file says."""
-        return updater.update_branch(self._config_path)
-
     def _i18n_script(self, accept_language: str | None) -> str:
         """The strings a page speaks with, as the one script every page loads.
 
@@ -1605,12 +1597,6 @@ def _make_handler(console: WebConsole):
                     return
                 self._send_binary(data, "avatar")
                 return
-            if path == "/api/update/check":
-                self._from_plane("releases.check")
-                return
-            if path == "/api/releases":
-                self._from_plane("releases.overview")
-                return
             if path == "/api/pseudo":
                 # `q` searches; without it, this is "what am I called?". And
                 # `wide` is a different question rather than a louder one — it
@@ -1642,9 +1628,6 @@ def _make_handler(console: WebConsole):
                 return
             if path == "/api/store":
                 self._from_plane("store.overview")
-                return
-            if path == "/api/keys":
-                self._from_plane("keys.overview")
                 return
             if path == "/api/packages":
                 self._handle_packages_get()
@@ -1929,26 +1912,13 @@ def _make_handler(console: WebConsole):
                     return
                 self._from_plane("apps.set", {"app": app, "action": action})
                 return
-            if path == "/api/update/apply":
-                data = _parse_json(body) or {}
-                self._from_plane("releases.apply",
-                                 {"version": data.get("version") or "",
-                                  "confirm": data.get("confirm") is True})
-                return
             if path == "/api/restart":
                 data = _parse_json(body) or {}
                 self._from_plane("node.restart",
                                  {"confirm": data.get("confirm") is True})
                 return
-            if path.startswith("/api/releases/"):
-                self._handle_release_post(path, _parse_json(body))
-                return
-
             if path.startswith("/api/packages/"):
                 self._handle_package_post(path, _parse_json(body))
-                return
-            if path.startswith("/api/keys/"):
-                self._handle_key_post(path, _parse_json(body))
                 return
             if path == "/api/pseudo":
                 data = _parse_json(body) or {}
@@ -2057,53 +2027,6 @@ def _make_handler(console: WebConsole):
                 json.dumps(reply.result, indent=1).encode("utf-8"),
                 "nmesh-trace.json")
 
-        def _handle_key_post(self, path: str, data) -> None:
-            """Making, offering, accepting and forgetting a publisher key.
-
-            One translation per route. The rule the operations carry is the one
-            these had to repeat: a passphrase is typed at the machine that will
-            hold the key, so none of this is reachable from a console managing
-            this node — only the overview is
-            (`src/control/modules/keys.py`)."""
-            data = data if isinstance(data, dict) else {}
-            action = path.rsplit("/", 1)[1]
-            label = data.get("label")
-            label = label if isinstance(label, str) else ""
-
-            def secret(name):
-                """A passphrase passed through exactly as typed, or not at all:
-                the field is never trimmed, and a `null` is not an empty one."""
-                value = data.get(name)
-                return {name: value} if isinstance(value, str) else {}
-
-            if action == "create":
-                self._from_plane("keys.create",
-                                 {"label": label, **secret("passphrase")})
-            elif action == "import":
-                self._from_plane("keys.adopt",
-                                 {"path": data.get("path") or "",
-                                  "label": label, **secret("passphrase")})
-            elif action == "offer":
-                self._from_plane("keys.offer", {
-                    "node": data.get("node") or "",
-                    "key": data.get("key_id") or "",
-                    "confirm": data.get("confirm") is True,
-                    "label": label, **secret("passphrase")})
-            elif action == "accept":
-                self._from_plane("keys.accept", {
-                    "offer": data.get("offer_id") or "",
-                    "confirm": data.get("confirm") is True,
-                    **secret("passphrase")})
-            elif action == "refuse":
-                self._from_plane("keys.refuse",
-                                 {"offer": data.get("offer_id") or ""})
-            elif action == "forget":
-                self._from_plane("keys.forget",
-                                 {"key": data.get("key_id") or "",
-                                  "confirm": data.get("confirm") is True})
-            else:
-                self._json(404, {"error": "not found"})
-
         def _handle_package_post(self, path: str, data) -> None:
             """Installing, pinning and subscribing from a package record.
 
@@ -2123,7 +2046,6 @@ def _make_handler(console: WebConsole):
             elif action == "trust":
                 self._from_plane("packages.trust", {
                     "record": record, "confirm": data.get("confirm") is True,
-                    "auto": data.get("auto") is True,
                     "endorsed": data.get("endorsed") is True})
             elif action == "subscribe":
                 quorum = data.get("quorum")
@@ -2133,50 +2055,6 @@ def _make_handler(console: WebConsole):
                     "auto": data.get("auto") is True,
                     "quorum": quorum if isinstance(quorum, int)
                     and not isinstance(quorum, bool) else 1})
-            else:
-                self._json(404, {"error": "not found"})
-
-        def _handle_release_post(self, path: str, data) -> None:
-            """Publishing, pinning and installing mesh-native releases.
-
-            One translation per route and nothing else: these carried their own
-            validation, their own error mapping and their own idea of what a
-            publisher id is. The operations own all three now
-            (`src/control/modules/releases.py`); what is left here is the older
-            spelling of each argument."""
-            data = data if isinstance(data, dict) else {}
-            action = path.rsplit("/", 1)[1]
-            if action == "publish":
-                params = {"notes": data.get("notes") or "",
-                          "key_id": data.get("key_id") or ""}
-                # Absent rather than null: naming a field is saying you meant
-                # to set it, so `{"passphrase": null}` is a value the field
-                # cannot take — while *not* sending one is "there is no
-                # passphrase", which is what an unlocked key means.
-                if data.get("passphrase") is not None:
-                    params["passphrase"] = data["passphrase"]
-                self._from_plane("releases.publish", params)
-            elif action == "install":
-                self._from_plane("releases.install", {
-                    "release": data.get("release") or "",
-                    "confirm": data.get("confirm") is True})
-            elif action == "trust":
-                self._from_plane("releases.trust", {
-                    "key": str(data.get("key") or "").strip(),
-                    "name": data.get("name") or "",
-                    "auto": data.get("auto") is True,
-                    "endorsed": data.get("endorsed") is True})
-            elif action == "untrust":
-                self._from_plane("releases.untrust",
-                                 {"publisher": data.get("publisher_id") or ""})
-            elif action == "auto":
-                self._from_plane("releases.auto", {
-                    "publisher": data.get("publisher_id") or "",
-                    "auto": data.get("auto") is True})
-            elif action == "endorse":
-                self._from_plane("releases.endorse", {
-                    "publisher": data.get("publisher_id") or "",
-                    "endorsed": data.get("endorsed") is True})
             else:
                 self._json(404, {"error": "not found"})
 
@@ -2733,10 +2611,6 @@ def _make_handler(console: WebConsole):
                 sudo_password=data.get("sudo_password") or None,
                 mode="user" if data.get("mode") == "user" else "system",
                 caps=data.get("caps"),
-                # On unless the operator turned it off: a machine nobody will
-                # log into again is a machine that has to be able to update
-                # itself, and it can only be told whose code to take now.
-                auto_update=data.get("auto_update", True) is not False,
                 # What the install itself should be: docker access, the update
                 # grant, where it lands, which apps come up. Cleaned by the app
                 # — this console decides nothing about another machine.

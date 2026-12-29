@@ -30,36 +30,6 @@
     ]
   },
   {
-    "id": "swap-written-first",
-    "what": "The swap moves files without having said so on disk.",
-    "file": "src/updater.py",
-    "old": "        boot_guard.start_swap(root, version, previous, added)",
-    "new": "        pass",
-    "tests": [
-      "tests/test_update_interrupted.py::TestAPowerCut::test_at_every_instant_leaves_a_whole_tree"
-    ]
-  },
-  {
-    "id": "proven-backup",
-    "what": "A second install throws away the last version that worked.",
-    "file": "src/updater.py",
-    "old": "        if proving is None:\n            shutil.rmtree",
-    "new": "        if True:\n            shutil.rmtree",
-    "tests": [
-      "tests/test_update_interrupted.py::TestInstallingTwice::test_the_way_back_is_the_last_version_that_worked"
-    ]
-  },
-  {
-    "id": "one-install-at-a-time",
-    "what": "Two installations may move the same tree together.",
-    "file": "src/updater.py",
-    "old": "        raise UpdateError(\"another installation is still running\") from None",
-    "new": "        pass",
-    "tests": [
-      "tests/test_update_interrupted.py::TestInstallingTwice::test_at_the_same_time_only_one_runs"
-    ]
-  },
-  {
     "id": "rollback-resumes",
     "what": "A rollback cut short is taken for a tree with nothing to go back to.",
     "file": "src/boot_guard.py",
@@ -90,63 +60,43 @@
     ]
   },
   {
-    "id": "journal-waits-for-trial",
-    "what": "The attempt is forgotten as soon as the new tree starts, so a bad release is installed for ever.",
-    "file": "src/core_release.py",
-    "old": "                if not on_trial:",
-    "new": "                if True:",
+    "id": "old-trial-needs-its-link",
+    "what": "A version that came from 0.4.x and cannot reach the mesh is kept.",
+    "file": "scripts/nmesh_node.py",
+    "old": "                elif guard.give_up(ROOT, \"it never got back on the mesh\"):\n                    restart()",
+    "new": "                elif False:\n                    restart()",
     "tests": [
-      "tests/test_update_unattended.py::TestTheJournal::test_once_proved_it_is_forgotten"
+      "tests/test_node_launcher.py::TestATrialOfTheLayoutBefore::test_no_link_at_all_goes_back"
     ]
   },
   {
-    "id": "journal-by-version",
-    "what": "A version that failed is offered again under another build.",
-    "file": "src/core_release.py",
-    "old": "            self.attempts(self._version_key(version)) if version else 0)",
-    "new": "            0)",
+    "id": "old-trial-restarts",
+    "what": "Given up on, the version goes on running until somebody restarts the node.",
+    "file": "scripts/nmesh_node.py",
+    "old": "                    restart()       # that start",
+    "new": "                    pass            # that start",
     "tests": [
-      "tests/test_update_unattended.py::TestTheJournal::test_what_failed_by_hand_is_not_installed_unattended"
+      "tests/test_node_launcher.py::TestATrialOfTheLayoutBefore::test_no_link_at_all_goes_back"
     ]
   },
   {
-    "id": "one-update-on-trial",
-    "what": "An update is installed on top of one that has not proved itself.",
-    "file": "src/node.py",
-    "old": "            if updater.pending_version():\n                raise ReleaseError(\"the last",
-    "new": "            if False:\n                raise ReleaseError(\"the last",
+    "id": "rollback-is-said",
+    "what": "The guard went back and nobody is told.",
+    "file": "scripts/nmesh_node.py",
+    "old": "    if note is not None:\n        version, why",
+    "new": "    if False:\n        version, why",
     "tests": [
-      "tests/test_update_unattended.py::TestOneUpdateAtATime::test_nothing_follows_an_update_that_has_not_proved_itself"
+      "tests/test_node_launcher.py::TestATrialOfTheLayoutBefore::test_what_the_guard_did_is_said_once"
     ]
   },
   {
-    "id": "agreement-on-gossip",
-    "what": "A release that came by gossip skips the agreement asked for.",
-    "file": "src/node.py",
-    "old": "        if needed <= 1:\n            return True, None\n        signers",
-    "new": "        if True:\n            return True, None\n        signers",
+    "id": "guard-puts-back-only-a-release",
+    "what": "A doctored trial file makes a rollback take the node's state away.",
+    "file": "src/boot_guard.py",
+    "old": "    return [entry for entry in REPLACE_ENTRIES if entry in entries] \\\n",
+    "new": "    return list(entries) \\\n",
     "tests": [
-      "tests/test_update_unattended.py::TestTheAgreementAsked::test_gossip_does_not_walk_around_it"
-    ]
-  },
-  {
-    "id": "agreement-on-read-source",
-    "what": "The agreed source is what a record says, never compared with the bytes.",
-    "file": "src/node.py",
-    "old": "        if source is not None and _pkg_source_digest(files) != source:",
-    "new": "        if False:",
-    "tests": [
-      "tests/test_update_unattended.py::TestTheAgreementAsked"
-    ]
-  },
-  {
-    "id": "slice-size",
-    "what": "A source may answer a download one byte at a time.",
-    "file": "src/node.py",
-    "old": "if slice_ is None or len(slice_) != min(_RELEASE_SLICE, size - offset):",
-    "new": "if not slice_:",
-    "tests": [
-      "tests/test_update_unattended.py::TestDownloading::test_a_source_that_answers_a_byte_at_a_time_is_dropped"
+      "tests/test_boot_guard.py::TestATreeOnTrial::test_a_doctored_file_does_not_make_the_state_a_release"
     ]
   }
 ]
