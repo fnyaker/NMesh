@@ -262,6 +262,10 @@ class TestAnExchangeThatFails:
         await air.start()
         enrol(b)
         a._registry.adopt_first(b._registry.authority)      # says so, proves nothing
+        # A machine of version 1 that nobody ticked, and whose certificate ran out.
+        a._cert_add(b._cert_store.get_chain_to_root(b.id)[0])
+        a._trust_root(b.id)
+        a._cert_add(b._identity.issue_cert(a.id, a._identity.dsa_public_key))
         assert await _dial(a, b, 5) is None
         assert not linked(a, b) and not linked(b, a)
         assert "recognise" in _refusals(a)
@@ -429,7 +433,7 @@ class TestBesideVersion1:
         await new.change_authority(designate=[helper._registry.own.hex()])
         assert linked(new, old)
         missing = [kh for kh in new.network_status()["not_ready"]]
-        await new.change_authority(legacy_allowed=False, cut_off=True, given_up=missing)
+        await new.change_authority(legacy_allowed=False, given_up=[*missing, old.id.raw.hex()])
         await until(lambda: not linked(new, old), what="the v1 link ending")
 
     async def test_an_attacker_who_hides_the_marker_gets_no_v1(self, air):

@@ -16,8 +16,9 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from enum import IntEnum
 
+from ..ip_utils import port_worth_dialling
 from ..mesh.constants import (V2_MEET_ANSWERS, V2_MEET_CANDIDATES,
-                              V2_MEET_LEARNED, V2_MEET_PREDICTED,
+                              V2_MEET_FAR_LOCAL, V2_MEET_LEARNED, V2_MEET_PREDICTED,
                               V2_MEET_PREDICT_STEP, V2_MEET_ROUNDS)
 from . import wire
 from .wire import L, Refused, u8, u16
@@ -192,16 +193,26 @@ def worth_trying(theirs: Iterable[Candidate], mine: Iterable[Candidate], *,
                  is_global: Callable[[str], bool],
                  is_near: Callable[[str], bool]) -> list[Address]:
     """The addresses of the other node that may be ours to reach. One that the
-    internet does not route is tried only when both of us are seen at one outside
-    address, or when it is on a network we stand on (``is_near``)."""
+    internet does not route is tried when it is on a network we stand on
+    (``is_near``), and when both of us are seen at one outside address: that is
+    the other's own claim, so then two at most. No port that a mesh never uses."""
     mine = tuple(mine)
     outside = {c.ip for c in mine if c.kind == Kind.OUTSIDE}
     theirs = tuple(theirs)[:V2_MEET_CANDIDATES]
     one_box = any(c.kind == Kind.OUTSIDE and c.ip in outside for c in theirs)
     own = {c.address for c in mine}
-    return [c.address for c in theirs
-            if (is_global(c.ip) or one_box or is_near(c.ip))
-            and not (c.kind == Kind.LOCAL and c.address in own)]
+    guesses = V2_MEET_FAR_LOCAL if one_box else 0
+    out = []
+    for c in theirs:
+        if (not port_worth_dialling(c.port)
+                or c.kind == Kind.LOCAL and c.address in own):
+            continue
+        if not (is_global(c.ip) or is_near(c.ip)):
+            if not guesses:
+                continue
+            guesses -= 1
+        out.append(c.address)
+    return out
 
 
 # -- datagrams between the two ------------------------------------------------

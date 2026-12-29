@@ -237,7 +237,8 @@ class E2EHandshake(Carrier):
         self._judge_e2e(answered)
 
     def _judge_e2e(self, *effects: bool) -> None:
-        effects = (*effects, self.src in self.node._e2e_sessions)
+        effects = (*effects, self.src in self.node._e2e_sessions
+                   or self.node._e2e_rekey_get(self.src) is not None)
         self.accepted, self.untouched = all(effects), not any(effects)
 
 

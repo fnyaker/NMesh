@@ -41,7 +41,9 @@ class SessionsMixin:
         self._v2_asked: OrderedDict[NodeID, float] = OrderedDict()
         # Nodes that answered in v1 only, and when.
         self._v1_only: OrderedDict[NodeID, float] = OrderedDict()
-        self._gov_session_budget = [0.0, 0.0]
+        # Signature checks each sender may cost us: one of them never spends
+        # what the others are owed.
+        self._gov_budgets: OrderedDict[NodeID, list] = OrderedDict()
 
     def _may_be_v2_member(self, raw: bytes) -> bool:
         node = NodeID(raw)
@@ -175,7 +177,7 @@ class SessionsMixin:
         self._e2e_attempt.pop(src, None)
         self._e2e_drop_attempts(src)
         self._routing.add(src, [], who.pub)
-        self._network_dirty = True              # the list of known sessions
+        self._network_rev += 1                  # the list of known sessions
         self._wake_state_writer()
         self._note_change("nodes")
         self._invites_session_opened(src, who)
@@ -216,9 +218,18 @@ class SessionsMixin:
             return
         if renew:
             return await self._renew_for(src)
-        for message in self._on_gov(self._gov_session_budget, data, None):
+        async def reply(message) -> None:
             await self._send_in_session(src, table.GOV, message.encode(),
                                         blocking=False)
+        for message in self._on_gov(self._gov_budget_of(src), data, None, reply):
+            await reply(message)
+
+    def _gov_budget_of(self, src: NodeID) -> list:
+        budget = self._gov_budgets.setdefault(src, [0.0, 0.0])
+        self._gov_budgets.move_to_end(src)
+        while len(self._gov_budgets) > _V1_KNOWN_MAX:
+            self._gov_budgets.popitem(last=False)
+        return budget
 
     async def _renew_for(self, src: NodeID) -> None:
         kh = self._session_key_hash(src)

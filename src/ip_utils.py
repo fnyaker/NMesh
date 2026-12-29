@@ -244,6 +244,11 @@ _SHARED = ipaddress.ip_network("100.64.0.0/10")
 # out. The rest are other people's mail, shells and name servers, where a node
 # made to knock is a node reported for scanning.
 _LOW_PORTS = frozenset((80, 443))
+
+
+def port_worth_dialling(port: int) -> bool:
+    """No node has a reason to listen lower, and other services do."""
+    return port in _LOW_PORTS or 1024 <= port <= 65535
 # Ends of names that mean something on one network only.
 _LOCAL_NAMES = frozenset(("localhost", "local", "localdomain", "internal",
                           "intranet", "lan", "home", "corp", "private", "arpa"))
@@ -293,7 +298,7 @@ def gossip_address_ok(uri: str, our_networks) -> bool:
     if parts is None or not (parts[1].isascii() and parts[1].isdigit()):
         return True
     host, port = parts
-    if len(port) > 5 or not (int(port) in _LOW_PORTS or 1024 <= int(port) <= 65535):
+    if len(port) > 5 or not port_worth_dialling(int(port)):
         return False
     ip = _literal(host)
     if ip is None:

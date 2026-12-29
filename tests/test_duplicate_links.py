@@ -140,6 +140,45 @@ class TestWhichLinkSurvives:
                      uri="fake://cafe:1", at=now)
         assert node._redundant_links(back) == [dead]
 
+    def test_both_ends_order_two_sealed_links_alike(self):
+        """Dialled twice by one end: each sees its own order of arrival."""
+        from types import SimpleNamespace
+        kept = []
+        for first, second in ((b"a", b"b"), (b"b", b"a")):
+            node = _node()
+            now = time.monotonic()
+            other = _smaller_than(node)
+            links = {}
+            for tag, at in ((first, now - 1), (second, now)):
+                links[tag] = _link(node, other, outbound=True, uri="fake://a:1", at=at)
+                links[tag].sealed = SimpleNamespace(tag=tag)
+            gone, = node._redundant_links(links[second])
+            kept.append(next(tag for tag, link in links.items() if link is not gone))
+        assert kept[0] == kept[1]
+
+    async def test_near_the_limit_one_end_chooses(self, monkeypatch):
+        """Ten seconds here are 9.9 there: each closed the other's link."""
+        from src import node as node_module
+        monkeypatch.setattr(node_module, "_COLLAPSE_LATER", 0.05)
+        for theirs, waits in ((_bigger_than, True), (_smaller_than, False)):
+            node = _node()
+            now = time.monotonic()
+            target = theirs(node)
+            _link(node, target, outbound=True, uri="fake://a:1",
+                  at=now - _CROSSED_DIALS - 0.02)
+            back = _link(node, target, outbound=False, uri="fake://b:1", at=now)
+            closed = []
+
+            async def stop(peer, _why=""):
+                closed.append(peer)
+                node._peers.remove(peer)
+            node._safe_stop_peer = stop
+            assert node._collapse_redundant_links(back)
+            await asyncio.sleep(0.01)
+            assert bool(closed) is not waits
+            await asyncio.sleep(0.1)
+            assert len(closed) == 1 and back not in closed
+
     def test_a_second_medium_is_not_a_duplicate(self):
         """A node reached over two transports holds one link on each, and that
         is the design rather than an accident."""

@@ -189,8 +189,8 @@
     "id": "v2-network-kept",
     "what": "A network just made is written when the debounce gets to it.",
     "file": "src/mesh/network.py",
-    "old": "        await asyncio.to_thread(self._write_network_now, self._network_taken())\n",
-    "new": "",
+    "old": "        return await asyncio.to_thread(self._write_network_now, self._network_taken())\n",
+    "new": "        return True\n",
     "tests": [
       "tests/test_v2_network.py::TestARestart::test_a_power_cut_right_after_founding_loses_nothing",
       "tests/test_v2_invitations.py::TestCutInTheMiddle::test_a_reservation_outlives_the_host_s_power"
@@ -287,6 +287,76 @@
     "new": "        if False:",
     "tests": [
       "tests/test_v2_invitations.py::TestARefusalSaysWhy::test_a_machine_that_has_a_network_already"
+    ]
+  },
+  {
+    "id": "judge-dropped",
+    "what": "A busy node drops the pass that cuts the banned, for good.",
+    "file": "src/mesh/network.py",
+    "old": "        self._detach(self._judge_again())\n",
+    "new": "        self._spawn_bounded(self._judge_again())\n",
+    "tests": [
+      "tests/test_v2_insiders.py::TestJudgingAgain::test_it_is_not_dropped_when_the_node_is_busy"
+    ]
+  },
+  {
+    "id": "answers-unbounded",
+    "what": "Each list a peer sends makes 64 documents wait.",
+    "file": "src/mesh/network.py",
+    "old": "if len(peer.gov_answers) < len(HAVE_ORDER):",
+    "new": "if True:",
+    "tests": [
+      "tests/test_v2_insiders.py::TestJudgingAgain::test_a_flood_of_lists_makes_one_task_and_few_answers"
+    ]
+  },
+  {
+    "id": "session-outlives",
+    "what": "A session outlives the credential it rests on.",
+    "file": "src/mesh/network.py",
+    "old": " or self._sessions2.expired(wall):",
+    "new": ":",
+    "tests": [
+      "tests/test_v2_insiders.py::TestJudgingAgain::test_a_session_ends_with_the_credential_it_rests_on"
+    ]
+  },
+  {
+    "id": "older-copy-lands",
+    "what": "An older copy of the network is written over a newer one.",
+    "file": "src/mesh/network.py",
+    "old": "            if rev <= self._network_saved:\n                return True\n",
+    "new": "",
+    "tests": [
+      "tests/test_v2_insiders.py::TestTheDisk::test_an_older_copy_never_lands_on_a_newer_one"
+    ]
+  },
+  {
+    "id": "member-before-disk",
+    "what": "The lasting membership leaves before the disk has it.",
+    "file": "src/mesh/invites.py",
+    "old": "        if self._network_dirty and not await self._keep_network():\n            return\n",
+    "new": "",
+    "tests": [
+      "tests/test_v2_insiders.py::TestTheDisk::test_a_membership_leaves_after_the_disk_has_it"
+    ]
+  },
+  {
+    "id": "closing-expired",
+    "what": "Closing version 1 forgets whose membership ran out.",
+    "file": "src/mesh/network.py",
+    "old": "        moved = reg.in_now(_now()) | set(reg.banned())\n",
+    "new": "        moved = reg.known_keys()\n",
+    "tests": [
+      "tests/test_v2_insiders.py::TestClosingVersion1"
+    ]
+  },
+  {
+    "id": "stranger-listed",
+    "what": "Any key at all is offered for approval.",
+    "file": "src/mesh/network.py",
+    "old": "        if net is None or not (\n",
+    "new": "        if False and not (\n",
+    "tests": [
+      "tests/test_v2_insiders.py::TestMachinesToRecognise"
     ]
   }
 ]

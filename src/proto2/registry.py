@@ -282,6 +282,23 @@ class Registry:
                 return member.issuer
         return None
 
+    def provisional(self, now: int) -> dict[bytes, tuple[bytes, int]]:
+        """Who is in on a host's word alone: ``{key: (host, until when)}``. A
+        host can invent them, so a person has to be able to see them."""
+        lasting = {m.subject for m in self.members(now)}
+        found = {}
+        for (_invite, subject), (grant, admit) in self._admits.items():
+            if (subject not in lasting and not self.is_banned(subject)
+                    and not self.authority.in_office(subject)
+                    and self._admission(grant, admit, now) is None):
+                found[subject] = admit.host, _admit_ends(grant)
+        return found
+
+    def in_now(self, now: int) -> set[bytes]:
+        """Everybody a valid document lets in today."""
+        return {*(m.subject for m in self.members(now)), *self.provisional(now),
+                *(key_hash(pub) for pub in self.inviters())}
+
     def members(self, now: int) -> list[Member]:
         """One MEMBER for each member that has one, the banned left out."""
         subjects = dict.fromkeys(subject for subject, _issuer in self._members)
@@ -291,8 +308,8 @@ class Registry:
     def not_ready(self, now: int) -> set[bytes]:
         """The nodes that closing v1 would leave behind: no COMMIT held (§9.4).
 
-        A machine still in v1 with no MEMBER is not known here: the node asks
-        about those it knows by their v1 certificate (`change_authority`)."""
+        A machine still in v1 with no valid MEMBER is not known here: the node
+        asks about those it knows by a v1 certificate (`change_authority`)."""
         everybody = {m.subject for m in self.members(now)}
         everybody |= {key_hash(pub) for pub in self.inviters()}
         return {kh for kh in everybody if not self.is_committed(kh)}
@@ -522,6 +539,15 @@ class Registry:
             raw = docs.pack_admission(cred.grant, cred.admit)
         return void, ends, ((kind, raw),) if taken.new else (), taken.changed
 
+    def once_member(self, bearer: bytes, cred: Credential) -> bool:
+        """Whether an issuer still listed signed for this key, whatever the date
+        of its membership now. It lets nobody in."""
+        member = cred.member if cred.kind == DIRECT else None
+        issuer = (self.authority.issuer(member.issuer, member.issued_at)
+                  if member is not None and self.authority is not None else None)
+        return (issuer is not None and member.subject == bearer
+                and member.net == self.net and member.verify(issuer))
+
     def _was_member(self, cred: Credential, now: int) -> bool:
         """Whether the credential was good under the AUTHORITY it carries, whose
         issuer the root has since dropped from the list."""
@@ -694,7 +720,8 @@ class Registry:
             return [(a.name, docs.pack_admission(g, a), _admit_ends(g))
                     for g, a in self._admits.values()]
         table = {BAN: self._bans, LIFT: self._lifts, COMMIT: self._commits}[kind]
-        return [(d.name, d.raw, None) for d in table.values()]
+        return [(d.name, d.raw, None) for d in table.values()
+                if kind != COMMIT or self._has_place(d.node)]
 
     def have(self, kind: int) -> tuple[bytes, ...]:
         """The names for a ``HAVE``, eight bytes each."""
@@ -774,7 +801,12 @@ class Registry:
         if not self.may_renew(subject, now):
             raise NotAllowed("no valid membership to renew")
         held = self.member_of(subject, now)
-        return self.sign_member(identity, subject, now) if self._due(held, now) else held
+        # One that would end no later is refused by everybody, us first: it is
+        # what every question would cost once the root shortened memberships.
+        ends = now + self.authority.member_days * DAY
+        if not self._due(held, now) or ends <= held.expires_at:
+            return held
+        return self.sign_member(identity, subject, now)
 
     def _next_ban(self, subject: bytes, issuer: bytes) -> int:
         """Above what we know of, a LIFT included: it cancels up to its number."""
@@ -913,11 +945,17 @@ class Registry:
         ever: the caller MUST write :meth:`dump` before the MEMBER leaves."""
         issuer = self._signer(identity)
         subject, invite = admit.subject, grant.invite_id
-        if grant.issuer != issuer or not grant.verify(identity.dsa_public_key):
+        if grant.issuer != issuer:
             raise NotAllowed("another node made this invitation")
         # Before any bound: a host can invent an ADMIT, not this.
         if not same(joiner_mac(k_admit, grant.net, subject), admit.joiner_mac):
             raise NotAllowed("the joiner did not prove the code")
+        held = self._members.get((subject, issuer))
+        if (held is not None and held.invite_id == invite and now < held.expires_at
+                and not self.is_banned(subject)):
+            return held             # said again, at no signature check
+        if not grant.verify(identity.dsa_public_key):
+            raise NotAllowed("another node made this invitation")
         why = _void_admission(self.authority, grant, admit, now)
         if why is None and self.is_banned(admit.host):
             why = "the host is banned"
@@ -933,11 +971,8 @@ class Registry:
         if signed_for != subject or self._taken(invite, subject):
             raise NotAllowed("another key redeemed this invitation",
                              Alert.SECOND_SUBJECT)
-        held = self._members.get((subject, issuer))
         if held is not None and held.invite_id == invite:
-            if now >= held.expires_at:
-                raise NotAllowed("the membership has expired: a new invitation is due")
-            return held
+            raise NotAllowed("the membership has expired: a new invitation is due")
         if invite not in self._redeemed and len(self._redeemed) >= V2_MEMBERS:
             old = min(self._redeemed, key=lambda key: self._redeemed[key][1])
             if self._redeemed[old][1] > now:

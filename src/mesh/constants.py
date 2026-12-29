@@ -266,6 +266,7 @@ _MAX_UNAUTH_PER_SOURCE = 16
 # How long a link has to finish its handshake before the sweep above cuts it.
 # Generous: a relayed join crosses the mesh, and a slow medium is the normal
 # case here, not the exception.
+_COLLAPSE_LATER        = 3.0    # …near that limit the lower id waits for the other's choice
 _CROSSED_DIALS         = 10.0   # links to one node begun further apart: the older is dead
 _HANDSHAKE_DEADLINE    = 60.0
 # How long a link accepted from an address whose last link both ends accepted
@@ -530,7 +531,11 @@ _RECONNECT_FIRST_DELAY    = 0.5    # a socket still closing is not dialled
 _TURN_WAIT                = 10.0   # for a turn on a link others are writing to
 _OUTBOX_PACKETS           = 256    # left on one link by whoever must not wait…
 _OUTBOX_BYTES             = 256 * 1024
-_ROOM_WAIT                = 1.0    # …and how long a link serving it waits there
+_OUTBOX_URGENT            = 64     # …and what keeps the link alive, counted apart
+_ROOM_WAIT                = 1.0    # …and how long a link serving it waits there,
+_ROOM_WAIT_REFILL         = 0.1    # …which it gets back at so much a second
+_ROOM_PACE                = 1_000_000   # bytes/s; a wait shorter than this pace
+_ROOM_FREE                = 0.02   # …plus this is the link's own speed, not a jam
 _LINK_LASTED              = 30.0   # a link lost sooner is one more failure
 _RECONNECT_BACKOFF_MAX    = 15.0
 _RECONNECT_WINDOW         = 120.0  # how long one identity is chased at this rate
@@ -970,6 +975,7 @@ __all__ = [
     "_GOSSIP_FANOUT",
     "_DOUBLE_ACCEPT_HOLD",
     "_DOUBLE_ACCEPT_TRACKED",
+    "_COLLAPSE_LATER",
     "_CROSSED_DIALS",
     "_HANDSHAKE_DEADLINE",
     "_HEADER_BYTES",
@@ -1105,7 +1111,11 @@ __all__ = [
     "_LINK_LASTED",
     "_OUTBOX_BYTES",
     "_OUTBOX_PACKETS",
+    "_OUTBOX_URGENT",
+    "_ROOM_FREE",
+    "_ROOM_PACE",
     "_ROOM_WAIT",
+    "_ROOM_WAIT_REFILL",
     "_TURN_WAIT",
     "_RECONNECT_BACKOFF_MAX",
     "_RECONNECT_FIRST_DELAY",
@@ -1256,6 +1266,7 @@ V2_INVITE_TEXT_MAX = 8192         # characters between "nmesh2:" and ";"
 # (V2_MEET_CANDIDATES + V2_MEET_LEARNED) * len(V2_MEET_ROUNDS) datagrams of 38
 # bytes; V2_MEET_PER_PEER meetings a minute for one member, V2_MEET_TOTAL for all.
 V2_MEET_CANDIDATES = 8
+V2_MEET_FAR_LOCAL = 2             # private ones on no network of ours, same box
 V2_MEET_LEARNED = 4               # addresses an authentic probe came from
 V2_MEET_PREDICTED = 4             # next ports of a box that counts them
 V2_MEET_PREDICT_STEP = 16         # further apart than this, the box does not count

@@ -134,7 +134,7 @@ def _link2(data: bytes) -> None:
 
 
 def _table(name: str) -> s.SessionTable:
-    return s.SessionTable(_identity(name), lambda *_: SimpleNamespace(ok=True),
+    return s.SessionTable(_identity(name), lambda *_: SimpleNamespace(ok=True, expires_at=None),
                           lambda: _CREDENTIAL, _params, lambda _: True)
 
 

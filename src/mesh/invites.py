@@ -216,7 +216,7 @@ class InvitesMixin:
                 if self._hosted.withdraw(message.invite_id, kh):
                     self._network_changed()
             elif isinstance(message, inv.Used):
-                self._on_gov(self._gov_session_budget, docs.Put(
+                self._on_gov(self._gov_budget_of(src), docs.Put(
                     docs.ADMIT, wire.lp(message.grant) + wire.lp(message.admit)
                 ).encode(), None)
             elif isinstance(message, inv.Probe):
@@ -743,19 +743,21 @@ class InvitesMixin:
         self._network_changed()
         return True
 
-    def _admission_heard(self, document: bytes) -> list:
+    def _admission_heard(self, document: bytes, reply=None) -> None:
         """An ADMIT, whoever brought it: hosts mark it used, and the node that
-        made the invitation gives the lasting membership. What to answer.
-        The registry has judged it."""
+        made the invitation gives the lasting membership, to all its links and by
+        ``reply``. The registry has judged it."""
         try:
             grant, admit = docs.parse_admission(document)
         except Refused:
-            return []
+            return
         now, reg = _now(), self._registry
-        if self._hosted.mark_used(grant.invite_id, admit.subject):
-            self._network_changed()
-        if grant.issuer != reg.own or self._issued is None:
-            return []
+        if grant.issuer != reg.own:
+            if self._hosted.mark_used(grant.invite_id, admit.subject):
+                self._network_changed()
+            return
+        if self._issued is None:
+            return
         try:
             entry = self._issued.accept(grant.invite_id, admit.subject,
                                         admit.joiner_mac, now)
@@ -766,24 +768,34 @@ class InvitesMixin:
         except inv.SecondSubject:
             from ..proto2.registry import Alert
             self._raise_alerts([Alert.SECOND_SUBJECT])
-            return []
+            return
         except NotAllowed as exc:
             if exc.alert is not None:
                 self._raise_alerts([exc.alert])
             self.log("an admission was not confirmed", source="network",
                      level=logbook.WARN, topic="network", reason=str(exc))
-            return []
+            return
         except Refused:
-            return []
+            return
         self._issued.complete(grant.invite_id)
+        # Only now: another host can make an ADMIT up, but not the joiner's proof.
+        self._hosted.mark_used(grant.invite_id, admit.subject)
         if member != held:
             self._network_changed()
-            self._spawn_bounded(self._spread_member(member))
-        return [docs.Put(docs.MEMBER, member.raw)]
+        self._spawn_bounded(self._spread_member(member, member != held, reply))
 
-    async def _spread_member(self, member: docs.Member) -> None:
-        if await self._keep_network():
+    async def _spread_member(self, member: docs.Member, new: bool, reply) -> None:
+        """Not a word of it before the disk has it: one key for an invitation, for
+        ever, also after this machine was cut."""
+        if self._network_dirty and not await self._keep_network():
+            return
+        if new:
             self._pass_on(docs.MEMBER, member.raw)
+        if reply is not None:
+            try:
+                await reply(docs.Put(docs.MEMBER, member.raw))
+            except Exception:                   # noqa: BLE001 — it asks again
+                pass
 
     def _entry_points(self) -> tuple[codes.Host, ...]:
         """Where a newcomer can come back to: ourselves, then those in office,

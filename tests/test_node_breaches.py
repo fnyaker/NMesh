@@ -373,7 +373,7 @@ class TestAnEndToEndHandshakeIsCheapToRefuse:
         assert len(checks) == _E2E_RATE_PER_SENDER
         await node._handle_packet(node._peers[0], self._packet(
             node, world.third, world.third_chain))
-        assert world.third.id in node._e2e_sessions
+        assert node._e2e_rekey_get(world.third.id) is not None
         await node.stop()
 
     async def test_varying_the_sender_meets_the_link_s_ceiling(self, world,
@@ -387,7 +387,7 @@ class TestAnEndToEndHandshakeIsCheapToRefuse:
                             world.third: world.third_chain,
                             world.middle: [world.middle_cert, world.root_cert],
                             world.deep: world.deep_chain}[who]))
-        assert [who.id in node._e2e_sessions for who in people] == [
+        assert [node._e2e_rekey_get(who.id) is not None for who in people] == [
             True, True, True, False]
         await node.stop()
 

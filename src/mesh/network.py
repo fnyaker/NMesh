@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import random
 import time
 
 from .. import alerts, faults
@@ -31,7 +32,7 @@ _ASK_AGAIN = 3.0            # seconds after something new came, before a new HAV
 _WAITING_MAX = 64           # networks met and not adopted; keys not recognised
 
 # The order a person reads members in: who decides, then everybody else.
-_ROLES = ("root", "inviter", "retired", "member", "banned")
+_ROLES = ("root", "inviter", "retired", "member", "provisional", "banned")
 
 # A console in another language finds its own sentence by the alert's key:
 # `console.alert.<what follows "network:">` in the catalogues.
@@ -67,7 +68,8 @@ class NetworkMixin:
         except ValueError:
             notes = {}
         self._network_notes: dict = notes if isinstance(notes, dict) else {}
-        self._network_dirty = False
+        # What changed, what of it is on disk, what the disk refused (`_keep_network`).
+        self._network_rev = self._network_saved = 0
         # Networks an AUTHORITY of which reached us, and that nothing here chose.
         self._network_offers: dict[bytes, docs.Authority] = {}
         # Keys proved to us that no document vouches for: {KH: (address, at)}.
@@ -77,34 +79,44 @@ class NetworkMixin:
 
     # -- on disk ------------------------------------------------------------
 
-    def _network_taken(self) -> dict[str, bytes]:
-        """Everything the network store saves, copied on the loop."""
-        self._network_dirty = False
-        return {"registry": self._registry.dump(),
+    @property
+    def _network_dirty(self) -> bool:
+        return self._network_rev != self._network_saved
+
+    def _network_taken(self) -> tuple[int, dict[str, bytes]]:
+        """Everything the network store saves, copied on the loop, and its number."""
+        return self._network_rev, {"registry": self._registry.dump(),
                 "hosted": self._hosted.dump(), "issued": self._issued_dump(),
                 "known": b"".join(self._sessions2.known()),
                 "notes": json.dumps(self._network_notes).encode()}
 
-    def _write_network_now(self, taken: dict | None = None) -> None:
-        if self._network_store is None:
-            return
-        taken = self._network_taken() if taken is None else taken
+    def _write_network_now(self, taken: tuple | None = None) -> bool:
+        """Whether what was taken is on disk, by this write or a later one."""
+        rev, parts = self._network_taken() if taken is None else taken
         with self._disk_lock:
+            # Two threads may come here in either order: never an older copy
+            # over a newer one.
+            if rev <= self._network_saved:
+                return True
             try:
-                self._network_store.save(taken)
+                if self._network_store is not None:
+                    self._network_store.save(parts)
             except Exception as exc:            # noqa: BLE001 — the disk refused
-                self._network_dirty = self._write_failed = True
+                self._write_failed = True
                 faults.note("writing the network store", exc)
+                return False
+            self._network_saved = rev
+            return True
 
     def _network_changed(self) -> None:
-        self._network_dirty = True
+        self._network_rev += 1
         self._wake_state_writer()
         self._note_change("network")
 
     async def _keep_network(self) -> bool:
         """On disk before a word of it leaves. False when the disk refused."""
-        await asyncio.to_thread(self._write_network_now, self._network_taken())
-        return not self._network_dirty
+        self._network_rev += 1
+        return await asyncio.to_thread(self._write_network_now, self._network_taken())
 
     # -- v1, for as long as it is allowed (§9) ------------------------------
 
@@ -153,8 +165,7 @@ class NetworkMixin:
         for kind, raw in verdict.learned:
             self._pass_on(kind, raw)
             if kind == docs.ADMIT:
-                for put in self._admission_heard(raw):
-                    self._pass_on(put.kind, put.document)
+                self._admission_heard(raw)
         if verdict.adopted is not None:
             self._pass_on(docs.AUTHORITY, verdict.adopted.raw)
         if verdict.learned or verdict.adopted is not None:
@@ -164,8 +175,6 @@ class NetworkMixin:
             self._consider_network(verdict.offered)
         if verdict.changed:
             self._judge_again_soon()
-        if verdict.reason is Reason.NOT_MEMBER and not verdict.ok:
-            self._note_unrecognised(key_hash(pub))
         return verdict
 
     def _raise_alerts(self, found) -> None:
@@ -173,7 +182,20 @@ class NetworkMixin:
             self.alert(f"network:{alert.value}", _ALERTS[alert],
                        level=alerts.ERROR, source="network")
 
-    def _note_unrecognised(self, kh: bytes, address: str = "") -> None:
+    def _note_unrecognised(self, who, address: str = "") -> None:
+        """A proved key no document vouches for. Listed when its own v1 chain or
+        its MEMBER, expired or not, is of our network: whoever makes keys would
+        otherwise push the one machine to recognise off the list."""
+        try:
+            shown = docs.Credential.parse(who.credential)
+            chain = _decode_chain(shown.chain) if shown.kind == docs.LEGACY else []
+        except Exception:                       # noqa: BLE001 — hostile bytes
+            return
+        kh, net = key_hash(who.pub), self._registry.net
+        if net is None or not (
+                self._cert_store.once_led_to(NodeID(kh[:20]), chain, net[:20])
+                or self._registry.once_member(kh, shown)):
+            return
         self._unrecognised.pop(kh, None)
         while len(self._unrecognised) >= _WAITING_MAX:
             del self._unrecognised[next(iter(self._unrecognised))]
@@ -184,7 +206,9 @@ class NetworkMixin:
         if self._judging_again:
             return
         self._judging_again = True
-        self._spawn_bounded(self._judge_again())
+        # Not `_spawn_bounded`, which drops what is over its count: one at a time
+        # is bound enough, and a pass that is dropped cuts nobody, ever.
+        self._detach(self._judge_again())
 
     _judging_again = False
 
@@ -216,6 +240,12 @@ class NetworkMixin:
                 self._end_link(peer, f"no longer a member: {verdict.reason.value}")
         self._judge_sessions_again()
         self._note_change("nodes")
+
+    def _judged_since(self, going) -> bool:
+        """Still a member, now that its exchange ends: the other end chooses how
+        long that takes, and nothing judges a link that is not up yet."""
+        verdict = going.verdict = self._judge(going.who.pub, going.who.credential)
+        return verdict.ok
 
     def _enforce_ban(self, subject: NodeID) -> None:
         if subject == self._id:
@@ -297,18 +327,29 @@ class NetworkMixin:
         # Not awaited here: 64 documents are more than a slow link takes at once,
         # and this is its receive loop.
         answer = self._on_gov(peer.gov_budget, packet.payload, peer)
-        if answer:
-            self._spawn_bounded(self._send_all(peer, answer))
+        if not answer:
+            return
+        # One task for a link, and as many answers waiting as there are lists:
+        # HAVE costs its sender nothing, and each may ask for 64 documents.
+        if len(peer.gov_answers) < len(HAVE_ORDER):
+            peer.gov_answers.append(answer)
+        if not peer.gov_answering:
+            peer.gov_answering = True
+            self._spawn_bounded(self._send_answers(peer))
 
-    async def _send_all(self, peer, messages) -> None:
+    async def _send_answers(self, peer) -> None:
         try:
-            for message in messages:
-                await self._send_gov(peer, message)
+            while peer.gov_answers:
+                for message in peer.gov_answers.popleft():
+                    await self._send_gov(peer, message)
         except Exception:                       # noqa: BLE001 — the link went
-            pass
+            peer.gov_answers.clear()
+        finally:
+            peer.gov_answering = False
 
-    def _on_gov(self, budget: list, payload: bytes, peer) -> list:
-        """One GOV message; what to answer. ``peer`` is None out of a session."""
+    def _on_gov(self, budget: list, payload: bytes, peer, reply=None) -> list:
+        """One GOV message; what to answer. In a session ``peer`` is None, and
+        ``reply`` sends there what can only be said later."""
         try:
             message = docs.parse_gov(payload)
         except Refused:
@@ -319,6 +360,9 @@ class NetworkMixin:
             lacks = self._registry.missing_from(
                 message.kind, message.names, _now(),
                 key_hash(peer.dsa_pub) if peer is not None else None)
+            if len(lacks) > _PUTS_PER_HAVE and message.kind != docs.AUTHORITY:
+                # Not always the same ones: those it refuses would hide the rest.
+                lacks = random.sample(lacks, _PUTS_PER_HAVE)
             return [docs.Put(kind, raw) for kind, raw in lacks[:_PUTS_PER_HAVE]]
         if not isinstance(message, docs.Put):
             return []                           # RENEW: only inside a session
@@ -343,7 +387,7 @@ class NetworkMixin:
         if done.changed or done.new and message.kind == docs.MEMBER:
             self._judge_again_soon()
         if message.kind == docs.ADMIT and not done.refused:
-            return self._admission_heard(message.document)
+            self._admission_heard(message.document, reply)
         return []
 
     def _ask_again(self, peer) -> None:
@@ -369,7 +413,7 @@ class NetworkMixin:
         wall = _now()
         if any(p.judge_at is not None and wall >= p.judge_at
                or p.orphan_until is not None and now >= p.orphan_until
-               for p in self._sealed_peers()):
+               for p in self._sealed_peers()) or self._sessions2.expired(wall):
             self._judge_again_soon()
 
     # -- what the operator decides ------------------------------------------
@@ -396,6 +440,11 @@ class NetworkMixin:
         roles[authority.net] = "root"
         members = [self._member_row(kh, roles.get(kh, "member"), ends.get(kh))
                    for kh in {**roles, **ends}]
+        # In on one machine's word, who may have made them up: shown with it.
+        members += [{**self._member_row(kh, "provisional", until),
+                     "host": self.pseudo_of(NodeID(host[:20])) or host[:20].hex()}
+                    for kh, (host, until) in reg.provisional(now).items()
+                    if kh not in roles]
         credential = reg.own_credential(now)
         return {
             "adopted": True, "offers": offers, "net": authority.net.hex(),
@@ -450,8 +499,10 @@ class NetworkMixin:
         return found
 
     def _only_in_v1(self) -> list[NodeID]:
-        """The machines only a version-1 certificate speaks for."""
-        moved = self._registry.known_keys()
+        """The machines only a version-1 certificate lets in today, one whose
+        membership ran out included."""
+        reg = self._registry
+        moved = reg.in_now(_now()) | set(reg.banned())
         return [node for node, pub in self._other_v1_members().items()
                 if key_hash(pub) not in moved]
 
@@ -563,17 +614,19 @@ class NetworkMixin:
                                keep=(), name: str | None = None,
                                member_days: int | None = None,
                                legacy_allowed: bool | None = None,
-                               given_up=(), cut_off: bool = False) -> dict:
+                               given_up=()) -> dict:
         """The root's next decision. ``keep`` names the members of a removed node
         that the operator recognises: they are signed for before it falls.
 
-        Closing version 1 cuts off whoever has not moved: those holding a
-        document of the network are given up one by one, and ``cut_off`` says
-        that those we know by a version-1 certificate alone are too."""
+        Closing version 1 cuts off whoever has not moved. ``given_up`` names
+        them, those known by a version-1 certificate alone too: one that showed
+        up since the operator looked is not in it, and the closing is refused."""
         await self._latest_word()
         reg, now, signed = self._registry, _now(), []
-        if legacy_allowed is False and reg.legacy_allowed and not cut_off:
-            left = self._only_in_v1()
+        given_up = {self._key(w) for w in given_up}
+        if legacy_allowed is False and reg.legacy_allowed:
+            left = [node for node in self._only_in_v1()
+                    if self._key(node.raw.hex()) not in given_up]
             if left:
                 raise NotAllowed(f"{len(left)} known by a version 1 certificate "
                                  "alone would be cut off", why="cuts_off")
@@ -584,7 +637,7 @@ class NetworkMixin:
             self._identity, now, network_name=name, member_days=member_days,
             legacy_allowed=legacy_allowed, designate=[self._pub(w) for w in designate],
             retire=[self._key(w) for w in retire], remove=[self._key(w) for w in remove],
-            drop=[self._key(w) for w in drop], given_up=[self._key(w) for w in given_up])
+            drop=[self._key(w) for w in drop], given_up=given_up)
         return await self._publish(signed)
 
     def network_falls_with(self, who: str) -> dict:

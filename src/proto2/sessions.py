@@ -145,7 +145,8 @@ class _Session:
     __slots__ = ("peer", "who", "sid", "their_sid", "is_client", "tx_aead", "tx_iv",
                  "tx_seq", "tx_bytes", "tx_aad", "rx_aead", "rx_iv", "rx_aad",
                  "rx_bytes", "window", "born", "last_rx", "heard", "fin", "due",
-                 "asked", "echoes", "rtt", "retire_at")
+                 "asked", "echoes", "rtt", "retire_at",
+                 "judge_at")
 
     def __init__(self, who: Peer, peer: bytes, own_id: bytes, sid: bytes,
                  their_sid: bytes, root: bytes, is_client: bool, rtt: float,
@@ -167,6 +168,7 @@ class _Session:
         self.echoes: dict[bytes, float] = {}    # the last ones, to time the reply
         self.rtt = rtt
         self.retire_at: float | None = None
+        self.judge_at: int | None = None    # the date its owner's credential ends
 
     def reached(self, times: int, now: float) -> bool:
         return (now - self.born >= V2_SESSION_SECONDS * times
@@ -177,7 +179,7 @@ class _Session:
 class SessionTable:
     """
     ``judge(pub, credential, now)`` says with ``.ok`` whether the bearer is a
-    member (§4.3); it is given the ``now`` of the call, so a caller whose clock
+    member (§4.3), and with ``.expires_at`` until which date; it is given the ``now`` of the call, so a caller whose clock
     here is not the date must take the date itself. ``credential()`` and
     ``params()`` are what we show; ``is_member(node_id)`` is asked before a repair.
 
@@ -344,11 +346,12 @@ class SessionTable:
         # the exchange waiting for the node it was meant for.
         who = dial.client.on_resp(message, server_sid)
         self._forget_dial(dial)
-        self._check(who, now)
+        ends = self._check(who, now)
         fin = dial.client.finish(self._credential(), self._params())
         session = _Session(who, dial.peer, self._own_id, dial.sid, server_sid,
                            dial.client.root_key, True, now - dial.sent_at, now)
         session.fin, session.asked = wrap(server_sid, dial.sid, fin), 1
+        session.judge_at = ends
         self._install(session)
         return Handled([Out(dial.peer, HANDSHAKE, session.fin),
                         self._echo(session, now)], who)
@@ -363,14 +366,18 @@ class SessionTable:
             self._forget_answer(answer)     # only who sent INIT makes that box
             raise
         self._forget_answer(answer)
-        self._check(who, now)
-        self._install(_Session(who, answer.peer, self._own_id, answer.sid, their_sid,
-                               answer.server.root_key, False, now - answer.started, now))
+        ends = self._check(who, now)
+        session = _Session(who, answer.peer, self._own_id, answer.sid, their_sid,
+                           answer.server.root_key, False, now - answer.started, now)
+        session.judge_at = ends
+        self._install(session)
         return Handled([], who)
 
-    def _check(self, who: Peer, now: float) -> None:
-        if not self._judge(who.pub, who.credential, now).ok:
+    def _check(self, who: Peer, now: float) -> int | None:
+        verdict = self._judge(who.pub, who.credential, now)
+        if not verdict.ok:
             raise Denied("not a member")
+        return verdict.expires_at
 
     # -- sessions ------------------------------------------------------------
 
@@ -417,9 +424,16 @@ class SessionTable:
         date changes something. The nodes left without a session."""
         before = self.peers()
         for session in [s for each in self._sessions.values() for s in each]:
-            if not self._judge(session.who.pub, session.who.credential, now).ok:
+            verdict = self._judge(session.who.pub, session.who.credential, now)
+            session.judge_at = verdict.expires_at
+            if not verdict.ok:
                 self._drop(session)
         return [peer for peer in before if peer not in self._sessions]
+
+    def expired(self, date: int) -> bool:
+        """Does a session rest on a credential that ended by this date?"""
+        return any(s.judge_at is not None and date >= s.judge_at
+                   for each in self._sessions.values() for s in each)
 
     def encrypt(self, peer_id: bytes, content: int, data: bytes,
                 now: float) -> tuple[bytes, bytes, bytes]:

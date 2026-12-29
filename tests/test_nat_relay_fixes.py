@@ -275,16 +275,20 @@ class TestE2ERetriedAttempts:
                                           - nodemod._E2E_RETRY_INTERVAL - 1)
         await node_a._initiate_e2e_handshake(node_b.id)
 
-        # B has its own message queued, and answers the *first* attempt: it
-        # installs that session and flushes the queue under it.
+        # B has its own message queued, and answers the *first* attempt. Its
+        # queue leaves under that session once A's own data proved it.
         node_b._e2e_pending_data[node_a.id] = [b"b2a"]
         before = len(fake_b.sent)
         fake_b.inject(first)
         await _until(lambda: any(p.type == E2E_HANDSHAKE_ACK
                                  for p in fake_b.sent[before:]))
-        answer = fake_b.sent[before:]
-        fake_a.inject(next(p for p in answer if p.type == E2E_HANDSHAKE_ACK))
-        fake_a.inject(next(p for p in answer if p.type == DATA))
+        fake_a.inject(next(p for p in fake_b.sent[before:]
+                           if p.type == E2E_HANDSHAKE_ACK))
+        await _until(lambda: any(p.type == DATA for p in fake_a.sent))
+        assert not any(p.type == DATA for p in fake_b.sent[before:])
+        fake_b.inject(next(p for p in fake_a.sent if p.type == DATA))
+        await _until(lambda: any(p.type == DATA for p in fake_b.sent[before:]))
+        fake_a.inject(next(p for p in fake_b.sent[before:] if p.type == DATA))
 
         src, payload = await asyncio.wait_for(node_a.receive_data(), timeout=3.0)
         assert (src, payload) == (node_b.id, b"b2a")

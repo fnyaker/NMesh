@@ -913,8 +913,8 @@ WHY = {
     "not_ready": "Some machines would be cut off: they have not confirmed version 2. "
                  "Confirm it there (nmeshctl members commit --on), or give them up.",
     "cuts_off": "Machines still in version 1 would be cut off, and would need a new "
-                "invitation. See which with: nmeshctl members. To close it all the "
-                "same, add --cut_off true.",
+                "invitation. See which with: nmeshctl members list --of known. Let "
+                "them in, or name each after --given_up.",
     "full": "The list is full. Take off it what is no longer needed, then try again.",
     "unknown": "This machine is not known here. Look at the list with: nmeshctl "
                "members",
@@ -1237,7 +1237,7 @@ NETWORK_ACTIONS = ("status", "create", "adopt", "rename", "leave")
 MEMBER_ACTIONS = ("list", "ban", "unban", "accept", "designate", "retire", "drop")
 # The role the node gives a row, for a reader.
 _ROLE_WORDS = {"root": "main machine", "inviter": "may invite",
-               "retired": "no longer invites"}
+               "retired": "no longer invites", "provisional": "let in lately"}
 
 
 def is_shortcut(words: list) -> bool:

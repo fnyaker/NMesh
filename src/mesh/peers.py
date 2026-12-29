@@ -9,6 +9,7 @@ import asyncio
 import itertools
 import os
 import time
+from collections import deque
 
 from .. import faults, features
 from ..transports import medium
@@ -18,13 +19,14 @@ from .constants import *  # noqa: F401,F403
 from .messages import (CAPABILITIES, CHALLENGE, GOV, HANDSHAKE, HANDSHAKE_ACK,
                        KA_PROPOSE, KA_REQUEST, LINK2, LINK_RELEASE,
                        OBSERVED_ADDR, PING, PONG, STOP_RELAY)
-from .sending import Outgoing
+from .sending import Outgoing, Patience
 from ..node_id import NodeID
 from ..packet import (MSG_ID_BLAKE2B, MSG_ID_SHA256, Packet, SEALED_OVERHEAD,
                       SealedFrame)
 from ..proto2.sealed import LinkBroken, SealedLink
 from ..proto2.wire import Refused
 from ..transport import BaseTransport
+from ..transports.contract import LinkBusy
 
 
 # ---------------------------------------------------------------------------
@@ -274,6 +276,9 @@ class _Peer:
         # for one. Set by the node.
         self.on_broken = None
         self.on_refused = None
+        self.patience = Patience()
+        self.gov_answers: deque = deque()   # to its HAVE; one task sends them
+        self.gov_answering = False
         self._outgoing = Outgoing(self._carry, self._offer, self._broken,
                                   self._refused)
 
@@ -454,10 +459,14 @@ class _Peer:
         Never waits, and raises when the link is known to be gone."""
         return self._outgoing.post(packet, packet.wire_len, packet.type in _URGENT)
 
-    async def pass_on(self, packet: Packet) -> bool:
-        """:meth:`post`, holding a receive loop a second at most for room."""
+    async def pass_on(self, packet: Packet, came_by: '_Peer | None' = None) -> bool:
+        """:meth:`post`, holding the receive loop of the link it came by a short
+        while for room, on that link's own allowance. An answer of ours came by
+        none, and holds nobody."""
+        if came_by is None:
+            return self.post(packet)
         return await self._outgoing.pass_on(packet, packet.wire_len,
-                                            packet.type in _URGENT)
+                                            packet.type in _URGENT, came_by.patience)
 
     def _for_medium(self, packet: Packet) -> tuple:
         packet = packet.for_link(self.msg_id_algorithm())
@@ -472,7 +481,10 @@ class _Peer:
     def _offer(self, packet: Packet) -> bool:
         packet, carried = self._for_medium(packet)
         offer = getattr(self.transport, "offer", None)
-        if offer is None or offer(carried) is not True:
+        try:
+            if offer is None or offer(carried) is not True:
+                return False
+        except LinkBusy:                        # full, said the way `send` says it
             return False
         self._note_out(packet, carried.wire_len)
         return True

@@ -161,6 +161,14 @@ class TestE2EHandshake:
         await asyncio.sleep(0.1)
 
         assert node_c.id in node_a._e2e_sessions
+        # A hello can be a copy: C holds the session as a candidate until A has
+        # shown, by its first data, that it holds the key too.
+        assert node_a.id not in node_c._e2e_sessions
+        assert await node_a._send_application(node_c.id, b"first")
+        t_ba.inject(t_ab.sent[-1])
+        await asyncio.sleep(0.1)
+        t_cb.inject(t_bc.sent[-1])
+        assert (await asyncio.wait_for(node_c.receive_data(), 2)) == (node_a.id, b"first")
         assert node_a.id in node_c._e2e_sessions
 
         await node_a.stop()

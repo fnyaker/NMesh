@@ -625,7 +625,7 @@ them in this order.
    `nmeshctl link forget-v2 NODE` on the machines that refuse it).
 5. On the main machine, **close version 1**. Machines still listed as *Machines of
    version 1 not let in yet* would be cut off: accept them first. From a terminal the
-   closing is refused while there are any, unless you add `--cut_off true`.
+   closing is refused until each is let in or named after `--given_up`.
 
 Until step 5 the network keeps the weaknesses of version 1, its unencrypted links
 between machines not updated included.

@@ -378,8 +378,7 @@ class TestClosingVersion1:
         with pytest.raises(NotAllowed) as refusal:  # known by a certificate alone
             await root.change_authority(legacy_allowed=False, given_up=ready)
         assert refusal.value.why == "cuts_off"
-        await root.change_authority(legacy_allowed=False, given_up=ready,
-                                    cut_off=True)
+        await root.change_authority(legacy_allowed=False, given_up=[*ready, _hex(old)])
         await until(lambda: not linked(deputy, old), what="the end of v1")
 
 

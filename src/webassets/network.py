@@ -438,7 +438,8 @@ function paintStandingBar(){
 // ---- the page --------------------------------------------------------------
 const NET_IGNORED = new Set();
 const ROLE_NAMES = {root:"net.role_root", inviter:"net.role_inviter",
-                    retired:"net.role_retired", member:"net.role_member"};
+                    retired:"net.role_retired", member:"net.role_member",
+                    provisional:"net.role_provisional"};
 const act = (what, key, label, tone) =>
   '<button class="sm' + (tone ? " " + tone : "") + '" data-net-act="' + what +
   '" data-key="' + esc(key) + '">' + esc(t(label)) + "</button>";
@@ -451,7 +452,7 @@ function memberActs(net, row){
   if(net.is_root && row.role === "inviter")
     out += act("retire", row.key, "net.retire") + act("remove", row.key, "net.remove", "danger");
   if(net.is_root && row.retired) out += act("drop", row.key, "net.drop");
-  if(net.may_invite && plain) out += act("ban", row.key, "net.ban", "danger");
+  if(net.may_invite && (plain || row.role === "provisional")) out += act("ban", row.key, "net.ban", "danger");
   return out;
 }
 function memberHTML(net, row){
@@ -460,6 +461,8 @@ function memberHTML(net, row){
     (row.expires_at ? '<span class="sub">' +
       esc(t("net.until", {date:fmtDate(row.expires_at)})) + "</span>"
      : row.role === "retired" ? '<span class="sub">' + esc(t("net.retired_out")) + "</span>" : "") +
+    (row.role === "provisional" ? '<span class="sub">' +
+      esc(t("net.provisional_out", {who: plainName(row.host)})) + "</span>" : "") +
     "</span>" +
     (row.self ? badge(t("net.this_one"), "accent") : "") +
     badge(t(ROLE_NAMES[row.role] || "common.unknown"),
@@ -738,12 +741,12 @@ $("net-close").addEventListener("click", async (event) => {
     $("net-msg").scrollIntoView({block:"nearest"});
     return;
   }
-  const old = netRows("old").map(netWho), more = netCount("known") - old.length;
-  const lost = [...GIVEN_UP.values(), ...old, ...(more > 0 ? [plural(more, "machine")] : [])];
+  const old = netRows("old"), more = netCount("known") - old.length;
+  const lost = [...GIVEN_UP.values(), ...old.map(netWho), ...(more > 0 ? [plural(more, "machine")] : [])];
   if(await ask("net.close_do", lost.length ? t("net.close_ask_lost", {list: lost.join(", ")})
                : t("net.close_ask"), "net.close_do", true))
-    await netDo("members.authority", {legacy_allowed:false, given_up:[...GIVEN_UP.keys()],
-                                   cut_off:true},
+    await netDo("members.authority", {legacy_allowed:false,
+                  given_up:[...GIVEN_UP.keys(), ...old.map((row) => row.node)]},
                 button, "net-msg");
 });
 

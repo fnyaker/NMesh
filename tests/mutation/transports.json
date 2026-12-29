@@ -63,7 +63,7 @@
     "id": "udp-successor-while-alive",
     "what": "A spoofed frame opens a second link beside one in use.",
     "file": "src/transports/udp.py",
-    "old": "        if old._link.silent_for() < _LINK_SILENT:\n            return None\n        waiting",
+    "old": "        if old._link.silent_for() < _LINK_SILENT and not old._unproven():\n            return None\n        waiting",
     "new": "        waiting",
     "tests": [
       "tests/test_udp_return.py::TestSomebodySpoofingTheAddress::test_cannot_open_a_second_link_beside_one_in_use"

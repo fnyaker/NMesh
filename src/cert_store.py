@@ -696,9 +696,7 @@ class CertStore:
                 return None
 
         for i in range(len(chain) - 1):
-            if chain[i].issuer_id != chain[i + 1].subject_id:
-                return None
-            if chain[i].issuer_pub != chain[i + 1].subject_pub:
+            if not self._issued_by(chain[i], chain[i + 1]):
                 return None
 
         last = chain[-1]
@@ -721,6 +719,20 @@ class CertStore:
         if not chain or chain[0].subject_id != holder:
             return None
         return self.verify_chain(chain)
+
+    def once_led_to(self, holder: NodeID, chain: list[Certificate],
+                    root: bytes) -> bool:
+        """Whether this chain is the holder's own and led to ``root``, whatever
+        its dates. It lets nobody in: it says a machine is worth showing."""
+        return (bool(chain) and chain[0].subject_id == holder
+                and all(self._issued_by(one, above)
+                        for one, above in zip(chain, chain[1:]))
+                and chain[-1].is_self_signed and chain[-1].subject_id.raw == root)
+
+    @staticmethod
+    def _issued_by(cert: Certificate, above: Certificate) -> bool:
+        return (cert.issuer_id == above.subject_id
+                and cert.issuer_pub == above.subject_pub)
 
     # -- on disk ----------------------------------------------------------
 

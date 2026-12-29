@@ -31,7 +31,8 @@ def ident(name):
 
 
 def table(name, credential=GOOD, **more):
-    return s.SessionTable(identity(name), lambda pub, cred, now: SimpleNamespace(ok=cred == GOOD),
+    return s.SessionTable(identity(name), lambda pub, cred, now: SimpleNamespace(
+            ok=cred == GOOD, expires_at=None),
                           lambda: credential, lambda: PARAMS, lambda peer: True, **more)
 
 
@@ -546,7 +547,7 @@ def test_a_renewal_nobody_answers_is_not_asked_for_ever(mesh):
 def test_judged_again(mesh):
     mesh.connect("bob", "alice")
     assert mesh["alice"].rejudge(mesh.now) == []
-    mesh["alice"]._judge = lambda pub, cred, now: SimpleNamespace(ok=False)
+    mesh["alice"]._judge = lambda pub, cred, now: SimpleNamespace(ok=False, expires_at=None)
     assert mesh["alice"].rejudge(mesh.now) == [ident("bob")]
     assert not mesh["alice"]._by_sid and mesh["alice"]._count == 0
 

@@ -48,7 +48,7 @@ class _FakePeer:
         self.sent.append(pkt)
         return True
 
-    async def pass_on(self, pkt):
+    async def pass_on(self, pkt, came_by=None):
         return self.post(pkt)
 
     async def stop(self):

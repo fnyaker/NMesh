@@ -25,14 +25,8 @@ It is the only place to read it.
 The audit register lists what is still open or partly open
 ([`BUGSVULNS.MD`](BUGSVULNS.MD)):
 
-- Receive loops still await their sends (52) — the one that needs a per-link
-  outbound queue rather than a spawn or a shorter bound.
-- Every new link costs a ~360 kB catch-up burst each way (53).
 - Version 1 is still accepted beside version 2, and keeps its weaknesses until a
   network closes it (160, 173).
-- A node with no neighbour does not dial its `entry_points` (171); dates in the future
-  stretch a membership (169); closing version 1 from the command line does not name the
-  machines it cuts off (172).
 - A liboqs built before the lock, or left in a cache, is reused unproven (93).
 - liboqs 0.16.0 carries two advisories in code a node never calls; fixed for
   new builds, open for libraries already built (115).

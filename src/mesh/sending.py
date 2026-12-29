@@ -10,11 +10,34 @@ reading. No medium and no packet format here: the three functions given know.
 from __future__ import annotations
 
 import asyncio
+import time
 from collections import deque
 from typing import Awaitable, Callable
 
 from ..transports.contract import LinkBusy
-from .constants import _OUTBOX_BYTES, _OUTBOX_PACKETS, _ROOM_WAIT, _TURN_WAIT
+from .constants import (_OUTBOX_BYTES, _OUTBOX_PACKETS, _OUTBOX_URGENT, _ROOM_FREE,
+                        _ROOM_PACE, _ROOM_WAIT, _ROOM_WAIT_REFILL, _TURN_WAIT)
+
+
+class Patience:
+    """How long one link may be left unread while others make room for what it
+    brings. Kept by the link served, or one that takes a packet now and then
+    would hold every link that sends to it, for as long as it likes."""
+
+    def __init__(self) -> None:
+        self._left, self._at = _ROOM_WAIT, time.monotonic()
+
+    def left(self) -> float:
+        now = time.monotonic()
+        self._left = min(_ROOM_WAIT, self._left + (now - self._at) * _ROOM_WAIT_REFILL)
+        self._at = now
+        return max(0.0, self._left)
+
+    def waited(self, seconds: float, size: int) -> None:
+        """What a link in working order takes for a packet is not counted: that
+        wait is what slows a sender to the pace of the way out."""
+        if seconds > _ROOM_FREE + size / _ROOM_PACE:
+            self._left -= seconds
 
 
 class Outgoing:
@@ -33,7 +56,7 @@ class Outgoing:
         # Urgent first in both: who waits for a turn, and what waits for a send.
         self._turns: tuple[deque, deque] = deque(), deque()
         self._box: tuple[deque, deque] = deque(), deque()
-        self._held = 0
+        self._held = [0, 0]                 # bytes in each
         self._flusher: asyncio.Task | None = None
         self._moved = asyncio.Event()       # something left the box
         self._stuck = False                 # nothing did for a whole wait
@@ -79,37 +102,47 @@ class Outgoing:
         taken. Raises what the medium does when the link is gone."""
         if not self._busy and not any(self._box) and self._offer(packet):
             return True
-        if (any(self._box) and self._held + size > _OUTBOX_BYTES
-                or sum(map(len, self._box)) >= _OUTBOX_PACKETS):
+        # Counted apart: a link busy with what it carries still answers a PING.
+        kind, most = (0, _OUTBOX_URGENT) if urgent else (1, _OUTBOX_PACKETS)
+        box = self._box[kind]
+        if box and self._held[kind] + size > _OUTBOX_BYTES or len(box) >= most:
             return False
-        self._box[0 if urgent else 1].append((packet, size))
-        self._held += size
+        box.append((packet, size))
+        self._held[kind] += size
         if self._flusher is None or self._flusher.done():
             self._flusher = asyncio.get_running_loop().create_task(self._flush())
         return True
 
-    async def pass_on(self, packet, size: int, urgent: bool = False) -> bool:
+    async def pass_on(self, packet, size: int, urgent: bool = False,
+                      patience: Patience | None = None) -> bool:
         """:meth:`post`, after a short wait for room if there is none: what
         slows a sender down to the pace of the link its packets leave by. A link
-        that takes nothing at all is waited for once, not once per packet."""
+        that takes nothing at all is waited for once, not once per packet, and
+        ``patience`` is that of the link the packet came by."""
         if self.post(packet, size, urgent):
             return True
-        if self._stuck:
+        most = _ROOM_WAIT if patience is None else patience.left()
+        if self._stuck or most < _ROOM_FREE:
             return False
         self._moved.clear()
+        started = time.monotonic()
         try:
-            async with asyncio.timeout(_ROOM_WAIT):
+            async with asyncio.timeout(most):
                 await self._moved.wait()
         except TimeoutError:
-            self._stuck = True
+            self._stuck = most >= _ROOM_WAIT
+        finally:
+            if patience is not None:
+                patience.waited(time.monotonic() - started, size)
         return self.post(packet, size, urgent)
 
     async def _flush(self) -> None:
-        while queue := self._box[0] or self._box[1]:
-            packet, size = queue.popleft()
-            self._held -= size
+        while any(self._box):
+            kind = 0 if self._box[0] else 1
+            packet, size = self._box[kind].popleft()
+            self._held[kind] -= size
             try:
-                await self.send(packet, queue is self._box[0])
+                await self.send(packet, kind == 0)
                 self._stuck = False
                 self._moved.set()
             except LinkBusy:
@@ -122,7 +155,7 @@ class Outgoing:
     def _empty(self) -> None:
         for queue in self._box:
             queue.clear()
-        self._held = 0
+        self._held = [0, 0]
 
     def stop(self) -> None:
         self._empty()
@@ -130,4 +163,4 @@ class Outgoing:
             self._flusher.cancel()
 
 
-__all__ = ["Outgoing"]
+__all__ = ["Outgoing", "Patience"]

@@ -2962,12 +2962,12 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
                             target: NodeID) -> list['_Peer']:
         """Links alike in everything: which go, so that both ends choose alike."""
         we_dial = self._id.raw > target.raw
-        keep = next((p for p in same if p.is_client_side == we_dial), None)
-        if keep is None:
-            # Both links run the same way — we dialled twice, or were dialled
-            # twice. The far end sees the same pair from the other side and
-            # orders them the same way, so the older one is the agreed survivor.
-            keep = min(same, key=lambda p: p.connected_at)
+        # Several may run the same way: dialled twice, or accepted twice. A
+        # sealed link has a number both ends know; an older one only its age,
+        # which two ends can see differently.
+        keep = min(same, key=lambda p: (
+            p.is_client_side != we_dial,
+            p.sealed.tag if p.sealed is not None else b"", p.connected_at))
         newest = max(same, key=lambda p: p.connected_at)
         if newest.connected_at - keep.connected_at > _CROSSED_DIALS:
             keep = newest      # the keeper is a ghost; the newest one is proven
@@ -2988,6 +2988,12 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
         closed moments later. See `gotchas.md`."""
         superseded = False
         losers = self._redundant_links(peer)
+        if losers and self._only_just_apart(peer):
+            # Our clock says how far apart they came up, and the other end's may
+            # fall on the other side of the limit. One of us chooses, then.
+            if self._id.raw < peer.authenticated_id.raw:
+                self._spawn_bounded(self._collapse_later(peer))
+                return peer not in losers
         keeper = next((p for p in self._direct_links_to(peer.authenticated_id)
                        if p not in losers
                        and self._peer_scheme(p) == self._peer_scheme(peer)),
@@ -2999,6 +3005,18 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
                 loser, "redundant: another link to this node over the same "
                        f"medium is kept ({self._label(keeper) or '?'})"))
         return not superseded
+
+    def _only_just_apart(self, peer: '_Peer') -> bool:
+        ages = [p.connected_at for p in self._direct_links_to(peer.authenticated_id)
+                if self._peer_scheme(p) == self._peer_scheme(peer)]
+        return abs(max(ages) - min(ages) - _CROSSED_DIALS) < _CROSSED_DIALS / 2
+
+    async def _collapse_later(self, peer: '_Peer') -> None:
+        """The other end has chosen by now, or never saw two links."""
+        await asyncio.sleep(_COLLAPSE_LATER)
+        for loser in self._redundant_links(peer) if peer in self._peers else ():
+            self._spawn_closing(self._safe_stop_peer(
+                loser, "redundant: the other end left both links up"))
 
     def _live_neighbors(self) -> list[NodeID]:
         """Identities we hold a live authenticated link with, nearest first."""
@@ -4021,16 +4039,16 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
         self._spawn_closing(self._safe_stop_peer(peer))
 
     async def _send_to_candidates(self, packet: Packet, candidates: list[_Peer],
-                                  *, decrement: bool = False,
-                                  wait: bool = True) -> _Peer | None:
-        """``wait=False`` from a receive loop: the link it serves must not stand
-        still for as long as another one is full."""
+                                  *, decrement: bool = False, wait: bool = True,
+                                  came_by: _Peer | None = None) -> _Peer | None:
+        """``wait=False`` from a receive loop: the link it serves (``came_by``)
+        must not stand still for as long as another one is full."""
         outgoing = packet.with_decremented_ttl() if decrement else packet
         for peer in candidates:
             try:
                 if wait:
                     await peer.send(outgoing)
-                elif not await peer.pass_on(outgoing):
+                elif not await peer.pass_on(outgoing, came_by):
                     raise LinkBusy("no room behind it either")
                 if packet.type in _CONVERSATION_TYPES:
                     peer.last_used = time.monotonic()
@@ -6235,7 +6253,8 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
                 if p.authenticated_id.raw not in skip]
         pool.sort(key=lambda p: target.distance(p.authenticated_id))
         sent = await self._send_to_candidates(
-            packet, pool[:_ROUTE_SEND_FANOUT], decrement=True, wait=False)
+            packet, pool[:_ROUTE_SEND_FANOUT], decrement=True, wait=False,
+            came_by=peer)
         if sent is not None and sent.authenticated_id is not None:
             tried.append(sent.authenticated_id.raw)
             self._metrics.total.on_relay(_HEADER_BYTES + len(packet.payload))
@@ -6250,7 +6269,7 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
         # before it is dropped; TTL and msg_id dedup stop loops and flooding.
         peer = await self._send_to_candidates(
             packet, self._route_candidates(target, exclude=from_peer),
-            decrement=True, wait=False)
+            decrement=True, wait=False, came_by=from_peer)
         if peer is not None:
             # Carried for somebody else. `peer.send` has already counted these
             # bytes as ours going out; this is the one place that knows they
@@ -6776,6 +6795,8 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
                      if self._may_speak_v1(src) else None)
         if plaintext is not None:
             self._deliver(src, plaintext)
+            if src in self._e2e_pending_data:   # it waited for this proof
+                await self._flush_pending(src)
         elif src.raw not in self._registry.banned_ids():
             # Neither end is told anything: a new session is made with the node
             # the packet names, if it is one we know.
@@ -10566,6 +10587,9 @@ Hints come first (the ``have`` byte on an announce, from an
     async def _handle_challenge(self, peer: _Peer, packet: Packet) -> None:
         if len(packet.payload) != 32:
             return
+        if peer.is_client_side and (peer.exchange is not None
+                                    or peer.authenticated_id is not None):
+            return          # answered already: another would start version 1 over it
         peer.received_challenge = packet.payload
         if not peer.is_client_side:
             if (peer.authenticated_id is None and peer.pending_challenge is not None):
@@ -10638,35 +10662,19 @@ Hints come first (the ``have`` byte on an announce, from an
         if my_cert_chain is None:
             return
         ciphertext, shared_secret = self._identity.kem_encapsulate(kem_pub)
-        if self._has_session(src):
-            # We already hold a live session with this peer, so this handshake
-            # is either a stale/late duplicate (our retry loop, a slow relay)
-            # or the peer re-keying from scratch (it lost its session, e.g. a
-            # restart without persistence). Overwriting the live session right
-            # now would poison the link in the stale case: the initiator has no
-            # pending state for a duplicate, ignores our ACK, and keeps the OLD
-            # key while we would hold the NEW one — every DATA packet then
-            # fails GCM on both sides, silently, forever. Instead park the new
-            # key as a *candidate* and still ACK: a peer that truly re-keyed
-            # completes the handshake and its next DATA packet decrypts under
-            # the candidate, which promotes it; a stale duplicate never
-            # produces such a packet, so the candidate just expires.
-            self._e2e_rekey_store(src, SessionKey(shared_secret))
-        else:
-            self._keep_e2e_session(src, SessionKey(shared_secret))
-            if src not in self._e2e_sessions:
-                return          # evicted on the way in — nothing to ACK under
+        # Nothing in a handshake says when it was made: it can be a copy, ours to
+        # answer and nobody's to finish. As a live session it would swallow what
+        # we send; over a live one, it would replace a key both ends hold. So it
+        # is a *candidate*, and still acknowledged: a peer that is really there
+        # completes it, its next DATA decrypts under the candidate, and that
+        # promotes it (`_open_v1_data`). A copy never does, and it expires.
+        self._e2e_rekey_store(src, SessionKey(shared_secret))
         ack_sig = self._identity.sign(nonce + ciphertext + self._identity.dsa_public_key)
         ack_payload = _encode_e2e_handshake_ack(
             nonce, ciphertext, self._identity.dsa_public_key, my_cert_chain, ack_sig
         )
         ack = Packet.create(E2E_HANDSHAKE_ACK, self._id.raw, packet.src_id, ack_payload)
         await self._route_outbound(ack, blocking=False)   # in a receive loop
-        # We became the responder — flush anything we had queued for this peer,
-        # otherwise data sent before the session existed is stranded forever.
-        # Always under the LIVE session (with a candidate pending, the old key
-        # is still the only one the peer provably holds).
-        await self._flush_pending(src)
 
     def _e2e_handshake_allowed(self, peer: '_Peer', src: NodeID) -> bool:
         """May this link have one more end-to-end handshake verified?
@@ -11006,8 +11014,14 @@ Hints come first (the ``have`` byte on an announce, from an
                         for low, high in zip(chain, chain[1:])))
 
     async def _handle_handshake_ack(self, peer: _Peer, packet: Packet) -> None:
-        if peer.pending_kem_secret is None:
+        if (peer.pending_kem_secret is None or peer.exchange is not None
+                or peer.authenticated_id is not None):
             return          # not a refusal: nothing was in flight on this link
+        if not self._may_speak_v1(NodeID(packet.src_id)):
+            # Whom we dialled may have been nobody in particular: who answers
+            # is known here first, and may have asked for version 1 to be refused.
+            return self._refuse_handshake(
+                packet, "version 1 is no longer accepted with this node")
         if peer.received_challenge is None:
             return self._refuse_handshake(packet, "no challenge of ours was answered")
         try:

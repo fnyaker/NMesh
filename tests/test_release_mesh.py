@@ -63,7 +63,7 @@ class _FakePeer:
         self.sent.append(packet)
         return True
 
-    async def pass_on(self, packet):
+    async def pass_on(self, packet, came_by=None):
         return self.post(packet)
 
     async def stop(self):

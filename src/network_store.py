@@ -16,7 +16,9 @@ from .state_file import StateFile
 
 _INFO = b"nmesh-network-store-v1"
 _NONCE = 12
-MAX_FILE = 32 * 1024 * 1024
+# Every table of the registry full is 58 MiB (`tests/test_v2_network.py` counts
+# it): below that, a network within its bounds would stop being written.
+MAX_FILE = 80 * 1024 * 1024
 #: The registry, the invitations we host, those we made, the NodeIDs we had a
 #: session with, and the node's own notes about them (JSON).
 PARTS = ("registry", "hosted", "issued", "known", "notes")

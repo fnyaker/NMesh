@@ -109,6 +109,16 @@ def test_a_private_address_is_tried_only_from_behind_the_same_box():
     assert _tried((Candidate(Kind.OUTSIDE, "10.0.0.1", 53),), (OUT,)) == []
 
 
+def test_one_box_is_a_claim_and_buys_two_guesses():
+    """A member can say it is behind our own box: that must not have us knock at
+    every machine of a network it chose, nor at any port."""
+    claims = tuple(Candidate(Kind.LOCAL, f"10.77.0.{n}", 9001) for n in range(1, 6))
+    assert len(_tried((OUT, *claims), (OUT,))) == 1 + 2
+    low = (Candidate(Kind.LOCAL, "10.77.0.1", 161), Candidate(Kind.OUTSIDE, OUT.ip, 53),
+           Candidate(Kind.LOCAL, "10.77.0.2", 443))
+    assert _tried((OUT, *low), (OUT,)) == [OUT.address, ("10.77.0.2", 443)]
+
+
 # -- probing ---------------------------------------------------------------------
 
 def _two(**aims):

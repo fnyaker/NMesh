@@ -98,13 +98,16 @@ tried by hand, or was given by an invitation; it is remembered from then on.
 - `peer.post(packet)` **never waits**: the packet goes now if there is room, or stays
   in the link's box (`_OUTBOX_PACKETS`, `_OUTBOX_BYTES`), which one task empties.
   False when the box is full. Every handler that answers uses it.
-- `peer.pass_on(packet)` is `post` with a wait of `_ROOM_WAIT` (1 s) for room, for
-  traffic carried for others: a sender is slowed to the pace of the link its packets
-  leave by. A link that takes nothing for a whole second is not waited for again until
-  something leaves it, so a stuck link costs its neighbours one second and not ten
-  per packet.
+- `peer.pass_on(packet, came_by)` is `post` with a wait for room, for traffic carried
+  for others: a sender is slowed to the pace of the link its packets leave by. The
+  wait is charged to the link the packet **came by** (`Patience`): `_ROOM_WAIT` (1 s),
+  given back at `_ROOM_WAIT_REFILL` a second. What a working link takes for a packet
+  (`_ROOM_FREE`, `_ROOM_PACE`) is not counted. A link that takes one packet now and
+  then would otherwise hold everybody who sends to it, for ever.
 - **What a link lives on goes first** (`peers._URGENT`): probes, handshakes, new keys,
-  membership. Routed types are not in it, or a stranger's would push ours back.
+  membership. It has its own places in the box (`_OUTBOX_URGENT`): a link full of data
+  still answers a PING, or it reads as dead when it is only busy. Routed types are not
+  in it, or a stranger's would push ours back.
 
 A medium with room it can tell of answers `offer(packet)`; without it, a packet left
 on an idle link costs one task.
@@ -658,6 +661,12 @@ just been proved, and the other is the one nobody on the far side has. A pair
 that really did cross is still settled by the two ids. The bound was 60 s, which
 kept a laptop that changed network a moment after linking out for the minute.
 
+**Both ends must order the same two links alike.** Two sealed links that run the same
+way are ordered by `SealedLink.tag`, a number derived from the keys, and not by age,
+which each end measures for itself. When the ages differ by about `_CROSSED_DIALS`, one
+end may find them crossed and the other not: the lower id then waits
+`_COLLAPSE_LATER` for the other's choice.
+
 The `_reap_silent_links` sweep above is the other half of this: the ghost that
 made the rule misfire is exactly a link that stopped answering, and it now goes
 on its own within a couple of minutes rather than waiting for a dial to trip
@@ -1165,6 +1174,10 @@ tag = HMAC-SHA256(HMAC-SHA256(secret, L ‖ "meeting" ‖ meeting), all before)[
 `seen = 0` asks and `seen = 1` repeats the number asked with. A copy sent on from
 elsewhere may add a candidate; it never makes a way, because the answer has to come
 back from where the number was sent.
+
+`worth_trying` chooses among the candidates of the other end, who may lie: a private
+address on a network we stand on, two others at most when both seem to be behind one
+box, and no port below 1024 but 80 and 443.
 
 **Both ask at once**: the meeting of the larger id stands, and whoever waited for the
 other waits for this one. **It fails**: the relay goes on serving, and that node is

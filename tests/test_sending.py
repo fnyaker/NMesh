@@ -96,7 +96,7 @@ async def test_the_box_is_bounded_in_packets_and_in_bytes(monkeypatch):
     assert not medium.out.post("small", 1)
     medium.room.set()
     await _turns()
-    assert medium.out._held == 0 and medium.out.post("again", 60)
+    assert medium.out._held == [0, 0] and medium.out.post("again", 60)
 
 
 async def test_one_that_gives_up_waiting_gives_its_place_back(monkeypatch):
@@ -142,7 +142,7 @@ async def test_a_link_that_ends_says_so_once_and_empties_its_box():
     medium.gone = ConnectionError("gone")
     medium.room.set()
     await _turns()
-    assert medium.ended == [medium.gone] and medium.out._held == 0
+    assert medium.ended == [medium.gone] and medium.out._held == [0, 0]
     with pytest.raises(ConnectionError):
         medium.out.post("more", 1)
 
@@ -151,7 +151,7 @@ async def test_too_full_loses_one_packet_and_not_the_rest():
     medium = Medium()
     medium.gone = LinkBusy("full")
     medium.out._box[1].append(("lost", 1))
-    medium.out._held = 1
+    medium.out._held = [0, 1]
     medium.room.set()
     await medium.out._flush()
     assert medium.refused == ["lost"] and medium.ended == []
@@ -218,6 +218,61 @@ async def test_a_full_link_does_not_stop_the_reading_of_another(monkeypatch):
     finally:
         for peer in (a, c):
             await peer.stop()
+
+
+async def test_a_box_full_of_what_it_carries_still_takes_an_answer():
+    """A link that is only busy went on being told dead: no PONG got in."""
+    medium = Medium()
+    while medium.out.post("data", 10):
+        pass
+    assert medium.out.post("pong", 10, True)
+    for _ in range(sending._OUTBOX_URGENT - 1):
+        assert medium.out.post("pong", 10, True)
+    assert not medium.out.post("pong", 10, True), "that is bounded too"
+    medium.room.set()
+    await _turns(5)
+    assert medium.sent[1] == "pong"
+    medium.out.stop()
+
+
+async def test_a_link_that_trickles_costs_its_neighbour_one_wait(monkeypatch):
+    """One packet now and then is not "nothing at all": each was waited for."""
+    monkeypatch.setattr(sending, "_ROOM_WAIT", 0.2)
+    medium, patience = Medium(), sending.Patience()
+
+    async def slowly(packet) -> None:
+        await asyncio.sleep(0.15)
+        medium.sent.append(packet)
+    medium.out._carry = slowly
+    while medium.out.post("data", 10):
+        pass
+    clock = asyncio.get_running_loop().time
+    started = clock()
+    for _ in range(20):
+        await medium.out.pass_on("more", 10, patience=patience)
+    assert clock() - started < 0.5
+    medium.out.stop()
+
+
+async def test_the_pace_of_a_working_link_is_not_counted_against_it():
+    patience = sending.Patience()
+    for _ in range(10_000):
+        patience.waited(0.002, 1000)
+        patience.waited(0.05, 60_000)
+    assert patience.left() == sending._ROOM_WAIT
+
+
+async def test_a_medium_that_says_busy_from_offer_keeps_its_link():
+    node = MeshNode(make_manager())
+
+    class Busy(_Full):
+        def offer(self, packet) -> bool:
+            raise LinkBusy("full")
+    peer = node._new_peer(Busy(), is_client_side=False)
+    node._peers.append(peer)
+    node._fan_out(Packet.create(PONG, bytes(20), bytes(20), b"x"), [peer])
+    assert peer in node._peers
+    await peer.stop()
 
 
 async def test_a_link_that_fails_behind_our_back_is_ended():

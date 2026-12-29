@@ -3027,6 +3027,18 @@ something else from outside.
 - **A success that does not last is a failure.** A link that came up cleared the
   back-off, so a peer that shook hands and hung up was dialled twice a second for
   ever. What the chase cost is kept until the link has lasted `_LINK_LASTED`.
+- **A verdict that came too early.** Judging at RESP and acting at WELCOME left the
+  other end to choose how long lay between, and a ban in that time was missed. Judge
+  where the link goes up (`_judged_since`). The same for version 1: who answers is
+  known only from the answer, so COMMIT and bans are asked again there.
+- **A quota is charged after the proof, not before.** Ten forged datagrams spent the
+  exchanges of the address they were forged from.
+- **Work that must happen cannot go through a pool that drops** (`_spawn_bounded`).
+  One pass of `_judge_again` dropped under load left its flag up, and no ban cut a
+  link again until the restart.
+- **"Nothing changed since" is not "it was written".** `_keep_network` read the dirty
+  flag after its write: a session that opened meanwhile made it say the disk had
+  refused, and a joiner forgot the network it had just entered.
 - **A node does not dial one it has a link to**, so a second link from it means the
   first is dead, however young: sixty seconds of benefit of the doubt kept a laptop
   that had just changed network out for that minute.

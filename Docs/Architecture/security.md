@@ -961,7 +961,9 @@ and only then the chain, which costs a verification per certificate.
 
 ### Re-keying on the responder's side: a probed candidate, never a blind overwrite
 
-A valid handshake arriving while a session is **already live** may be a late
+A valid version-1 handshake is **always** taken as a candidate. Nothing in it says
+when it was made: with no session live, a recording would become one that nobody can
+read, and swallow what we send. One arriving while a session is live may also be a late
 duplicate (a retry every 5 s, a slow relayed path) or a genuine re-key (the peer
 lost its session). Overwriting the session blindly poisons the link in the
 duplicate case (the initiator ignores the ACK, keeps the old key → a permanent
@@ -969,7 +971,8 @@ key disagreement → every DATA silently dropped at the GCM). The responder
 therefore derives a **candidate** session (`_e2e_rekey`, bounded by
 `_E2E_REKEY_MAX`, TTL `_E2E_REKEY_TTL`), ACKs normally, and **promotes** the
 candidate only when a DATA **decrypts** under it (`_handle_data`) — proof that
-the peer really holds the new key.
+the peer really holds the new key. What we had waiting for that peer leaves then, and
+not before.
 
 Why this is safe: planting a candidate requires the peer's ML-DSA identity (a
 fresh signature + an anchored chain, as for a normal establishment); promoting

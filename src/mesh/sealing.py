@@ -166,6 +166,8 @@ class SealingMixin:
         if going.join is not None:
             # First: this link may be a second one to that node, and closed next.
             await peer.send(self._step_packet(ex.JOINED))
+        if going.join is None and not self._judged_since(going):
+            raise ex.Denied("the node there is no longer a member", ex.R_NOT_MEMBER)
         self._sealed_up(peer, going, "our exchange was answered")
         for packet in going.held:
             await self._handle_packet(peer, packet)
@@ -191,11 +193,6 @@ class SealingMixin:
     # -- the server ---------------------------------------------------------
 
     async def _on_init(self, peer, msg: bytes) -> None:
-        now = time.monotonic()
-        source = source_key(medium.remote_ip(peer.transport)) or b"link"
-        if self._init_rate.full(source, now):
-            raise ex.Denied("too many exchanges from one address")
-        self._init_rate.add(source, now)
         server = ex.Server(self._identity, ex.LINK, peer.pending_challenge)
         try:
             info = server.on_init(msg, self._id.raw)
@@ -203,6 +200,13 @@ class SealingMixin:
             if exc.code is not None:
                 return await self._refuse(peer, exc.code)
             raise
+        # Counted once it repeated our challenge, so once somebody reads what we
+        # send there: a forged source would spend the allowance of its owner.
+        now = time.monotonic()
+        source = source_key(medium.remote_ip(peer.transport)) or b"link"
+        if self._init_rate.full(source, now):
+            raise ex.Denied("too many exchanges from one address")
+        self._init_rate.add(source, now)
         going = LinkExchange(server)
         k_inv = None
         if info.mode == ex.JOIN:
@@ -233,8 +237,8 @@ class SealingMixin:
         else:
             verdict = going.verdict = self._judge(who.pub, who.credential)
             if not verdict.ok:
-                self._note_unrecognised(key_hash(who.pub),
-                                        medium.remote_ip(peer.transport) or "")
+                self._note_unrecognised(
+                    who, medium.remote_ip(peer.transport) or "")
                 return await self._refuse(peer, _CODES.get(verdict.reason,
                                                            ex.R_NOT_MEMBER))
             if verdict.handover is not None:
@@ -243,6 +247,8 @@ class SealingMixin:
         # Before anything else, the collapse of duplicates above all: v1 once
         # closed the very link this answer was on.
         await peer.send(self._step_packet(ex.encode_welcome(update, bundle)))
+        if going.hosted is None and not self._judged_since(going):
+            return self._end_exchange(peer, "it is no longer a member")
         self._sealed_up(peer, going, "answered its exchange")
 
     # -- both ---------------------------------------------------------------

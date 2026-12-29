@@ -27,9 +27,10 @@ may still be an adversary.
 - **165 — low — Reading the networks through `ip` or `ifconfig` blocks the loop** — open
 - **167 — low — A shared-directory peer known before the update is not dialled again** — open
 - **173 — medium — A version-1 link does not encrypt its frames** — fixed between upgraded nodes; open on every version-1 link
+- **192 — low — The UDP listener answers a forged source with more than it received** — open
 - **P20 — 128 MiB of DHT and 16 MiB of session store are large defaults** — partly fixed
 
-20 of 182 findings are open or partly open.
+21 of 195 findings are open or partly open.
 
 ## Open findings in full
 
@@ -703,6 +704,19 @@ Open. None of them costs a node its identity or its membership.
 | 177 | high | A peer that shook hands and hung up was dialled twice a second for ever | fixed: `_LINK_LASTED` (`tests/test_links.py`) |
 | 178 | medium | A peer could make this node connect to a machine of its own network, or to itself | fixed: `_where_to_dial` (`tests/test_gossiped_addresses.py`) |
 | 179 | medium | A date in the future stretches a membership or an invitation | fixed: `V2_AHEAD_MAX`, 400 days, since a late clock must still connect |
+| 180 | high | A member could pass for another node on a version-1 link that was dialled by address alone, or over a sealed one | fixed: COMMIT and bans are asked at the answer, and a link that has begun version 2 takes no challenge (`tests/test_v2_insiders.py`) |
+| 181 | high | Ten forged datagrams kept an address from linking for ten seconds | fixed: counted after the echo (`_on_init`) |
+| 182 | high | A flood of `HAVE` stopped every later ban from cutting a link, until the restart | fixed: `_judge_again` is never dropped, answers are bounded (`_send_answers`) |
+| 183 | high | A link that takes one packet now and then froze the link of whoever sent to it | fixed: `Patience` (`tests/test_sending.py`) |
+| 184 | high | A link full of data refused its own PONG and read as dead | fixed: `_OUTBOX_URGENT` |
+| 185 | medium | A node banned during its exchange was linked all the same | fixed: `_judged_since` |
+| 186 | medium | A recorded version-1 hello became a session that swallowed what was sent | fixed: a candidate until the other end speaks |
+| 187 | medium | A lasting membership left before the disk had the redemption; a change during a write read as a refusal; an older copy could land last | fixed: `_network_rev`, `_spread_member` |
+| 188 | medium | Members a host made up were shown nowhere; the list of machines to recognise could be flushed; refused `COMMIT`s hid the valid ones | fixed: the `provisional` role, `once_led_to`, `_has_place` |
+| 189 | medium | A network within its bounds outgrew its file, and nothing was written any more | fixed: `MAX_FILE`, counted by a test |
+| 190 | low | A session outlived the credential it rests on; closing version 1 missed a machine whose membership ran out; repeated `ADMIT` and `RENEW` cost signatures; one member spent everybody's `GOV` budget; an invented `ADMIT` used up an invitation at the node that made it | fixed (`tests/test_v2_insiders.py`) |
+| 191 | low | Two ends could each close a different link of a pair; a member could have us knock at private addresses and low ports; an accepted UDP link that never answered blocked a meeting; a medium saying "busy" from `offer` lost its link | fixed: `SealedLink.tag`, `worth_trying`, `_unproven`, `_Peer._offer` |
+| 192 | low | The UDP listener answers a forged source with more than it received | open: about 280 bytes for a forged 47, then resends for as long as that link stands. A first answer no larger than the question needs a round trip more, which older nodes do not make |
 | P1 | perf | The packet dispatch table is rebuilt for every packet | fixed |
 | P2 | perf | `NodeID.distance` is a Python loop over 20 bytes | fixed |
 | P3 | perf | `get_closest` materialises and sorts the whole routing table | fixed |

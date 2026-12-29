@@ -81,6 +81,8 @@ class SealedLink:
     def __init__(self, root_key: bytes, is_client: bool, ordered: bool) -> None:
         self._is_client, self._ordered = is_client, ordered
         self._out, self._in = (b"c2s", b"s2c") if is_client else (b"s2c", b"c2s")
+        # One number both ends have and nobody else: orders two links alike.
+        self.tag = H(b"link tag" + root_key)[:8]
         self._root, self._epoch = root_key, 0       # the last one derived, mod 256
         self._rx = _Receiving(root_key, self._in, 0)
         self._rx_next: _Receiving | None = None     # derived, nothing heard yet

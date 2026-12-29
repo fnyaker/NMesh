@@ -34,7 +34,7 @@
     "id": "chain-links",
     "what": "A chain's certificates no longer have to follow one another.",
     "file": "src/cert_store.py",
-    "old": "            if chain[i].issuer_id != chain[i + 1].subject_id:\n                return None\n            if chain[i].issuer_pub != chain[i + 1].subject_pub:\n                return None\n",
+    "old": "            if not self._issued_by(chain[i], chain[i + 1]):\n                return None\n",
     "new": "            pass\n",
     "tests": [
       "tests/test_refusals_cert.py::TestAChainThatDoesNotHold::test_a_broken_one_is_refused",
@@ -47,8 +47,8 @@
     "id": "chain-link-keys",
     "what": "Two links may agree on an id and disagree on the key.",
     "file": "src/cert_store.py",
-    "old": "if chain[i].issuer_pub != chain[i + 1].subject_pub:",
-    "new": "if False:",
+    "old": "\n                and cert.issuer_pub == above.subject_pub)",
+    "new": ")",
     "tests": [
       "tests/test_refusals_cert.py::TestAChainThatDoesNotHold::test_an_issuer_key_that_is_not_the_next_subject_key_is_refused"
     ]
@@ -512,8 +512,8 @@
     "id": "meet-private",
     "what": "Private addresses of any network are tried.",
     "file": "src/proto2/meeting.py",
-    "old": "            if (is_global(c.ip) or one_box or is_near(c.ip))\n            and",
-    "new": "            if",
+    "old": "            if not guesses:\n                continue\n",
+    "new": "",
     "tests": [
       "tests/test_proto2_meeting.py",
       "tests/test_v2_traversal.py::test_private_addresses_are_refused_from_somebody_elsewhere"
@@ -764,8 +764,8 @@
     "id": "box-unbounded",
     "what": "What is left on a full link piles up without end.",
     "file": "src/mesh/sending.py",
-    "old": "or sum(map(len, self._box)) >= _OUTBOX_PACKETS)",
-    "new": "or False)",
+    "old": "or len(box) >= most:",
+    "new": "or False:",
     "tests": [
       "tests/test_sending.py::test_the_box_is_bounded_in_packets_and_in_bytes"
     ]
@@ -794,7 +794,7 @@
     "id": "stuck-each-time",
     "what": "A stuck link holds its neighbours a second for each packet.",
     "file": "src/mesh/sending.py",
-    "old": "            self._stuck = True\n",
+    "old": "            self._stuck = most >= _ROOM_WAIT\n",
     "new": "            pass\n",
     "tests": [
       "tests/test_sending.py::test_a_stuck_link_is_waited_for_once_and_a_slow_one_each_time"
@@ -814,8 +814,8 @@
     "id": "forward-waits",
     "what": "A forward waits for the full link, and its own link reads nothing.",
     "file": "src/node.py",
-    "old": "            packet, self._route_candidates(target, exclude=from_peer),\n            decrement=True, wait=False)",
-    "new": "            packet, self._route_candidates(target, exclude=from_peer),\n            decrement=True)",
+    "old": "decrement=True, wait=False, came_by=from_peer)",
+    "new": "decrement=True)",
     "tests": [
       "tests/test_sending.py::test_a_full_link_does_not_stop_the_reading_of_another"
     ]
@@ -938,6 +938,96 @@
     "new": "            if False:\n                raise NotAllowed(f\"{len(left)} known",
     "tests": [
       "tests/test_v2_network.py::TestClosingVersion1::test_everybody_refuses_v1_once_it_is_said"
+    ]
+  },
+  {
+    "id": "v1-ack-anybody",
+    "what": "An answer in version 1 is taken from a node it is refused with.",
+    "file": "src/node.py",
+    "old": "        if not self._may_speak_v1(NodeID(packet.src_id)):\n            # Whom we dialled",
+    "new": "        if False:\n            # Whom we dialled",
+    "tests": [
+      "tests/test_v2_insiders.py::TestPassingForAnother"
+    ]
+  },
+  {
+    "id": "v1-over-sealed",
+    "what": "Version 1 is started over a sealed link.",
+    "file": "src/node.py",
+    "old": "        if peer.is_client_side and (peer.exchange is not None\n                                    or peer.authenticated_id is not None):",
+    "new": "        if False:",
+    "tests": [
+      "tests/test_v2_insiders.py::TestPassingForAnother::test_a_sealed_link_is_never_made_anybody_elses"
+    ]
+  },
+  {
+    "id": "judged-at-the-start",
+    "what": "A ban that comes during the exchange lets its link up.",
+    "file": "src/mesh/sealing.py",
+    "old": "if going.join is None and not self._judged_since(going):",
+    "new": "if False:",
+    "tests": [
+      "tests/test_v2_insiders.py::test_a_ban_that_comes_during_the_exchange_counts"
+    ]
+  },
+  {
+    "id": "init-counted-first",
+    "what": "Junk under a forged address spends the allowance of its owner.",
+    "file": "src/mesh/sealing.py",
+    "old": "        server = ex.Server(self._identity, ex.LINK, peer.pending_challenge)\n",
+    "new": "        self._init_rate.add(source_key(medium.remote_ip(peer.transport)) or b\"link\", time.monotonic())\n        server = ex.Server(self._identity, ex.LINK, peer.pending_challenge)\n",
+    "tests": [
+      "tests/test_v2_insiders.py::test_junk_under_an_address_does_not_spend_its_allowance"
+    ]
+  },
+  {
+    "id": "v1-copy-live",
+    "what": "A copied hello of version 1 becomes a live session.",
+    "file": "src/node.py",
+    "old": "        self._e2e_rekey_store(src, SessionKey(shared_secret))\n",
+    "new": "        self._keep_e2e_session(src, SessionKey(shared_secret))\n",
+    "tests": [
+      "tests/test_v2_insiders.py::test_a_recorded_v1_hello_opens_no_session"
+    ]
+  },
+  {
+    "id": "urgent-no-reserve",
+    "what": "A link full of data takes no PONG.",
+    "file": "src/mesh/sending.py",
+    "old": "kind, most = (0, _OUTBOX_URGENT) if urgent else (1, _OUTBOX_PACKETS)",
+    "new": "kind, most = 1, _OUTBOX_PACKETS",
+    "tests": [
+      "tests/test_sending.py::test_a_box_full_of_what_it_carries_still_takes_an_answer"
+    ]
+  },
+  {
+    "id": "patience-endless",
+    "what": "A link that trickles holds its neighbour for each packet.",
+    "file": "src/mesh/sending.py",
+    "old": "            self._left -= seconds\n",
+    "new": "            pass\n",
+    "tests": [
+      "tests/test_sending.py::test_a_link_that_trickles_costs_its_neighbour_one_wait"
+    ]
+  },
+  {
+    "id": "offer-busy-ends",
+    "what": "A medium that says busy loses its link.",
+    "file": "src/mesh/peers.py",
+    "old": "        except LinkBusy:                        # full",
+    "new": "        except ZeroDivisionError:                        # full",
+    "tests": [
+      "tests/test_sending.py::test_a_medium_that_says_busy_from_offer_keeps_its_link"
+    ]
+  },
+  {
+    "id": "meet-any-port",
+    "what": "A member has us knock at any port.",
+    "file": "src/proto2/meeting.py",
+    "old": "not port_worth_dialling(c.port)",
+    "new": "False",
+    "tests": [
+      "tests/test_proto2_meeting.py::test_one_box_is_a_claim_and_buys_two_guesses"
     ]
   }
 ]

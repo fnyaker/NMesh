@@ -232,6 +232,43 @@ class TestSomebodySpoofingTheAddress:
         assert not opened
 
 
+class TestALinkNobodyProved:
+    """One datagram opens it, under any address. It used to keep the real owner
+    of that address out for as long as the datagram was sent again."""
+
+    async def _forged(self):
+        server = UDPServer()
+        server._sock = _Wire()
+        opened = []
+
+        async def on_new(transport):
+            opened.append(transport)
+        server.on_new_connection = on_new
+        server._dispatch_datagram(_frame(0x1000_0000), PEER)
+        await asyncio.sleep(0)
+        return server, opened
+
+    async def test_it_gives_way_to_the_real_one(self):
+        server, opened = await self._forged()
+        fake, = opened
+        fake._since -= udp._LINK_SILENT + 0.5
+        server._dispatch_datagram(_frame(0x1000_0000), PEER)     # kept fresh
+        server._dispatch_datagram(_frame(0x7000_0000), PEER)
+        await asyncio.sleep(0)
+        assert len(opened) == 2
+        assert not server.holds(PEER)
+        assert server.adopt(PEER) is not fake and fake.is_closed()
+        await server.stop()
+
+    async def test_one_that_is_just_opening_does_not(self):
+        server, opened = await self._forged()
+        server._dispatch_datagram(_frame(0x7000_0000), PEER)
+        await asyncio.sleep(0)
+        assert len(opened) == 1 and server.holds(PEER)
+        assert server.adopt(PEER) is opened[0]
+        await server.stop()
+
+
 class TestAFarEndThatChangedPort:
     ELSEWHERE = (PEER[0], 41000)
 

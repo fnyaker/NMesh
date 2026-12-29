@@ -825,7 +825,7 @@ signature and the stored `MEMBER` are enough. A v1 revocation received later
 raises an offer to ban.
 
 A proved key that has neither is refused. If its v1 chain, expired or not, reaches
-this root, it is listed on the inviting nodes, 64 at most, by the mark of its key
+this root, or if it shows a `MEMBER` of a listed issuer that has expired, it is listed on the inviting nodes, 64 at most, by the mark of its key
 and its address, where the operator can approve it.
 
 ### 9.3 Remembering who speaks v2

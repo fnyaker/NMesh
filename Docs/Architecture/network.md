@@ -175,13 +175,20 @@ their version-1 certificates; a network that starts empty starts closed.
   machine is given up by name; and while nobody but the root may invite.
 - **`not_ready` lists the holders of version-2 documents only.** A machine known by
   its version-1 certificate alone is in `known` and is cut off by the closing, so the
-  closing is refused (`cuts_off`) unless `cut_off` says it was understood. The
-  console says it after it named them.
+  closing is refused (`cuts_off`) unless `given_up` names it too. The console shows
+  the names, then sends them: one that appeared since is not in the list, and refuses.
+
+- A machine in on one host's word is listed as `provisional`, with that host: a host
+  can make one up, and what nobody sees nobody bans.
+- `unrecognised` lists a proved key only if its version-1 chain, or a MEMBER of a
+  listed issuer, was once of this network. Anybody can make keys.
 
 ## On disk
 
 `network_store.py` keeps the documents, the places reserved, the invitations issued
 and the nodes known, in one AES-GCM file whose key comes from the identity. No
-session key is ever in it. A damaged file is set
+session key is ever in it. Each copy has a number (`_network_rev`): an older one never
+replaces a newer one, and `_keep_network` answers for its own copy, not for what
+changed since. A damaged file is set
 aside whole, and a file whose registry cannot be read too. See
 [`state-on-disk.md`](state-on-disk.md).

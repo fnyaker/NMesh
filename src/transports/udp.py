@@ -1096,6 +1096,7 @@ class UDPTransport(BaseTransport):
         # Whether the far end dialled us: only such a link may be let go to
         # make room for another (`UDPServer._make_room`).
         self._accepted: bool = False
+        self._since = time.monotonic()
         # The server whose dispatch table holds us, so closing can say so
         # rather than leaving a dead entry to be swept later.
         self._server: "UDPServer | None" = None
@@ -1411,6 +1412,12 @@ class UDPTransport(BaseTransport):
             self._sock.sendto(frame, self._sendto)
         except (OSError, ConnectionError):
             pass
+
+    def _unproven(self) -> bool:
+        """The far end opened it, and has shown for a while that it does not
+        read us: anybody can have, under somebody else's address."""
+        return (self._accepted and not self._link.opened
+                and time.monotonic() - self._since >= _LINK_SILENT)
 
     def offer(self, packet: Packet) -> bool:
         self._check_open()
@@ -1798,6 +1805,11 @@ class UDPServer(BaseServer):
             transport = self._transports.get(addr)
         return transport
 
+    def _in_use(self, addr: tuple[str, int]) -> UDPTransport | None:
+        """The live link there, unless anybody at all could have opened it."""
+        transport = self._live(addr)
+        return None if transport is None or transport._unproven() else transport
+
     def _links(self) -> list[tuple[tuple[str, int], UDPTransport]]:
         return [*self._transports.items(), *self._successors.items()]
 
@@ -1828,7 +1840,7 @@ class UDPServer(BaseServer):
         go like any other."""
         seq, ack, _sack, flags, _payload = frame
         now = time.monotonic()
-        if old._link.silent_for() < _LINK_SILENT:
+        if old._link.silent_for() < _LINK_SILENT and not old._unproven():
             return None
         waiting = self._successors.get(addr)
         if old._link.answers(ack):
@@ -2016,7 +2028,7 @@ class UDPServer(BaseServer):
         wire = self._wire(remote)
         if wire is None:
             return False
-        return self._live(canonical(wire)) is not None
+        return self._in_use(canonical(wire)) is not None
 
     def adopt(self, remote: tuple[str, int]) -> UDPTransport | None:
         """A transport to ``remote`` over this listener's socket, or None.
@@ -2032,9 +2044,13 @@ class UDPServer(BaseServer):
         if wire is None:
             return None
         remote = canonical(wire)
-        existing = self._live(remote)
+        existing = self._in_use(remote)
         if existing is not None:
             return existing
+        unproven = self._live(remote)
+        if unproven is not None:
+            self.remove_transport(remote, unproven)
+            unproven._evicted()
         if not self._has_room():
             return None        # bounded: the table is full, as on the accept path
         transport = UDPTransport._from_server(self._sock, remote, self)

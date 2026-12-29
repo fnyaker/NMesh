@@ -259,7 +259,7 @@ async def _asked_to_meet(world, candidates, times=1):
 
 
 async def test_a_member_buys_few_datagrams_towards_somebody_else(world):
-    victim = [Candidate(Kind.OUTSIDE, "192.0.2.9", 1000 + n) for n in range(8)]
+    victim = [Candidate(Kind.OUTSIDE, "192.0.2.9", 4000 + n) for n in range(8)]
     a, b = await _asked_to_meet(world, victim, times=40)
     await until(lambda: a._meetings, what="the meeting")
     await until(lambda: not a._meetings, 15, what="the end of it")
