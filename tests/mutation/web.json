@@ -803,5 +803,85 @@
     "tests": [
       "tests/test_console_browser.py::test_driving_another_machine"
     ]
+  },
+  {
+    "id": "update-unnamed",
+    "what": "The question before an update names neither the version nor the machine.",
+    "file": "src/webassets/console_settings.py",
+    "old": "t(\"console.install_on_q\", {version, name: actingOn()}),\n      lines: [this.signers",
+    "new": "t(\"console.install_this_version\"),\n      lines: [this.signers",
+    "tests": [
+      "tests/test_console_browser.py::test_driving_another_machine"
+    ]
+  },
+  {
+    "id": "update-refused-as-done",
+    "what": "An update the machine refused is shown as one that is restarting it.",
+    "file": "src/webassets/console_settings.py",
+    "old": "    if(await runQuietly(\"updates.install\",",
+    "new": "    waitForReturn({});\n    if(await runQuietly(\"updates.install\",",
+    "tests": [
+      "tests/test_console_browser.py::test_driving_another_machine"
+    ]
+  },
+  {
+    "id": "update-back-unasked",
+    "what": "Going back to the previous version is one press, with no question.",
+    "file": "src/webassets/console_settings.py",
+    "old": "if(!doc || !doc.previous) return;\n    if(!await",
+    "new": "if(!doc || !doc.previous) return;\n    if(false && !await",
+    "tests": [
+      "tests/test_console_browser.py::test_driving_another_machine"
+    ]
+  },
+  {
+    "id": "update-unsigned-quiet",
+    "what": "A version nobody signed is installed without saying so in the question.",
+    "file": "src/webassets/console_settings.py",
+    "old": "              unsigned && t(\"console.update_install_unsigned\"),\n",
+    "new": "",
+    "tests": [
+      "tests/test_console_browser.py::test_driving_another_machine"
+    ]
+  },
+  {
+    "id": "update-old-machine",
+    "what": "A machine from before `updates` is asked what it cannot answer, and cannot be updated.",
+    "file": "src/webassets/console_settings.py",
+    "old": "    if(!CHANNEL.has(\"updates.status\")){ this.paintOld(); return; }\n",
+    "new": "",
+    "tests": [
+      "tests/test_console_browser.py::test_driving_another_machine"
+    ]
+  },
+  {
+    "id": "update-key-unasked",
+    "what": "A key that may replace the program is accepted with no question.",
+    "file": "src/webassets/console_publishing.py",
+    "old": "if(!await confirmHere({title: t(\"console.program_key_accept_q\"",
+    "new": "if(false && !await confirmHere({title: t(\"console.program_key_accept_q\"",
+    "tests": [
+      "tests/test_console_browser.py::test_driving_another_machine"
+    ]
+  },
+  {
+    "id": "package-replaces-program",
+    "what": "The page of a package offers to replace the program, and to trust its key for that.",
+    "file": "src/webassets/packages.py",
+    "old": "    if(row.kind !== \"core\"){",
+    "new": "    if(true){",
+    "tests": [
+      "tests/test_people_pages.py"
+    ]
+  },
+  {
+    "id": "package-quorum-lowered",
+    "what": "Ticking a box lowers the number of keys that must agree to one.",
+    "file": "src/webassets/packages.py",
+    "old": "      ...(row.subscription && row.subscription.quorum > 1\n        ? {quorum: row.subscription.quorum} : {})",
+    "new": "",
+    "tests": [
+      "tests/test_people_pages.py"
+    ]
   }
 ]

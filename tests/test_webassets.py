@@ -643,7 +643,7 @@ def test_everything_the_console_holds_is_dropped_on_a_switch():
     # of a real page in `test_console_v3_browser.py`.
     forgotten = "\n".join(part.split("\n  }", 1)[0]
                           for part in re.split(r"\bforget\(\)\s*\{", page)[1:])
-    for held in ("MAP_NAMES", "UPDATE_OFFER", "TRANSPORT_FORM", "KEYS =",
+    for held in ("MAP_NAMES", "UPDATE.forget()", "TRANSPORT_FORM", "KEYS =",
                  "stopTracePolling", "PERM.apps", "paintConfig(null)"):
         assert held in forgotten, held
 
@@ -1273,16 +1273,15 @@ def test_a_package_card_renders_what_the_node_decided():
     assert "is_newer" not in source and "compareVersions" not in source
 
 
-def test_an_unpinned_publisher_gets_a_pin_button_not_an_install_one():
-    """For node software the pin *is* the button: nothing signed by an unpinned
-    key may replace this program, so an Install offered first would be an
-    Install that refuses."""
-    actions = webassets.APP_JS.split("actionsHTML(row, opts){", 1)[1].split(
-        "\n  },", 1)[0]
-    assert 'core && !row.trusted' in actions
-    assert 'data-pkg-act="trust"' in actions and 'data-pkg-act="install"' in actions
-    assert actions.index('data-pkg-act="trust"') < actions.index(
-        'data-pkg-act="install"')
+def test_nmesh_itself_is_not_installed_from_a_package_card():
+    """What replaces the program is a signed version, in Settings, Updates: the
+    card of NMesh itself says so and offers neither to install nor to trust."""
+    view = _package_view_js()
+    actions = view.split("actionsHTML(row, opts){", 1)[1].split("\n  },", 1)[0]
+    guarded = actions.split('if(row.kind !== "core"){', 1)[1].split("\n    }", 1)[0]
+    for act in ('data-pkg-act="install"', 'data-pkg-act="trust"'):
+        assert act in guarded and actions.count(act) == 1, act
+    assert "pkg.program_elsewhere" in view
 
 
 def test_an_app_offers_the_pin_beside_install_rather_than_instead_of_it():
@@ -1290,24 +1289,15 @@ def test_an_app_offers_the_pin_beside_install_rather_than_instead_of_it():
     is for the other half: a version landing on its own."""
     actions = webassets.APP_JS.split("actionsHTML(row, opts){", 1)[1].split(
         "\n  },", 1)[0]
-    assert '!core && row.published && !row.trusted' in actions
-    # …and it is a secondary button: no `primary` on the app branch.
-    app_branch = actions.split('!core && row.published && !row.trusted', 1)[1]
-    assert "primary" not in app_branch.split(");", 1)[0]
+    pin = actions.split("if(row.published && !row.trusted)", 1)[1].split(");", 1)[0]
+    assert 'data-pkg-act="trust"' in pin and "primary" not in pin
 
 
 def test_the_pin_dialog_says_what_the_key_is_accepted_for():
-    """The same act on two kinds of record does not mean the same thing, and the
-    dialog that asked for one of them over both was asking for the machine on an
-    app's page. The automatic-install tick goes with the code half only."""
     body = webassets.APP_JS.split("async trust(row, element){", 1)[1].split(
         "\n  },", 1)[0]
-    assert 'core ? "pkg.trust_program_explained" : "pkg.trust_app_explained"' in body
-    words = i18n.load("en")
-    assert "replace the program of the machine" in words["pkg.trust_program_explained"]
-    assert "never accepted for NMesh itself" in words["pkg.trust_app_explained"]
-    assert body.count('id="pkg-pin-auto"') == 1
-    assert body.index("(core ? '<label") < body.index('id="pkg-pin-auto"')
+    assert '"pkg.trust_app_explained"' in body
+    assert "never accepted for NMesh itself" in i18n.load("en")["pkg.trust_app_explained"]
 
 
 def test_the_key_list_says_what_each_key_is_accepted_for():
@@ -1316,9 +1306,6 @@ def test_the_key_list_says_what_each_key_is_accepted_for():
     row = source.split("function publisherRowHTML(entry){", 1)[1].split(
         "\n}", 1)[0]
     assert "entry.code" in row
-    # No tickable box where there is nothing for it to allow.
-    assert row.index("entry.code") < row.index("data-auto")
-    assert "console.does_not_apply" in row
 
 
 def test_installing_a_package_asks_first():
@@ -1337,7 +1324,7 @@ def test_a_key_is_pinned_from_the_record_that_carries_it():
     assert 'id="pin-key"' not in html and 'id="pin-add"' not in html
     assert '"packages.trust"' in source
     # Trusting and auto-installing stay two decisions, not one.
-    assert 'id="pkg-pin-auto"' in source and '"releases.auto"' in source
+    assert "auto" not in source.split("async trust(row, element){", 1)[1].split("\n  },", 1)[0]
 
 
 def test_a_package_can_be_read_before_it_is_run():
@@ -1376,16 +1363,6 @@ def test_a_repaint_draws_the_card_the_mount_asked_for():
     body = view.split("async repaint(element", 1)[1].split("\n  },", 1)[0]
     assert "this.opts" in body and "options" not in body
     assert "this.opts = options || {}" in view
-
-
-def test_the_card_says_how_far_the_code_it_watches_agrees():
-    """The number that decides an unattended install belongs beside the box that
-    turns one on — and under its own words. One label over two quantities is how
-    a card reading "2" sat above a row reading "0 of 1"."""
-    view = _package_view_js()
-    assert 't("pkg.publishers_of_this_code")' in view
-    assert "Agreeing keys" not in view
-    assert "pkg.keys_agreeing" in view and "needed: row.needed" in view
 
 
 def test_the_watching_table_opens_the_record_not_the_subscription():

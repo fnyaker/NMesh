@@ -1764,9 +1764,9 @@ const RETURNING = {
     const reply = await response.json();
     return reply.ok ? reply.result : null;
   },
-  async wait(gone, back){
+  async wait(gone, back, lasts){
     const turn = ++this.run, at = CONTEXT.epoch, since = Date.now();
-    while(Date.now() - since < this.FOR){
+    while(Date.now() - since < (lasts || this.FOR)){
       await new Promise((wake) => setTimeout(wake, this.EVERY));
       if(turn !== this.run || CONTEXT.epoch !== at) return false;
       let state = null;

@@ -93,16 +93,28 @@ HTML = """      <div class="page-head">
 
         <article class="card" data-part="update">
           <div class="card-head"><div class="grow"><h2 data-i18n="console.updates">Updates</h2>
-            <div class="sub" data-i18n="console.update_what">From the project's own releases. Nothing is installed without your agreement.</div></div>
+            <div class="sub" data-i18n="console.update_what">New versions of NMesh for this machine</div></div>
             <span id="version-pill" class="badge num"></span></div>
-          <div class="card-body">
-            <div class="btn-row">
-              <button id="update-check" data-i18n="console.check_for_updates">Check for updates</button>
-              <button id="update-apply" class="primary" hidden></button>
-              <a class="btn only-expert" href="#advanced/publishing" data-i18n="console.other_ways_to_update">Updates from the network</a>
+          <div class="card-body stack">
+            <p id="update-state" class="msg"></p>
+            <p id="update-blocked" class="muted small" hidden></p>
+            <div id="update-offer" class="stack" hidden>
+              <p><strong id="update-version"></strong> <span id="update-signers"></span></p>
+              <pre id="update-notes" class="block" data-forget="hide" hidden></pre>
+              <p id="update-why" class="msg" hidden></p>
             </div>
+            <progress id="update-progress" class="meter" max="100" hidden></progress>
             <p id="update-status" class="msg" role="status"></p>
-            <pre id="update-notes" class="block" data-forget="hide" hidden></pre>
+            <div class="btn-row">
+              <button id="update-apply" class="primary" data-i18n="console.install_this_version" hidden>Install this version</button>
+              <button id="update-check" data-i18n="console.check_for_updates">Check for updates</button>
+              <button id="update-back" hidden></button>
+              <a class="btn only-expert" href="#advanced/publishing" data-i18n="console.program_keys">Who may sign NMesh</a>
+            </div>
+            <div id="update-auto-row" hidden>
+              <label class="check"><input id="update-auto" type="checkbox" role="switch"><span data-i18n="console.update_auto">Install new versions by itself</span></label>
+              <p class="muted small" data-i18n="console.update_auto_what">Only a version signed by two different people whose keys this machine accepts. Any other waits for you.</p>
+            </div>
           </div>
         </article>
 
@@ -119,72 +131,249 @@ HTML = """      <div class="page-head">
 
 JS = r"""
 // ---- updates ---------------------------------------------------------------
-let UPDATE_OFFER = null;                  // the exact version on screen
-let UPDATE_BRANCH = "";                   // the branch it came from, if any
-async function checkForUpdates(event){
-  await withBusy(event.target, async () => {
-    const notes = $("update-notes"), apply = $("update-apply");
-    const say = (text, bad) => setMessage("update-status", text, bad);
+// The node decides, and says where it is: this draws its answer (`updates.status`)
+// and asks again while something is going on. Installing ends in a restart; a
+// `run` that changed is that restart, whether or not this page saw it leave.
+const UPDATE = {
+  EVERY: 1500,
+  // Where root owns the program it is prepared while the machine is down.
+  AWAY_FOR: 1200000,
+  turn: 0,            // of the loop that asks: one at a time
+  doc: null,          // what the node last said
+  old: null,          // a machine without `updates`: the version it offers
+
+  show(id, on){ $(id).hidden = !on; },
+  say(text, bad){ setMessage("update-status", text, bad); },
+  shown(){ return ROUTER.section === "settings"; },
+
+  async refresh(){
+    const turn = ++this.turn, at = CONTEXT.epoch;
+    await CHANNEL.operations();
+    if(at !== CONTEXT.epoch) return;
+    if(!CHANNEL.has("updates.status")){ this.paintOld(); return; }
+    let heard = 0;
+    while(turn === this.turn && at === CONTEXT.epoch && this.shown()){
+      let reply = null;
+      try{ reply = await CHANNEL.ask("updates.status"); }
+      catch(error){ if(isStale(error)) return; }
+      if(turn !== this.turn) return;
+      if(reply && reply.ok){
+        const before = this.doc;
+        heard = Date.now();
+        this.paint(reply.data);
+        // It left and came back between two questions: another run, and perhaps
+        // another version of this very page.
+        if(before && before.busy && before.run !== this.doc.run && !CONTEXT.node){
+          location.reload(); return;
+        }
+      }else if(!heard){
+        this.say((reply && reply.error) || t("console.the_node_did_not_answer"), true);
+        return;
+      }else if(Date.now() - heard > this.AWAY_FOR){
+        this.say(t("console.did_not_come_back", {name: actingOn()}), true);
+        return;
+      }
+      // On its way out: the page waits for the machine rather than for an answer.
+      if(this.doc && this.doc.busy === "restart"){
+        waitForReturn(STATE && {uptime: STATE.uptime}, this.AWAY_FOR);
+        return;
+      }
+      if(!this.doc || !this.doc.busy) return;
+      await new Promise((wake) => setTimeout(wake, this.EVERY));
+    }
+  },
+
+  // One sentence: which version runs, and how it came to.
+  state(doc){
+    const version = doc.version, last = (doc.refused || [])[0];
+    const why = doc.reason ? " " + saidIn(doc, "reason") : "";
+    if(doc.state === "proven") return [t("console.update_state_proven", {version}), false];
+    if(doc.state === "trial") return [t("console.update_state_trial", {version}), false];
+    if(doc.state === "failed") return [t("console.update_state_failed", {version}) + why, true];
+    if(doc.state === "rolled_back" && last){
+      const asked = doc.said && doc.said.reason && doc.said.reason.cause === "up_by_a_person";
+      return asked ? [t("console.update_state_back_asked", {failed: last.version, version}), false]
+        : [t("console.update_state_back", {failed: last.version, version}) + why, true];
+    }
+    return [t("console.update_state_other", {version}), false];
+  },
+
+  signers(offer){
+    const names = (accepted) => (offer.signers || []).filter((key) => !!key.accepted === accepted)
+      .map((key) => key.name || shortId(key.key_id)).join(", ");
+    const known = names(true), others = names(false);
+    return known ? t("console.update_signed_by", {names: known})
+      : others ? t("console.update_signed_by_unknown", {names: others})
+      : t("console.update_signed_by_nobody");
+  },
+
+  paint(doc){
+    this.doc = doc;
+    const busy = doc.busy || "", offer = doc.available || null;
+    setMessage("update-state", ...this.state(doc));
+    $("version-pill").textContent = doc.version || "";
+    this.show("update-blocked", !!doc.blocked);
+    $("update-blocked").textContent = doc.blocked
+      ? t("console.update_blocked") + " " + saidIn(doc, "blocked_reason") : "";
+    this.show("update-offer", !!offer);
+    if(offer){
+      $("update-version").textContent = t("console.update_offer", {version: offer.version});
+      $("update-signers").textContent = this.signers(offer);
+      $("update-notes").textContent = offer.notes || "";
+      this.show("update-notes", !!offer.notes);
+      // What the whole machine cannot do is said once, above.
+      const why = !offer.why || ["unsigned", doc.blocked].includes(offer.why) ? ""
+        : offer.can_install ? saidIn(offer, "reason")
+        // Whose keys signed it was just said.
+        : t("console.update_not_here") + (offer.why === "no_key" ? "" : " " + saidIn(offer, "reason"));
+      $("update-why").textContent = why;
+      this.show("update-why", !!why);
+    }
+    this.show("update-apply", !!offer && !!offer.can_install && !busy);
+    this.show("update-check", !busy);
+    this.show("update-back", !!doc.can_rollback && !!doc.previous && !busy);
+    $("update-back").textContent = doc.previous
+      ? t("console.update_go_back", {version: doc.previous}) : "";
+    this.show("update-auto-row", true);
+    paintSwitch($("update-auto"), doc.mode === "auto");
+    const {done, total} = doc.progress || {};
+    const share = total > 0 ? Math.min(100, Math.max(0, Math.round(done * 100 / total))) : null;
+    const loading = busy === "download" && Number.isFinite(share);
+    this.show("update-progress", loading);
+    if(loading) $("update-progress").value = share;
+    if(busy) this.say(
+      busy === "check" ? t("console.looking_for_an_update")
+      : loading ? t("console.update_downloading_share", {percent: share})
+      : busy === "download" ? t("console.update_downloading")
+      : busy === "restart" ? t("console.waiting_for_return", {name: actingOn()})
+      : t("console.update_preparing"));
+    else if(doc.error) this.say((doc.error.code === "source"
+      ? t("console.could_not_check_for_updates")
+      : doc.error.code === "restart" ? "" : t("console.update_not_installed")) + " " +
+      saidIn(doc.error, "reason"), true);
+    else this.say(!offer && doc.checked_at
+      ? t("console.update_none", {ago: fmtAgo(Date.now() / 1000 - doc.checked_at)}) : "");
+  },
+
+  async check(){
+    await CHANNEL.operations();
+    if(!CHANNEL.has("updates.check")) return this.checkOld();
+    this.turn++;                                    // its answer is the newest there is
+    this.say(t("console.looking_for_an_update"));
+    try{
+      const {ok, error, data} = await CHANNEL.ask("updates.check");
+      if(ok) this.paint(data);
+      else this.say(t("console.could_not_check_for_updates") + (error ? " " + error : ""), true);
+    }catch(error){
+      if(!isStale(error)) this.say(t("console.could_not_check_for_updates"), true);
+    }
+  },
+
+  // The version and the machine are both named in the question, and the version
+  // again in the request: the node refuses any other than the one on screen.
+  async install(){
+    if(this.old) return this.installOld();
+    const doc = this.doc, offer = doc && doc.available;
+    if(!offer || !offer.can_install) return;
+    const version = offer.version, unsigned = !!offer.unsigned;
+    if(!await confirmHere({danger: unsigned || offer.why === "refused",
+      title: t("console.install_on_q", {version, name: actingOn()}),
+      lines: [this.signers(offer),
+              unsigned && t("console.update_install_unsigned"),
+              offer.why === "refused" && saidIn(offer, "reason"),
+              t("console.update_install_what"),
+              !doc.can_restart && t("console.nothing_would_start_it_again")],
+      confirmLabel: t("console.install_this_version")})) return;
+    if(await runQuietly("updates.install",
+        {version, confirm:true, ...(unsigned ? {unsigned:true} : {})},
+        "update-status", t("console.update_failed"))) await this.refresh();
+  },
+
+  async back(){
+    const doc = this.doc;
+    if(!doc || !doc.previous) return;
+    if(!await confirmHere({
+      title: t("console.update_go_back_q", {version: doc.previous, name: actingOn()}),
+      lines: [t("console.update_go_back_what", {version: doc.version}),
+              !doc.can_restart && t("console.nothing_would_start_it_again")],
+      confirmLabel: t("console.update_go_back", {version: doc.previous})})) return;
+    if(await runQuietly("updates.rollback", {confirm:true}, "update-status",
+                        t("console.update_failed"))) await this.refresh();
+  },
+
+  // ---- a machine from before `updates` -------------------------------------
+  // It replaces its own files from GitHub, and only knows how to be asked that.
+  paintOld(){
+    const can = CHANNEL.has("releases.check") && CHANNEL.has("releases.apply");
+    this.doc = null;
+    setMessage("update-state", t(can ? "console.update_old_way" : "console.update_old_none"));
+    ["update-blocked", "update-back", "update-auto-row", "update-progress"].forEach((id) =>
+      this.show(id, false));
+    this.show("update-check", can);
+    if(!this.old){ this.show("update-offer", false); this.show("update-apply", false); }
+  },
+  async checkOld(){
+    const say = (text, bad) => this.say(text, bad);
     say(t("console.looking_for_an_update"));
-    apply.hidden = true; notes.hidden = true; UPDATE_OFFER = null;
+    this.old = null; this.paintOld();
     try{
       const {ok, error, data} = await CHANNEL.ask("releases.check");
       // Two different failures, and the page has to say which: GitHub not
-      // answering comes back *as the answer* (with the version that is
-      // running), while a refusal is this node saying it will not look.
+      // answering comes back *as the answer*, while a refusal is this node
+      // saying it will not look.
       if(!ok || data.error){ say(error || saidIn(data, "error") || t("console.could_not_check_for_updates"), true); return; }
-      // Which of the two answered is worth saying every time: "up to date"
-      // means something different against a branch than against a release.
-      UPDATE_BRANCH = data.source === "branch" ? (data.branch || "") : "";
-      const say2 = (key, params) => say(t(key, params) +
-        (UPDATE_BRANCH ? " " + t("console.follows_the_branch", {branch: UPDATE_BRANCH}) : ""));
-      if(!data.available){ say2("console.up_to_date", {current: data.current}); return; }
+      const branch = data.source === "branch" ? (data.branch || "") : "";
+      const more = branch ? " " + t("console.follows_the_branch", {branch}) : "";
+      if(!data.available){ say(t("console.up_to_date", {current: data.current}) + more); return; }
       if(!data.can_apply){
-        say2("console.available_not_installable", {latest: data.latest, why: saidIn(data, "blocked")}); return;
+        say(t("console.available_not_installable", {latest: data.latest, why: saidIn(data, "blocked")}) + more); return;
       }
-      UPDATE_OFFER = data.latest;
-      say2("console.available", {latest: data.latest, current: data.current});
-      if(data.notes){ notes.textContent = data.notes; notes.hidden = false; }
-      apply.textContent = t("console.install_2", {latest: data.latest});
-      apply.hidden = false;
+      this.old = {version: data.latest, branch};
+      say(more.trim());
+      $("update-version").textContent = t("console.update_offer", {version: data.latest});
+      $("update-signers").textContent = "";
+      $("update-notes").textContent = data.notes || "";
+      this.show("update-notes", !!data.notes);
+      this.show("update-why", false);
+      this.show("update-offer", true); this.show("update-apply", true);
     }catch(error){
       if(!isStale(error)) say(t("console.could_not_check_for_updates"), true);
     }
-  });
-}
-async function applyUpdate(event){
-  const version = UPDATE_OFFER;
-  if(!version) return;
-  // The version is named in the confirmation *and* in the request: the node
-  // refuses to install anything other than what was on screen.
-  const agreed = await confirmHere({danger: false,
-    title: t("console.install_q", {version}),
-    lines: [t("console.install_what"),
-            UPDATE_BRANCH && t("console.install_branch_what", {branch: UPDATE_BRANCH, version})],
-    confirmLabel: t("console.install_2", {latest: version})});
-  if(!agreed) return;
-  await withBusy(event.target, async () => {
-    setMessage("update-status", t("console.downloading_and_installing", {update_offer: version}));
+  },
+  async installOld(){
+    const {version, branch} = this.old;
+    if(!await confirmHere({title: t("console.install_on_q", {version, name: actingOn()}),
+      lines: [t("console.install_what"),
+              branch && t("console.install_branch_what", {branch, version})],
+      confirmLabel: t("console.install_this_version")})) return;
+    this.say(t("console.update_downloading"));
     const gone = STATE && {uptime: STATE.uptime, version: STATE.version};
-    try{
-      const {ok, error, data} = await CHANNEL.ask(
-        "releases.apply", {version, confirm:true});
-      if(!ok){ setMessage("update-status", error || t("console.update_failed"), true); return; }
-      $("update-apply").hidden = true;
-      UPDATE_OFFER = null;
-      // What it says is what the node reported doing, not what we hope: a node
-      // nothing would bring back does not restart itself, and says so.
-      if(data.restarting){
-        setMessage("update-status", t("console.installed_restarting", {version: data.applied}));
-        waitForReturn(gone);
-      }else setMessage("update-status", t("console.installed_restart_it", {version: data.applied}));
-    }catch(error){
-      if(!isStale(error)) setMessage("update-status", t("console.update_failed"), true);
-    }
-  });
-}
-$("update-check").addEventListener("click", checkForUpdates);
-$("update-apply").addEventListener("click", applyUpdate);
+    const data = await runQuietly("releases.apply", {version, confirm:true},
+                                  "update-status", t("console.update_failed"));
+    if(!data) return;
+    this.old = null;
+    this.show("update-apply", false);
+    // What it says is what the node reported doing, not what we hope: a node
+    // nothing would bring back does not restart itself, and says so.
+    this.say(t(data.restarting ? "console.installed_restarting" : "console.installed_restart_it",
+               {version: data.applied}));
+    if(data.restarting) waitForReturn(gone);
+  },
+
+  forget(){
+    this.turn++; this.doc = null; this.old = null;
+    ["update-offer", "update-apply", "update-back", "update-blocked", "update-auto-row",
+     "update-progress"].forEach((id) => this.show(id, false));
+    ["update-state", "update-version", "update-signers", "update-why", "version-pill"]
+      .forEach((id) => { $(id).textContent = ""; });
+  },
+};
+$("update-check").addEventListener("click", (event) => withBusy(event.target, () => UPDATE.check()));
+$("update-apply").addEventListener("click", (event) => withBusy(event.target, () => UPDATE.install()));
+$("update-back").addEventListener("click", (event) => withBusy(event.target, () => UPDATE.back()));
+$("update-auto").addEventListener("change", (event) => askSwitch(event.target, "updates.mode",
+  {mode: event.target.checked ? "auto" : "manual"},
+  t(event.target.checked ? "console.update_auto_on" : "console.update_auto_off")));
 // ---- the node's own name ---------------------------------------------------
 async function refreshPseudo(){
   try{
@@ -392,7 +581,7 @@ function paintRestart(state){
 }
 // It went away on purpose, so the page waits for it instead of asking a person
 // to guess when to reload.
-function waitForReturn(gone){
+function waitForReturn(gone, lasts){
   $("return-what").textContent = t("console.waiting_for_return", {name: actingOn()});
   $("return-bar").hidden = false; $("restart-bar").hidden = true;
   RETURNING.wait(gone, (back) => {
@@ -403,7 +592,7 @@ function waitForReturn(gone){
     $("return-bar").hidden = true;
     toast(t("console.is_back", {name: actingOn()}), "ok");
     onRoute(); tick();
-  });
+  }, lasts);
 }
 async function restartNode(){
   const name = actingOn();
@@ -428,10 +617,9 @@ async function restartNode(){
 
 SCREENS["settings"] = {
   paint(state){ $("version-pill").textContent = state.version || ""; },
-  enter(){ refreshPseudo(); loadChoices(); paintPrefs(); },
+  enter(){ refreshPseudo(); loadChoices(); paintPrefs(); UPDATE.refresh(); },
   forget(){
-    UPDATE_OFFER = null; UPDATE_BRANCH = ""; SETTINGS_REVISION = "";
-    $("update-apply").hidden = true; $("version-pill").textContent = "";
+    UPDATE.forget(); SETTINGS_REVISION = "";
     $("language-card").hidden = true; $("power-card").hidden = true;
   },
 };

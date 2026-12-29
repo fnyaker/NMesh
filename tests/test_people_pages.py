@@ -70,7 +70,8 @@ what_a_contact_holds_is_text
 two_contents_under_one_version_is_a_danger
 a_refused_unsubscribe_is_not_success
 what_an_install_did_stays_on_screen
-trusting_a_key_for_the_program_says_what_it_gives
+nmesh_itself_is_not_installed_from_a_package
+how_many_keys_must_agree_is_kept
 what_a_package_says_is_text
 """.split()
 

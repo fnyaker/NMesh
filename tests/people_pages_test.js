@@ -452,20 +452,31 @@ scenarios.a_refused_unsubscribe_is_not_success = async (browser, server) => {
   check(!(await toasts(page)).includes("no longer"), "a refusal was announced as done");
 };
 scenarios.what_an_install_did_stays_on_screen = async (browser, server) => {
-  server.op["packages.install"] = () => ({restarting:true});
+  server.op["packages.install"] = () => ({});
   const page = await pkg(browser, server);
   await page.click('[data-pkg-act="install"]');
   await page.click("#confirm-ok");
-  await until("the outcome", () => text(page, "#pkg-status"), (seen) => seen.includes("restarting"));
+  await until("the outcome", () => text(page, "#pkg-status"), (seen) => seen.includes("Installed"));
   await pause(200);
   check((await text(page, "#pkg-status")).includes("tool 1.0"), "the outcome was painted away");
 };
-scenarios.trusting_a_key_for_the_program_says_what_it_gives = async (browser, server) => {
+// What replaces the program is a signed version, in Settings: not a package here.
+scenarios.nmesh_itself_is_not_installed_from_a_package = async (browser, server) => {
   server.pkg.kind = "core";
   const page = await pkg(browser, server);
-  await page.click('[data-pkg-act="trust"]');
-  check((await text(page, "#confirm-dialog")).includes("full control"), "what the key can do");
-  check(await page.locator("#confirm-ok.danger").count() === 1, "drawn as a danger");
+  check((await card(page)).includes("Settings, Updates"), "it says where");
+  for(const act of ["install", "trust", "watch", "auto"])
+    check(await page.locator(`[data-pkg-act="${act}"]`).count() === 0, act + " is offered");
+};
+// A number of keys asked for elsewhere is not lowered by ticking a box here.
+scenarios.how_many_keys_must_agree_is_kept = async (browser, server) => {
+  server.pkg.subscription = {id:PKG, auto:false, quorum:3};
+  let asked = null;
+  server.op["packages.subscribe"] = (params) => { asked = params; return {}; };
+  const page = await pkg(browser, server);
+  await page.click('[data-pkg-act="auto"]');
+  await until("the request", async () => asked, (seen) => !!seen);
+  check(asked.quorum === 3, "asked for " + JSON.stringify(asked));
 };
 scenarios.what_a_package_says_is_text = async (browser, server) => {
   Object.assign(server.pkg, {name:EVIL, version:EVIL, notes:EVIL, signer_id:EVIL, node_id:EVIL, ts:EVIL,

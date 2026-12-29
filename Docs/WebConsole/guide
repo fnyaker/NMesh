@@ -1146,53 +1146,36 @@ nothing of its own to show for it, and it used to be indistinguishable from its
 own traffic in every number on the page. **CPU** and **Memory** are this
 process, never the machine.
 
-*Settings → Updates* says which version is running and gets the project's
-releases. The other channel is independent and never a fallback for it, so it has
-its own page, *Advanced → Publishing*: updates that come from the mesh, whose
-signature this node accepts, and publishing its own tree.
+*Settings → Updates* draws one document, `updates.status`
+([`../Architecture/updates.md`](../Architecture/updates.md)), and asks for it again
+while something is going on:
 
-The card carries a *Check for updates* button. If a newer GitHub release exists, it is shown with its notes; *Install*
-opens a confirmation that **names the version**, and the request sent repeats
-that same version — a mismatch with what GitHub offers at click time is refused
-rather than installing something the operator has not seen. No update ever
-happens without that click.
+- **one sentence** for the version that runs and how it came to: it works, it is on
+  trial, it was put back after another one failed (with why), or the last update was
+  not installed (with why);
+- **the version on offer**, its notes and who signed it. *Install this version* asks
+  first, naming the version and the machine; the request repeats the version, and the
+  node refuses any other. A version nobody signed says so twice and is asked for as
+  such; one signed only with keys that are not accepted has no button;
+- while it installs, how far the download is, then that the machine is restarting. The
+  page waits and comes back alone. What it then says is what the node reports: a
+  version that did not hold is never shown as installed;
+- *Go back to version …*, where the node has one to go back to;
+- *Install new versions by itself* (`updates.mode`), whose text says what that takes:
+  two different people whose keys are accepted.
 
-What is checked depends on one setting: with `update_branch` empty (the default)
-it is the published releases, and with a branch named it is the `__version__`
-declared in `src/version.py` at that branch — the card says which, on every
-answer, since "up to date" means a different thing against each. See
-[`../Setup/guide`](../Setup/guide).
+**A machine from before `updates`** (0.4.x), driven from this page, has no such
+operations. The card says so in one sentence and keeps the way that machine knows:
+`releases.check`, then `releases.apply` for the version named. With neither, it says to
+update it on the machine itself.
 
-A row says three separate things about a release and each says only what it
-knows: **this node** is who signed it, **pinned** is whether that key is one this
-node accepts *code* from — a key pinned from an app's page is on the list and is
-not that — and the state on the right is what can be done with it.
-A node that publishes its own code and has not pinned its own key is the ordinary
-case — publishing is not trusting — and the row shows both badges rather than
-leaving you to read "unpinned" against your own release. A version this node is
-already running says so, whoever signed it: there is nothing to install and no
-trust to decide.
-
-**From the mesh** lists releases **published by nodes**, signed with their own identity, with no web host in the way. Publishing
-signs the tree and announces it; the package itself moves only when someone asks
-for it, and whoever receives it can serve the next node. You pin the publisher
-keys this node accepts; a release from anyone else is shown and relayed but
-never installed, and pinning a publisher is a separate decision from letting
-them install while nobody is watching. **Signing keys you accept** lists what is
-pinned and, per key, what its signature is accepted for: this node's code, or
-only the apps it signs. This node's own code can be signed and
-offered from the same page. The full mechanism — the descriptor, the
-gossip, the three gates before anything touches disk:
-[`../Updates/guide`](../Updates/guide).
-
-Either way, installing replaces the files and then **restarts the node** so the
-new code is the code that runs — but only when a service manager is there to
-bring it back (`NMESH_SERVICE_MANAGED`). Without one, the node stays up and the
-page says to restart it yourself rather than pretending. An unattended install
-restarts on the same terms: a tree written and never started is an update that
-did not happen. What keeps that from looping is a record written **before** the
-node leaves — a release that installs and never becomes the running version is
-retried once and then abandoned, and the log on the page says so.
+*Advanced → Publishing* holds **Who may sign NMesh** (`updates.keys`): the keys that
+come with the program, which only another version changes, and those added here. Adding
+one takes the key, or the whole line `keygen` printed, and shows its fingerprint to
+compare with its owner. Where root owns the program the list is read-only, and the page
+gives the command. The same page searches packages from the mesh, lists what is followed
+and which publisher keys are accepted for apps, and signs what this node publishes.
+NMesh itself can be found and read there as a package, never installed from there.
 
 ### A node's packages (the node card, and `/node`)
 
@@ -1217,26 +1200,13 @@ Each row opens the package page (version, who signed it, the mini-readme, a
 download, install, and the watch toggle). *Ask the network* re-runs the lookup
 wide instead of answering from what this node already holds.
 
-### Publisher keys, and handing one to somebody else
+### Publisher keys
 
-Below the publishing form, two cards say what this node can sign with and who
-else it has been shared with. **Publisher keys held here** lists each key by id
-and label, whether it was made here or received and from whom, and lets an
-operator create one, adopt an existing file by path, or forget one. The publish
-form then picks a signer — this node's identity, or one of those keys, in which
-case it asks for that file's passphrase at the moment of signing and keeps it
+**Publisher keys held here** lists each key by id and label and whether it was made here
+or received, and lets an operator create one, adopt an existing file by path, or forget
+one. The publish form then picks a signer — this node's identity, or one of those keys,
+in which case it asks for that file's passphrase at the moment of signing and keeps it
 nowhere.
-
-**Sharing a key** is the handover: choose a key, name the node to give it to,
-unlock it, confirm. Nothing secret leaves at that point — the offer only says "I
-hold this key and I offer it to you", signed *by the key itself* so the claim is
-not free. On the other side the offer appears with its id, who sent it, what
-they call it and how long it stands; *Accept* asks for a passphrase of the
-recipient's own choosing and a confirmation, and *Refuse* drops it silently. The
-secret travels only after that acceptance, sealed to a key the acceptance
-carried, which is why a human saying yes is not a check but the thing that makes
-the transfer possible at all. The three messages and their signatures:
-[`../Updates/guide`](../Updates/guide).
 
 ### Restarting on demand (Settings → Restart)
 

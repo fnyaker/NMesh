@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from ... import update_service
 from ...config import UPDATE_MODES
+from .. import said
 from ..context import on_loop
 from ..errors import ControlError
 from ..params import MAX_ID_HEX, param
@@ -85,11 +86,17 @@ class UpdatesModule:
             raise ControlError("bad_request", "confirmation required")
 
     def op_status(self) -> dict:
-        return self._ask("status")
+        """The service's own document, with what each of its sentences is
+        (`said`, `src/control/said.py`) for a page in another language."""
+        found = said.beside(self._ask("status"), "reason", "blocked_reason")
+        found["available"] = said.beside(found["available"], "reason")
+        found["error"] = said.beside(found["error"], "reason")
+        found["refused"] = said.rows(found["refused"], "reason")
+        return found
 
     def op_check(self) -> dict:
         self._ask("check", timeout=_CHECK)
-        return self._ask("status")
+        return self.op_status()
 
     def op_install(self, version: str, confirm: bool, unsigned: bool) -> dict:
         self._confirmed(confirm)

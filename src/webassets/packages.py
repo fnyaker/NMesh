@@ -20,20 +20,21 @@ channel nobody can vouch for.
 2. **What it says about itself.** The few signed lines a publisher wrote: the
    only description available before anything is fetched, so it is shown before
    any button.
-3. **What else agrees.** How many publishers have signed a package carrying the
-   same *code* — documentation excluded, so different release notes do not
-   break agreement. Every publisher of it, which is **not** the quorum's
-   number: that one counts only the keys this operator chose, and it is printed
-   beside the box that spends it. One word over both quantities is how the card
-   came to read "2" above a row reading "0 of 1".
+3. **Who else signed it.** How many publishers have signed a package carrying
+   the same *code* — documentation excluded, so different release notes do not
+   hide it.
 4. **What you can do.** Download it to open by hand, install it, watch it. In
    that order, because reading before running is the whole argument for showing
    a download button at all.
 
+NMesh itself is found and read here like any package, and never installed from
+here: what replaces the program is a signed version, in Settings, Updates
+(``Docs/Architecture/updates.md``).
+
 The numbers behind all that — who signed it, who holds it, when it was said, how
-many publishers agree, how many keys an unattended install waits for — are for
-expert mode (``.only-expert``). What stays on the simple card is what it is, what
-its author says, whether its key is trusted here, and what can be done.
+many publishers signed the same code — are for expert mode (``.only-expert``).
+What stays on the simple card is what it is, what its author says, whether its
+key is trusted here, and what can be done.
 
 Mounted by the console (Updates and Apps), by the node view, and served at
 ``/package#<id>`` for the window or tab an operator may prefer — the same rule
@@ -87,9 +88,6 @@ CSS = """
   background:var(--surface-2)}
 /* One line, label then box: the label is four words, and as a `.field` it
    wrapped to three lines and pulled the checkboxes out of alignment. */
-.pkg-quorum{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-2);
-  font-size:var(--fs-sm);white-space:nowrap}
-.pkg-quorum input{width:5em}
 /* Every line under the controls takes the whole row. "1 of 2" is short enough
    to sit in the gap beside the last checkbox, where it reads as that
    checkbox's label rather than as the count it is. */
@@ -218,9 +216,6 @@ const PACKAGES = {
       [t("pkg.held_by"), '<code class="inline">' + esc(shortId(row.node_id)) + "</code>"],
       [t("pkg.announced"), esc(Number.isFinite(row.ts) ? fmtAgo(Date.now() / 1000 - row.ts) : "—")],
       // Every publisher of this same code, forks under another name excluded.
-      // Not the quorum's number: that one counts only the keys this operator
-      // chose, it lives beside the box that spends it, and calling both of them
-      // "agreeing" is how this card came to read 2 above a row reading 0 of 1.
       [t("pkg.publishers_of_this_code"), esc(row.attesters)],
     ];
     return '<div class="pkg-card" data-pkg-id="' + esc(row.id) + '">' +
@@ -250,18 +245,15 @@ const PACKAGES = {
     const said = [];
     if(row.equivocated) said.push('<p class="msg error">' + esc(t("pkg.conflict_explained")) + "</p>");
     const why = !row.published ? "pkg.passed_on_explained"
-      : row.trusted ? ""
-      : row.kind === "core" ? "pkg.program_needs_the_key" : "pkg.app_needs_no_key";
+      : row.kind === "core" || row.trusted ? "" : "pkg.app_needs_no_key";
+    if(row.kind === "core") said.push("<p>" + esc(t("pkg.program_elsewhere")) + "</p>");
     if(why) said.push('<p class="muted small">' + esc(t(why)) + "</p>");
     return said.join("");
   },
 
-  // Which of the two acts is the primary one is the whole design here. Nothing
-  // signed by an unpinned key may replace this node's program, so for node
-  // software the pin *is* the button and Install comes after it. An app needs
-  // no pin to be installed by hand — a person pressed it — so Install stays
-  // primary and the pin sits beside it, for the operator who wants a version
-  // of it to land without being asked.
+  // An app needs no trusted key to be installed by hand — a person pressed it —
+  // so Install is primary and the key sits beside it, for whoever wants its next
+  // versions to land without being asked.
   actionsHTML(row, opts){
     const buttons = [];
     // Downloading works off any copy: the bytes are content-addressed and the
@@ -273,45 +265,30 @@ const PACKAGES = {
     // It is a button on the channel now, like everything else here.
     buttons.push('<button data-pkg-act="download">' + icon("arrowDown") +
       esc(t("pkg.download")) + "</button>");
-    const core = row.kind === "core";
-    if(core && !row.trusted)
-      buttons.push('<button class="primary" data-pkg-act="trust"' +
-        (row.published ? "" : " disabled") + ">" + esc(t("pkg.trust_its_key")) + "</button>");
-    else
+    if(row.kind !== "core"){
       buttons.push('<button class="primary" data-pkg-act="install">' +
         esc(t("pkg.install")) + "</button>");
-    if(!core && row.published && !row.trusted)
-      buttons.push('<button data-pkg-act="trust">' + esc(t("pkg.trust_its_key")) + "</button>");
+      if(row.published && !row.trusted)
+        buttons.push('<button data-pkg-act="trust">' + esc(t("pkg.trust_its_key")) + "</button>");
+    }
     if(!opts.hideOpen)
       buttons.push('<button data-pkg-act="page">' + esc(t("pkg.open_on_its_own")) + "</button>");
     return '<div class="pkg-actions">' + buttons.join("") + "</div>";
   },
 
-  // The toggle, the two settings it governs, and how far this code already
-  // agrees with itself. The state is the node's: `row.subscription` is what it
-  // holds for this *package*, so the box is ticked on whichever copy of it an
-  // operator opens.
+  // The state is the node's: `row.subscription` is what it holds for this
+  // *package*, so the box is ticked on whichever copy of it an operator opens.
   watchHTML(row, opts){
-    if(opts.hideWatch) return "";
     const sub = row.subscription || null;
-    const quorum = sub ? sub.quorum : 1;
-    const enough = row.agreeing >= row.needed;
-    // How far the code is from the number asked for. Shown to everybody while it
-    // holds an automatic install back, which is the moment it explains something.
-    const waits = !!(sub && sub.auto) && !enough;
+    // Followed by an older version of this page: it can still be stopped.
+    if(opts.hideWatch || row.kind === "core" && !sub) return "";
     return '<div class="pkg-watch">' +
       '<label class="check"><input type="checkbox" data-pkg-act="watch"' +
         (sub ? " checked" : "") + "><span>" + esc(t("pkg.follow_new_versions")) + "</span></label>" +
-      '<label class="check"><input type="checkbox" data-pkg-act="auto"' +
+      (row.kind === "core" ? "" :
+        '<label class="check"><input type="checkbox" data-pkg-act="auto"' +
         (sub && sub.auto ? " checked" : "") + (sub ? "" : " disabled") +
-        "><span>" + esc(t("pkg.install_them_without_asking")) + "</span></label>" +
-      '<label class="pkg-quorum only-expert"><span>' + esc(t("pkg.signing_keys_that_must_agree")) +
-        '</span><input type="number" min="1" max="8" data-pkg-act="quorum" value="' +
-        esc(quorum) + '"' + (sub ? "" : " disabled") + "></label>" +
-      (sub ? '<p class="small' + (waits ? "" : " muted only-expert") + '">' +
-        esc(t(waits ? "pkg.keys_agreeing_waits" : "pkg.keys_agreeing",
-              {have: row.agreeing, needed: row.needed})) + "</p>" : "") +
-      '<p class="muted small only-expert">' + esc(t("pkg.agreement_explained")) + "</p></div>";
+        "><span>" + esc(t("pkg.install_them_without_asking")) + "</span></label>") + "</div>";
   },
 
   // -- acting on a card ----------------------------------------------------
@@ -420,11 +397,12 @@ const PACKAGES = {
     // these, and reading `.checked` off nothing throws inside a handler.
     const card = element.querySelector(".pkg-card");
     const box = card && card.querySelector('[data-pkg-act="auto"]');
-    const field = card && card.querySelector('[data-pkg-act="quorum"]');
     const auto = !!(box && box.checked);
-    const quorum = parseInt((field && field.value) || "1", 10) || 1;
     const {ok, error} = await this.op("packages.subscribe",
-                                      {record:row.id, on:true, auto, quorum});
+                                      {record:row.id, on:true, auto,
+      // Asked for elsewhere (`nmeshctl`, an older page), and not to be lowered here.
+      ...(row.subscription && row.subscription.quorum > 1
+        ? {quorum: row.subscription.quorum} : {})});
     if(!ok){
       this.takeBack(element);
       setMessage("pkg-status", error || t("pkg.could_not_save"), true);
@@ -434,57 +412,36 @@ const PACKAGES = {
     await this.repaint(element);
   },
 
-  // What a pin *means* follows the record it is made from, and the node decides
-  // that — the page only has to say it. Pinning from an app is a party to that
-  // app; pinning from node software is somebody who may replace this program.
-  // One dialog that said the second sentence over both would have been asking
-  // for the machine on an app's page.
+  // A key taken from an app is accepted for that app alone, never for the program.
   async trust(row, element){
-    const core = row.kind === "core";
     const agreed = await confirmAction({
       title:t("pkg.trust_the_key_that_signed", {name: row.name}),
       confirmLabel:t("pkg.trust_this_key"),
-      danger:core,
-      body:'<p class="muted small">' +
-        esc(t(core ? "pkg.trust_program_explained" : "pkg.trust_app_explained")) + "</p>" +
+      body:'<p class="muted small">' + esc(t("pkg.trust_app_explained")) + "</p>" +
         '<div class="kv"><div>' + esc(t("pkg.signing_key")) + '</div><div><code class="inline">' +
-        esc(row.signer_id || "") + "</code></div></div>" +
-        // Ticked: trusting a key for this node's code is deciding to run what
-        // it signs, and a node is meant to keep itself current once that is
-        // decided — every release still has to be newer, verify byte for
-        // byte, import before the restart, and stay up after it or be put
-        // back. Unticking keeps installs a press each.
-        (core ? '<label class="check"><input id="pkg-pin-auto" type="checkbox" checked>' +
-          "<span>" + esc(t("pkg.install_its_versions_by_itself")) + "</span></label>" +
-          '<p class="muted small">' + esc(t("pkg.put_back_if_it_fails")) + "</p>"
-          : ""),
+        esc(row.signer_id || "") + "</code></div></div>",
     });
     if(!agreed) return;
-    const auto = !!($("pkg-pin-auto") || {}).checked;
-    const {ok, error} = await this.op("packages.trust",
-                                      {record:row.id, confirm:true, auto});
+    const {ok, error} = await this.op("packages.trust", {record:row.id, confirm:true});
     if(!ok){ setMessage("pkg-status", error || t("pkg.could_not_save"), true); return; }
     toast(t("pkg.pinned", {signer_id: shortId(row.signer_id)}), "ok");
     await this.repaint(element);
   },
 
   async install(row, element){
-    const core = row.kind === "core";
     const others = Number(row.attesters) || 0;
     const agreed = await confirmAction({
       title:t("pkg.install_name", {name: row.name, version: row.version}),
-      danger:core,
       confirmLabel:t("pkg.install"),
       body:(row.equivocated ? '<p class="msg error">' + esc(t("pkg.conflict_explained")) + "</p>" : "") +
         '<p class="muted small">' +
-        esc(t(core ? "pkg.install_program_explained" : "pkg.install_app_explained")) + "</p>" +
+        esc(t("pkg.install_app_explained")) + "</p>" +
         '<p class="muted small">' + esc(others > 1
           ? t("pkg.signed_by_several", {count: others}) : t("pkg.signed_by_one")) + "</p>",
     });
     if(!agreed) return;
     setMessage("pkg-status", t("pkg.fetching_and_verifying"));
-    const {ok, error, data} = await this.op("packages.install",
-                                            {record:row.id, confirm:true});
+    const {ok, error} = await this.op("packages.install", {record:row.id, confirm:true});
     if(!ok){
       setMessage("pkg-status", error || t("pkg.install_failed"), true);
       return;
@@ -492,8 +449,7 @@ const PACKAGES = {
     toast(t("pkg.installed", {name: row.name, version: row.version}), "ok");
     // Said last: a repaint draws the card with an empty status line.
     await this.repaint(element);
-    setMessage("pkg-status", t(data.restarting
-      ? "pkg.installed_restarting" : "pkg.installed", {name: row.name, version: row.version}));
+    setMessage("pkg-status", t("pkg.installed", {name: row.name, version: row.version}));
   },
 };
 

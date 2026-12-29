@@ -12,7 +12,7 @@ import re
 
 import pytest
 
-from src import app_perms, app_registry, config, power
+from src import app_perms, app_registry, config, power, update_service
 from src.behaviour import RULES
 from src.control import said
 from src.transports.manager import TransportManager
@@ -36,6 +36,23 @@ LEFT = {
     # The credential file exists and is unreadable: said on the machine itself.
     "x exists but cannot be read (x). Refusing to replace it — reset the password "
     "deliberately if that is what you want.",
+}
+
+
+# The same, for what replaces the program.
+LEFT_UPDATES = {
+    # A slice out of its turn: refused to the program that sends them.
+    "this is not the next slice (x so far)",
+    # `boot.py` run by hand, or by `install.sh`: said in that terminal.
+    "x is not a file that can be read",
+    "x cannot be read",
+    "x holds no NMesh",
+    "x/start.sh is the one of an installation: install from a fresh copy of NMesh",
+    "x is older than x: to go back, roll back",
+    "x holds no NMesh to take over",
+    "the installation has no virtualenv to take over",
+    # A file of the package itself, by its name.
+    "x is too large",
 }
 
 
@@ -107,7 +124,29 @@ def _told():
         yield rule.summary
 
 
+def _of_updates():
+    """Every reason an update, its trial or its keys can end with."""
+    yield from update_service.REASONS.values()
+    for path, *names in (("src/update_service.py", "UpdateProblem"),
+                         ("src/boot.py", "UpdateError"),
+                         ("src/release_transfer.py", "TransferError"),
+                         ("src/release_keys.py", "KeyFileError")):
+        for call in _calls(path, *names):
+            for argument in call.args:
+                yield from _arms(argument)
+    for call in _calls("src/update_service.py", "_tell"):
+        if ast.unparse(call.args[0]) == "'error'":      # the others only reach the log
+            yield from _arms(call.args[1])
+    for call in _calls("src/boot.py", "_refuse"):
+        yield from _arms(call.args[2])
+
+
 class TestEverySentenceHasAName:
+    def test_a_reason_about_an_update(self):
+        found = set(_of_updates()) - {"stopped"}      # the node is leaving
+        assert len(found) > 45, "the source is no longer read"
+        assert {text for text in found if said.of(text) is None} == LEFT_UPDATES
+
     def test_a_refusal(self):
         found = set(_refusals())
         assert len(found) > 80, "the source is no longer read"

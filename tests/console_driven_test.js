@@ -92,6 +92,16 @@ const machine = (n, more) => ({id: id(n), pseudo: 'm' + n, authenticated_id: id(
   transport: 'tcp', address_status: [{uri: 'tcp://192.0.2.7:9', outcome: 'refused',
     detail: 'said no', ago: 4, ms: 3}],
   link: link(1), links: [link(1), link(2)], quality, ...more});
+// `updates.status` (`Docs/Architecture/updates.md`), of a machine that runs 0.5.0.
+const OFFER = (more) => ({version: '0.5.1', notes: '', source: 'github', unsigned: false,
+  signers: [{key_id: id(1), name: 'Ada', accepted: true}, {key_id: id(9), name: '', accepted: false}],
+  can_install: true, why: '', reason: '', ...more});
+const UPDATES = (more) => ({version: '0.5.0', state: 'proven', reason: '', previous: '0.4.9',
+  can_rollback: true, mode: 'manual', owner: 'node', can_restart: true, available: null,
+  refused: [], progress: null, busy: '', error: null, blocked: '', blocked_reason: '',
+  checked_at: 0, run: 'aaaa', ...more});
+// Asked of the machine under test they are refused: nothing installs versions there.
+const UPDATED = {'updates.keys': {}, 'updates.status': {}};
 function everything(op, result){
   if(op === 'node.state') return Object.assign(result, {
     link_count: 3, node_count: 2, relay_capable: true,
@@ -137,8 +147,14 @@ function everything(op, result){
   if(op === 'node.list') return {items: [machine(1), machine(2, {pseudo: ''})], total: 45};
   if(op === 'keys.overview') return {
     keys: [{id: id(1), label: 'team', origin: 'given', from: id(2), created: 3}],
-    incoming: [{offer_id: 'o1', key_id: id(3), from: id(4), label: 'theirs', expires_in: 60}],
-    outgoing: [{offer_id: 'o2', key_id: id(3), to: id(4), label: 'ours', expires_in: 60}]};
+    incoming: [], outgoing: []};
+  if(op === 'updates.keys') return {keys: [
+    {key_id: id(1), name: 'Ada', from: 'release'}, {key_id: id(2), name: 'Bob', from: 'operator'},
+    {key_id: id(3), name: '', from: 'operator'}]};
+  if(op === 'updates.status') return UPDATES({state: 'rolled_back', reason: 'odd',
+    refused: [{version: '0.5.1', reason: 'odd', at: 1}], blocked: 'x', blocked_reason: 'odd',
+    error: {code: 'install', reason: 'odd', at: 1},
+    available: OFFER({notes: 'news', why: 'x', reason: 'odd', can_install: true})});
   if(op === 'releases.overview') return Object.assign(result, {
     publisher_key: 'key', check_minutes: 5, updatable: false, reason: 'read-only',
     subscriptions: [{record: 'r1', name: 'tool', publisher: id(1), publisher_name: 'p', kind: 'app',
@@ -205,7 +221,7 @@ const APPS = {
 const SCENARIOS = {
   // S67. Whatever a driven machine says is text, on every screen.
   async hostile(page){
-    Object.assign(far.answer, APPS);
+    Object.assign(far.answer, APPS, UPDATED);
     let round = false;
     await page.route('**/api/store/installed**', (route) => route.fulfill({json: poison(
       {total: 1, items: [{app_id: 'zz', name: 'tool', version: '1', publisher: id(1),
@@ -271,7 +287,7 @@ const SCENARIOS = {
   // A14. What was typed, shown or said about one machine stays with it.
   async left(page){
     await goFar(page);
-    const secrets = {'advanced/publishing': ['key-pass', 'share-pass', 'share-node'],
+    const secrets = {'advanced/publishing': ['key-pass', 'key-path', 'program-key-text'],
                      'settings': ['pw-current', 'pw-new', 'pseudo-input'],
                      'machines/add/use': ['tk-in', 'cx-reply-in'],
                      'advanced/trust': ['revoke-node']};
@@ -506,10 +522,11 @@ const SCENARIOS = {
 
   // A17, A19. A success is said after the node said yes, and never otherwise.
   async refused(page){
-    far.edit = (op, result) => ['node.state', 'keys.overview', 'releases.overview'].includes(op)
+    Object.assign(far.answer, UPDATED);
+    far.edit = (op, result) => ['node.state', 'updates.keys', 'updates.status'].includes(op)
       ? everything(op, result) : null;
-    ['trust.accept_change', 'trust.forgive', 'trust.untrust', 'trust.revoke', 'keys.accept',
-     'keys.refuse', 'alerts.ack', 'alerts.drop', 'network.balance', 'node.restart',
+    ['trust.accept_change', 'trust.forgive', 'trust.untrust', 'trust.revoke',
+     'updates.untrust', 'alerts.ack', 'alerts.drop', 'network.balance', 'node.restart',
      'packages.subscribe', 'releases.unpin', 'releases.pin', 'pseudo.set', 'trace.set']
       .forEach((op) => { far.refuse[op] = 'garage says no to ' + op; });
     await goFar(page);
@@ -532,7 +549,7 @@ const SCENARIOS = {
     await answered('that was me', 'advanced/trust', '[data-accepted]', 'trust.accept_change');
     await answered('clear a complaint', 'advanced/trust', '[data-forgive]', 'trust.forgive');
     await answered('stop trusting', 'advanced/trust', '#roots-list button, #root-list button', 'trust.untrust');
-    await answered('refuse a key', 'advanced/publishing', '[data-key-refuse]', 'keys.refuse');
+    await answered('a signing key', 'advanced/publishing', '[data-program-key]', 'updates.untrust');
     await answered('an alert seen', 'home', '[data-alert-ack]', 'alerts.ack');
     await answered('restart', 'settings', '[data-part="restart"] button', 'node.restart');
     await answered('a trace', 'advanced/diagnostics', '#trace-start', 'trace.set');
@@ -692,6 +709,167 @@ const SCENARIOS = {
   },
 
   // A restart is waited for, and the page comes back by itself.
+  // Installing, going back and who may sign: each asks, names what and where, and
+  // says how it ended rather than how it was hoped to.
+  async updating(page){
+    let doc = UPDATES({available: OFFER()}), uptime = 500;
+    far.edit = (op, result) => op === 'updates.status' ? doc
+      : op === 'updates.check' ? doc
+      : op === 'node.state' ? Object.assign(result, {uptime, can_restart: true}) : null;
+    far.answer['updates.status'] = far.answer['updates.check'] = {};
+    await goFar(page);
+    await page.evaluate(() => { RETURNING.EVERY = 100; UPDATE.EVERY = 100; });
+    await at(page, 'settings');
+    const card = () => text(page, '[data-part="update"]');
+    const until = (words) => page.waitForFunction((wanted) =>
+      document.querySelector('[data-part="update"]').innerText.includes(wanted), words)
+      .then(() => true, () => false);
+    check('the version on offer', await until('Version 0.5.1 is available. Signed by Ada.'), await card());
+    check('one sentence for the version here', (await card()).includes('NMesh 0.5.0 is installed and works.'));
+
+    // Refused: its reason, and nothing that reads like it is under way.
+    far.refuse['updates.install'] = 'an update is already under way';
+    await page.click('#update-apply');
+    const question = await text(page, '#confirm-dialog');
+    check('the question names the version and the machine',
+          question.includes('0.5.1') && question.includes('garage'), question);
+    check('and who signed', question.includes('Signed by Ada'), question);
+    await page.click('#confirm-cancel');
+    check('no is no', sent('updates.install').length === 0);
+    await page.click('#update-apply');
+    await page.click('#confirm-ok');
+    check('a refusal is said', await until('an update is already under way'), await card());
+    check('and is not a success', !/Downloading|preparing|restarting/.test(await card()) &&
+          !(await page.locator('#return-bar').isVisible()), await card());
+
+    // Accepted: progress, the restart, and the page back on its own.
+    delete far.refuse['updates.install'];
+    far.answer['updates.install'] = {ok: true, installing: '0.5.1'};
+    const asked = sent('updates.install').length;
+    await page.click('#update-apply');
+    doc = UPDATES({busy: 'download', progress: {done: 25, total: 100}, available: OFFER()});
+    await page.click('#confirm-ok');
+    check('how far it is', await until('Downloading the new version… 25%'), await card());
+    check('and nothing else to press meanwhile', !(await page.locator('#update-apply').isVisible()) &&
+          !(await page.locator('#update-back').isVisible()));
+    const request = sent('updates.install')[asked];
+    check('the request names the version', request.params.version === '0.5.1' &&
+          request.params.confirm === true && !('unsigned' in request.params), request);
+    doc = UPDATES({busy: 'install'});
+    check('then prepared', await until('Checking and preparing'), await card());
+    doc = UPDATES({busy: 'restart'});
+    await page.waitForFunction(() => !$('return-bar').hidden);
+    check('it waits by name', /garage.* is restarting/.test(await text(page, '#return-bar')),
+          await text(page, '#return-bar'));
+    doc = UPDATES({run: 'bbbb', state: 'rolled_back', reason: 'it never got back on the mesh',
+      said: {reason: {cause: 'up_no_network', with: {}}},
+      refused: [{version: '0.5.1', reason: 'it never got back on the mesh', at: 1}]});
+    uptime = 1;
+    check('it came back as it was, and says why', await until(
+      'Version 0.5.1 was taken off and NMesh 0.5.0 put back. It never found the network again.'),
+      await card());
+    check('drawn as a problem', await page.locator('#update-state.error').count() === 1);
+
+    // Going back.
+    far.answer['updates.rollback'] = {ok: true, version: '0.4.9'};
+    await page.click('#update-back');
+    const back = await text(page, '#confirm-dialog');
+    check('going back asks, by name', back.includes('Go back to version 0.4.9 on') &&
+          back.includes('garage'), back);
+    await page.click('#confirm-cancel');
+    check('and no is no there too', sent('updates.rollback').length === 0);
+
+    // Signed by nobody: said twice, and asked for by name.
+    doc = UPDATES({available: OFFER({signers: [], unsigned: true, why: 'unsigned', reason: 'x'})});
+    await page.click('#update-check');
+    check('nobody signed it', await until('Nobody has signed it.'), await card());
+    await page.click('#update-apply');
+    check('the question says what that means',
+          (await text(page, '#confirm-dialog')).includes('No signature vouches') &&
+          await page.locator('#confirm-ok.danger').count() === 1, await text(page, '#confirm-dialog'));
+    const last = sent('updates.install').length;
+    await page.click('#confirm-ok');
+    await page.waitForTimeout(200);
+    check('and the request says so', (sent('updates.install')[last] || {params: {}}).params.unsigned === true);
+    doc = UPDATES({available: OFFER({can_install: false, why: 'no_key',
+      reason: 'no key this node accepts has signed this release',
+      signers: [{key_id: id(9), name: '', accepted: false}]})});
+    await page.click('#update-check');
+    check('a version nobody accepted signed is not offered',
+          await until('Signed only with keys this machine does not accept') &&
+          !(await page.locator('#update-apply').isVisible()), await card());
+
+    // On its own, or not: the switch shows what the node holds.
+    far.refuse['updates.mode'] = 'no';
+    await page.click('#update-auto');
+    await page.waitForTimeout(300);
+    check('a refused switch goes back', !(await page.isChecked('#update-auto')));
+    check('it was asked for', sent('updates.mode')[0].params.mode === 'auto');
+    check('and its text says what it takes', (await card()).includes('two different people'));
+
+    // A key that may sign the program.
+    far.answer['updates.keys'] = {keys: [{key_id: id(1), name: 'Ada', from: 'release'}]};
+    far.answer['updates.trust'] = {ok: true, key_id: id(2)};
+    await at(page, 'advanced/publishing');
+    await page.fill('#program-key-text', '{"name": "Bob", "key": "abcd"},');
+    await page.click('#program-key-go');
+    const key = await text(page, '#confirm-dialog');
+    check('a key asks, by name', key.includes('signed by Bob') && key.includes('garage') &&
+          key.includes('full control'), key);
+    await page.click('#confirm-ok');
+    await page.waitForFunction((wanted) => $('program-key-status').textContent.includes(wanted), id(2));
+    check('the line of its owner is enough', sent('updates.trust')[0].params.key === 'abcd' &&
+          sent('updates.trust')[0].params.name === 'Bob');
+    check('the one that comes with it stays', await page.locator('[data-program-key]').count() === 0);
+    doc = UPDATES({owner: 'system'});
+    await page.evaluate(() => refreshProgramKeys());
+    check('where root holds them, nothing to fill in',
+          !(await page.locator('#program-key-add').isVisible()) &&
+          (await text(page, '#program-key-root')).includes('sudo nmeshctl keys'));
+  },
+
+  // A machine still at 0.4: no `updates`, and its own way kept for it.
+  async older(page){
+    let can = true, uptime = 500;
+    far.edit = (op, result) => {
+      if(op === 'node.state') return Object.assign(result, {version: '0.4.90', uptime});
+      if(op !== 'control.catalogue') return null;
+      result.modules = result.modules.filter((entry) =>
+        entry.module !== 'updates' && (can || entry.module !== 'releases'));
+      return result;
+    };
+    far.answer['releases.check'] = {available: true, can_apply: true, latest: '0.5.0', current: '0.4.90',
+                                    notes: 'news', source: 'release'};
+    far.answer['releases.apply'] = {ok: true, applied: '0.5.0', restarting: true};
+    await goFar(page);
+    await page.evaluate(() => { RETURNING.EVERY = 100; });
+    await at(page, 'settings');
+    const card = () => text(page, '[data-part="update"]');
+    await page.waitForFunction(() => $('update-state').textContent.includes('the old way'));
+    check('no switch it does not have', !(await page.locator('#update-auto-row').isVisible()));
+    await page.click('#update-check');
+    await page.waitForSelector('#update-apply:not([hidden])');
+    check('what it found', (await card()).includes('Version 0.5.0 is available.'), await card());
+    await page.click('#update-apply');
+    check('named too', (await text(page, '#confirm-dialog')).includes('Install version 0.5.0 on') &&
+          (await text(page, '#confirm-dialog')).includes('garage'));
+    await page.click('#confirm-ok');
+    await page.waitForFunction(() => !$('return-bar').hidden);
+    check('asked the way it knows', sent('releases.apply')[0].params.version === '0.5.0' &&
+          sent('releases.apply')[0].params.confirm === true);
+    check('and not another', !far.asked.some((call) => String(call.op).startsWith('updates.')));
+    uptime = 1;
+    await page.waitForFunction(() => $('return-bar').hidden);
+    await at(page, 'advanced/publishing');
+    check('no list of keys it has not', !(await page.locator('#program-keys').isVisible()));
+    can = false;
+    await page.evaluate((node) => { CONTEXT.set(node, 'attic', ['manage']); }, OTHER);
+    await at(page, 'settings');
+    await page.waitForFunction(() => $('update-state').textContent.includes('on the machine itself'));
+    check('nothing to press where nothing would answer',
+          !(await page.locator('#update-check').isVisible()));
+  },
+
   async returning(page){
     far.local = true;
     let uptime = 500;

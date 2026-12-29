@@ -1,11 +1,36 @@
 """
-Advanced, Publishing: updates that come from the mesh instead of the project's
-site, whose signature this node accepts, and signing things of its own.
+Advanced, Publishing: whose signature may replace this node's program, packages
+that come from the mesh, and signing things of its own.
 """
 
-HTML = """        <article class="card">
-          <div class="card-head"><div class="grow"><h2 data-i18n="console.updates_from_the_mesh">Updates from the network</h2>
-            <div class="sub" data-i18n="console.updates_from_the_mesh_what">Another machine can hand out a new version, without any website. Ask for it by name and check who signed it.</div></div>
+HTML = """        <article class="card" id="program-keys" hidden>
+          <div class="card-head"><div class="grow"><h2 data-i18n="console.program_keys">Who may sign NMesh</h2>
+            <div class="sub" data-i18n="console.program_keys_what">The keys whose signature this machine accepts on a new version of NMesh</div></div></div>
+          <div class="card-body stack">
+            <p class="muted small" data-i18n="console.program_keys_weight">Whoever holds one of these keys can offer a version that replaces the program of this machine, and you decide. Two of them together can do it without asking, if automatic updates are on.</p>
+            <div class="table-wrap">
+              <table><thead><tr><th data-i18n="fleet.name">Name</th><th data-i18n="console.fingerprint">Fingerprint</th><th data-i18n="console.where_it_came_from">Where it came from</th><th></th></tr></thead>
+                <tbody id="program-key-rows"></tbody></table>
+            </div>
+            <p id="program-key-empty" class="empty" hidden data-i18n="console.program_keys_none">No key is accepted, so nothing can be checked: a new version is only installed if you ask for it.</p>
+            <p id="program-key-root" class="muted small" hidden><span data-i18n="console.program_keys_root">On this machine only the administrator changes these keys. Run there:</span> <code class="inline" translate="no">sudo nmeshctl keys add</code></p>
+            <div id="program-key-add" class="stack" hidden>
+              <div class="form-grid">
+                <label class="field"><span data-i18n="fleet.name">Name</span>
+                  <input id="program-key-name" maxlength="64" autocomplete="off" spellcheck="false"></label>
+                <label class="field"><span data-i18n="console.public_key">Public key</span>
+                  <input id="program-key-text" class="mono" autocomplete="off" spellcheck="false">
+                  <span class="hint" data-i18n="console.program_key_hint">Paste the key, or the whole line its owner gave you. Get it from them directly.</span></label>
+              </div>
+              <div class="btn-row"><button id="program-key-go" data-i18n="console.program_key_accept">Accept this key</button></div>
+            </div>
+            <p id="program-key-status" class="msg" role="status"></p>
+          </div>
+        </article>
+
+        <article class="card">
+          <div class="card-head"><div class="grow"><h2 data-i18n="console.updates_from_the_mesh">Packages from the network</h2>
+            <div class="sub" data-i18n="console.updates_from_the_mesh_what">Another machine can hand out an app, without any website. Ask for it by name and check who signed it.</div></div>
             <button id="pkg-wide" data-i18n="console.ask_the_network" title="Search the whole network, not just what this machine already has" data-i18n-attr="title:console.ask_the_network_not_just_what_this">Search the network</button></div>
           <div class="card-body stack">
             <p id="update-standing" class="msg"></p>
@@ -21,12 +46,11 @@ HTML = """        <article class="card">
             <div class="sub" data-i18n="console.packages_this_node_checks_on_and">Packages this machine checks on, and what it may install alone</div></div></div>
           <div class="card-body stack">
             <div class="table-wrap">
-              <table><thead><tr><th data-i18n="pkg.package">Package</th><th data-i18n="console.signed_by">Signed by</th><th data-i18n="console.agreeing">Agreeing</th>
+              <table><thead><tr><th data-i18n="pkg.package">Package</th><th data-i18n="console.signed_by">Signed by</th>
                 <th data-i18n="console.automatic">Automatic</th><th></th></tr></thead>
                 <tbody id="watch-rows"></tbody></table>
             </div>
             <p id="watch-empty" class="empty" hidden data-i18n="console.nothing_watched">Nothing is followed. Open a package and turn on “Follow new versions”.</p>
-            <p class="muted small" data-i18n="console.agreeing_what">Agreeing counts the keys you chose that signed the very same code. An automatic install waits until as many agree as you asked for.</p>
             <p id="watch-status" class="msg"></p>
           </div>
         </article>
@@ -48,15 +72,11 @@ HTML = """        <article class="card">
             <div class="sub" data-i18n="console.each_key_and_what_its_signature_is">Each key, and what its signature is accepted for</div></div></div>
           <div class="card-body stack">
             <div class="table-wrap">
-              <table><thead><tr><th data-i18n="fleet.name">Name</th><th data-i18n="console.key">Key</th><th data-i18n="console.accepted_for">Accepted for</th>
-                <th data-i18n="console.install_automatically">Install automatically</th>
-                <th data-i18n="console.counts_towards_a_quorum">Counts towards a quorum</th><th></th></tr></thead>
+              <table><thead><tr><th data-i18n="fleet.name">Name</th><th data-i18n="console.key">Key</th><th data-i18n="console.accepted_for">Accepted for</th><th></th></tr></thead>
                 <tbody id="publisher-rows"></tbody></table>
             </div>
             <p id="publisher-empty" class="empty" hidden data-i18n="console.no_key_pinned_this_node_installs">No key accepted — this machine installs nothing from the network on its own. Find a package above and trust the key that signed it.</p>
             <p class="muted small" data-i18n="console.accepted_for_what">A key taken from an app is accepted for that app only. It can never replace this program.</p>
-            <p class="muted small" data-i18n="console.automatic_what">Install automatically lets whoever holds that key replace this program at any time. Choose it only for a key you trust fully.</p>
-            <p class="muted small" data-i18n="console.quorum_what">Counts towards a quorum is weaker: the key only has a say when several of them signed the same release. The setting release_quorum says how many must agree; 0 turns this off.</p>
             <p id="publisher-status" class="msg"></p>
           </div>
         </article>
@@ -82,7 +102,7 @@ HTML = """        <article class="card">
             <div class="btn-row"><button id="key-create" class="primary" data-i18n="console.make_a_key">Make a key</button></div>
             <details><summary class="small" data-i18n="console.already_have_a_key_file">Already have a key file?</summary>
               <div class="stack">
-                <p class="muted small" data-i18n="console.a_key_made_before_this_node_had">Import a key file made elsewhere, or by an older version, to sign with it or give it to somebody from here. Fill in its path and the passphrase above.</p>
+                <p class="muted small" data-i18n="console.a_key_made_before_this_node_had">Import a key file made elsewhere, or by an older version, to sign with it. Fill in its path and the passphrase above.</p>
                 <label class="field"><span data-i18n="console.path_on_this_machine">Path on this machine</span>
                   <input id="key-path" class="mono" autocomplete="off" spellcheck="false"
                          placeholder="/path/to/publisher.key" translate="no"></label>
@@ -90,30 +110,6 @@ HTML = """        <article class="card">
               </div>
             </details>
             <p id="key-status" class="msg"></p>
-          </div>
-        </article>
-
-        <article class="card">
-          <div class="card-head"><div class="grow"><h2 data-i18n="console.sharing_a_key">Sharing a key</h2>
-            <div class="sub" data-i18n="console.handing_one_to_somebody_else_and">Handing one to somebody else, and taking one they offer</div></div></div>
-          <div class="card-body stack">
-            <p class="muted small" data-i18n="console.sharing_what">Whoever holds this key can publish under it, and that cannot be undone. Share it only with a team that publishes one thing together.</p>
-            <p class="muted small" data-i18n="console.the_secret_is_sealed_to_a_key_the">The secret is sealed to a key the other side generates when they accept, so it cannot travel before somebody agrees to receive it, and only they can open it. They choose their own passphrase — never yours.</p>
-
-            <div id="key-offers-in" class="stack"></div>
-
-            <div class="form-grid">
-              <label class="field"><span data-i18n="console.key_to_share">Key to share</span>
-                <select id="share-key"></select></label>
-              <label class="field"><span data-i18n="fleet.node_id">Machine id</span>
-                <input id="share-node" autocomplete="off" spellcheck="false" class="mono" placeholder="who receives it" data-i18n-attr="placeholder:console.who_receives_it"></label>
-              <label class="field"><span data-i18n="console.its_passphrase">Its passphrase</span>
-                <input id="share-pass" type="password" autocomplete="off">
-                <span class="hint" data-i18n="console.yours_to_unlock_the_key_here_it_is">Yours, to unlock the key here. It is not sent.</span></label>
-            </div>
-            <div class="btn-row"><button id="share-go" class="primary" data-i18n="console.offer_this_key">Offer this key</button></div>
-            <p id="share-status" class="msg"></p>
-            <div id="key-offers-out" class="stack"></div>
           </div>
         </article>
 
@@ -162,7 +158,6 @@ JS = r"""
 const faint = (key) => '<span class="muted small">' + esc(t(key)) + "</span>";
 function watchRowHTML(row){
   const pkg = row.package || {};
-  const enough = row.agreeing >= row.quorum;
   return '<tr><td><strong>' + esc(row.name) + "</strong>" +
     (pkg.version ? '<div class="tiny muted">' + esc(pkg.version) + "</div>" : "") +
     // Three states, not two: no record held here yet, a record from a node that
@@ -172,13 +167,6 @@ function watchRowHTML(row){
     '</td><td>' + (pkg.signer_id
       ? "<code>" + esc(shortId(pkg.signer_id)) + "</code>"
       : faint(pkg.id ? "console.signer_not_stated" : "console.nothing_held_yet")) + "</td>" +
-    // The label and the number are one claim: "2 of 3" is how many keys this
-    // operator chose — endorsed, or the pin this release sits under — have
-    // signed the same code, out of how many they asked to agree. A subscription
-    // watches a package, so there is no one publisher to name in the row, only
-    // whoever has signed the version it currently sees.
-    "<td>" + esc(t("console.agreeing_of", {agreeing: row.agreeing, quorum: row.quorum})) +
-    (enough ? "" : " " + badge(t("console.held_back"), "warn")) + "</td>" +
     "<td>" + (row.auto ? badge(t("console.yes"), "ok") : faint("console.no")) + "</td>" +
     // Open takes the **record** id, Stop the **subscription** id, and both are
     // forty hex characters with nothing about them saying which. Opening
@@ -193,9 +181,6 @@ function watchRowHTML(row){
 }
 const keyName = (entry) => entry.name || entry.label || shortId(entry.id);
 function publisherRowHTML(entry){
-  const box = (attr, on, label) => '<label class="check"><input type="checkbox" role="switch" ' +
-    attr + '="' + esc(entry.id) + '"' + (on ? " checked" : "") +
-    '><span class="sr-only">' + esc(t(label)) + "</span></label>";
   return '<tr><td>' + (entry.name ? esc(entry.name) : faint("console.unnamed")) +
     "</td><td><code>" + esc(shortId(entry.id)) + "</code></td>" +
     // What this key is accepted for, which the record it was pinned from
@@ -203,22 +188,76 @@ function publisherRowHTML(entry){
     // strongest permission is the one nothing on screen mentions.
     "<td>" + (entry.code
       ? badge(t("console.this_node_s_code"), "warn")
-      : faint("console.apps_signed_by_it")) + "</td><td>" +
-    // No box where there is nothing for it to allow: a scheduled restart is a
-    // statement about node software, and a key that may not carry any has no
-    // automatic install to turn on. A ticked box the node would refuse is
-    // worse than no box.
-    (entry.code ? box("data-auto", entry.auto, "console.install_automatically")
-                : faint("console.does_not_apply")) +
-    "</td><td>" + box("data-endorse", entry.endorsed, "console.counts_towards_a_quorum") +
+      : faint("console.apps_signed_by_it")) +
     '</td><td><button class="sm danger" data-unpin="' + esc(entry.id) + '" data-name="' +
     esc(keyName(entry)) + '">' + esc(t("console.unpin")) + "</button></td></tr>";
 }
-// ---- publisher keys, and handing one over ----------------------------------
-// A private signing key is the one secret this product copies on purpose, so
-// every step is a separate press and the node decides all of them. This file
-// renders what it is told and asks before anything moves.
-let KEYS = {keys:[], incoming:[], outgoing:[]};
+// ---- who may replace this node's program -------------------------------------
+// The keys that come with it, and those added here (`updates.keys`). A machine
+// from before `updates` has no such list, and shows no such card.
+function programKeyHTML(row){
+  const name = row.name || shortId(row.key_id);
+  return "<tr><td>" + esc(name) + '</td><td><code class="key-text">' + esc(row.key_id) +
+    "</code></td><td>" + faint(row.from === "release" ? "console.program_key_shipped"
+                                                      : "console.program_key_added") +
+    '</td><td class="tight">' + (row.from === "release" || PROGRAM_KEYS.byRoot ? ""
+      : '<button class="sm danger" data-program-key="' + esc(row.key_id) + '" data-name="' +
+        esc(name) + '">' + esc(t("console.unpin")) + "</button>") + "</td></tr>";
+}
+const PROGRAM_KEYS = {byRoot: false};
+async function refreshProgramKeys(){
+  const at = CONTEXT.epoch;
+  await CHANNEL.operations();
+  if(at !== CONTEXT.epoch) return;
+  $("program-keys").hidden = !CHANNEL.has("updates.keys");
+  if($("program-keys").hidden) return;
+  try{
+    const [held, status] = await Promise.all([CHANNEL.call("updates.keys"),
+                                              CHANNEL.call("updates.status")]);
+    const keys = held.keys || [];
+    PROGRAM_KEYS.byRoot = status.owner === "system";
+    setHTML("program-key-rows", keys.map(programKeyHTML).join(""));
+    $("program-key-empty").hidden = keys.length > 0;
+    $("program-key-root").hidden = !PROGRAM_KEYS.byRoot;
+    $("program-key-add").hidden = PROGRAM_KEYS.byRoot;
+  }catch(error){
+    if(!isStale(error)) setMessage("program-key-status", isRefused(error) ? error.message
+      : t("console.the_node_did_not_answer"), true);
+  }
+}
+$("program-key-go").addEventListener("click", (event) => withBusy(event.target, async () => {
+  let key = $("program-key-text").value.trim(), name = $("program-key-name").value.trim();
+  // The line `keygen` printed carries both.
+  if(key.startsWith("{")) try{
+    const line = JSON.parse(key.replace(/,$/, ""));
+    key = String(line.key || ""); name = name || String(line.name || "");
+  }catch(_){}
+  if(!key || !name){ setMessage("program-key-status", t("console.program_key_needs"), true); return; }
+  if(!await confirmHere({title: t("console.program_key_accept_q", {name}),
+      lines: [t("console.program_key_accept_what")],
+      confirmLabel: t("console.program_key_accept")})) return;
+  const done = await runQuietly("updates.trust", {key, name, confirm:true},
+                                "program-key-status", t("console.could_not_accept"));
+  if(!done) return;
+  setMessage("program-key-status", t("console.program_key_accepted", {key: done.key_id}));
+  $("program-key-text").value = ""; $("program-key-name").value = "";
+  await refreshProgramKeys();
+}));
+$("program-key-rows").addEventListener("click", async (event) => {
+  const button = event.target.closest("[data-program-key]");
+  if(!button) return;
+  if(!await confirmHere({title: t("console.program_key_remove_q", {name: button.dataset.name}),
+      lines: [t("console.program_key_remove_what")], confirmLabel: t("console.unpin")})) return;
+  await withBusy(button, async () => {
+    if(await runQuietly("updates.untrust", {key_id:button.dataset.programKey, confirm:true},
+                        "program-key-status", t("console.could_not_unpin")))
+      setMessage("program-key-status", t("console.unpinned"));
+    await refreshProgramKeys();
+  });
+});
+
+// ---- publisher keys --------------------------------------------------------
+let KEYS = {keys:[]};
 
 function keyRowHTML(row){
   return "<tr><td>" + (row.label ? esc(row.label) : faint("console.unnamed")) +
@@ -230,48 +269,14 @@ function keyRowHTML(row){
     esc(row.id) + '" data-name="' + esc(keyName(row)) + '">' + esc(t("console.forget")) + "</button></td></tr>";
 }
 
-// An offer is a decision, so it is drawn as one thing to read and two answers —
-// never as a row in a table somebody scrolls past.
-function offerInHTML(row){
-  const fact = (key, value) => "<dt>" + esc(t(key)) + "</dt><dd>" + value + "</dd>";
-  const code = (text) => '<code class="inline">' + esc(text) + "</code>";
-  return '<article class="card"><div class="card-body stack">' +
-    "<p><strong>" + esc(t("console.a_node_offers_a_key")) + "</strong></p>" +
-    '<dl class="kv">' + fact("console.key", code(row.key_id)) +
-    fact("console.offered_by", code(row.from)) +
-    (row.label ? fact("console.they_call_it", esc(row.label)) : "") +
-    fact("console.expires_in", esc(fmtDuration(row.expires_in))) + "</dl>" +
-    '<p class="muted small">' + esc(t("console.accepting_a_key_what")) + "</p>" +
-    '<label class="field"><span>' + esc(t("console.a_passphrase_to_keep_it_under")) + "</span>" +
-    '<input type="password" data-key-pass="' + esc(row.offer_id) + '" autocomplete="new-password">' +
-    '<span class="hint">' + esc(t("console.yours_chosen_here_never_theirs")) + "</span></label>" +
-    '<div class="btn-row"><button class="primary" data-key-accept="' + esc(row.offer_id) +
-    '">' + esc(t("console.accept_the_key")) + '</button><button class="danger" data-key-refuse="' +
-    esc(row.offer_id) + '">' + esc(t("console.refuse")) + "</button></div></div></article>";
-}
-
-function offerOutHTML(row){
-  return '<p class="msg">' + esc(t("console.key_offered_waiting", {key: shortId(row.key_id),
-    node: shortId(row.to), duration: fmtDuration(row.expires_in)})) + "</p>";
-}
-
 let KEYS_FAILED = false;
 async function refreshKeys(){
   try{
     const data = await CHANNEL.call("keys.overview");
-    KEYS = {keys:data.keys || [], incoming:data.incoming || [],
-            outgoing:data.outgoing || []};
+    KEYS = {keys:data.keys || []};
     setHTML("key-rows", KEYS.keys.map(keyRowHTML).join(""));
     $("key-empty").hidden = KEYS.keys.length > 0;
-    // Which offers there are, not how long they have left: a passphrase being
-    // typed under one would go with the redraw.
-    const shape = JSON.stringify(KEYS.incoming.map((row) => row.offer_id));
-    if($("key-offers-in").dataset.shape !== shape){
-      $("key-offers-in").dataset.shape = shape;
-      $("key-offers-in").innerHTML = KEYS.incoming.map(offerInHTML).join("");
-    }
-    setHTML("key-offers-out", KEYS.outgoing.map(offerOutHTML).join(""));
-    paintKeyPickers();
+    paintKeyPicker();
     if(KEYS_FAILED){ KEYS_FAILED = false; setMessage("key-status", ""); }
   }catch(error){
     if(isStale(error)) return;
@@ -280,22 +285,20 @@ async function refreshKeys(){
   }
 }
 
-// Two pickers over one list. Rebuilt only when the set of keys changed, so a
-// refresh does not throw away what somebody had selected.
-function paintKeyPickers(){
-  const options = KEYS.keys.map((row) =>
-    '<option value="' + esc(row.id) + '">' + esc(keyName(row)) + "</option>").join("");
-  const nobody = (key) => '<option value="">' + esc(t(key)) + "</option>";
-  [["share-key", options || nobody("console.no_publisher_key_on_this_node")],
-   ["publish-signer", nobody("console.this_node_s_identity") + options]].forEach(([id, wanted]) => {
-    const select = $(id);
-    if(select.dataset.built === wanted) return;
+// Rebuilt only when the set of keys changed, so a refresh does not throw away
+// what somebody had selected.
+function paintKeyPicker(){
+  const wanted = '<option value="">' + esc(t("console.this_node_s_identity")) + "</option>" +
+    KEYS.keys.map((row) => '<option value="' + esc(row.id) + '">' + esc(keyName(row)) +
+      "</option>").join("");
+  const select = $("publish-signer");
+  if(select.dataset.built !== wanted){
     const held = select.value;
     select.innerHTML = wanted;
     select.dataset.built = wanted;
     if([...select.options].some((option) => option.value === held)) select.value = held;
-  });
-  $("publish-pass-field").hidden = !$("publish-signer").value;
+  }
+  $("publish-pass-field").hidden = !select.value;
 }
 
 $("publish-signer").addEventListener("change", () => {
@@ -340,51 +343,6 @@ $("key-rows").addEventListener("click", async (event) => {
   });
 });
 
-$("share-go").addEventListener("click", (event) => withBusy(event.target, async () => {
-  const key = $("share-key").value, node = $("share-node").value.trim();
-  const passphrase = $("share-pass").value;
-  if(!key){ setMessage("share-status", t("console.there_is_no_key_to_share"), true); return; }
-  if(!node){ setMessage("share-status", t("console.name_the_node_that_receives_it"), true); return; }
-  if(!passphrase){ setMessage("share-status", t("console.type_the_key_s_passphrase"), true); return; }
-  const label = $("share-key").selectedOptions[0].textContent;
-  if(!await confirmHere({title: t("console.hand_key_q", {key: label, node: shortId(node)}),
-      lines: [t("console.hand_key_what"), t("console.hand_key_how"), node],
-      confirmLabel: t("console.offer_this_key")})) return;
-  if(await runQuietly("keys.offer", {node, key, passphrase, label, confirm:true},
-                      "share-status", t("console.could_not_offer_that_key"))){
-    setMessage("share-status", t("console.key_offered"));
-    $("share-pass").value = "";
-  }
-  await refreshKeys();
-}));
-
-$("key-offers-in").addEventListener("click", async (event) => {
-  const refuse = event.target.closest("[data-key-refuse]");
-  if(refuse){
-    await withBusy(refuse, async () => {
-      if(await runQuietly("keys.refuse", {offer:refuse.dataset.keyRefuse}, "share-status",
-                          t("console.the_node_did_not_answer")))
-        setMessage("share-status", t("console.offer_refused"));
-      await refreshKeys();
-    });
-    return;
-  }
-  const accept = event.target.closest("[data-key-accept]");
-  if(!accept) return;
-  const field = accept.closest("article").querySelector("[data-key-pass]");
-  const passphrase = field.value;
-  if(!passphrase){ setMessage("share-status", t("console.choose_a_passphrase_to_keep_it_under"), true); return; }
-  if(!await confirmHere({title: t("console.accept_key_q"),
-      lines: [t("console.accept_key_what")], confirmLabel: t("console.accept_the_key")})) return;
-  await withBusy(accept, async () => {
-    const done = await runQuietly("keys.accept",
-      {offer:accept.dataset.keyAccept, passphrase, confirm:true},
-      "share-status", t("console.could_not_accept"));
-    if(done) setMessage("share-status", t("console.key_accepted"));
-    field.value = "";
-    await refreshKeys();
-  });
-});
 async function refreshReleases(){
   try{
     const data = await CHANNEL.call("releases.overview");
@@ -414,8 +372,10 @@ async function refreshReleases(){
     // running that very version has restarted onto it, and saying otherwise
     // left a sentence on the page about an install that was over.
     const log = data.log || [], last = log[log.length - 1];
-    const blocked = !data.updatable && !!data.reason;
-    const pending = last && last.outcome === "installed"
+    // Where `updates` replaces the program, Settings says all of this.
+    const old = !CHANNEL.has("updates.status");
+    const blocked = old && !data.updatable && !!data.reason;
+    const pending = old && last && last.outcome === "installed"
       && last.version !== data.current;
     setMessage("update-standing",
       blocked ? t("console.cannot_update_itself", {why: saidIn(data, "reason")})
@@ -457,15 +417,6 @@ $("publisher-rows").addEventListener("click", async (event) => {
     await refreshReleases();
   });
 });
-$("publisher-rows").addEventListener("change", async (event) => {
-  const box = event.target;
-  if(box.matches("[data-auto]"))
-    askSwitch(box, "releases.auto", {publisher:box.dataset.auto, auto:box.checked},
-      t(box.checked ? "console.auto_installs_on" : "console.auto_installs_off"));
-  else if(box.matches("[data-endorse]"))
-    askSwitch(box, "releases.endorse", {publisher:box.dataset.endorse, endorsed:box.checked},
-      t(box.checked ? "console.endorsed" : "console.no_longer_endorsed"));
-});
 $("publish-go").addEventListener("click", (event) => withBusy(event.target, async () => {
   if(!await confirmHere({danger: false, title: t("console.publish_code_q"),
       lines: [t("console.publish_code_confirm")], confirmLabel: t("console.publish")})) return;
@@ -505,15 +456,15 @@ $("store-publish-btn").addEventListener("click", (event) => withBusy(event.targe
                isRefused(error) ? error.message : t("console.publish_failed"), true);
   }
 }));
-async function refreshPublishing(){ await Promise.all([refreshReleases(), refreshKeys()]); }
+async function refreshPublishing(){ await Promise.all([refreshProgramKeys(), refreshReleases(), refreshKeys()]); }
 SCREENS["advanced/publishing"] = {
   enter: refreshPublishing, live: refreshPublishing,
   forget(){
-    KEYS = {keys:[], incoming:[], outgoing:[]};
-    ["key-rows", "watch-rows", "publisher-rows", "key-offers-out", "pkg-results"].forEach((id) => setHTML(id, ""));
-    $("key-offers-in").innerHTML = ""; delete $("key-offers-in").dataset.shape;
+    KEYS = {keys:[]};
+    ["key-rows", "watch-rows", "publisher-rows", "program-key-rows", "pkg-results"].forEach((id) => setHTML(id, ""));
+    $("program-keys").hidden = true;
     $("publish-key").textContent = "";
-    paintKeyPickers();
+    paintKeyPicker();
   },
 };
 """

@@ -287,6 +287,11 @@ highest number: a stranger's 99.0.0 does not hide a release that counts.
  "blocked": "" | "<code>", "blocked_reason": "…", "checked_at": ts, "run": "<hex>"}
 ```
 
+Each `reason` that is one of the node's own sentences is named beside it, in `said`, for
+a page in another language (`src/control/said.py`): a new sentence in
+`update_service.py`, `boot.py`, `release_transfer.py` or `release_keys.py` needs its row
+there and its words in the seven catalogues, or `tests/test_said.py` fails.
+
 `blocked` is why nothing can be installed here at all: `container`, `checkout`,
 `loose` (a copy nobody installed), `old_layout`, `no_data`, `data_elsewhere` (the
 step reads another directory than the node writes), `by_hand` (root installs when the

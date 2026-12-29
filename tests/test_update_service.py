@@ -648,11 +648,22 @@ class TestOperations:
                         await call("trust", key="ab", name="x", confirm=False)):
             assert refused.code == "bad_request"
         reply = await call("install", version="9.0.1", confirm=True)
-        assert reply.code == "conflict" and reply.detail == {"why": "changed"}
+        assert reply.code == "conflict" and reply.detail == {
+            "why": "changed", "cause": "up_changed"}
         assert (await call("install", version="9.0.0", confirm=True)).ok
         while not bench.restarts:
             await asyncio.sleep(0.01)
         assert (await call("status")).result["busy"] == "restart"
+
+    async def test_each_reason_is_also_named_for_a_page(self, bench):
+        service = bench.service(Source(*make(bench.root, "9.0.0", BOB)))
+        call = self.channel(service)
+        bench.accept(ADA)
+        offer = (await call("check")).result["available"]
+        assert offer["why"] == "no_key"
+        assert offer["said"] == {"reason": {"cause": "up_no_key", "with": {}}}
+        # What the service holds is not written to.
+        assert "said" not in service.status()["available"]
 
     async def test_the_mode_is_the_setting(self, bench, tmp_path):
         path = str(tmp_path / "nmesh.conf")
@@ -730,7 +741,7 @@ class TestComingBack:
         monkeypatch.setattr(webconsole.os, "_exit", left.append)
         console = types.SimpleNamespace(_RESTART_DELAY=0, _loop=None,
                                         _stop_everything=None, _abandon=None)
-        webconsole.WebConsole._restart_worker(console, updater.RESTART_WATCHED)
+        webconsole.WebConsole._restart_now(console, updater.RESTART_WATCHED)
         assert left[0] == boot.RESTART_STATUS
 
 
