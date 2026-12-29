@@ -506,12 +506,11 @@ class TestWhatTheStoreMakesOfARevocation:
 
     def test_strangers_give_way_before_members_when_full(self, world):
         store = self._store(world, max_revocations=2)
-        store.revoke(world.third.revokes(world.member.id), verify_signature)
-        for _ in range(2):
-            store.revoke(world.stranger.revokes(NodeID.generate()),
-                         verify_signature)
-        assert len(store.revocations()) == 2
-        assert store.took_back(world.third.id, world.member_cert)
+        said = [world.third.revokes(world.member.id),
+                world.third.revokes(world.deep.id)]
+        for record in (*said, world.stranger.revokes(world.deep.id)):
+            store.revoke(record, verify_signature)
+        assert store.revocations() == said
 
     def test_the_bound_holds_for_a_file_too(self, world, tmp_path, monkeypatch):
         store = self._store(world)
