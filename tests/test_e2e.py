@@ -14,7 +14,7 @@ import pytest
 from src.node import MeshNode, DATA, E2E_HANDSHAKE, E2E_HANDSHAKE_ACK
 from src.node_id import NodeID
 from src.packet import Packet
-from src.crypto import CryptoIdentity, SessionKey
+from src.crypto import CryptoError, CryptoIdentity, SessionKey
 from tests.conftest import FakeTransport, make_node, make_manager
 
 
@@ -313,10 +313,22 @@ class TestE2EData:
         await node_a.send_data(node_c.id, b"secret")
         data_pkt = next(p for p in t_ab.sent[before:] if p.type == DATA)
 
-        # B receives the packet (as relay) — should not be able to decrypt
-        assert node_a.id not in node_b._e2e_sessions
-        with pytest.raises(Exception):
-            data_pkt.decrypt_payload(SessionKey(os.urandom(32)))
+        # B relays it for real, and what leaves B is what B could read.
+        t_ba.inject(data_pkt)
+        assert await _until(lambda: any(p.type == DATA for p in t_bc.sent))
+        carried = next(p for p in t_bc.sent if p.type == DATA)
+        for seen in (data_pkt, carried):
+            assert b"secret" not in seen.pack()
+            # Every key B holds: its two link sessions, and no E2E one. (A key
+            # drawn at random would fail on a packet sent in the clear too.)
+            assert node_a.id not in node_b._e2e_sessions
+            keys = [p.session for p in node_b._peers]
+            assert len(keys) == 2 and None not in keys
+            for key in keys:
+                with pytest.raises(CryptoError):
+                    seen.decrypt_payload(key)
+        # The control: it is a packet its addressee can read.
+        assert b"secret" in carried.decrypt_payload(SessionKey(shared))
 
         await node_a.stop()
         await node_b.stop()

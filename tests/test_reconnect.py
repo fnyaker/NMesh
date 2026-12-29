@@ -531,26 +531,51 @@ class TestAMembershipTakenBackEndsIt:
     revoking a node would have put it straight into the book and dialled it
     back a dozen times over the next two minutes."""
 
-    def _revoke(self, node: MeshNode, subject: NodeID) -> None:
+    @staticmethod
+    def _member(node: MeshNode) -> NodeID:
+        """A node whose membership ``node`` itself issued, so that ``node`` is
+        the one entitled to take it back."""
+        member = CryptoIdentity()
+        member_id = NodeID.from_public_key(member.dsa_public_key)
+        assert node._cert_store.add(
+            node._identity.issue_cert(member_id, member.dsa_public_key))
+        return member_id
+
+    @staticmethod
+    def _revoke(node: MeshNode, subject: NodeID,
+                issuer: CryptoIdentity) -> None:
         """A real signed record, absorbed through the store's own door."""
-        issuer = CryptoIdentity()
         record = revocation.build(subject, issuer.dsa_public_key, issuer.sign)
-        assert node._cert_store.revoke(record, node._identity.verify) is not None
+        node._cert_store.revoke(record, node._identity.verify)
 
     def test_a_revoked_node_is_never_enrolled(self):
         node = _node()
-        self._revoke(node, TARGET)
-        _lose(node, _link(node, TARGET))
+        member = self._member(node)
+        self._revoke(node, member, node._identity)
+        assert node._cert_store.revocation_for(member) is not None
+        _lose(node, _link(node, member))
         assert not node._reconnect
+
+    @pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
+        "TD14: a stranger's revocation stops us ever dialling a node back"))
+    def test_a_stranger_s_revocation_does_not_stop_the_chase(self):
+        """Anyone can sign "I no longer vouch for this node". From a key that
+        never vouched for it, that is not a reason to abandon it."""
+        node = _node()
+        member = self._member(node)
+        self._revoke(node, member, CryptoIdentity())
+        _lose(node, _link(node, member))
+        assert member in node._reconnect
 
     async def test_a_revocation_ends_a_chase_already_running(self):
         """The link may have died a minute before the revocation arrived."""
         node = _node()
-        _lose(node, _link(node, TARGET))
-        assert TARGET in node._reconnect
-        self._revoke(node, TARGET)
-        node._enforce_revocation(TARGET)
-        assert TARGET not in node._reconnect
+        member = self._member(node)
+        _lose(node, _link(node, member))
+        assert member in node._reconnect
+        self._revoke(node, member, node._identity)
+        node._enforce_revocation(member)
+        assert member not in node._reconnect
 
     async def test_forgetting_a_node_stops_chasing_it(self):
         """The operator said forget it. Dialling it back twice a second is not
