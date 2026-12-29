@@ -1324,14 +1324,15 @@ class TestDockerPlane:
         claims the request id and forgets it, so a progress frame would consume
         the very id the result has to come back under."""
         rid = "cc" * 8
-        operator.app._inflight[rid] = (agent.id, "docker", 0.0)
-        operator.app._on_docker_reply(agent.id, {"rid": rid, "op": "stacks",
-                                                 "items": [1]})
-        operator.app._on_docker_reply(agent.id, {"rid": rid, "op": "stacks",
-                                                 "items": [2]})
+        operator.app._inflight[rid] = (agent.id, "docker", 0.0, "volumes")
+        operator.app._on_docker_reply(agent.id, {"rid": rid, "op": "volumes",
+                                                 "items": [{"name": "one"}]})
+        operator.app._on_docker_reply(agent.id, {"rid": rid, "op": "volumes",
+                                                 "items": [{"name": "two"}]})
         reports = [e for e in operator.drain_events()
                    if isinstance(e, fleet.DockerReport)]
-        assert len(reports) == 1 and reports[0].data["items"] == [1]
+        assert [row["name"] for report in reports
+                for row in report.data["items"]] == ["one"]
 
     async def test_an_unsolicited_answer_is_dropped(self, operator, agent):
         operator.app._on_docker_reply(agent.id, {"rid": "ff" * 8, "op": "stacks"})

@@ -50,8 +50,8 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import ipaddress
 import json
+import math
 import os
 import secrets
 import shutil
@@ -69,6 +69,10 @@ from ..node_id import NodeID
 from . import (fleet_console, fleet_docker, fleet_files, fleet_host,
                fleet_outbox, fleet_portainer, fleet_provision, fleet_ssh,
                fleet_stacks)
+from .fleet_report import (clean_docker, clean_networks,
+                           clean_scan_hosts as _clean_scan_hosts, clean_status,
+                           clean_texts, count,
+                           is_literal_address as _is_literal_address)
 from .fleet_state import (CAPABILITIES, FleetState, _is_node_hex, clean_caps,
                           clean_label, clean_stack_names, effective_caps,
                           exact_caps)
@@ -1574,10 +1578,13 @@ class FleetApp:
     def _on_status_report(self, src: NodeID, document: dict) -> None:
         if not self._claim_inflight(src, document, "status"):
             return
-        status = document.get("status")
-        if isinstance(status, dict):
-            self.state.record_status(src.raw.hex(), status)
-            self._emit(StatusReceived(src, status, _rid(document)))
+        status = clean_status(document.get("status"))
+        if status is None:
+            self._emit(Failure(src, _rid(document),
+                               "that node sent a status nobody can read"))
+            return
+        self.state.record_status(src.raw.hex(), status)
+        self._emit(StatusReceived(src, status, _rid(document)))
 
     # ======================================================================
     # Logs
@@ -2295,6 +2302,8 @@ class FleetApp:
                              **arguments) -> str:
         rid = self._new_rid(target, "docker")
         document = {"rid": rid, "op": str(op)[:32]}
+        # Kept with the request: what an answer is read as is ours to say.
+        self._inflight[rid] += (document["op"],)
         document.update(arguments)
         await self._send(target, self._signed_frame(
             DOCKER_REQUEST, target, PURPOSE_BY_CAP["docker"], document))
@@ -2349,13 +2358,13 @@ class FleetApp:
         self._reply(src, DOCKER_REPLY, reply, "items", "text")
 
     def _on_docker_reply(self, src: NodeID, document: dict) -> None:
+        asked = self._inflight.get(_rid(document), ())
         if not self._claim_inflight(src, document, "docker"):
             return
-        op = document.get("op")
-        self._emit(DockerReport(src, _rid(document),
-                                op if isinstance(op, str) else "",
-                                {key: value for key, value in document.items()
-                                 if key not in ("rid", "op")}))
+        op = asked[3] if len(asked) > 3 else ""
+        self._emit(DockerReport(src, _rid(document), op, clean_docker(
+            op, {key: value for key, value in document.items()
+                 if key not in ("rid", "op")})))
 
     # -- the operations ---------------------------------------------------
 
@@ -3103,14 +3112,11 @@ class FleetApp:
         if not self._claim_inflight(src, document, "scan"):
             return
         hosts = _clean_scan_hosts(document.get("hosts"))
-        networks = document.get("networks")
-        rejected = document.get("rejected")
-        truncated = document.get("truncated")
         self._emit(ScanReceived(src, _rid(document),
                                 hosts,
-                                networks[:32] if isinstance(networks, list) else [],
-                                rejected[:32] if isinstance(rejected, list) else [],
-                                truncated if isinstance(truncated, int) else 0))
+                                clean_networks(document.get("networks")),
+                                clean_texts(document.get("rejected"), 32),
+                                count(document.get("truncated"))))
 
     # ======================================================================
     # Provisioning
@@ -3677,12 +3683,21 @@ def _encode(document: dict) -> bytes:
     return json.dumps(document, separators=(",", ":")).encode("utf-8")
 
 
+def _finite(text: str) -> float | None:
+    value = float(text)
+    return value if math.isfinite(value) else None
+
+
 def _load_json(raw: bytes) -> dict | None:
     if not raw or len(raw) > MAX_BODY:
         return None
     try:
-        document = json.loads(raw.decode("utf-8"))
-    except (ValueError, UnicodeDecodeError):
+        # `NaN` and `Infinity` are Python's own words, not JSON: written back
+        # into an answer they are a document no browser will read, so they never
+        # get in. A number too large for a float is one of them.
+        document = json.loads(raw.decode("utf-8"), parse_float=_finite,
+                              parse_constant=lambda _word: None)
+    except (ValueError, RecursionError):
         return None
     return document if isinstance(document, dict) else None
 
@@ -3761,35 +3776,6 @@ def _dim(value) -> int:
         return max(1, min(int(value), 1000))
     except (TypeError, ValueError):
         return 24
-
-
-def _clean_scan_hosts(raw) -> list[dict]:
-    """A scan reply, validated before an operator can pick from it.
-
-    The `ip` is the field that decides where a credential goes, so it has to be
-    a literal address here as well as in `_clean_targets` — checking only at the
-    second gate would mean the console had already offered the operator a row
-    naming somewhere else. The label is the scanning node's to choose and is
-    shown beside the address, never instead of it (`Docs/Apps/fleet`)."""
-    if not isinstance(raw, list):
-        return []
-    out = []
-    for entry in raw[:256]:
-        if not isinstance(entry, dict) or not _is_literal_address(entry.get("ip")):
-            continue
-        out.append(entry)
-    return out
-
-
-def _is_literal_address(value) -> bool:
-    """True for an IPv4 or IPv6 address written out, nothing else."""
-    if not isinstance(value, str) or not 0 < len(value) <= 64:
-        return False
-    try:
-        ipaddress.ip_address(value)
-    except ValueError:
-        return False
-    return True
 
 
 def _clean_targets(raw) -> list[dict]:

@@ -38,6 +38,7 @@ import threading
 import time
 
 from . import fleet_logs
+from .fleet_report import clean_status
 
 # What an operator may be granted. Ordered from harmless to total.
 CAPABILITIES = ("status", "logs", "links", "invite", "update", "scan",
@@ -253,6 +254,9 @@ class FleetState:
             return
         self._operators = _load_map(document.get("operators"), MAX_OPERATORS)
         self._managed = _load_map(document.get("managed"), MAX_MANAGED)
+        for entry in self._managed.values():
+            # What an earlier version saved is what that machine sent, as sent.
+            entry["status"] = clean_status(entry.get("status"))
         self._pending_in = _load_map(document.get("pending_in"), MAX_PENDING)
         self._pending_out = _load_map(document.get("pending_out"), MAX_PENDING)
         self._provisioned = _load_map(document.get("provisioned"),
@@ -610,7 +614,7 @@ class FleetState:
             entry = self._managed.get(node_hex)
             if entry is None:
                 return
-            entry["status"] = status
+            entry["status"] = clean_status(status)
             entry["last_seen"] = time.time()
             self._save()
 

@@ -7,7 +7,8 @@ A built-in app, served at `/fleet` in the console. Modules:
 plan), [`fleet_ssh.py`](../../src/apps/fleet_ssh.py) (LAN scan + SSH),
 [`fleet_provision.py`](../../src/apps/fleet_provision.py) (bootstrap),
 [`fleet_outbox.py`](../../src/apps/fleet_outbox.py) (what is waiting to be sent
-to each peer), [`fleet_web.py`](../../src/apps/fleet_web.py) (the console bridge).
+to each peer), [`fleet_report.py`](../../src/apps/fleet_report.py) (what a
+managed node says, before it is kept), [`fleet_web.py`](../../src/apps/fleet_web.py) (the console bridge).
 
 > **Off by default.** It can open a shell: we do not enable it just because it
 > shipped. `--fleet` at launch, or the **Enable** button in the console's Apps
@@ -1428,6 +1429,26 @@ Replies are not signed: they take the already authenticated E2E channel, and are
 accepted only if they answer a `rid` **we** issued, for that kind of action,
 **from the node** we sent it to. An unsolicited reply is dropped.
 
+### What comes back is typed before it is kept
+
+A managed node is an adversary that happens to hold a grant, and its answers end
+on the page that also holds the button to revoke it. So `fleet_report` brings
+every field a console reads to its declared type on the way in:
+
+- a **status** becomes exactly the shape of `fleet_host.collect_status`, unknown
+  fields dropped, `None` where that machine said nothing usable; the ledger does
+  it again when it **loads**, for what an earlier version saved as sent;
+- a **scan** keeps literal addresses, ports, banners and host keys, nothing else;
+- a **docker** answer has its rows and counters typed for the operation *we*
+  asked, whatever the answer calls itself;
+- `NaN`, `Infinity` and numbers past a float are read as nothing at all
+  (`_load_json`, `fleet_links`): Python writes them back, and no browser parses
+  the document they are in.
+
+Nothing is refused over a bad field, except a status that is not one: that
+request fails, in words. The page escapes and isolates what it draws as well;
+neither side counts on the other.
+
 ### What leaves, and what gives way on a slow link
 
 Everything this node answers goes through one queue per peer
@@ -1611,6 +1632,9 @@ says about it arrives in `jobs` (see "Tracking operations").
 - [`tests/test_fleet_outbox.py`](../../tests/test_fleet_outbox.py) — a link held
   shut: an update's end still arrives, output that gave way is counted, a full
   node refuses in words, and no slot stays taken.
+- [`tests/test_fleet_report.py`](../../tests/test_fleet_report.py) — a status, a
+  scan and a docker answer with the wrong thing in every field, over the wire and
+  already saved; the `fleet_report` fuzz target aims at the same parsers.
 - [`tests/test_fleet_state.py`](../../tests/test_fleet_state.py) — the ledger
   (failing closed, bounds, `narrow_only` that can only take away) and machine
   facts.
