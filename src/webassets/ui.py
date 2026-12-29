@@ -1691,10 +1691,12 @@ async function copyText(text){
 // Destructive actions ask first, in the page rather than through window.confirm:
 // it can be styled, it says what will actually happen, and it cannot be
 // suppressed by a browser that has decided the page asks too often.
+let QUESTION = null;                       // settles the question being asked
 function confirmAction(options){
   const dialog = $("confirm-dialog");
   return new Promise((resolve) => {
     if(!dialog){ resolve(false); return; }
+    if(QUESTION) QUESTION();
     // `lines` are sentences and are written as text; `body` is markup, for a
     // page that escaped what it put in it. The machine is named whenever it is
     // not the one serving the page, whoever asks.
@@ -1711,14 +1713,21 @@ function confirmAction(options){
     ok.className = options.danger ? "danger solid" : "primary";
     let answer = false;
     const accept = () => { answer = true; dialog.close(); };
-    ok.addEventListener("click", accept, {once:true});
-    dialog.addEventListener("close", () => {
+    const settle = () => {
+      QUESTION = null;
       ok.removeEventListener("click", accept);
+      dialog.removeEventListener("close", closed);
       // The question was about the machine on screen when it was asked. A yes
       // given after the page moved to another one is not an answer about it.
       resolve(answer && CONTEXT.epoch === at);
-    }, {once:true});
-    dialog.showModal();
+    };
+    // `close` arrives in a later task. While the dialog is open it is the end of
+    // the question before this one, and answers nothing here.
+    const closed = () => { if(!dialog.open) settle(); };
+    ok.addEventListener("click", accept);
+    dialog.addEventListener("close", closed);
+    QUESTION = settle;
+    if(!dialog.open) dialog.showModal();
   });
 }
 

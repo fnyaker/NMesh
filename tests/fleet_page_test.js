@@ -856,6 +856,24 @@ scenarios.an_upload_over_a_file_asks_first = async (browser, server) => {
   check(server.sent("/api/fleet/upload", A).map((call) => call.body.overwrite).join() === "true,false",
         "only what was agreed to may be replaced");
 };
+// The browser says a dialog closed some time after it did. Said late, it is not an
+// answer to the next question, which would stay on screen with a dead button.
+scenarios.a_late_close_does_not_answer_the_next_question = async (browser, server) => {
+  const page = await open(browser, server, "/term");
+  const said = await page.evaluate(async () => {
+    const dialog = $("confirm-dialog"), turn = () => new Promise((resolve) => setTimeout(resolve, 60));
+    const first = confirmAction({title:"one"});
+    dialog.close();
+    const second = confirmAction({title:"two"});
+    await turn();
+    const early = await Promise.race([second, turn().then(() => "still asked")]);
+    const open = dialog.open;
+    $("confirm-ok").click();
+    return [await Promise.race([first, turn().then(() => "lost")]), early, open,
+            await Promise.race([second, turn().then(() => "lost")]), dialog.open];
+  });
+  check(JSON.stringify(said) === JSON.stringify([false, "still asked", true, true, false]), "each its own answer", said);
+};
 // The machine has the last word: a file put there after the folder was read is
 // refused, asked about by name, and sent again only on a yes.
 scenarios.an_upload_refused_as_already_there_asks = async (browser, server) => {
