@@ -1,0 +1,282 @@
+[
+  {
+    "id": "xfer-number",
+    "what": "An answer counts whoever sends it, and of whatever kind.",
+    "file": "src/release_transfer.py",
+    "old": "if node == src and expected == kind:",
+    "new": "if node is not None:",
+    "tests": [
+      "tests/test_release_transfer.py::test_an_answer_from_somebody_else_counts_for_nothing"
+    ]
+  },
+  {
+    "id": "xfer-linked",
+    "what": "A sender that is no linked node is answered: a reflection.",
+    "file": "src/release_transfer.py",
+    "old": "if self.stopped or src not in self._peers():",
+    "new": "if self.stopped:",
+    "tests": [
+      "tests/test_release_transfer.py::test_strangers_to_the_link_are_not_answered"
+    ]
+  },
+  {
+    "id": "xfer-node-budget",
+    "what": "One node may pull without end.",
+    "file": "src/release_transfer.py",
+    "old": "wait = max(budget.wait(size, now), self._total.wait(size, now))",
+    "new": "wait = self._total.wait(size, now)",
+    "tests": [
+      "tests/test_release_transfer.py::test_over_its_budget_a_node_is_told_when_to_come_back"
+    ]
+  },
+  {
+    "id": "xfer-total-budget",
+    "what": "All nodes together may pull without end.",
+    "file": "src/release_transfer.py",
+    "old": "wait = max(budget.wait(size, now), self._total.wait(size, now))",
+    "new": "wait = budget.wait(size, now)",
+    "tests": [
+      "tests/test_release_transfer.py::test_over_its_budget_a_node_is_told_when_to_come_back"
+    ]
+  },
+  {
+    "id": "xfer-said-refusal",
+    "what": "A refusal is silent (audit S49).",
+    "file": "src/release_transfer.py",
+    "old": "                elif wait:\n",
+    "new": "                elif wait:\n                    return\n                elif wait:\n",
+    "tests": [
+      "tests/test_release_transfer.py::test_over_its_budget_a_node_is_told_when_to_come_back"
+    ]
+  },
+  {
+    "id": "xfer-answers",
+    "what": "Answers under way to one node are not bounded.",
+    "file": "src/release_transfer.py",
+    "old": "if mine >= 2 * _NODE_ANSWERS or total >= 2 * _TOTAL_ANSWERS:",
+    "new": "if False:",
+    "tests": [
+      "tests/test_release_transfer.py::test_answers_under_way_are_bounded"
+    ]
+  },
+  {
+    "id": "xfer-changed",
+    "what": "A file that changed after it was checked is served.",
+    "file": "src/release_transfer.py",
+    "old": "if held.file.mark() == held.mark:",
+    "new": "if True:",
+    "tests": [
+      "tests/test_release_transfer.py::test_nothing_is_served_that_was_not_checked"
+    ]
+  },
+  {
+    "id": "xfer-hold-check",
+    "what": "A file is served that is not the signed one.",
+    "file": "src/release_transfer.py",
+    "old": "if file.is_the(info.size, info.sha256) and file.mark() == mark:",
+    "new": "if True:",
+    "tests": [
+      "tests/test_release_transfer.py::test_nothing_is_served_that_was_not_checked"
+    ]
+  },
+  {
+    "id": "xfer-hold-signed",
+    "what": "A release nobody signed is announced.",
+    "file": "src/release_transfer.py",
+    "old": "if not release.signers:\n            raise PackageError",
+    "new": "if False:\n            raise PackageError",
+    "tests": [
+      "tests/test_release_transfer.py::test_nothing_is_served_that_was_not_checked"
+    ]
+  },
+  {
+    "id": "xfer-past-end",
+    "what": "A slice past the end is asked for and answered.",
+    "file": "src/release_transfer.py",
+    "old": "if held is not None and offset + length > held.mark[0]:",
+    "new": "if False:",
+    "tests": [
+      "tests/test_release_transfer.py::test_a_message_that_is_not_one_is_said_to_the_caller"
+    ]
+  },
+  {
+    "id": "xfer-length",
+    "what": "A source may answer a byte at a time.",
+    "file": "src/release_transfer.py",
+    "old": "if len(data) != piece.length(ask.slot):",
+    "new": "if False:",
+    "tests": [
+      "tests/test_release_transfer.py::test_a_byte_at_a_time_is_no_answer"
+    ]
+  },
+  {
+    "id": "xfer-suspects",
+    "what": "Who lied in a piece from several is never found.",
+    "file": "src/release_transfer.py",
+    "old": "if was != piece.data[slot]:",
+    "new": "if False:",
+    "tests": [
+      "tests/test_release_transfer.py::test_a_single_lie_is_traced_by_having_the_piece_from_one_source"
+    ]
+  },
+  {
+    "id": "xfer-blame-all",
+    "what": "A bad piece costs every source that had a part in it.",
+    "file": "src/release_transfer.py",
+    "old": "elif len(givers) == 1:\n            self._clear(piece)\n            self._liar(givers.pop(), \"a piece that was not in the package\")",
+    "new": "elif givers:\n            self._clear(piece)\n            for giver in givers:\n                self._liar(giver, \"a piece that was not in the package\")",
+    "tests": [
+      "tests/test_release_transfer.py::test_the_one_that_lied_is_found_and_only_that_one"
+    ]
+  },
+  {
+    "id": "xfer-piece",
+    "what": "A piece is written without being checked.",
+    "file": "src/release_transfer.py",
+    "old": "            try:\n                check_piece(self.info, piece.index, data)\n            except PackageError:\n                return False\n",
+    "new": "",
+    "tests": [
+      "tests/test_release_transfer.py::test_only_liars_is_a_failure_and_not_a_file"
+    ]
+  },
+  {
+    "id": "xfer-resume-check",
+    "what": "What is on the disk is believed after a restart.",
+    "file": "src/release_transfer.py",
+    "old": "            try:\n                check_piece(self.info, index, data)\n            except PackageError:\n                missing.append(index)\n",
+    "new": "            if not any(data):\n                missing.append(index)\n",
+    "tests": [
+      "tests/test_release_transfer.py::test_a_restart_goes_on_from_what_is_on_disk_checked_again"
+    ]
+  },
+  {
+    "id": "xfer-stall",
+    "what": "A download that gets nowhere never ends.",
+    "file": "src/release_transfer.py",
+    "old": "if now - self.last_good > STALL:",
+    "new": "if False:",
+    "tests": [
+      "tests/test_release_transfer.py::test_nobody_to_ask_ends_and_so_does_silence"
+    ]
+  },
+  {
+    "id": "xfer-busy",
+    "what": "A source that said it is busy is asked again at once.",
+    "file": "src/release_transfer.py",
+    "old": "source.not_before = now + data / 1000 * random.uniform(1, 1.25)",
+    "new": "pass",
+    "tests": [
+      "tests/test_release_transfer.py::test_a_busy_source_is_left_alone_and_then_used"
+    ]
+  },
+  {
+    "id": "xfer-hedge",
+    "what": "A slow source holds the end of a download up.",
+    "file": "src/release_transfer.py",
+    "old": "now - min(ask.at for ask in asks.values()) > patience",
+    "new": "False",
+    "tests": [
+      "tests/test_release_transfer.py::test_a_source_that_drips_does_not_hold_the_rest_up"
+    ]
+  },
+  {
+    "id": "xfer-shelves",
+    "what": "A stranger's releases push an accepted one out.",
+    "file": "src/release_transfer.py",
+    "old": "room = {True: KEPT, False: STRANGERS}",
+    "new": "room = {True: KEPT, False: KEPT}",
+    "tests": [
+      "tests/test_release_transfer.py::test_a_stranger_never_pushes_an_accepted_release_out"
+    ]
+  },
+  {
+    "id": "xfer-one-shelf",
+    "what": "Accepted releases and strangers' share one shelf.",
+    "file": "src/release_transfer.py",
+    "old": "            shelf = self._accepted(each.release) > 0\n",
+    "new": "            shelf = True\n",
+    "tests": [
+      "tests/test_release_transfer.py::test_a_stranger_never_pushes_an_accepted_release_out"
+    ]
+  },
+  {
+    "id": "xfer-signers",
+    "what": "An envelope with fewer accepted signatures replaces a better one.",
+    "file": "src/release_transfer.py",
+    "old": "if self._accepted(release) <= self._accepted(other.release):",
+    "new": "if False:",
+    "tests": [
+      "tests/test_release_transfer.py::test_the_envelope_more_of_ours_signed_wins"
+    ]
+  },
+  {
+    "id": "xfer-news",
+    "what": "One node can have envelopes fetched without end.",
+    "file": "src/release_transfer.py",
+    "old": "if (len(news) == _NEWS_PER_NODE and now - news[0] < _NEWS_WINDOW\n                or",
+    "new": "if (",
+    "tests": [
+      "tests/test_release_transfer.py::test_one_node_cannot_have_us_fetch_without_end"
+    ]
+  },
+  {
+    "id": "xfer-seen",
+    "what": "A bad envelope is fetched and read at each announcement.",
+    "file": "src/release_transfer.py",
+    "old": "                or self._seen.get(said.envelope) == frozenset(self._keys())\n",
+    "new": "",
+    "tests": [
+      "tests/test_release_transfer.py::test_a_bad_envelope_is_read_once"
+    ]
+  },
+  {
+    "id": "xfer-envelope-digest",
+    "what": "A liar's answer is taken for the envelope asked for.",
+    "file": "src/release_transfer.py",
+    "old": "elif status == OK and hashlib.sha256(data).digest() != digest:",
+    "new": "elif False:",
+    "tests": [
+      "tests/test_release_transfer.py::test_an_envelope_is_had_despite_loss_and_a_liar"
+    ]
+  },
+  {
+    "id": "xfer-strangers-told",
+    "what": "Every stranger's release is passed on.",
+    "file": "src/release_transfer.py",
+    "old": "if (len(self._told) == _STRANGERS_TOLD\n                        and now - self._told[0] < _NEWS_WINDOW):",
+    "new": "if False:",
+    "tests": [
+      "tests/test_release_transfer.py::test_strangers_are_passed_on_sparingly"
+    ]
+  },
+  {
+    "id": "xfer-held-open",
+    "what": "Artifacts served are kept open without end.",
+    "file": "src/release_transfer.py",
+    "old": "while len(self._held) > MAX_HELD:",
+    "new": "while False:",
+    "tests": [
+      "tests/test_release_transfer.py::test_only_so_many_artifacts_are_held_open"
+    ]
+  },
+  {
+    "id": "xfer-no-follow",
+    "what": "The partial file may be a link to another file.",
+    "file": "src/release_transfer.py",
+    "old": "\"O_NOFOLLOW\", \"O_NONBLOCK\"",
+    "new": "\"O_NONBLOCK\"",
+    "tests": [
+      "tests/test_release_transfer.py::test_an_artifact_that_cannot_be_written_is_said"
+    ]
+  },
+  {
+    "id": "xfer-unsent",
+    "what": "A request that never left is waited for.",
+    "file": "src/release_transfer.py",
+    "old": "if not await self.mesh.send(source.node, SLICE_ASK, request):",
+    "new": "await self.mesh.send(source.node, SLICE_ASK, request)\n            if False:",
+    "tests": [
+      "tests/test_release_transfer.py::test_a_link_that_takes_nothing_is_not_waited_for"
+    ]
+  }
+]
