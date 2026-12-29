@@ -14,7 +14,6 @@ the rest of the machine's answer is still worth showing.
 from __future__ import annotations
 
 import ipaddress
-import math
 
 MAX_TEXT = 256
 MAX_NUMBER = 1 << 53              # past this a browser no longer counts exactly
@@ -29,8 +28,7 @@ def number(raw) -> int | float | None:
     in Python and a different claim everywhere else."""
     if isinstance(raw, bool) or not isinstance(raw, (int, float)):
         return None
-    if isinstance(raw, float) and not math.isfinite(raw):
-        return None
+    # NaN compares false with everything, so this turns it away as well.
     return raw if abs(raw) <= MAX_NUMBER else None
 
 

@@ -1759,8 +1759,6 @@ class FleetApp:
             raise
         except Exception:
             return
-        if not self.state.allows(src.raw.hex(), "logs"):
-            return
         lines = answer.get("lines") if isinstance(answer, dict) else None
         if not lines and not (isinstance(answer, dict) and answer.get("lost")):
             return

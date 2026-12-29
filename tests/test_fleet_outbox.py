@@ -324,17 +324,17 @@ class TestPushesOnASlowLink:
         await deliver(agent, operator)
         operator.drain_events()
         gate = _shut(agent)
-        for number in range(6):
+        for number in range(12):      # enough that a push owning up gives way
             source.book.record("node", f"line {number}")
             await _pump_once(agent.app)
-        gate.set()           # one on the wire, two waiting, three gone
+        gate.set()           # one on the wire, two waiting, nine gone
         await settle()
         source.book.record("node", "after")
         await _pump_once(agent.app)
         await deliver(agent, operator)
         pushed = [event for event in _received(operator) if event.pushed]
         said = sum(len(event.lines) for event in pushed)
-        assert (said, sum(event.lost for event in pushed)) == (4, 3)
+        assert (said, sum(event.lost for event in pushed)) == (4, 9)
         assert pushed[-1].lines[-1]["message"] == "after"
 
     async def test_asking_to_stop_is_heard_when_busy(self, operator, agent):
@@ -357,21 +357,23 @@ class TestAShellSaysItIsOpenFirst:
         first prompt — which the operator then drops."""
         monkeypatch.setenv("SHELL", "/bin/sh")
         await enrol(operator, agent, caps=["shell"])
-        gate = _shut(agent)
         await operator.app.open_shell(agent.id)
+        await settle()
+        send = agent.client.send
+
+        async def slow(target, payload):
+            await asyncio.sleep(0.02)
+            await send(target, payload)
+
+        agent.client.send = slow
+        for _ in range(20):
+            agent.app._reply(operator.id, fleet.STATUS_REPORT, {"rid": "earlier"})
         await deliver(operator, agent)
         for _ in range(100):
-            if agent.app._shells:
+            kinds = [payload[0] for _target, payload in agent.client.sent
+                     if payload[0] in (fleet.SHELL_OPENED, fleet.SHELL_OUTPUT)]
+            if len(set(kinds)) == 2:
                 break
             await asyncio.sleep(0.02)
-        await asyncio.sleep(0.1)
-        gate.set()
-        for _ in range(100):
-            kinds = [payload[0] for _target, payload in agent.client.sent]
-            if fleet.SHELL_OUTPUT in kinds:
-                break
-            await asyncio.sleep(0.02)
-        kinds = [kind for kind in kinds
-                 if kind in (fleet.SHELL_OPENED, fleet.SHELL_OUTPUT)]
         assert kinds[0] == fleet.SHELL_OPENED and fleet.SHELL_OUTPUT in kinds
         await agent.app.stop()

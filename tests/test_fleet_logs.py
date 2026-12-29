@@ -294,6 +294,29 @@ class TestTheRightEndsTheFollow:
         await _pump_once(agent.app)
         assert agent.take_sent() == [] and agent.app._log_followers == {}
 
+    async def test_a_push_still_waiting_to_leave_never_does(self, operator, agent):
+        """On a slow link what was said before the right went is still here
+        after it has gone."""
+        await enrol(operator, agent, caps=["status", "logs"])
+        source = _logs(agent)
+        await operator.app.follow_logs(agent.id, True)
+        await deliver(operator, agent)
+        gate, send = asyncio.Event(), agent.client.send
+
+        async def slow(target, payload):
+            await gate.wait()
+            await send(target, payload)
+
+        agent.client.send = slow
+        for line in ("on the wire", "a secret line"):
+            source.book.record("node", line)
+            await _pump_once(agent.app)
+        agent.app.state.set_operator_caps(operator.id.raw.hex(), ["status"])
+        gate.set()
+        await settle()
+        assert not any(b"a secret line" in payload
+                       for _target, payload in agent.take_sent())
+
     async def test_keeping_the_right_keeps_the_follow(self, operator, agent):
         """`full` stands for `logs` as well, here as everywhere."""
         await enrol(operator, agent, caps=["status", "logs", "shell"])
@@ -324,8 +347,10 @@ class TestTheRightEndsTheFollow:
         else:
             await operator.app.follow_logs(agent.id, True)
         await deliver(operator, agent)
-        assert not any(b"a secret line" in payload
-                       for _target, payload in agent.take_sent())
+        sent = [payload for _target, payload in agent.take_sent()]
+        assert not any(b"a secret line" in payload for payload in sent)
+        if method != "logs_since":            # a question that was asked is told
+            assert fleet.ERROR in [payload[0] for payload in sent]
         if method == "logs_watch":
             assert agent.app._log_followers == {}
 
