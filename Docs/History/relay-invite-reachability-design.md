@@ -1,9 +1,12 @@
 # Design — agnostic reachability + relayed invitation
 
-> **Historical design.** This plan was implemented; the current behaviour is in
-> [`Docs/Architecture/transports.md`](../Architecture/transports.md) and
-> [`Docs/Architecture/routing.md`](../Architecture/routing.md). It is kept as
-> the record of what was decided and why, not as a description of today.
+> **Historical design, built in part and differently.** Relaying and generic
+> reachability exist; `can_reach`, `config_schema` and
+> `console_set_transport_config` do not, `reachability()` has another signature, and
+> invitations are now of version 2, in another format. For today's behaviour see
+> [`transports.md`](../Architecture/transports.md),
+> [`routing.md`](../Architecture/routing.md) and
+> [`network.md`](../Architecture/network.md).
 >
 > **Status at the time: a plan, not implemented yet.** The goal: letting two
 > nodes reach each other even behind

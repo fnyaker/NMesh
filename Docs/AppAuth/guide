@@ -4,21 +4,11 @@ Module: [`src/app_auth.py`](../../src/app_auth.py). Exposed to built-in apps
 through `node.app_auth(app_id)`, and to external apps through the connector's
 `AUTH_*` frames (see [`Docs/DataConnector/guide`](../DataConnector/guide)).
 
-## The gap it fills
+## What it is for
 
-The mesh already authenticates the **transport**: when a DATA payload reaches an
-app, its `src_id` is proven by the E2E session (an ML-DSA signature and a membership,
-see [`Docs/Architecture/links-and-sessions.md`](../Architecture/links-and-sessions.md)). That
-is a strong property, but it is **confined to a live session on one node**:
-
-- an app cannot **re-verify it later** (after a restart, the proof no longer
-  exists);
-- it cannot **pass it on** to a third party;
-- and above all it says **nothing about intent**: "this packet comes from X" is
-  not "X authorised *that particular action*".
-
-Application identity adds the missing layer: the equivalent of an SSO backed by
-the node's long-term identity.
+The mesh proves who sent a message, but only while the session lasts and only to
+the node that received it. An assertion is a proof an app can **keep**, **show to
+somebody else**, and that says **what was authorised**, not only who spoke.
 
 ## The assertion
 
@@ -48,7 +38,7 @@ invariant the rest of the repository holds.
 
 ## It is not a signing oracle
 
-This is the central security point. Giving an app a "sign these bytes with the
+Giving an app a "sign these bytes with the
 node's key" primitive would be fatal: **the same ML-DSA key** signs
 certificates, handshakes, release descriptors and directory claims. An app could
 have a **certificate body** signed and attest itself into the network.
@@ -82,10 +72,6 @@ one that only ever used the shared token is any local program's to speak for
    so a flood of junk cannot evict live entries from a bounded cache;
 7. the ML-DSA signature.
 
-There is no eighth step comparing the key against one remembered for this id.
-There cannot be a useful one: the subject id is *derived* from the key that
-signed, so the two never disagree.
-
 Any failure returns `None`. No hostile byte raises: the caller never has to tell
 "invalid" from "malformed".
 
@@ -103,7 +89,9 @@ A → B   PROVE      assertion_a(audience=B, ctx=H(nonce_a‖nonce_b))
 Both ends obtain the same `sid = H(nonce_a ‖ nonce_b)`. Neither authenticates
 alone, and neither message is replayable.
 
-## Using it from a built-in app
+## Using it
+
+From a built-in app:
 
 ```python
 auth = node.app_auth(MY_APP_ID)           # scoped to my section
@@ -119,8 +107,21 @@ if principal is None:
 principal.node_id                          # who, proven
 ```
 
-From an external app it is the same thing through the connector:
-`client.assert_to(...)` / `client.verify_assertion(...)`.
+From an app on the connector. The answer is a dictionary, or `None`:
+
+```python
+from src.app_auth import ctx_hash
+
+blob = await client.assert_to(target, "myapp.action", ctx_hash(b"the exact payload"))
+
+proof = await client.verify_assertion(blob, purpose="myapp.action",
+                                      ctx=ctx_hash(received_payload))
+if proof is None:
+    return                                 # reject by default
+proof["id"]                                # who, proven (hex)
+```
+
+It also holds `purpose`, `ctx`, `issued_at` and `expires_at`.
 
 ## Bounds
 
@@ -142,7 +143,7 @@ From an external app it is the same thing through the connector:
   instead.
 - **It does not protect against a compromised machine.** If the adversary owns
   the node, they own the key. The leads on that front are in
-  [`todo/peer-integrity.md`](../Ideas/peer-integrity.md).
+  [`Docs/Ideas/peer-integrity.md`](../Ideas/peer-integrity.md).
 
 Tests: [`tests/test_app_auth.py`](../../tests/test_app_auth.py) (scoping,
 freshness, replay, key binding, minting bounds, hostile parsing, mutual login)

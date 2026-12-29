@@ -1,127 +1,166 @@
 """
-Template for writing your own NMesh transport.
+Template for writing your own NMesh transport. It runs as it is:
 
-Copy this file, rename the classes, implement the abstract methods. The TODO
-comments say what you have to write.
+    python Docs/Transports/template.py
 
-The contract you are implementing lives in `src/transports/contract.py`
-(`BaseTransport`, `BaseServer`) — read that file's docstrings; they are the
-specification. `Docs/Transports/guide` restates it in prose.
+Two nodes join and talk over a medium that is only a pair of queues in this
+process. Copy the file, rename the classes, and put your own medium where a
+comment starts with REPLACE; the rest is what every transport has to do.
+
+The contract is `src/transports/contract.py` (`BaseTransport`, `BaseServer`):
+its docstrings are the specification. `Docs/Transports/guide` restates it.
 """
 import asyncio
-from src.transports.contract import BaseTransport, BaseServer
+import os
+import sys
+
+# Only for running this file from the repository. Drop it in your own project.
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+
 from src.packet import Packet, SealedFrame, read_frame
+from src.transports.contract import BaseServer, BaseTransport, LinkBusy, ListenError
+
+SEND_TIMEOUT = 5.0      # seconds a send may wait for room
+ROOM = 256              # frames one side may have waiting to be read
 
 
 # ---------------------------------------------------------------------------
-# 1. Transport (one connection)
+# 1. The link: one connection, one instance
 # ---------------------------------------------------------------------------
 
 class MyTransport(BaseTransport):
-    """
-    A point-to-point transport over [your medium].
+    SCHEME = "mine"
 
-    The contract:
-    - send() sends exactly one Packet, receive() returns exactly one.
-    - If the medium is a stream (TCP, UART...), you must implement framing.
-    - If the medium is datagram-based (UDP, LoRa...), no framing is needed.
-    """
+    # Everything sent arrives, once and in order: true of these queues and of a
+    # stream. Leave it False for anything that can lose or reorder a frame.
+    ORDERED = True
 
-    # ORDERED = True      # only if everything arrives, once and in order: a stream
+    # Say False when your addresses name something on the machine itself, a path
+    # or a device: a peer must not be able to make this node open it.
+    # DIAL_FROM_GOSSIP = False
 
     def __init__(self) -> None:
         super().__init__()
-        # TODO: initialise your resources (socket, handle, file descriptor…)
+        self._inbox: asyncio.Queue[bytes | None] = asyncio.Queue()
+        self._room = asyncio.Semaphore(ROOM)
+        self._other: "MyTransport | None" = None
+        self._closed = False
+        self._why = ""
+
+    @classmethod
+    def make_pair(cls) -> "tuple[MyTransport, MyTransport]":
+        """Two ends of one link, already connected. Handy in a unit test."""
+        a, b = cls(), cls()
+        a._other, b._other = b, a
+        return a, b
 
     async def connect(self, address: str) -> None:
-        """Open an outbound connection to `address`."""
-        # TODO: parse the address and open the connection
-        # TCP example: host, port = address.rsplit(':', 1)
-        raise NotImplementedError
+        # REPLACE: open the connection to `address`, what follows "mine://".
+        # Raise ConnectionError when nobody answers there, and never wait for ever.
+        server = _LISTENING.get(address)
+        if server is None:
+            raise ConnectionError(f"nobody listens at {address}")
+        far_end = type(self)()
+        self._other, far_end._other = far_end, self
+        server.accepted(far_end)
 
     async def listen(self, address: str) -> None:
-        """Listen on `address` and wait for one inbound connection (blocking)."""
-        # Optional if you use MyServer for the multi-connection case.
-        # Implement it if you need the single-connection mode.
-        raise NotImplementedError
+        """Wait for one connection, without a server. The node never calls it."""
+        raise NotImplementedError("use MyServer")
 
     async def send(self, packet: Packet) -> None:
-        """Serialise and send the packet.
-
-        Call `pack()` once, when the bytes are about to go and in the order they
-        leave: on a sealed link that call numbers the frame.
-
-        Bounded: wait for room a few seconds at most, then raise `LinkBusy`
-        (from `src.transports.contract`) *before* writing anything — the link
-        is full, not gone, and the node keeps it. Raise `ConnectionError` only
-        when the link itself has died. See "What `send()` promises" in the
-        guide."""
+        # Wait for room first, and not for long: a peer that stops reading must
+        # not hold whoever writes to it. LinkBusy says the link is full and that
+        # nothing went out; ConnectionError says that it is gone.
+        if self._closed or self._other is None:
+            raise ConnectionError("the link is closed")
+        try:
+            await asyncio.wait_for(self._room.acquire(), SEND_TIMEOUT)
+        except asyncio.TimeoutError:
+            raise LinkBusy("no room for this frame") from None
+        if self._closed:
+            raise ConnectionError("the link is closed")
+        # Once, here, when the bytes are about to go: on a sealed link this call
+        # numbers the frame.
         data = packet.pack()
-        # TODO: stream → wait (bounded) for room, then prefix the size
-        #   frame = struct.pack('!H', len(data)) + data
-        #   self._writer.write(frame)
-        # TODO: datagram → send it directly
-        raise NotImplementedError
+        # REPLACE: write `data`. On a stream, put its length in front, or the
+        # other side cannot tell where it ends:
+        #     writer.write(struct.pack("!H", len(data)) + data)
+        # On a medium that keeps messages apart, send it as one message.
+        self._other._inbox.put_nowait(data)
 
     async def receive(self) -> Packet | SealedFrame:
-        """Block until a frame arrives, and return it."""
-        # TODO: stream → read the size prefix, then the N bytes
-        #   length = struct.unpack('!H', await read(2))[0]
-        #   data = await read(length)
-        # TODO: datagram → read one whole datagram
-        # Then deserialise:
-        #   return read_frame(data)       # a sealed frame is not a Packet
-        raise NotImplementedError
+        # REPLACE: wait for one frame. On a stream:
+        #     length, = struct.unpack("!H", await reader.readexactly(2))
+        #     data = await reader.readexactly(length)
+        data = await self._inbox.get()
+        if data is None:
+            raise ConnectionError(self._why)
+        if self._other is not None:
+            self._other._room.release()
+        # Not Packet.unpack: a sealed frame is not a Packet.
+        return read_frame(data)
 
     async def close(self) -> None:
-        """Close the connection and release the resources."""
-        # TODO: close the socket/handle cleanly
-        raise NotImplementedError
+        # REPLACE: close the socket or the device. It may be called twice.
+        self._end("closed here")
+        if self._other is not None:
+            self._other._end("the peer closed it")
+
+    def _end(self, why: str) -> None:
+        if self._closed:
+            return
+        self._closed, self._why = True, why
+        self._inbox.put_nowait(None)
+
+    def is_closed(self) -> bool:
+        return self._closed
+
+    def end_reason(self) -> str:
+        return self._why
 
 
 # ---------------------------------------------------------------------------
-# 2. Server (several inbound connections)
+# 2. The server: one listening address, one MyTransport per client
 # ---------------------------------------------------------------------------
+
+_LISTENING: "dict[str, MyServer]" = {}      # REPLACE: your medium knows who listens
+
 
 class MyServer(BaseServer):
-    """
-    A [your medium] server: listens and creates one MyTransport per accepted
-    client.
-
-    After listen(), every new connection triggers:
-        await self.on_new_connection(transport)
-    where `transport` is an already connected MyTransport instance.
-    """
-
     def __init__(self) -> None:
         super().__init__()
-        # TODO: initialise your server resources
+        self._address: str | None = None
+        self._tasks: set[asyncio.Task] = set()
 
     async def listen(self, address: str) -> None:
-        """Start listening — returns as soon as the bind is done."""
-        # TODO: bind the address and start the accept loop in the background
-        #
-        # asyncio TCP example:
-        #   self._server = await asyncio.start_server(_accept, host, port)
-        #
-        # async def _accept(reader, writer):
-        #     transport = MyTransport._from_accepted(reader, writer)
-        #     if self.on_new_connection:
-        #         await self.on_new_connection(transport)
-        raise NotImplementedError
+        # REPLACE: open the address and accept in the background; return at once.
+        # When it cannot be had, keep nothing and raise ListenError.
+        if address in _LISTENING:
+            raise ListenError(address, "the address is already in use")
+        _LISTENING[address] = self
+        self._address = address
+
+    def accepted(self, transport: MyTransport) -> None:
+        """A client came: hand its link to the node, which takes it from there."""
+        if self.on_new_connection is None:
+            return
+        task = asyncio.ensure_future(self.on_new_connection(transport))
+        self._tasks.add(task)               # or it may be collected half way
+        task.add_done_callback(self._tasks.discard)
 
     async def close(self) -> None:
-        """Stop accepting new connections."""
-        # TODO: close the server cleanly
-        raise NotImplementedError
+        # REPLACE: stop accepting. Links already open are the node's.
+        if self._address is not None:
+            _LISTENING.pop(self._address, None)
+            self._address = None
 
 
 # ---------------------------------------------------------------------------
-# 3. Registering it with MeshNode
+# 3. Two nodes over it
 # ---------------------------------------------------------------------------
 
-if __name__ == "__main__":
-    import asyncio
+async def demo() -> None:
     from src import MeshNode
     from src.transports.manager import TransportManager
 
@@ -130,68 +169,23 @@ if __name__ == "__main__":
         manager.register("mine", MyTransport, MyServer)
         return MeshNode(manager)
 
-    async def demo():
-        # The host node
-        host = make_node()
-        await host.start(["mine://address:1234"])
+    host, guest = make_node(), make_node()
+    try:
+        await host.start(["mine://first"])
         await host.create_network("demo")
-        invitation = await host.create_invitation(
-            "long", addresses=["mine://address:1234"])
+        invitation = await host.create_invitation("long", addresses=["mine://first"])
 
-        # The invited node
-        guest = make_node()
         joined = await guest.join_and_wait(invitation["text"])
-        assert joined["ok"], joined["why"]
+        if not joined["ok"]:
+            raise SystemExit(f"could not join: {joined['why']}")
 
         await guest.send_data(host.id, b"hello over my transport")
-        sender, data = await host.receive_data()
-        print(f"received from {sender}: {data}")
-
+        sender, data = await asyncio.wait_for(host.receive_data(), 30)
+        print(f"received from {sender.raw.hex()[:16]}: {data.decode()}")
+    finally:
         await guest.stop()
         await host.stop()
 
+
+if __name__ == "__main__":
     asyncio.run(demo())
-
-
-# ---------------------------------------------------------------------------
-# 4. An in-memory transport (handy for unit tests)
-# ---------------------------------------------------------------------------
-
-class InMemoryTransport(BaseTransport):
-    """
-    An in-memory transport — two instances wired together by asyncio queues.
-    Handy for testing the logic without a real network.
-
-    Usage:
-        a, b = InMemoryTransport.make_pair()
-        # a.send() → b.receive(), b.send() → a.receive()
-    """
-
-    def __init__(self) -> None:
-        super().__init__()
-        self._inbox: asyncio.Queue[Packet] = asyncio.Queue()
-        self._other: 'InMemoryTransport | None' = None
-
-    @classmethod
-    def make_pair(cls) -> tuple['InMemoryTransport', 'InMemoryTransport']:
-        a, b = cls(), cls()
-        a._other = b
-        b._other = a
-        return a, b
-
-    async def connect(self, address: str) -> None:
-        pass  # already connected through make_pair()
-
-    async def listen(self, address: str) -> None:
-        pass
-
-    async def send(self, packet: Packet) -> None:
-        if self._other is None:
-            raise ConnectionError("not paired")
-        await self._other._inbox.put(packet)
-
-    async def receive(self) -> Packet:
-        return await self._inbox.get()
-
-    async def close(self) -> None:
-        pass

@@ -1,12 +1,13 @@
 # Idea — Integrity / health verification between peers (core & apps)
 
-> **Status: a brainstorm, nothing is implemented.** It is kept in `Docs/Ideas/`
-> because it is not behaviour. This document lists leads
-> for peers to reassure each other that the code they run has not been altered
-> (a machine compromised by an adversary, a poisoned app, the supply chain). It
-> does not describe how the code behaves today: it therefore has no place in
-> `Docs/Architecture/`. Any mechanism chosen and implemented will have to be
-> documented there, in the same commit as the code.
+> **Status: research notes.** They do not describe how the code behaves. Three
+> parts have since been built, in their own way, and are described where they
+> belong: **signed releases** of NMesh and of apps
+> ([`updates.md`](../Architecture/updates.md)), **proofs of contradiction** — two
+> statements signed by one key that cannot both be honest
+> ([`security.md`](../Architecture/security.md)) — and an app's **declared
+> permissions** ([`../AppPermissions/guide`](../AppPermissions/guide)). The rest —
+> build roots, challenges, trap probes, receipts, a chained log — is not built.
 
 ## The honest starting point
 

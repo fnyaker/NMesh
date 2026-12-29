@@ -28,7 +28,7 @@ another alphabet that look alike are not recognised.
 
 ## The permission
 
-Android's model: a person decides, per app, whether it may touch the contacts.
+A person decides, per app, whether it may touch the contacts.
 
 | Permission | Level | Allows |
 |---|---|---|
@@ -58,6 +58,10 @@ made, not left to the app being asked:
 | `add` | `contacts.write` | yes | save a node (named from the directory when no name is given) |
 | `remove` | `contacts.write` | yes | take a node out of one book or all of them |
 
+> An app that holds `control.appweb` calls the page's own routes, so it reads and
+> writes the books **without either permission**
+> ([`../AppPermissions/guide`](../AppPermissions/guide#apps-that-declare-nothing-their-pages-routes)).
+
 None of them is `remote`: a console managing this node reaches the books only
 with its `apps` grant, and `/api/contacts/` is on the same list as
 `/api/chat/` (`_NEEDS_APPS`). The note a person wrote beside a contact never
@@ -78,14 +82,12 @@ stopped a second ago is not reachable through a reference the link kept. A refus
 app gets a **refusal** (`Denied` naming the permission), never a thinner answer —
 so it can ask the person instead of showing an empty list that looks true.
 
-## Finding somebody on a network of thousands
+## Finding somebody
 
-Search is two questions asked in order: the books first (instant, nothing leaves
-the node), then the directory (`wide`), which is the node's own ranked name
-search and asks the network for an exact name. Saved contacts come first in
-chat's search (`match = -1`), found by the name their owner gave them as well as
-the one the node signs. Ranking is `pseudo.fold` + `rank_folded` — the same
-rules as the directory, so a name found here and one found there sort alike.
+The books are searched first, and nothing leaves the node; then, if asked, the
+directory of the network ([`../Pseudos/guide`](../Pseudos/guide#finding-somebody)).
+Saved contacts come first, found by the name you gave them as well as the one the
+node signs.
 
 ## The data
 
@@ -179,7 +181,7 @@ failed, invitations not yet answered, at most 12 times).
 Three panes on one grid — the **books**, the **contacts** of the open book, one
 **contact** — and a single attribute, `data-view="books|list|detail"`, says which
 is on screen. Wide enough (over 1000 px) shows all three; narrower shows one at a
-time with a back button. The page never asks which device it is on.
+time with a back button.
 
 - books: colour, "private / shared by you / shared with you", pending
   **invitations** with Accept / Decline;
