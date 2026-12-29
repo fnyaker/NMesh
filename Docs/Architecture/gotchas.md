@@ -2615,6 +2615,20 @@ what you decided to keep. The chat's history had the same shape: one budget for
 everybody, the oldest half dropped when it was spent, so five long messages from
 a stranger erased a year of a friend's (`ChatBridge._trim_locked`).
 
+## "Off the receive loop" was still on the event loop
+
+Fleet's file operations were spawned as a task "because a mount that has gone away
+can take a long time to answer". A task is not a thread: `os.listdir` on a dead NFS
+mount held every link, the console and every app with it, and a plain *status* did
+the same through `statvfs`. Anything that touches a disk path an operator chose, or
+a mount, goes through `fleet_host.HostWorker`. Two traps in doing so:
+
+- **A blocked thread cannot be cancelled**, so a timeout alone leaks one per
+  request. What was given up on has to keep counting against the limit.
+- **A file handed to a thread must be handed over.** The upload is taken out of
+  `_uploads` while a slice is written; left there, a right taken back meanwhile
+  closed the descriptor under the thread, whose number the next open file reuses.
+
 ## Miscellaneous
 
 - **A per-link ceiling that closed what the tarpit had muted.** The receive loop

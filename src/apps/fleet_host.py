@@ -13,6 +13,9 @@ Nothing in this module executes a package manager — it only *names* the comman
 the fleet app would run, so the decision to run it stays with the caller (and
 with the capability check in front of it).
 
+Nothing here is called on the event loop once the app runs: reading a disk can
+take for ever, and :class:`HostWorker` is what bounds that.
+
 Robustness: every probe is wrapped. A machine with no ``/proc``, an unreadable
 mount, a truncated ``os-release`` or an exotic init system yields a partial
 snapshot with ``None`` fields, never an exception. A node that cannot describe
@@ -20,12 +23,16 @@ itself must still stay manageable.
 """
 from __future__ import annotations
 
+import asyncio
 import os
 import platform
 import shutil
 import socket
+import threading
 import time
 from dataclasses import asdict, dataclass, field
+
+from . import fleet_console
 
 # Package managers we know how to drive, most specific first. Each entry maps to
 # the argv (never a shell string — no quoting surface) for refresh and upgrade.
@@ -79,7 +86,135 @@ _INIT_SYSTEMS = [
 ]
 
 _MAX_DISKS = 16            # mountpoints reported (bounded output)
+STATUS_TIMEOUT = 5.0       # seconds one half of a status snapshot may take
+_MOUNTS = "/proc/mounts"
 _MAX_FIELD = 256           # any single string field we echo back
+
+
+# ---------------------------------------------------------------------------
+# Calls that a dead disk can hold for ever
+# ---------------------------------------------------------------------------
+
+class HostBusy(Exception):
+    """The machine did not answer in time, or too many calls already wait."""
+
+
+class HostWorker:
+    """Runs blocking calls off the event loop, never more than ``limit`` at once.
+
+    A thread stuck in the kernel on a dead mount cannot be stopped, only given
+    up on. It keeps its place in the count until the kernel lets it go, so a
+    mount that never answers costs ``limit`` threads and not one per request;
+    once every place is held that way, calls are refused at once.
+
+    Built on :func:`fleet_console.bounded`, whose threads nothing joins: the
+    default executor would hold the process open on the way out."""
+
+    def __init__(self, limit: int, timeout: float) -> None:
+        self.limit = limit
+        self.timeout = timeout
+        self._lock = threading.Lock()
+        self._running = 0
+        self._given_up = 0
+
+    @property
+    def running(self) -> int:
+        with self._lock:
+            return self._running
+
+    def _take(self) -> bool:
+        with self._lock:
+            if self._given_up >= self.limit:
+                raise HostBusy("this machine's disks are not answering")
+            if self._running >= self.limit:
+                return False
+            self._running += 1
+            return True
+
+    async def run(self, call, *, late=None, unused=None):
+        """The result of ``call()``, or :class:`HostBusy`.
+
+        An open file has to be closed by somebody, exactly once, whatever
+        becomes of the caller: ``late(result)`` is handed the result nobody was
+        waiting for any more, and ``unused()`` is called instead when the call
+        will never run at all. Both run in a thread of their own or the call's."""
+        deadline = time.monotonic() + self.timeout
+        try:
+            while not self._take():
+                if time.monotonic() >= deadline:
+                    raise HostBusy("this machine is too busy to answer")
+                await asyncio.sleep(0.02)
+        except BaseException:
+            if unused is not None:
+                discard(unused)
+            raise
+        state = {"started": False, "done": False, "left": False, "result": None}
+
+        def job():
+            state["started"] = True
+            finished = False
+            result = None
+            try:
+                result = call()
+                finished = True
+                return result
+            finally:
+                with self._lock:
+                    self._running -= 1
+                    left = state["left"]
+                    if left:
+                        self._given_up -= 1
+                    elif finished:
+                        state.update(done=True, result=result)
+                if left and finished and late is not None:
+                    late(result)
+
+        try:
+            return await fleet_console.bounded(
+                job, max(0.01, deadline - time.monotonic()))
+        except BaseException as exc:
+            timed_out = isinstance(exc, fleet_console.ConsoleError)
+            if timed_out or isinstance(exc, asyncio.CancelledError):
+                self._leave(state, late)
+            elif isinstance(exc, RuntimeError) and not state["started"]:
+                with self._lock:
+                    self._running -= 1          # no thread could be started
+                if unused is not None:
+                    unused()
+                raise HostBusy("this machine is too busy to answer") from None
+            if timed_out:
+                raise HostBusy("this machine did not answer in time") from None
+            raise
+
+    def _leave(self, state: dict, late) -> None:
+        with self._lock:
+            state["left"] = True
+            done = state["done"]
+            if not done:
+                self._given_up += 1
+        if done and late is not None:
+            discard(lambda: late(state["result"]))
+
+
+def discard(call) -> None:
+    """Run a clean-up nobody waits for, off the loop: closing a file on a dead
+    mount blocks like reading it does."""
+    def quiet() -> None:
+        try:
+            call()
+        except Exception:                       # noqa: BLE001 — nobody to tell
+            pass
+    try:
+        threading.Thread(target=quiet, name="nmesh-discard", daemon=True).start()
+    except RuntimeError:
+        quiet()
+
+
+# Apart, so that a file operation stuck on a dead mount leaves a machine that
+# still says how it is.
+FILES = HostWorker(8, 20.0)        # under the operator's own FILE_TIMEOUT
+_BASICS = HostWorker(2, STATUS_TIMEOUT)
+_DISKS = HostWorker(2, STATUS_TIMEOUT)
 
 
 def _clip(value: str | None) -> str | None:
@@ -347,20 +482,41 @@ def _memory() -> dict:
     return info
 
 
+# Filesystems whose answer comes from another machine, or from a program: asked
+# how full it is, a dead one never answers. `fuseblk` is not among them — that
+# is a local disk (NTFS) with a helper.
+_NETWORK_FS = {"nfs", "nfs4", "cifs", "smb", "smb2", "smb3", "smbfs", "ncpfs",
+               "sshfs", "fuse", "9p", "ceph", "glusterfs", "afs", "coda", "davfs",
+               "lustre", "beegfs", "gpfs", "orangefs", "pvfs2", "ocfs2", "gfs2"}
+
+
+def _is_remote(kind: str) -> bool:
+    return kind in _NETWORK_FS or kind.startswith("fuse.")
+
+
 def _mountpoints() -> list[str]:
-    """Real, local filesystems worth reporting — bounded, pseudo-fs skipped."""
+    """Real, local filesystems worth reporting — bounded, pseudo-fs and network
+    mounts skipped, with whatever is mounted *beneath* a network one."""
     skip_types = {"proc", "sysfs", "devtmpfs", "devpts", "tmpfs", "cgroup",
                   "cgroup2", "overlay", "squashfs", "securityfs", "debugfs",
                   "tracefs", "mqueue", "hugetlbfs", "fusectl", "configfs",
                   "pstore", "bpf", "autofs", "binfmt_misc", "nsfs", "ramfs"}
     points: list[str] = []
+    remote: list[str] = []
     try:
-        with open("/proc/mounts") as handle:
+        with open(_MOUNTS) as handle:
             for line in handle:
                 fields = line.split()
-                if len(fields) < 3 or fields[2] in skip_types:
+                if len(fields) < 3:
                     continue
                 point = fields[1]
+                if _is_remote(fields[2]):
+                    remote.append(point.rstrip("/") + "/")
+                    points = [seen for seen in points if seen != point]
+                    continue
+                if (fields[2] in skip_types
+                        or any(point.startswith(root) for root in remote)):
+                    continue
                 if point not in points:
                     points.append(point)
                 if len(points) >= _MAX_DISKS:
@@ -397,7 +553,18 @@ def _load_average() -> list[float] | None:
         return None
 
 
-def collect_status(facts: HostFacts | None = None) -> dict:
+async def status(facts: HostFacts | None = None) -> dict:
+    """:func:`collect_status` without ever holding the event loop. A machine
+    whose disks do not answer still reports everything else."""
+    snapshot = await _BASICS.run(lambda: collect_status(facts, disks=False))
+    try:
+        snapshot["disks"] = await _DISKS.run(_disks)
+    except HostBusy:
+        pass
+    return snapshot
+
+
+def collect_status(facts: HostFacts | None = None, *, disks: bool = True) -> dict:
     """A full status snapshot: identity, uptime, load, memory, disks.
 
     Every field is optional — a probe that fails contributes ``None`` and the
@@ -411,7 +578,7 @@ def collect_status(facts: HostFacts | None = None) -> dict:
         "cpu_count": os.cpu_count(),
         "load": _load_average(),
         "memory": _memory(),
-        "disks": _disks(),
+        "disks": _disks() if disks else [],
     }
     try:
         snapshot["hostname"] = _clip(socket.gethostname())

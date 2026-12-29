@@ -630,11 +630,23 @@ Four operations, and deliberately only four for now: **list**, **download**,
 | a download | pulled in `READ_SLICE` (32 KiB) slices at explicit offsets, so a slice that goes missing is re-asked for rather than a transfer restarted |
 | an upload | pushed in `WRITE_SLICE` (24 KiB) slices into a **temporary file beside its target**, renamed into place only when it is whole — an interrupted transfer never half-replaces the file it was meant to update. A replaced file keeps its permissions (without setuid, setgid or sticky), so an upload never widens who can read it; a new one is `0644`. Out-of-order slices end it |
 | the ceiling | `MAX_TRANSFER`, 32 MiB either way. This is a file manager, not a way to stream a disk image through a web page |
+| a disk that does not answer | every operation runs in a thread (`fleet_host.FILES`, a `HostWorker`: 8 at once, 20 s each), never on the loop the links and the console run on. A thread stuck in the kernel cannot be stopped, so it keeps its place until it returns; when all 8 are held that way, requests are refused at once. An operation given up on may still finish on the disk, except an upload, which is dropped |
 | an abandoned upload | reaped after `UPLOAD_IDLE` (5 min), and dropped at once if the `shell` right is taken back |
 
 The name a download arrives under is cleaned before it goes into a
 `Content-Disposition` header: it comes off a machine somebody else runs, and a
 quote or a newline in it would end the header and start writing another.
+
+### Status, and the disks it lists
+
+A status is read in threads too, in two halves of `STATUS_TIMEOUT` (5 s): the
+machine, then its disks. When the disks do not answer, the report goes out with an
+empty `disks` and everything else.
+
+Network filesystems are not listed at all (NFS, CIFS/SMB, 9p, Ceph, GlusterFS and
+the others in `fleet_host._NETWORK_FS`, and every `fuse.*` such as sshfs), nor is
+anything mounted beneath one: asking a server that went away how full it is never
+returns. `fuseblk` is a local disk and stays.
 
 ### An update's progress
 
