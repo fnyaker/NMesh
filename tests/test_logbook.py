@@ -14,7 +14,6 @@ before turning it on.
 * Can a line from a peer, or from an app, make any of that stop being true?
 """
 import json
-import time
 
 import pytest
 
@@ -291,17 +290,19 @@ class TestRankIsSharedRatherThanReimplemented:
 
 
 class TestReadingIsCheapEnoughToOffer:
-    def test_a_query_over_a_full_ring_does_not_stall_a_page(self):
-        """A floor, not a benchmark. A search that decompressed the whole ring
-        for every question would be the reason nobody leaves this on."""
+    def test_a_page_of_a_full_ring_opens_only_the_blocks_it_shows(self, monkeypatch):
+        """A search that decompressed the whole ring for every question would
+        be the reason nobody leaves this on. Counted, not timed."""
         book = LogBook()
         book.start()
         _fill(book, 20_000)
-        started = time.perf_counter()
-        answer = book.query(contains="a line 19999")
-        elapsed = time.perf_counter() - started
-        assert answer["matched"] >= 1
-        assert elapsed < 2.0, f"a query over 20k lines took {elapsed:.2f}s"
+        opened, unpack = [], logbook._unpack
+        monkeypatch.setattr(logbook, "_unpack",
+                            lambda block: opened.append(block) or unpack(block))
+        wanted = len(book._open) + 10       # the last lines of one block too
+        answer = book.query(limit=wanted)
+        assert answer["returned"] == wanted and answer["more"] is True
+        assert len(opened) == 1 < len(book._blocks)
 
 
 class TestASwallowedFailureHasAReaderAtLast:

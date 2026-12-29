@@ -24,6 +24,7 @@ from the implementation:
   else.
 """
 import asyncio
+import time
 
 import pytest
 
@@ -278,6 +279,26 @@ class _Echoing(_Link):
         task.add_done_callback(self.tasks.discard)
 
 
+@pytest.fixture
+async def simulated_time(monkeypatch):
+    """The running loop's clock jumps to the next timer instead of waiting for
+    it, so a rate and a round trip are the link's and never the machine's."""
+    now = [time.monotonic()]
+    selector = asyncio.get_running_loop()._selector
+    select = selector.select
+
+    def jump(timeout=None):
+        if timeout is None:                 # only another thread can wake us
+            return select(None)
+        ready = select(0)
+        if not ready:
+            now[0] += max(0.0, timeout)
+        return ready
+    monkeypatch.setattr(selector, "select", jump)
+    monkeypatch.setattr(time, "monotonic", lambda: now[0])
+
+
+@pytest.mark.usefixtures("simulated_time")
 class TestTheMeasurementItself:
     """What the figures say, against a peer whose behaviour is known."""
 
@@ -360,6 +381,7 @@ class _Queueing(_Echoing):
         await super().send(packet)
 
 
+@pytest.mark.usefixtures("simulated_time")
 class TestTheWindowOpensToWhatTheLinkTakes:
     """Eight probes in flight read at most eight per round trip: about 1 MB/s
     at 130 ms, which is how a speed test could never read the 4 MB/s the
@@ -394,7 +416,7 @@ class TestTheWindowOpensToWhatTheLinkTakes:
     async def test_it_never_passes_its_ceiling(self):
         answer = await self._measure(_Echoing, delay=0.03)
         [row] = answer["links"]
-        assert row["window"] <= _SPEED_INFLIGHT_MAX
+        assert _SPEED_INFLIGHT < row["window"] <= _SPEED_INFLIGHT_MAX
 
 
 class TestABundleIsMeasuredAsOne:

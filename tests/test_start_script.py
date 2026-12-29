@@ -405,10 +405,13 @@ def test_a_home_that_does_not_exist_is_not_trusted(tmp_path):
 def test_an_unwritable_home_is_not_trusted(tmp_path):
     home = tmp_path / "readonly-home"
     home.mkdir(mode=0o500)
+    if os.access(home, os.W_OK):
+        pytest.skip("root writes anywhere")
     try:
         out = run_snippet(tmp_path, "node_home", env={"HOME": str(home)})
     finally:
         home.chmod(0o700)
+    assert out != str(home)
     assert Path(out).is_dir()
 
 

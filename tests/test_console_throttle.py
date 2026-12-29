@@ -8,6 +8,7 @@ doors (`/api/login`, `/api/password`) on a real server.
 """
 import asyncio
 import http.client
+import sys
 import threading
 import time
 
@@ -226,6 +227,8 @@ class TestTheConsole:
         finally:
             console.stop(); await node.stop()
 
+    @pytest.mark.skipif(sys.platform != "linux",
+                        reason="only Linux answers on all of 127.0.0.0/8")
     async def test_the_owner_gets_in_from_elsewhere(self):
         """Somebody at the loopback's second address keeps guessing; whoever is
         at its first is not made to wait for it."""

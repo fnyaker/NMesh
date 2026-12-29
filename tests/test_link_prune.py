@@ -183,14 +183,17 @@ class TestClosingOnPurpose:
         await node.stop()
 
     async def test_the_book_of_closed_links_is_bounded(self):
+        """The one closed now is remembered; the oldest makes the room."""
         node, made = await _node()
-        for _ in range(nodemod._IDLE_CLOSED_MAX + 50):
-            node._idle_closed[NodeID(os.urandom(20))] = time.monotonic()
-            while len(node._idle_closed) > nodemod._IDLE_CLOSED_MAX:
-                node._idle_closed.popitem(last=False)
+        full = [NodeID(os.urandom(20)) for _ in range(nodemod._IDLE_CLOSED_MAX)]
+        node._idle_closed.update((one, time.monotonic()) for one in full)
         extra, _ = await _link(node, _at(node, 20, 5))
+        before = _open(node)
         node._prune_idle_links()
-        assert len(node._idle_closed) <= nodemod._IDLE_CLOSED_MAX
+        closed = before - _open(node)
+        assert closed and closed <= set(node._idle_closed)
+        assert len(node._idle_closed) == nodemod._IDLE_CLOSED_MAX
+        assert not set(full[:len(closed)]) & set(node._idle_closed)
         await node.stop()
 
     async def test_a_link_that_comes_back_is_not_ours_to_close(self):

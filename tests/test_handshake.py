@@ -303,8 +303,7 @@ class TestPreAuthWorkIsBounded:
             node_b._peers[0].authenticated_id = None
             node_b._peers[0].pending_challenge = node_a._peers[0].received_challenge
             await node_b._handle_handshake(node_b._peers[0], handshake)
-        assert node_b._peers[0]._handshake_attempts <= _MAX_HANDSHAKE_ATTEMPTS + 5
         acks = [p for p in fake_b.sent if p.type == HANDSHAKE_ACK]
-        assert len(acks) <= _MAX_HANDSHAKE_ATTEMPTS
+        assert len(acks) == _MAX_HANDSHAKE_ATTEMPTS
         await node_a.stop()
         await node_b.stop()

@@ -29,6 +29,14 @@ from tests.integration import free_port
 from tests.network_kit import join
 
 
+@pytest.fixture(autouse=True)
+def _settings_put_back(monkeypatch):
+    """The settings sit on the class: what a test turns on below would stay on
+    for every test after it in the same process."""
+    for transport in (TCPTransport, UDPTransport):
+        monkeypatch.setattr(transport, "SETTINGS", transport.SETTINGS)
+
+
 def make_node() -> MeshNode:
     manager = TransportManager()
     manager.register("tcp", TCPTransport, TCPServer)

@@ -14,6 +14,8 @@ import http.client
 import io
 import json
 import os
+import pathlib
+import re
 import ssl
 import stat
 import sys
@@ -164,14 +166,22 @@ class TestAuth:
     async def test_no_route_hands_out_a_grant_session(self):
         """It is minted in-process, by a caller that has already checked the
         mesh session, the ledger and a signature. A route would be a token
-        anybody on the machine could ask for."""
+        anybody on the machine could ask for.
+
+        Asked of every route the console names, under both methods."""
+        paths = set(re.findall(r'"(/api/[a-z/_-]+[a-z])"',
+                               pathlib.Path(webconsole.__file__).read_text()))
+        assert len(paths) > 40 and "/api/session" in paths
         node, console = await _make_console()
+        minted = []
+        console.issue_session_for_grant = lambda: minted.append(1) or "t" * 64
         try:
-            for path in ("/api/session", "/api/remote/session",
-                         "/api/login/grant"):
-                status, _, _, _ = await asyncio.to_thread(
-                    _request, console, "POST", path, None, {})
-                assert status in (401, 404)
+            for path in sorted(paths):
+                for method in ("GET", "POST"):
+                    status, _, _, _ = await asyncio.to_thread(
+                        _request, console, method, path, None, {})
+                    assert status in (400, 401, 404), (method, path)
+            assert minted == []
         finally:
             console.stop(); await node.stop()
 
@@ -2635,10 +2645,12 @@ class TestTheReplayedGrants:
         node, console = await _make_console()
         try:
             _, token = await _login(console)
-            _, here = await self._catalogue(console, token, **{FULL_HEADER: "1"})
-            # Without the replay marker it is this machine's own page, which
-            # already reaches everything — the header could only ask for less.
-            assert here["ok"] is True
+            _, here = await self._catalogue(console, token)
+            _, asked = await self._catalogue(console, token, **{FULL_HEADER: "1"})
+            assert self._names(asked) == self._names(here)
+            # Nor is it a way in for whoever has no session.
+            status, _ = await self._catalogue(console, None, **{FULL_HEADER: "1"})
+            assert status == 401
         finally:
             console.stop(); await node.stop()
 

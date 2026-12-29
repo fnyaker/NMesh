@@ -12,6 +12,7 @@ import http.server
 import pathlib
 import re
 import socket
+import sys
 import threading
 import time
 
@@ -99,6 +100,8 @@ class TestManyClients:
             await node.stop()
 
 
+@pytest.mark.skipif(sys.platform != "linux",
+                    reason="only Linux answers on all of 127.0.0.0/8")
 class TestOneClientCannotTakeEverySlot:
     async def test_the_others_are_still_served(self, monkeypatch):
         """The whole point of a per-address bound: the total ceiling alone turns

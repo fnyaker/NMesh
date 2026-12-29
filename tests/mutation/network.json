@@ -357,5 +357,35 @@
     "tests": [
       "tests/test_v2_insiders.py::TestMachinesToRecognise"
     ]
+  },
+  {
+    "id": "store-rate",
+    "what": "One peer may fill the content store as fast as it can send.",
+    "file": "src/node.py",
+    "old": "        if not self._store_allowed(peer):\n",
+    "new": "        if False:\n",
+    "tests": [
+      "tests/test_pseudo_dir.py::TestPlaneCeilings::test_store_is_rate_limited"
+    ]
+  },
+  {
+    "id": "dir-find-rate",
+    "what": "A directory question is answered however many were asked before it.",
+    "file": "src/node.py",
+    "old": "        if not self._query_allowed(peer):\n            return\n        key = packet.payload[:20]\n        query_id = packet.payload[20:]\n        body = query_id + _dir_encode(",
+    "new": "        key = packet.payload[:20]\n        query_id = packet.payload[20:]\n        body = query_id + _dir_encode(",
+    "tests": [
+      "tests/test_pseudo_dir.py::TestPlaneCeilings::test_dir_find_is_rate_limited"
+    ]
+  },
+  {
+    "id": "handshake-attempts",
+    "what": "One link buys a signature check with every handshake it repeats.",
+    "file": "src/mesh/peers.py",
+    "old": "        return self._handshake_attempts <= _MAX_HANDSHAKE_ATTEMPTS\n",
+    "new": "        return True\n",
+    "tests": [
+      "tests/test_handshake.py::TestPreAuthWorkIsBounded::test_attempts_per_link_are_bounded"
+    ]
   }
 ]
