@@ -690,6 +690,7 @@ class TestMissingPieces:
     async def test_a_look_keeps_what_is_recent_or_being_sent(self):
         a, _, mid, _ = await self._lossy({1})
         (kept,) = a._sent.values()
+        kept.touched = 1000.0            # (t + 180) - t is not 180 for every t
         a._sweep_transfers(kept.touched + chat._SENT_KEPT - 1)
         assert a._sent
         kept.busy = True
