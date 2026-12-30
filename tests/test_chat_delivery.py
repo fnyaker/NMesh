@@ -4,6 +4,7 @@ whose missing pieces are asked for again and whose bytes do not outlive the node
 """
 import asyncio
 import gc
+import math
 import os
 import weakref
 
@@ -553,7 +554,9 @@ class TestMissingPieces:
 
     async def test_asking_is_not_repeated_at_every_look(self):
         _, b, _, _ = await self._lossy({4})
-        now = chat.time.monotonic() + chat._RESUME_AFTER
+        # Whole seconds: a fraction, added to and taken away again, may come out
+        # a hair under the fifteen this counts.
+        now = math.ceil(chat.time.monotonic()) + chat._RESUME_AFTER
         for later in (0, 5, 14, 15):
             b._sweep_transfers(now + later)
         await _until(lambda: not b._jobs)
