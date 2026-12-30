@@ -136,7 +136,7 @@ def test_both_ends_agree_and_know_each_other():
     params = x.encode_params({"core", "e2e"}, address="tcp://192.0.2.7:9000")
     seen = b.on_fin(a.finish(OFFICE, params))
     assert seen.pub == identity("alice").dsa_public_key and seen.credential == OFFICE
-    assert seen.params == ({"core", "e2e"}, "tcp://192.0.2.7:9000", None)
+    assert seen.params == ({"core", "e2e"}, "tcp://192.0.2.7:9000", None, "", b"")
     assert a.root_key == b.root_key
 
 
@@ -436,14 +436,26 @@ def test_kind_255_is_for_joiners():
 
 def test_params():
     raw = x.encode_params({"core"}, "udp://[2001:db8::1]:9001", b"m" * 32)
-    assert x.parse_params(raw) == ({"core"}, "udp://[2001:db8::1]:9001", b"m" * 32)
+    assert x.parse_params(raw) \
+        == ({"core"}, "udp://[2001:db8::1]:9001", b"m" * 32, "", b"")
+    for release in (b"", b"r" * x.RELEASE_LEN):
+        said = x.parse_params(x.encode_params({"core"}, version=("1.2.3-rc1", release)))
+        assert (said.version, said.release) == ("1.2.3-rc1", release)
+    # Of a release's 32 bytes, as many as fit the announcement.
+    said = x.parse_params(x.encode_params((), version=("1.2.3", bytes(range(32)))))
+    assert said.release == bytes(range(16))
+    for bad in (("", b""), ("1 2", b""), ("1" * 65, b""), ("1.2.3", b"short")):
+        with pytest.raises(ValueError):
+            x.encode_params((), version=bad)
 
     def one(kind, value):
         return u8(kind) + u16(len(value)) + value
-    assert x.parse_params(PARAMS + one(9, b"later")) == ({"core"}, None, None)
+    assert x.parse_params(PARAMS + one(9, b"later")) == ({"core"}, None, None, "", b"")
     for bad in (b"", one(3, b"tcp://192.0.2.1:1"),              # features are mandatory
                 PARAMS + PARAMS, PARAMS + one(9, b"") * 2, PARAMS + one(4, b"m" * 31),
                 PARAMS + one(3, b"\xff"), one(1, b""), one(1, b"\x02\0\0"),
+                PARAMS + one(5, b""), PARAMS + one(5, b"\0"), PARAMS + one(5, b"\x011.2.3"),
+                PARAMS + one(5, b"\0<b>"), PARAMS + one(5, b"\x101.2.3"),
                 PARAMS + b"\x03", PARAMS + b"\x03\x00\x05abc"):
         with pytest.raises(Refused):
             x.parse_params(bad)
@@ -469,9 +481,13 @@ def test_a_box_with_more_than_a_body():
 
 
 def test_welcome_refuse_retry():
-    assert x.parse_welcome(x.encode_welcome(b"u"), False) == (b"u", None)
-    assert x.parse_welcome(x.encode_welcome(b"", b"bundle"), True) == (b"", b"bundle")
-    for message, join in ((x.encode_welcome(b"u"), True), (x.encode_welcome(b"", b"b"), False),
+    said = x.parse_params(PARAMS)
+    assert x.parse_welcome(x.encode_welcome(PARAMS, b"u"), False) == (said, b"u", None)
+    assert x.parse_welcome(x.encode_welcome(PARAMS, b"", b"bundle"), True) \
+        == (said, b"", b"bundle")
+    for message, join in ((x.encode_welcome(PARAMS, b"u"), True),
+                          (x.encode_welcome(PARAMS, b"", b"b"), False),
+                          (x.encode_welcome(b"", b"u"), False),
                           (b"\x04", False), (b"\x05\0\0\0\0", False), (b"", False)):
         with pytest.raises(Refused):
             x.parse_welcome(message, join)

@@ -30,7 +30,7 @@ import urllib.error
 import urllib.request
 from typing import NamedTuple
 
-from . import boot, boot_guard, release_keys, safe_file, updater
+from . import boot, boot_guard, release_keys, release_review, safe_file, updater
 from . import release_package as package
 from .version import __version__
 
@@ -41,6 +41,7 @@ LOOK_TIMEOUT = 60.0
 DOWNLOAD_TIMEOUT = 3600.0
 INSTALL_TIMEOUT = 2 * boot.BUILD_TIMEOUT
 READ_TIMEOUT = 30.0
+CHANGES_PAGE = 200          # files of a review in one answer
 MAX_ATTEMPTS = 5            # at one download, each going on from the last
 _BLOCK = 1 << 16
 _TAG = re.compile(r"v?(" + package._VERSION.pattern + r")")
@@ -67,6 +68,7 @@ REASONS = {
     "nothing": "there is no newer version to install",
     "changed": "that is not the version on offer: look again",
     "busy": "an update is already under way",
+    "not_read": "no version was opened for reading: ask for it first",
 }
 
 
@@ -260,6 +262,7 @@ class UpdateService:
         self._sleep, self._uniform = sleep, uniform
         self._offers: dict[str, Offer] = {}
         self._looked: dict[str, float] = {}
+        self._review: dict | None = None    # the version laid open to read
         self._installed = ""            # waits for a restart nobody could do
         self._lock = asyncio.Lock()
         self._wake = asyncio.Event()
@@ -270,6 +273,7 @@ class UpdateService:
         if versions is not None and self._directory:
             shutil.rmtree(self._path("upload"), ignore_errors=True)
             shutil.rmtree(self._path("tree"), ignore_errors=True)
+            shutil.rmtree(self._path("review"), ignore_errors=True)
 
     def _path(self, *names: str) -> str:
         return os.path.join(self._directory, *names)
@@ -522,6 +526,8 @@ class UpdateService:
                 "available": self._available(out["refused"]), "progress": self.progress,
                 "busy": self.busy, "error": self.error, "checked_at": self.checked_at,
                 "blocked": self.blocked, "blocked_reason": REASONS.get(self.blocked, ""),
+                "review": self._review and {key: self._review[key] for key in (
+                    "version", "current", "files", "plus", "minus", "flagged")},
                 "run": self.run_id}
 
     def _available(self, refused: list) -> dict | None:
@@ -587,14 +593,14 @@ class UpdateService:
         self._leave(previous)
         return previous
 
-    def _start(self, work) -> None:
+    def _start(self, work, failed=None) -> None:
         async def guarded() -> None:
             try:
                 await work
             except asyncio.CancelledError:
                 raise
             except Exception as exc:            # noqa: BLE001 — said, never lost
-                self._failed(exc)
+                (failed or self._failed)(exc)
         self._task = asyncio.ensure_future(guarded())
 
     def _failed(self, exc: Exception) -> None:
@@ -637,10 +643,10 @@ class UpdateService:
                           "reason": f"{version} is ready, and nothing here can start "
                                     "this node again: restart it"}
 
-    async def _fetch(self, offer: Offer) -> tuple[str, str]:
+    async def _fetch(self, offer: Offer, where: str = "package") -> tuple[str, str]:
         """The two files, checked, where the step looks for them."""
         info = offer.release.artifact_for(package.this_platform())
-        directory = self._path("package")
+        directory = self._path(where)
         os.makedirs(directory, mode=0o700, exist_ok=True)
         envelope = os.path.join(directory, "envelope.json")
         artifact = os.path.join(directory, "artifact.nmpkg")
@@ -662,6 +668,12 @@ class UpdateService:
 
         check = lambda path: _off_loop(lambda: good(path), 60.0,  # noqa: E731
                                        "checking the package")
+        # What was read is what is installed: the same bytes, not fetched twice.
+        read = self._path("review", "artifact.nmpkg")
+        if where != "review" and not await check(artifact) and await check(read):
+            await _off_loop(lambda: shutil.copyfile(read, part), 60.0,
+                            "copying the package")
+            os.replace(part, artifact)
         if not await check(artifact):
             for _again in range(2):             # an old start may be a wrong one
                 await offer.source.artifact(offer.release, info, part, progress)
@@ -675,6 +687,77 @@ class UpdateService:
             os.replace(part, artifact)
         safe_file.write_atomic(envelope, offer.envelope)
         return envelope, artifact
+
+    # -- reading a version first -------------------------------------------------------
+
+    def review(self, version: str) -> None:
+        """Fetch the version named without installing it, and lay it open beside
+        the one that runs. Whoever signed it: this is how a person decides."""
+        if not self._directory:
+            raise UpdateProblem("no_data")
+        if self.busy and self.busy != "check":
+            raise UpdateProblem("busy")
+        offer = self._offer(version)
+        if offer is None:
+            raise UpdateProblem("changed" if self._offers else "nothing")
+        if offer.release and offer.release.artifact_for(package.this_platform()) is None:
+            raise UpdateProblem("platform")
+        self.error, self._review, self.busy = None, None, "review"
+
+        async def work() -> None:
+            async with self._lock:
+                await self._compare(offer)
+            self.busy, self.progress = "", None
+
+        def failed(exc: Exception) -> None:
+            self.busy, self.progress = "", None
+            self.error = {"code": "review", "reason": _reason(exc), "at": int(time.time())}
+        self._start(work(), failed)
+
+    async def _compare(self, offer: Offer) -> None:
+        out, tree = self._path("review", "review.zip"), self._path("tree")
+        os.makedirs(self._path("review"), mode=0o700, exist_ok=True)
+        about = {"mine": __version__, "theirs": offer.version, "notes": offer.notes}
+        try:
+            if offer.release is None:
+                shutil.rmtree(tree, ignore_errors=True)
+                theirs = await offer.source.tree(offer, tree)
+            else:
+                about["signers"] = [release_keys.key_id(key) for key in offer.release.signers]
+                _envelope, theirs = await self._fetch(offer, "review")
+            self.progress = None
+            await _off_loop(
+                lambda: release_review.review(updater.install_root(), theirs, out, about),
+                2 * release_review.COMPARE_TIMEOUT + 10, "comparing the two versions")
+        finally:
+            shutil.rmtree(tree, ignore_errors=True)
+        found = await _off_loop(lambda: release_review.changes(out), 60.0,
+                                "reading the comparison")
+        rows = found["changes"]
+        self._review = {"version": offer.version, "current": __version__,
+                        "files": len(rows), "plus": sum(row["plus"] for row in rows),
+                        "minus": sum(row["minus"] for row in rows),
+                        "flagged": sum(bool(row["flags"]) for row in rows), "changes": rows}
+
+    def changes(self, at: int = 0) -> dict:
+        """What the version laid open changes, some files at a time."""
+        if self._review is None:
+            raise UpdateProblem("not_read")
+        rows = self._review["changes"]
+        return {"version": self._review["version"], "files": len(rows),
+                "changes": rows[at:at + CHANGES_PAGE]}
+
+    def differences(self, path: str) -> dict:
+        try:
+            return {"path": path, **release_review.differences(self.review_file(), path)}
+        except (release_review.ReviewError, OSError) as exc:
+            raise UpdateProblem("not_changed", str(exc)) from None
+
+    def review_file(self) -> str:
+        """The zip, for whoever reads it elsewhere."""
+        if self._review is None:
+            raise UpdateProblem("not_read")
+        return self._path("review", "review.zip")
 
     # -- a package handed over ------------------------------------------------------
 

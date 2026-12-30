@@ -206,9 +206,12 @@ TARGETS = [
     Target("v2_fin", _fin, (Refused,), lambda: [_exchange(False)[3]], max_len=8192),
     Target("v2_body", _sealed, (Refused,), lambda: [_body()], max_len=8192),
     Target("v2_params", x.parse_params, (Refused,),
-           lambda: [_params(), x.encode_params({"core"})]),
+           lambda: [_params(), x.encode_params({"core"}), x.encode_params(
+               (), version=("1.2.3", bytes(16)))]),
     Target("v2_welcome", _welcome, (Refused,),
-           lambda: [x.encode_welcome(b"update"), x.encode_welcome(b"", b"bundle!")]),
+           lambda: [
+               x.encode_welcome(_params(), b"update"),
+               x.encode_welcome(x.SILENT, b"", b"bundle!")]),
     Target("v2_refuse", x.parse_refuse, (Refused,), lambda: [x.encode_refuse(1)]),
     Target("v2_retry", x.parse_retry, (Refused,), lambda: [x.encode_retry(_KEY)]),
     Target("v2_frame", _frame, (Refused,), _frame_seeds),

@@ -1,0 +1,23 @@
+[
+  {"id": "pub-place", "what": "A place that does not exist is accepted: a node says as much as it likes.",
+   "file": "src/publication.py", "old": "if place >= PLACES:", "new": "if False:",
+   "tests": ["tests/test_publication.py::TestARecord::test_a_place_that_does_not_exist"]},
+  {"id": "pub-signature", "what": "Anybody publishes in the name of another node.",
+   "file": "src/publication.py", "old": "    if not verify_signature(digest, signature, pub, CONTEXT):", "new": "    if False:",
+   "tests": ["tests/test_publication.py::TestARecord::test_every_byte_counts"]},
+  {"id": "pub-same-twice", "what": "The same thing signed twice is a proof against an honest node.",
+   "file": "src/publication.py", "old": "one.slot == other.slot and one.digest != other.digest", "new": "one.slot == other.slot and one.raw != other.raw",
+   "tests": ["tests/test_publication.py::TestTwoForOnePlace::test_is_a_proof_and_nothing_else_is"]},
+  {"id": "pub-contradiction-seen", "what": "Two things signed for one place go unseen.",
+   "file": "src/publication.py", "old": "return False, held if contradict(held, record) else None", "new": "return False, None",
+   "tests": ["tests/test_publication.py::TestTwoForOnePlace::test_is_found_whichever_comes_first"]},
+  {"id": "pub-written-first", "what": "A record leaves before it is written down: a crash makes a node contradict itself.",
+   "file": "src/publication.py", "old": "        self._write([*mine, record], now)\n        return record.raw", "new": "        self._mine = [*mine, record]\n        self._write(self._mine, now)\n        return record.raw",
+   "tests": ["tests/test_publication.py::TestTheDesk::test_nothing_leaves_before_it_is_written"]},
+  {"id": "pub-forgotten", "what": "A node that lost its notes signs places it may have used.",
+   "file": "src/publication.py", "old": "or day < self._not_before:", "new": "or False:",
+   "tests": ["tests/test_publication.py::TestTheDesk::test_what_it_cannot_remember_it_does_not_sign_over"]},
+  {"id": "pub-flood", "what": "A flood of one node pushes out what the others published.",
+   "file": "src/publication.py", "old": "if count[each.pub] == most", "new": "if True",
+   "tests": ["tests/test_publication.py::TestTheShelf::test_a_flood_pushes_out_its_own"]}
+]

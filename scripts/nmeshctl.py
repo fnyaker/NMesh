@@ -851,6 +851,51 @@ def _show_offer(node: Node, current: str, offer: dict) -> None:
         print(f"  | {_plain(line)}")
 
 
+def _read_version(node: Node, version: str, out: str) -> None:
+    """What this version changes, file by file, and a zip of it for a reviewer."""
+    if out and os.path.lexists(out):
+        raise CtlError(f"{out} is there already")
+    node.ask("updates.review", version=version)
+    print("fetching and comparing…", flush=True)
+    deadline = time.monotonic() + JOB_PATIENCE
+    while (state := node.ask("updates.status")).get("busy"):
+        if time.monotonic() > deadline:
+            raise CtlError(f"{node.name} has not finished: see `nmeshctl updates status`")
+        time.sleep(UPDATE_POLL)
+    review = state.get("review")
+    if not review:
+        raise CtlError(f"{node.name}: {(state.get('error') or {}).get('reason')}")
+    seen = 0
+    while seen < review["files"]:
+        page = node.ask("updates.changes", at=seen)["changes"]
+        if not page:
+            break
+        for row in page:
+            flags = "  [" + ", ".join(row["flags"]) + "]" if row["flags"] else ""
+            print(_plain(f"  {row['kind']:<8} +{row['plus']:<6} -{row['minus']:<6} "
+                         f"{row['path']}{flags}"))
+        seen += len(page)
+    print(f"{review['files']} files, +{review['plus']} -{review['minus']}, "
+          f"{review['flagged']} to look at closely; nothing was installed")
+    if not out:
+        print("the whole of it, with instructions for a language model: --review FILE.zip")
+        return
+    opened = node.ask("transfer.fetch", kind="review", id="-")
+    data, last = b"", False
+    while not last:
+        piece = node.ask("transfer.take", transfer=opened["transfer"],
+                         path=opened["files"][0]["path"], seq=len(data) // opened["chunk"])
+        last = piece["last"]
+        data += base64.b64decode(piece["data"])
+    node.ask("transfer.drop", transfer=opened["transfer"])
+    try:
+        with open(out, "xb") as handle:
+            handle.write(data)
+    except OSError as exc:
+        raise CtlError(f"{out}: {exc.strerror or exc}") from None
+    print(f"saved {out}: start with REVIEW.md")
+
+
 def _convert(node: Node, yes: bool) -> None:
     """One restart turns an installation of the layout before into this one."""
     print(f"{node.name} still has the older layout: it restarts once to change it.")
@@ -941,6 +986,9 @@ def _update_one(node: Node, args) -> str:
     _show_offer(node, state["version"], offer)
     if offer.get("why") and offer["why"] != "unsigned":
         print(f"  {offer.get('reason')}")
+    if args.review is not None:
+        _read_version(node, offer["version"], args.review)
+        return ""
     if args.check:
         return ""
     if not offer.get("can_install"):
@@ -1793,6 +1841,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     update = sub.add_parser("update", help="install the newest version and see it through")
     update.add_argument("--check", action="store_true", help="look, change nothing")
+    update.add_argument("--review", nargs="?", const="", metavar="ZIP",
+                        help="install nothing: show what it changes, whoever signed it, "
+                             "and save it all as a zip to have it reviewed")
     update.add_argument("--file", metavar="F", help="from a release's file on this "
                         "machine (its .json, with the .nmpkg beside it)")
     update.add_argument("--yes", action="store_true", help="do not ask")

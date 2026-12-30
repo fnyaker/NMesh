@@ -7,6 +7,7 @@ against a stand-in where it is about what the tool decides on its own: an
 approval that may only narrow, a job waited out, a node named by its label.
 """
 import asyncio
+import base64
 import importlib.util
 import io
 import sys
@@ -757,6 +758,52 @@ class TestUpdating:
         assert code == 0 and "1.0.0 -> 2.0.0" in out and "no key" in out
         assert not asked(node, "updates.install")
         assert "up to date" in run("update", "--yes")[1] if far(Far(offers="")) else None
+
+    @pytest.fixture
+    def readable(self):
+        """A node that lays a version open: two files, a zip in three pieces."""
+        class Readable(Far):
+            zip = b"PK" + b"z" * 5
+
+            def answer(self, op, params):
+                if op == "updates.review":
+                    self.after = [{"busy": "review"}, {"busy": "", "review": {
+                        "files": 2, "plus": 3, "minus": 1, "flagged": 1}}]
+                rows = [{"path": f"src/{name}", "kind": "added", "plus": 1, "minus": 0,
+                         "flags": flags} for name, flags in (("a", []), ("b\x1b[2J", ["hidden"]))]
+                super().answer(op, params)
+                at = 3 * params.get("seq", 0)
+                return {"updates.changes": {"changes": rows[params.get("at", 0):][:1]},
+                        "transfer.fetch": {"transfer": "t", "chunk": 3,
+                                           "files": [{"path": "review.zip"}]},
+                        "transfer.take": {"last": at + 3 >= len(self.zip), "data":
+                            base64.b64encode(self.zip[at:at + 3]).decode()},
+                        }.get(op) or super().answer(op, params)
+        return Readable
+
+    def test_reading_it_installs_nothing(self, far, readable, tmp_path):
+        node = far(readable(why="no_key", reason="no key", can_install=False))
+        out = tmp_path / "next.zip"
+        code, said, err = run("update", "--review", str(out))
+        assert code == 0, err
+        assert "src/a" in said and "[hidden]" in said and "\x1b" not in said
+        assert "2 files, +3 -1, 1 to look at closely" in said
+        assert out.read_bytes() == readable.zip
+        assert not asked(node, "updates.install") and asked(node, "transfer.drop")
+        # Never over a file that is there.
+        assert "is there already" in run("update", "--review", str(out))[2]
+        assert run("update", "--review")[0] == 0
+
+    def test_a_version_that_could_not_be_read(self, far, readable):
+        class Broken(readable):
+            def answer(self, op, params):
+                found = super().answer(op, params)
+                if op == "updates.review":
+                    self.after = [{"error": {"code": "review", "reason": "cut short"}}]
+                return found
+        far(Broken())
+        code, _, err = run("update", "--review")
+        assert code == ctl.EXIT_FAILED and "cut short" in err
 
     def test_nobody_signed_it_takes_the_word(self, far):
         node = far(Far(why="unsigned", unsigned=True, reason="nobody signed"))

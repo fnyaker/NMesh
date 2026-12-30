@@ -514,7 +514,7 @@ asks the plane exactly what a frame would.
 | `control` | `catalogue` `changes` | — |
 | `jobs` | `start` `poll` `list` `forget` | — |
 | `apps` | `catalogue` `call` `list` `set` `grant`\* `permissions` `permit`\* `forget`\* `token`° `api` | `/api/app-api`, `/api/app-call` — how a script drives an app |
-| `updates` | `status` `check`~ `install`\* `rollback`\* `send`\* `mode`\* `keys` `trust`\* `untrust`\* | — |
+| `updates` | `status` `check`~ `review` `changes` `differences` `install`\* `rollback`\* `send`\* `mode`\* `keys` `trust`\* `untrust`\* | — |
 | `packages` | `search` `held` `entry` `lookup`~ `describe`~ `install`\*~ `trust`\* `publishers` `untrust`\* `endorse`\* `subscriptions` `subscribe`\* | — |
 | `store` | `overview` `list` `install` `update` `uninstall` | `/api/store/installed` — the console, this one and older |
 | `transfer` | `kinds` `fetch`~ `take` `offer` `put` `commit`~ `drop` | — |

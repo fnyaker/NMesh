@@ -85,7 +85,7 @@ _FROM_FILE = ("updates", "update_branch", "language")
 LIVE_GROUPS = (_KEEPALIVE, _MLO, tuple(_UPDATES), _FROM_FILE,
                ("no_punch",), ("entry_points",),
                ("transport_balance",),
-               ("mlo_always",), ("pseudo",),
+               ("mlo_always",), ("pseudo",), ("version_shown_to",),
                ("route_hold_minutes",), ("leaf_size", "finger_links", "link_idle_minutes"))
 
 
@@ -134,6 +134,9 @@ async def apply_live(node, values: dict, changed,
         await attempt("updates", lambda: node.set_update_policy(
             **{_UPDATES[name]: values[name] for name in _UPDATES
                if name in changed}), *_UPDATES)
+    if "version_shown_to" in changed:
+        await attempt("version_shown_to",
+                      lambda: node.set_version_shown_to(values["version_shown_to"]))
     if "mlo_always" in changed:
         await attempt("mlo_always", lambda: node.set_mlo_always(values["mlo_always"]))
     if "route_hold_minutes" in changed:

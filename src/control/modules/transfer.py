@@ -36,6 +36,7 @@ from ..context import on_loop
 from ..errors import ControlError
 from ..params import param
 from ..plane import operation
+from ...update_service import UpdateProblem
 from ..transfer import DOWN, UP, UP_CHUNK_B64, TransferBook
 
 # Both directions of the book are answers about memory this process already
@@ -56,6 +57,8 @@ _FETCH = 180.0
 # frame instead.
 MAX_APP = 4 * 1024 * 1024
 MAX_PACKAGE = 8 * 1024 * 1024
+# Two whole programs and their differences: 7 MB for this one.
+MAX_REVIEW = 15 * 1024 * 1024
 
 
 def kind(name: str, summary: str, *, way: str, reach: str, limit: int) -> dict:
@@ -77,6 +80,8 @@ class TransferModule:
     KINDS = (
         kind("package", "One signed package, as bytes, to read before trusting",
              way=DOWN, reach="remote", limit=MAX_PACKAGE),
+        kind("review", "The version being read beside the one that runs, as a zip",
+             way=DOWN, reach="remote", limit=MAX_REVIEW),
         kind("app", "An app's files, published from this node onto the mesh",
              way=UP, reach="govern", limit=MAX_APP),
         kind("release", "An app's files, published to the store as a release",
@@ -120,7 +125,7 @@ class TransferModule:
         self._book = TransferBook()
         # Named handlers, looked up by a name a *kind* wrote down and never by
         # one a caller supplied — the plane's own rule, one layer in.
-        self._readers = {"package": self._read_package}
+        self._readers = {"package": self._read_package, "review": self._read_review}
         self._writers = {"app": self._write_app,
                          "release": self._write_release}
 
@@ -190,6 +195,21 @@ class TransferModule:
         _entry, blob, name = fetched
         safe = str(name or "package").rsplit("/", 1)[-1] or "package"
         return {"name": safe, "record": record}, {safe: blob}
+
+    def _read_review(self, _id: str) -> tuple:
+        service = self._context.provided("updates")
+        if service is None:
+            raise ControlError("unavailable", "nothing installs versions on this node")
+        try:
+            path = service.review_file()
+            with open(path, "rb") as handle:
+                blob = handle.read(MAX_REVIEW + 1)
+        except UpdateProblem as exc:
+            raise ControlError("conflict", str(exc), {"why": exc.code}) from None
+        except OSError as exc:
+            raise ControlError("unavailable", f"the review cannot be read ({exc.strerror})") \
+                from None
+        return {"name": "review.zip"}, {"review.zip": blob}
 
     # -- up ---------------------------------------------------------------
 

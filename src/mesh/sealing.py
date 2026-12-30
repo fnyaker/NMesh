@@ -143,7 +143,7 @@ class SealingMixin:
             stranger = verdict.reason is Reason.LEGACY or verdict.offered is not None
             credential = self._own_credential(v1=stranger and not
                                               self._known_to(who.credential))
-            params = self._link_params(peer)
+            params = self._link_params(peer, to=peer.answered_as)
         going.who = who
         fin = going.side.finish(credential, params)
         # Before FIN leaves: WELCOME may be back before the send returns.
@@ -160,7 +160,8 @@ class SealingMixin:
         return theirs is not None and theirs.net == self._registry.net
 
     async def _on_welcome(self, peer, going: LinkExchange, msg: bytes) -> None:
-        update, bundle = ex.parse_welcome(msg, going.join is not None)
+        params, update, bundle = ex.parse_welcome(msg, going.join is not None)
+        going.who = going.who._replace(params=params)
         if going.join is not None:
             # Writes to disk: nothing sent on this link is read meanwhile.
             await self._accept_bundle(peer, going, bundle)
@@ -221,7 +222,7 @@ class SealingMixin:
         peer.exchange = going
         self._wake_sealing()
         await peer.send(self._step_packet(server.respond(
-            self._own_credential(), self._link_params(peer), k_inv)))
+            self._own_credential(), ex.SILENT, k_inv)))
 
     async def _on_fin(self, peer, going: LinkExchange, msg: bytes) -> None:
         who = going.who = going.side.on_fin(msg)
@@ -250,18 +251,23 @@ class SealingMixin:
                                          member=verdict.handover).encode()
         # Before anything else, the collapse of duplicates above all: v1 once
         # closed the very link this answer was on.
-        await peer.send(self._step_packet(ex.encode_welcome(update, bundle)))
+        await peer.send(self._step_packet(ex.encode_welcome(
+            self._link_params(peer, to=their_id), update, bundle)))
         if going.hosted is None and not self._judged_since(going):
             return self._end_exchange(peer, "it is no longer a member")
         self._sealed_up(peer, going, "answered its exchange")
 
     # -- both ---------------------------------------------------------------
 
-    def _link_params(self, peer, joiner_mac: bytes | None = None) -> bytes:
+    def _link_params(self, peer, joiner_mac: bytes | None = None, *,
+                     to: NodeID | None = None) -> bytes:
+        """``to`` is who proved to be there, a member: only they are told which
+        version runs here, and only when they are among those it is shown to."""
         seen = medium.remote_ip(peer.transport)
+        shown = to is not None and self.shows_version_to(to.raw)
         return ex.encode_params(
             features.SPOKEN, seen if seen and _is_ip_address(seen) else None,
-            joiner_mac)
+            joiner_mac, self.running_version if shown else None)
 
     async def _handle_link2(self, peer, packet: Packet) -> None:
         """One step. ``packet`` came sealed whenever the link is."""
@@ -331,6 +337,7 @@ class SealingMixin:
         # Signed, and so the record that counts: CAPABILITIES is not sent here.
         peer.features = who.params.features
         peer.agreed = features.agree(who.params.features)
+        peer.version, peer.release = who.params.version, who.params.release
         self._registry.connected.add(key_hash(who.pub))
         self._v1_only.pop(peer.authenticated_id, None)
         self._link_is_up(peer, how)

@@ -328,6 +328,7 @@ are also options of the command line, with dashes: `--console-port`.
 | `updates` **L** | `manual` | `auto` installs alone what two accepted keys signed |
 | `update_check_minutes` **L** | `5` | how often it looks for new versions, 1 to 10080; 0 never. GitHub is asked once an hour at most |
 | `update_when_active` **L** | `false` | look only while somebody uses the node; for a phone, with `update_check_minutes = 60` |
+| `version_shown_to` **L** | `members` | who is told which version runs here, and may copy it: `members`, `nobody`, or ids of nodes separated by spaces. A link already up was told; it counts from the next one. A stranger never is |
 | `update_branch` **L** | | [follow a branch](#following-a-branch-instead-of-the-releases) |
 
 `fleet` and `no_chat` act when **the setting itself changes**: what is chosen afterwards in

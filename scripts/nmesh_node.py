@@ -426,7 +426,9 @@ async def _share_this_version(node, updates) -> None:
         return                      # built here or unpacked: nobody signed it
     try:
         with open(held[0], "rb") as handle:
-            await node.releases.hold(handle.read(), held[1])
+            release = await node.releases.hold(handle.read(), held[1])
+        if release:
+            node.running_version = (node.running_version[0], bytes.fromhex(release))
     except Exception as exc:
         node.log(f"this version is not shared: {_why(exc)}", source="updates",
                  level="warn")
@@ -1086,6 +1088,7 @@ async def _run(args, settled, shutdown) -> None:
         _forbid_stun(node)
     if args.no_punch:
         node.console_set_punch_enabled(False)
+    node.set_version_shown_to(args.version_shown_to or "members")
     await node.start(listen_uris)
     # What it could not listen on, it keeps the reason of and tries again.
     # Discover public IP before printing so advertised URIs include it

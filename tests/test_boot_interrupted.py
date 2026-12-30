@@ -5,6 +5,7 @@ The promise (`Docs/Architecture/updates.md`): whatever the instant, the next
 start finds one whole version, old or new, and a decision once written is
 carried through, never half remembered.
 """
+import contextlib
 import os
 
 import pytest
@@ -150,9 +151,18 @@ class TestAPowerCut:
         assert world.status()["reason"] == "it was interrupted"
         assert world.status()["refused"] == []
 
-    def test_a_half_removed_version_is_not_taken_for_one(self, tmp_path):
+    def test_a_half_removed_version_is_not_taken_for_one(self, tmp_path, monkeypatch):
         """The same package, prepared, dropped by a step that is cut, and asked
         for again."""
+        # A directory is listed in the order its disk likes. The worst one: its
+        # mark comes last.
+        real = os.scandir
+
+        @contextlib.contextmanager
+        def mark_last(path="."):
+            with real(path) as entries:
+                yield iter(sorted(entries, key=lambda entry: entry.name == ".ready"))
+        monkeypatch.setattr(os, "scandir", mark_last)
         world = World(tmp_path).fresh("0.5.0")
         world.step()                    # what a step sets aside is there already
         prepared = world.prepare(*world.package("0.6.0"))

@@ -892,6 +892,39 @@ const SCENARIOS = {
     check('then proven, with nobody asking', await until('NMesh 0.5.1 is installed and works.'), await card());
     doc = UPDATES();
 
+    // Read before it is trusted: what the publisher wrote is text, never markup.
+    const evil = 'src/<img src=x onerror=alert(1)>.py';
+    doc = UPDATES({available: OFFER({can_install: false, why: 'no_key', reason: 'x'})});
+    far.answer['updates.review'] = {ok: true, reading: '0.5.1'};
+    far.answer['updates.changes'] = {version: '0.5.1', files: 3, changes: [
+      {path: evil, kind: 'changed', plus: 2, minus: 1, flags: ['sensitive', 'later']},
+      {path: 'b', kind: 'added', plus: 4, minus: 0, flags: []}]};
+    far.answer['updates.differences'] = {path: evil, text: '+<b>x</b>', cut: true};
+    await page.click('#update-check');
+    await page.click('#update-read');
+    await arrived('updates.review', 1);
+    check('the version is named', sent('updates.review')[0].params.version === '0.5.1');
+    doc = UPDATES({available: doc.available, review: {version: '0.5.1', current: '0.5.0',
+      files: 3, plus: 6, minus: 1, flagged: 1}});
+    await page.click('#update-check');
+    check('what it changes', await until(evil) && (await card()).includes('decides trust') &&
+          (await card()).includes('later'), await card());
+    check('and nothing of it is markup', await page.locator('#update-review img').count() === 0);
+    await page.click('#update-review-files summary');
+    check('its lines, and that there are more', await until('+<b>x</b>') &&
+          await page.locator('#update-review-files pre b').count() === 0 &&
+          sent('updates.differences')[0].params.path === evil, await card());
+    far.answer['updates.changes'] = {version: '0.5.1', files: 3, changes: [
+      {path: 'c', kind: 'removed', plus: 0, minus: 1, flags: []}]};
+    await page.click('#update-review-more');
+    await page.waitForFunction(() => $('update-review-files').childElementCount === 3);
+    check('the rest follows', sent('updates.changes').pop().params.at === 2 &&
+          !(await page.locator('#update-review-more').isVisible()));
+    check('nothing was installed for it', sent('updates.install').length === asked + 1);
+    doc = UPDATES();
+    await page.click('#update-check');
+    await page.waitForFunction(() => $('update-review').hidden);
+
     // Going back.
     far.answer['updates.rollback'] = {ok: true, version: '0.4.9'};
     await page.click('#update-back');
