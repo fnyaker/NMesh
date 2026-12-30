@@ -523,7 +523,7 @@ accepted while `_MAX_PEERS` closes are pending.
 (`equivocation.py`)
 
 What one node says about another is one node's word, and is not listened to.
-There is exactly one shape of report that escapes this. An **equivocation proof** is two records *signed by
+One shape of report escapes this today. An **equivocation proof** is two records *signed by
 the same key* that cannot both have been meant:
 
 | Kind | The contradiction | Where it is caught |
@@ -573,6 +573,56 @@ report checkable at all.
 What this is **not** is two publishers disagreeing: honest publishers fork by accident,
 and a quorum already counts only those who signed the same code. Equivocation is one key
 contradicting *itself*, which no accident produces.
+
+### Contracts and proofs of a breach
+(`proto2/contract.py`, `proto2/proofs.py`)
+
+**Built and tested as pure code; no node signs a contract or refuses anybody by it
+yet.** What follows is what the two modules do.
+
+**A proof is the last resort, not the defence.** Each fault proved here first has no
+effect on who receives it: a message that breaks the contract is never read, a second
+announcement under one place replaces nothing. Refusing its author comes after, and
+nothing may rely on it.
+
+A sealed link convinces its two ends and nobody else: both hold the key, so either
+could have written the frame it shows. Three things make a breach provable to all:
+
+- **The contract** (`Terms`) lists the kinds of message two ends accept from each
+  other, how long each may be, and one Ed25519 key per end made for it alone. Each end
+  signs it with its ML-DSA identity. It lasts a day at most; to speak otherwise, they
+  sign another.
+- **The label** is that light key's signature over the contract, the side, the kind,
+  the length and the hash of a control message. `hear` checks it before anything reads the
+  message: without a good label it is dropped unread, with one its author has signed
+  the breach.
+- **The proof** is the contract, its subject's signature, and that label. The message
+  is **not** in it: it may be an exploit, and a proof goes to every node. So only two
+  things can be proved this way, a kind the contract does not list and a length over
+  its limit. Both are comparisons, so every version of the program answers the same.
+
+| An attacker who… | gets |
+|---|---|
+| shows a message it received | nothing: the label holds only for that kind, length, content and contract |
+| changes the contract afterwards | nothing: the subject's identity did not sign that one |
+| proposes a contract that forbids something ordinary | nothing: `Speaker` refuses to label a breach, so an honest node has none to its name |
+| breaks a contract every hour to flood the network with proofs | one news a day (`Book.absorb`) |
+| proves things against identities made for it | nothing: only members count |
+| forges a light key later, with a quantum computer | nothing: a proof not known within two days of its date is not taken |
+
+What a person writes is not labelled, on purpose: the one they wrote to could show it to
+anybody. Its length is checked between the two ends and proves nothing.
+
+`Book` keeps who is refused: 30 days from the date **in** the proof, so everywhere until
+the same moment. `lift` forgives every fault up to a date, never one to come. `cuts`
+answers whether to refuse links, and holds back when the same fault struck a quarter of
+the neighbours, two at least, within a day: that is a bug of ours. The price is that
+somebody who already holds a quarter of our neighbours can stay linked; `fault` still
+names them.
+
+**Not done**: the exchange of contracts on a link, the labels on the wire, spreading the
+proofs, keeping the book on disk, two announcements under one place as a second kind of
+proof, and malformed content, which needs somebody to read it.
 
 ### No table of keys seen first
 

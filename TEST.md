@@ -31,7 +31,7 @@ failure reproduces across versions — check both when a difference matters.
 | Primitives — packet, crypto, certificates, codecs | yes | — |
 | Node, routing table, DHT, E2E sessions, handshake | yes | yes |
 | Transports — TCP, UDP, veil, spool, hole punching, MLO | yes | yes |
-| Version 2 — documents, exchange, sessions, codes, joining (`test_proto2_*`, `test_v2_*`, vectors) | yes | yes |
+| Version 2 — documents, exchange, sessions, codes, joining, contracts and proofs (`test_proto2_*`, `test_v2_*`, vectors) | yes | yes |
 | Pseudos | yes | yes |
 | Hostile input — random bytes, guided fuzzing, hostile plugins | yes | — |
 | Console, control plane, HTTP server, web assets, `nmeshctl` | yes | fleet calls |

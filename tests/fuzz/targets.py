@@ -38,7 +38,8 @@ from src.node_id import NodeID
 from src.packet import Packet, PacketError
 from src.transports import bundle, resolve, spool, udp, veil
 
-from . import v2_documents, v2_exchange, v2_invitations, v2_meeting, v2_node
+from . import (v2_documents, v2_exchange, v2_invitations, v2_meeting, v2_node,
+               v2_proofs)
 from .engine import Target
 
 
@@ -714,7 +715,7 @@ TARGETS = [
     Target("console_have", _console_have, (), _seeds(_have_seeds)),
     # Protocol v2 (`src/proto2`): each part keeps its targets beside its seeds.
     *v2_documents.TARGETS, *v2_exchange.TARGETS, *v2_invitations.TARGETS,
-    *v2_meeting.TARGETS, *v2_node.TARGETS,
+    *v2_meeting.TARGETS, *v2_node.TARGETS, *v2_proofs.TARGETS,
 ]
 
 BY_NAME = {target.name: target for target in TARGETS}

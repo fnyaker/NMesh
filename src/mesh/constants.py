@@ -1132,6 +1132,17 @@ V2_CLOCK_TOLERANCE = 600          # a host's clock against a GRANT's
 V2_PROBES_PER_MINUTE = 10         # addresses a witness dials for one inviter
 V2_INVITE_TEXT_MAX = 8192         # characters between "nmesh2:" and ";"
 
+# Contracts and proofs (src/proto2/contract.py, proofs.py). The light keys of a
+# contract would not outlast a quantum computer: hence the two short times.
+V2_CONTRACT_SECONDS = 86400       # then both ends sign a new one
+V2_CONTRACT_RULES = 512           # kinds of message one contract may list
+V2_PROOF_SECONDS = 30 * 86400     # a proved fault makes everybody refuse a node
+V2_PROOF_FRESH_SECONDS = 2 * 86400    # past it, a proof not known yet is not taken
+V2_PROOFS = 8192                  # nodes with a fault remembered
+V2_PROOFS_WHOLE = 1024            # proofs passed on whole, about 6 to 9 KiB each
+V2_PROOF_BREAKER_SHARE = 4        # one neighbour in so many, at least two, for the
+V2_PROOF_BREAKER_SECONDS = 86400  # same fault within a day: a bug, nobody is cut
+
 # Meetings (src/proto2/meeting.py, src/mesh/traversal.py). Together they say what
 # another member can make this node send to addresses it names: per meeting,
 # (V2_MEET_CANDIDATES + V2_MEET_LEARNED) * len(V2_MEET_ROUNDS) datagrams of 38

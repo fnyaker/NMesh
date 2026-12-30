@@ -12,6 +12,7 @@ is [`network.md`](network.md).
 | `src/proto2/exchange.py` | The three messages INIT, RESP, FIN, for a link and for a session. |
 | `src/proto2/sealed.py` | One direction of a sealed link: keys, counter, window, replacement of keys. |
 | `src/proto2/sessions.py` | Every end-to-end session, with the clock passed in. |
+| `src/proto2/contract.py`, `src/proto2/proofs.py` | What two ends agreed to say, and proofs of a breach. **Not used by a node yet**: see [`security.md`](security.md#contracts-and-proofs-of-a-breach). |
 | `src/mesh/sealing.py` | `SealingMixin`: the link exchange on real links, and the once-a-second pass. |
 | `src/mesh/sessions.py` | `SessionsMixin`: carries what the session table wants sent, and the fall-back to version 1. |
 
