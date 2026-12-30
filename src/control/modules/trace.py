@@ -90,8 +90,8 @@ class TraceModule:
                     book.hold(logbook.TRACE)
                 elif action == "stop":
                     book.release(logbook.TRACE)
-                else:
-                    book.clear()
+                elif set(book.status()["held_by"]) <= {logbook.TRACE}:
+                    book.clear()        # else somebody else is keeping those
             except Exception:           # noqa: BLE001 — never the reason
                 pass                    # a trace must still start without it
         if action == "start":

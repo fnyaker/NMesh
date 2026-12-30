@@ -14,6 +14,7 @@ the rest of the machine's answer is still worth showing.
 from __future__ import annotations
 
 import ipaddress
+import re
 
 MAX_TEXT = 256
 MAX_NUMBER = 1 << 53              # past this a browser no longer counts exactly
@@ -21,6 +22,21 @@ MAX_DISKS = 16                    # `fleet_host` reports no more
 MAX_ROWS = 512                    # rows of anything one answer may list
 MAX_HOSTS = 256                   # machines one scan may offer
 MAX_KEYS = 8                      # host keys on one scanned machine
+MAX_RESULTS = 64                  # machines one installation may answer for
+MAX_OUTPUT = 60                   # lines of what one of them printed
+
+_CODE_RE = re.compile(r"\A[a-z][a-z0-9_]{0,47}\Z")
+# Words this node says about its own waiting: a machine does not get to claim
+# that it never answered.
+_OURS = frozenset({"no_answer"})
+
+
+def clean_code(raw) -> str:
+    """The word a machine gives a refusal, for a page to act on, or ``""``.
+
+    An older one gives none, and a page then has the sentence and nothing else."""
+    return raw if isinstance(raw, str) and _CODE_RE.match(raw) \
+        and raw not in _OURS else ""
 
 
 def number(raw) -> int | float | None:
@@ -144,6 +160,15 @@ def is_literal_address(value) -> bool:
     return True
 
 
+def clean_keys(raw) -> list[dict]:
+    """The host keys an operator is asked to compare before trusting them."""
+    return [{"type": _text(key.get("type")),
+             "line": key["line"][:1024] if isinstance(key.get("line"), str) else "",
+             "fingerprint": _text(key.get("fingerprint"))}
+            for key in (raw[:MAX_KEYS] if isinstance(raw, list) else [])
+            if isinstance(key, dict)]
+
+
 def clean_scan_hosts(raw) -> list[dict]:
     """A scan reply, validated before an operator can pick from it.
 
@@ -151,22 +176,41 @@ def clean_scan_hosts(raw) -> list[dict]:
     a literal address here as well as in `fleet._clean_targets` — checking only
     at the second gate would mean the console had already offered the operator a
     row naming somewhere else. The banner is the scanned machine's to choose and
-    is shown beside the address, never instead of it (`Docs/Apps/fleet`)."""
+    is shown beside the address, never instead of it (`Docs/Apps/fleet-internals`)."""
     out = []
     for entry in (raw[:MAX_HOSTS] if isinstance(raw, list) else []):
         if not isinstance(entry, dict) or not is_literal_address(entry.get("ip")):
             continue
         port = number(entry.get("port"))
-        keys = entry.get("keys") if isinstance(entry.get("keys"), list) else []
         out.append({
             "ip": entry["ip"],
             "port": port if isinstance(port, int) and 0 < port < 65536 else 22,
             "banner": _text(entry.get("banner")),
-            "keys": [{"type": _text(key.get("type")),
-                      "line": key["line"][:1024]
-                      if isinstance(key.get("line"), str) else "",
-                      "fingerprint": _text(key.get("fingerprint"))}
-                     for key in keys[:MAX_KEYS] if isinstance(key, dict)],
+            "keys": clean_keys(entry.get("keys")),
+        })
+    return out
+
+
+def clean_results(raw) -> list[dict]:
+    """What became of each machine an installation was asked for."""
+    out = []
+    for entry in (raw[:MAX_RESULTS] if isinstance(raw, list) else []):
+        if not isinstance(entry, dict):
+            continue
+        output = entry.get("output")
+        out.append({
+            **{key: _text(entry.get(key)) for key in
+               ("host", "label", "status", "error", "token_digest")},
+            "ok": _flag(entry.get("ok")),
+            "code": clean_code(entry.get("code")),
+            # Why it was left alone: no invitation could be made for it.
+            "why": clean_code(entry.get("why")),
+            "keys": clean_keys(entry.get("keys")),
+            "steps": _texts(entry.get("steps"))[:MAX_OUTPUT],
+            "output": _texts(output[-MAX_OUTPUT:]
+                             if isinstance(output, list) else None),
+            # Absent from an older node, and then it does not count against it.
+            **({"joins": _flag(entry["joins"])} if "joins" in entry else {}),
         })
     return out
 
@@ -205,7 +249,8 @@ _STEPS = _rows({"service": _text, "result": _text, "why": _text})
 _ITEMS = {
     "containers": {"id": _text, "name": _text, "image": _text, "state": _text,
                    "status": _text, "created": _count, "ports": _texts,
-                   "image_id": _text, "project": _text, "service": _text},
+                   "image_id": _text, "project": _text, "service": _text,
+                   "own": _flag},
     "images": {"id": _text, "tags": _texts, "size": _count, "created": _count},
     "volumes": {"name": _text, "driver": _text, "mount": _text, "created": _text},
     "networks": {"id": _text, "name": _text, "driver": _text, "scope": _text,
@@ -213,7 +258,7 @@ _ITEMS = {
     "stacks": {"name": _text, "workdir": _text, "files": _texts, "owner": _text,
                "method": _text, "why": _text, "running": _count, "total": _count,
                "portainer_id": _count, "portainer_api": _flag, "git": _flag,
-               "files_ok": _flag, "nmesh": _flag,
+               "files_ok": _flag, "nmesh": _flag, "own": _flag,
                "services": _rows({"service": _text, "container": _text,
                                   "name": _text, "state": _text, "status": _text,
                                   "image": _text, "image_id": _text})},
@@ -253,6 +298,8 @@ def clean_docker(op: str, data: dict) -> dict:
         for key in ("updated", "failed"):
             if key in info:
                 info[key] = _count(info[key])
+        if "leftover" in info:
+            info["leftover"] = _text(info["leftover"])
         fitted["info"] = info
     if "text" in data and not isinstance(data["text"], str):
         fitted["text"] = ""

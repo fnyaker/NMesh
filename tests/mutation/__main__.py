@@ -72,6 +72,27 @@ def judge_any(tree: pathlib.Path, mutation: Mutation) -> str:
         (tree / mutation.file).write_text(before, encoding="utf-8")
 
 
+def _not_green(trees: queue.Queue, tests) -> list[str]:
+    """What fails before anything is altered. One run per test file, a tree each:
+    the catalogue names more tests than one process can run within the limit."""
+    files: dict[str, list[str]] = {}
+    for test in tests:
+        files.setdefault(test.partition("::")[0], []).append(test)
+
+    def one(named) -> str:
+        tree = trees.get()
+        try:
+            run = _pytest(tree, named)
+            return run.stdout[-1500:] or f"exit {run.returncode}" if run.returncode else ""
+        except subprocess.TimeoutExpired:
+            return f"over {_LIMIT:.0f} s: {named[0].partition('::')[0]}"
+        finally:
+            trees.put(tree)
+
+    with concurrent.futures.ThreadPoolExecutor(trees.qsize()) as pool:
+        return [said for said in pool.map(one, files.values()) if said]
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="python -m tests.mutation", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -108,11 +129,8 @@ def main(argv=None) -> int:
             shutil.copytree(ROOT, tree, ignore=_IGNORED, symlinks=True)
             trees.put(tree)
 
-        first = trees.get()
-        clean = _pytest(first, sorted({t for m in chosen for t in m.tests}))
-        trees.put(first)
-        if clean.returncode:
-            print(clean.stdout[-3000:])
+        if red := _not_green(trees, sorted({t for m in chosen for t in m.tests})):
+            print("\n".join(red))
             print("the tests are not green on the unaltered tree: nothing to conclude")
             return 2
 

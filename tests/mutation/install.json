@@ -1,0 +1,242 @@
+[
+  {
+    "id": "install-lock-only",
+    "what": "A locked install that fails falls back to whatever pip finds, even where the lock has a wheel.",
+    "file": "start.sh",
+    "old": "        wheels_locked && return 1\n",
+    "new": "        :\n",
+    "tests": [
+      "tests/test_start_script.py::TestThePackagesAreLocked::test_where_the_lock_has_a_wheel_there_is_no_way_around_it"
+    ]
+  },
+  {
+    "id": "install-lock-missing-said",
+    "what": "A tree without the lock is installed unverified and nobody is told.",
+    "file": "start.sh",
+    "old": "is missing from this tree — installing whatever versions pip finds, unverified\"",
+    "new": "\"",
+    "tests": [
+      "tests/test_start_script.py::TestThePackagesAreLocked::test_a_tree_without_the_lock_still_installs_and_warns"
+    ]
+  },
+  {
+    "id": "install-build-in-home",
+    "what": "Root compiles in a directory the node's account can write.",
+    "file": "start.sh",
+    "old": "${LIBOQS_BUILD_DIR:-$prefix.build}",
+    "new": "${LIBOQS_BUILD_DIR:-$HOME/_oqs_build}",
+    "tests": [
+      "tests/test_start_script.py::TestWhereLiboqsIsBuilt::test_beside_its_destination_never_in_home"
+    ]
+  },
+  {
+    "id": "install-state-lock",
+    "what": "The state is moved under a node that is running on it.",
+    "file": "install.sh",
+    "old": "        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)\n        break",
+    "new": "        break",
+    "tests": [
+      "tests/test_install_lifecycle.py::TestTheStateLeavesTheProgram::test_not_while_a_node_runs_on_it"
+    ]
+  },
+  {
+    "id": "install-state-link",
+    "what": "The state is moved and nothing is left where it was.",
+    "file": "install.sh",
+    "old": "    os.rename(link, old)\n",
+    "new": "",
+    "tests": [
+      "tests/test_install_lifecycle.py::TestTheStateLeavesTheProgram::test_a_failure_says_so_and_keeps_the_state"
+    ]
+  },
+  {
+    "id": "install-state-cut",
+    "what": "A move cut between its two renames gives the machine a second node.",
+    "file": "install.sh",
+    "old": "    if [ ! -d \"$DATA\" ] || [ \"$DATA\" -ef \"$APART\" ]; then",
+    "new": "    if [ \"$DATA\" -ef \"$APART\" ]; then",
+    "tests": [
+      "tests/test_install_lifecycle.py::TestTheStateLeavesTheProgram::test_a_move_cut_short_is_not_a_new_node"
+    ]
+  },
+  {
+    "id": "install-planted-names",
+    "what": "Keys the node planted in the directory root takes over are believed.",
+    "file": "install.sh",
+    "old": "[ -z \"$(find \"$path\" -prune ! -user 0 -print 2>/dev/null)\" ] || rm -rf \"$path\"",
+    "new": ":",
+    "tests": [
+      "tests/test_install_lifecycle.py::TestARootInstall::test_what_the_node_planted_is_not_believed"
+    ]
+  },
+  {
+    "id": "install-planted-links",
+    "what": "Links the node left in its program are kept for root to read through.",
+    "file": "install.sh",
+    "old": "*/*|.|..|\"\") rm -f \"$link\";;",
+    "new": "*/*|.|..|\"\") ;;",
+    "tests": [
+      "tests/test_install_lifecycle.py::TestARootInstall::test_its_links_lead_root_nowhere"
+    ]
+  },
+  {
+    "id": "install-laundered-link",
+    "what": "A state directory the node swapped for a link is handed to it, wherever it leads.",
+    "file": "install.sh",
+    "old": "    [ -L \"$1\" ] && [ -n \"$(find \"$1\" -prune -user \"$RUN_USER\" -print 2>/dev/null)\" ] && return 0\n",
+    "new": "",
+    "tests": [
+      "tests/test_install_lifecycle.py::TestARootInstall::test_a_link_it_made_is_not_root_s_once_the_directory_is"
+    ]
+  },
+  {
+    "id": "install-swappable-prefix",
+    "what": "Root runs a program somebody else can replace with a rename.",
+    "file": "install.sh",
+    "old": "                echo \"$dir\"; return 0\n",
+    "new": "                return 1\n",
+    "tests": [
+      "tests/test_install_lifecycle.py::TestARootInstall::test_a_directory_somebody_else_can_swap_is_refused"
+    ]
+  },
+  {
+    "id": "install-root-home",
+    "what": "Root's pip, git and cargo read their settings from whatever HOME was kept.",
+    "file": "install.sh",
+    "old": "    CLEAN=(env \"HOME=$ROOT_HOME\" \"PATH=$SYSTEM_PATH\")",
+    "new": "    CLEAN=(env \"PATH=$SYSTEM_PATH\")",
+    "tests": [
+      "tests/test_install_lifecycle.py::TestARootInstall::test_root_never_uses_a_home_that_is_not_its_own"
+    ]
+  },
+  {
+    "id": "install-umask",
+    "what": "Under a strict umask the node cannot read the program root installs.",
+    "file": "install.sh",
+    "old": "umask 022\n\n",
+    "new": "\n",
+    "tests": [
+      "tests/test_install_lifecycle.py::TestARootInstall::test_root_s_umask_does_not_close_the_program_to_the_node"
+    ]
+  },
+  {
+    "id": "install-moving-to-root",
+    "what": "A node moved to root keeps, to go back to, a program another account could write.",
+    "file": "install.sh",
+    "old": "       || { is_root && [ -z \"$RUN_USER\" ] && ! owned_by \"$INSTALL_DIR\" 0; }; then",
+    "new": "       ; then",
+    "tests": [
+      "tests/test_install_lifecycle.py::TestARootInstall::test_a_node_moving_to_root_keeps_nothing_the_account_built"
+    ]
+  },
+  {
+    "id": "install-restarts-on-failure",
+    "what": "An upgrade that fails leaves the node stopped.",
+    "file": "install.sh",
+    "old": "|| service start >/dev/null 2>&1 || true\n    exit",
+    "new": "|| true\n    exit",
+    "tests": [
+      "tests/test_install_lifecycle.py::TestTheStateLeavesTheProgram::test_the_service_is_stopped_meanwhile_and_comes_back"
+    ]
+  },
+  {
+    "id": "install-purge-elsewhere",
+    "what": "Purging another directory deletes this machine's node.",
+    "file": "install.sh",
+    "old": "    DATA=\"$INSTALL_DIR/data\"\nelif",
+    "new": "    DATA=\"$(default_data)\"\nelif",
+    "tests": [
+      "tests/test_install_lifecycle.py::TestPurge::test_nor_when_its_state_is_at_the_usual_place"
+    ]
+  },
+  {
+    "id": "install-wrapper-drops",
+    "what": "The OpenRC and launchd wrapper leaves the node running as root.",
+    "file": "install.sh",
+    "old": "os.setuid(who.pw_uid)\n",
+    "new": "",
+    "tests": [
+      "tests/test_install_lifecycle.py::TestARootInstall::test_the_wrapper_steps_as_root_then_becomes_the_node"
+    ]
+  },
+  {
+    "id": "install-wrapper-groups",
+    "what": "The node keeps root's groups.",
+    "file": "install.sh",
+    "old": "os.initgroups(who.pw_name, who.pw_gid)\n",
+    "new": "",
+    "tests": [
+      "tests/test_install_lifecycle.py::TestARootInstall::test_the_wrapper_steps_as_root_then_becomes_the_node"
+    ]
+  },
+  {
+    "id": "install-step-home",
+    "what": "The step runs as root with the HOME the node writes.",
+    "file": "install.sh",
+    "old": "ExecStartPre=+-/usr/bin/env \"HOME=$ROOT_HOME\" $python",
+    "new": "ExecStartPre=+-/usr/bin/env $python",
+    "tests": [
+      "tests/test_install_script.py::TestServiceUnits::test_root_takes_the_step_before_the_node_starts"
+    ]
+  },
+  {
+    "id": "docker-not-root",
+    "what": "The container's node runs as root.",
+    "file": "docker/entrypoint.sh",
+    "old": "[ \"$(id -u)\" != 0 ] || become_nmesh \"$@\"",
+    "new": ":",
+    "tests": [
+      "tests/test_docker_settings.py::TestTheNodeIsNotRoot::test_a_volume_filled_by_root_is_handed_over"
+    ]
+  },
+  {
+    "id": "docker-volume-links",
+    "what": "Handing the volume over follows a link out of it.",
+    "file": "docker/entrypoint.sh",
+    "old": "-exec chown -h \"$account:\" {} +",
+    "new": "-exec chown \"$account:\" {} +",
+    "tests": [
+      "tests/test_docker_settings.py::TestTheNodeIsNotRoot::test_a_volume_filled_by_root_is_handed_over"
+    ]
+  },
+  {
+    "id": "docker-socket-group",
+    "what": "Fleet loses the Docker socket it was given.",
+    "file": "docker/entrypoint.sh",
+    "old": "groups=\"--groups=$(stat -L -c %g \"$socket\")\"",
+    "new": "groups=--clear-groups",
+    "tests": [
+      "tests/test_docker_settings.py::TestTheNodeIsNotRoot::test_the_docker_socket_s_group_goes_along"
+    ]
+  },
+  {
+    "id": "install-foreign",
+    "what": "Root takes over a directory full of somebody's files.",
+    "file": "install.sh",
+    "old": "    ! somebody_elses \"$INSTALL_DIR\" ||",
+    "new": "    true ||",
+    "tests": [
+      "tests/test_install_lifecycle.py::TestARootInstall::test_it_takes_over_nobody_else_s_directory"
+    ]
+  },
+  {
+    "id": "install-inside-state",
+    "what": "The program root runs may be inside what the node owns.",
+    "file": "install.sh",
+    "old": "[ \"$INSIDE\" = false ] ||",
+    "new": "true ||",
+    "tests": [
+      "tests/test_install_lifecycle.py::TestARootInstall::test_the_program_is_never_inside_the_state"
+    ]
+  },
+  {
+    "id": "install-refusal-kept",
+    "what": "A plain re-run grants again the system updates somebody refused.",
+    "file": "install.sh",
+    "old": "(--allow-update grants them)\"\n        ALLOW_UPDATE=false",
+    "new": "(--allow-update grants them)\"\n        :",
+    "tests": [
+      "tests/test_install_script.py::TestAsAccount::test_a_refused_update_grant_stays_refused"
+    ]
+  }
+]

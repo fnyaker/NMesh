@@ -23,11 +23,11 @@ inventing crypto: the system ``ssh`` binary is audited, ubiquitous, and adds no
 Python dependency. The cost is a runtime requirement (an ``ssh`` client on the
 provisioning host) which we detect and report, rather than a silent weakness.
 
-Host keys are **not** blindly accepted. A scan records each host's key
+Host keys are **never** accepted unseen. A scan records each host's key
 fingerprint; the operator confirms the ones they mean to provision; the run then
 pins exactly those in a throwaway ``known_hosts`` with ``StrictHostKeyChecking=
-yes``. That is real trust-on-first-use with a human in the loop, not the
-``accept-new`` shrug that signs off on any man in the middle.
+yes``. With nothing confirmed there is no run at all (:class:`HostKeyUnknown`):
+the password would go to whichever machine answered.
 """
 from __future__ import annotations
 
@@ -35,14 +35,16 @@ import asyncio
 import ipaddress
 import os
 import re
-import socket
+import shlex
 import shutil
+import socket
 import tempfile
 
 from ..process_launcher import inherited_env
 from ..ip_utils import bounded_getaddrinfo, local_networks, split_host_port
 
 SSH_PORT = 22
+SSH_PROGRAM = "ssh"
 
 # Scan bounds — a discovery sweep must never become the flood it looks like.
 MAX_HOSTS = 1024              # addresses probed in one sweep
@@ -56,24 +58,53 @@ MAX_NET_ADDRESSES = 4096      # per network; anything larger is narrowed, not sw
 # Command bounds.
 EXEC_TIMEOUT = 120.0
 MAX_OUTPUT = 256 * 1024       # bytes of remote output we keep per run
+DRAIN_TIMEOUT = 1.0           # a process left behind may hold the pipe open
 _MAX_KEYS = 32
 _MAX_KEY_BYTES = 64 * 1024
 
-# Prompts OpenSSH writes to the tty. Matched case-insensitively on the tail of
-# the output so far, so a prompt split across reads is still caught.
-_PASSWORD_PROMPTS = (b"password:", b"password for", b"'s password:")
-# `sudo` and `su` also read from the controlling tty, so the same pty that
-# answers OpenSSH answers them. They are matched separately from the login
-# prompt because the secret is a different one: escalating is not logging in,
-# and typing the SSH password at a sudo prompt would burn a real attempt.
-_ELEVATE_PROMPTS = (b"[sudo] password for", b"nmesh-elevate-password:")
-_PASSPHRASE_PROMPTS = (b"enter passphrase for key", b"passphrase for key")
-_DENIED = (b"permission denied", b"authentication failed",
-           b"too many authentication failures")
+# What a program writes when it waits for a password, always the last thing on
+# the terminal: OpenSSH's "bob@host's password:", sudo's, su's "Password:".
+_PASSWORD_PROMPT = re.compile(rb"password(?: for [^\r\n]{1,200})?: ?\Z")
+_SUDO_PROMPT = re.compile(rb"\[sudo\] password for [^\r\n]{1,200}: ?\Z")
+_PASSPHRASE_PROMPT = re.compile(rb"passphrase[^\r\n]{0,600}: ?\Z")
+# What the install script writes around an escalation (`fleet_provision`). The
+# administrator's password is typed between the two and nowhere else: past the
+# second, everything on the terminal is a root process's output.
+ELEVATE_ASK = "::elevate::ask"
+ELEVATE_DONE = "::elevate::done"
+_ELEVATE_MARK = re.compile(rb"::elevate::(ask|done)")
+_MAX_ELEVATIONS = 2           # `su` to an account, then that account's `sudo`
+_PROMPT_TAIL = 1024           # what is kept of a line still being written
+_DENIED = ("permission denied", "authentication failed",
+           "too many authentication failures")
+SSH_FAILED = 255             # ssh's own exit status, not the remote command's
+TIMED_OUT = -1
+AGENT_TIMEOUT = 20.0          # unlocking a key on this machine
 
 
 class SshError(Exception):
-    """A run failed for a reason worth telling the operator about."""
+    """A run failed for a reason worth telling the operator about.
+
+    ``code`` is the same reason for a program: a page picks what to offer next
+    from it, never from the sentence."""
+
+    code = "ssh_failed"
+
+    def __init__(self, message: str, code: str | None = None) -> None:
+        super().__init__(message)
+        if code is not None:
+            self.code = code
+
+
+class HostKeyUnknown(SshError):
+    """Nobody confirmed which machine this is, so nothing was sent to it."""
+
+    code = "host_key_unconfirmed"
+
+    def __init__(self, message: str = "") -> None:
+        super().__init__(message or (
+            "this machine's identity has not been confirmed, so no password was "
+            "sent to it: check its fingerprint, then try again"))
 
 
 def watch_pty(fd: int, on_chunk, on_eof=None):
@@ -133,7 +164,7 @@ def watch_pty(fd: int, on_chunk, on_eof=None):
 
 def ssh_available() -> bool:
     """Is an OpenSSH client present? Provisioning is refused up front if not."""
-    return shutil.which("ssh") is not None
+    return shutil.which(SSH_PROGRAM) is not None
 
 
 # ---------------------------------------------------------------------------
@@ -221,10 +252,6 @@ class SshCredentials:
         if self.sudo_user is not None:
             return self._sudo_password
         return self._sudo_password or self._password
-
-    @property
-    def has_key(self) -> bool:
-        return self.key_path is not None or self._key_data is not None
 
     def wipe(self) -> None:
         self._password = None
@@ -693,32 +720,36 @@ async def _fingerprint(known_hosts_line: str) -> str | None:
 # ---------------------------------------------------------------------------
 
 def _base_options(known_hosts: str | None, creds: SshCredentials,
-                  port: int, key_path: str | None = None) -> list[str]:
+                  port: int, key_path: str | None = None,
+                  agent: "KeyAgent | None" = None) -> list[str]:
     """Common ``ssh`` options. No secret appears here — argv is world-readable."""
+    unlocked = agent is not None and agent.socket is not None
     options = [
         "-p", str(port),
         "-o", "ConnectTimeout=10",
         "-o", "NumberOfPasswordPrompts=1",
         # Never let a run silently fall back to the operator's agent or default
         # identities: what authenticates must be what the operator chose.
-        "-o", "IdentityAgent=none",
+        "-o", f"IdentityAgent={agent.socket if unlocked else 'none'}",
+        "-o", "ForwardAgent=no",
         "-o", "GSSAPIAuthentication=no",
         "-o", "ClearAllForwardings=yes",
         "-o", "ExitOnForwardFailure=yes",
+        # The keys the operator confirmed and no other. Without any, no key is
+        # accepted: this fails closed even if :func:`run` were bypassed.
+        "-o", "StrictHostKeyChecking=yes",
+        "-o", f"UserKnownHostsFile={known_hosts or '/dev/null'}",
+        "-o", "GlobalKnownHostsFile=/dev/null",
+        "-o", "UpdateHostKeys=no",
     ]
-    if known_hosts:
-        # Pinned keys the operator confirmed: refuse anything else outright.
-        options += ["-o", "StrictHostKeyChecking=yes",
-                    "-o", f"UserKnownHostsFile={known_hosts}",
-                    "-o", "UpdateHostKeys=no"]
-    else:
-        # Nothing confirmed to pin (no ssh-keyscan on the scanning host, or the
-        # target offered no key we could read). accept-new trusts the first key
-        # it sees; callers announce this so the operator knows what they got.
-        options += ["-o", "StrictHostKeyChecking=accept-new"]
     key_path = key_path or creds.key_path
-    if key_path:
-        options += ["-i", key_path, "-o", "IdentitiesOnly=yes"]
+    if unlocked:
+        for public in agent.public:
+            options += ["-i", public]
+    elif key_path:
+        options += ["-i", key_path]
+    if unlocked or key_path:
+        options += ["-o", "IdentitiesOnly=yes"]
         methods = "publickey,password,keyboard-interactive" if creds.has_password \
             else "publickey"
     else:
@@ -757,11 +788,114 @@ class KnownHosts:
             self._dir, self.path = None, None
 
 
+class KeyAgent:
+    """An agent of this run's own, holding the one key its passphrase opened.
+
+    The passphrase is typed to ``ssh-add``, on this machine, **before** any
+    connection exists. ``ssh`` itself is never given it: the same terminal shows
+    whatever the far machine writes, and "Enter passphrase for key" is a line
+    anybody can write. What ``ssh`` gets is the public half, which names the key
+    the agent signs with.
+
+    Nothing is started for a key without a passphrase."""
+
+    def __init__(self, creds: SshCredentials, key_path: str | None) -> None:
+        self._creds = creds
+        self._key = key_path
+        self._dir: str | None = None
+        self._proc = None
+        self.socket: str | None = None
+        self.public: list[str] = []
+
+    async def __aenter__(self) -> "KeyAgent":
+        if not self._key or not self._creds._key_passphrase:
+            return self
+        try:
+            async with asyncio.timeout(AGENT_TIMEOUT):
+                await self._start()
+        except asyncio.TimeoutError:
+            await self.close()
+            raise SshError("the key could not be opened in time",
+                           "key_unusable") from None
+        except BaseException:
+            await self.close()
+            raise
+        return self
+
+    async def __aexit__(self, *_exc) -> None:
+        await self.close()
+
+    async def close(self) -> None:
+        self.socket, self.public = None, []
+        if self._proc is not None:
+            proc, self._proc = self._proc, None
+            if proc.returncode is None:
+                await kill_and_reap(proc)
+        if self._dir is not None:
+            shutil.rmtree(self._dir, ignore_errors=True)
+            self._dir = None
+
+    async def _start(self) -> None:
+        self._dir = tempfile.mkdtemp(prefix="nmesh-agent-")
+        os.chmod(self._dir, 0o700)
+        path = os.path.join(self._dir, "agent")
+        try:
+            self._proc = await asyncio.create_subprocess_exec(
+                "ssh-agent", "-D", "-a", path, env=inherited_env(),
+                stdin=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.DEVNULL)
+        except OSError as exc:
+            raise SshError(f"cannot start ssh-agent: {exc}", "key_unusable") from exc
+        while not os.path.exists(path):
+            if self._proc.returncode is not None:
+                raise SshError("ssh-agent stopped at once", "key_unusable")
+            await asyncio.sleep(0.02)
+        env = inherited_env()
+        for name in ("SSH_ASKPASS", "SSH_ASKPASS_REQUIRE", "DISPLAY"):
+            env.pop(name, None)       # the terminal is where it is asked
+        env.update(SSH_AUTH_SOCK=path, LC_ALL="C")
+        prompts = _Passphrase(self._creds)
+        status, _text = await _spawn_with_pty(
+            ["ssh-add", self._key], prompts, b"", AGENT_TIMEOUT, None,
+            tty_stdio=True, env=env)
+        if prompts.refused:
+            raise SshError(*prompts.refused)
+        if status != 0:
+            raise SshError("that private key could not be read", "key_unusable")
+        proc = await asyncio.create_subprocess_exec(
+            "ssh-add", "-L", env=env, stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+        try:
+            listed, _ = await proc.communicate()
+        except BaseException:
+            await kill_and_reap(proc)
+            raise
+        # The key, and its certificate when one sits beside it.
+        for index, line in enumerate(listed.splitlines()[:4]):
+            public = os.path.join(self._dir, f"key{index}.pub")
+            with open(public, "wb") as handle:
+                handle.write(line + b"\n")
+            self.public.append(public)
+        if not self.public:
+            raise SshError("that private key could not be read", "key_unusable")
+        self.socket = path
+
+
 async def run(host: str, creds: SshCredentials, command: list[str], *,
               port: int = SSH_PORT, known_hosts_lines: list[str] | None = None,
               stdin_data: bytes = b"", timeout: float = EXEC_TIMEOUT,
-              request_tty: bool = False, on_output=None) -> tuple[int, str]:
+              request_tty: bool = False, answer_sudo: bool = False,
+              on_output=None) -> tuple[int, str]:
     """Run ``command`` (an argv list, never a shell string) on ``host``.
+
+    ``ssh`` itself has no argv for the far side: it joins the words with spaces
+    and hands them to a shell there. Each one is quoted here so that they arrive
+    as they were written; unquoted, ``sh -c "set -eu; …"`` ran ``set``, which
+    prints the whole environment, and the rest without ``-eu``.
+
+    ``known_hosts_lines`` are the keys the operator confirmed. Without any,
+    :class:`HostKeyUnknown` is raised before anything is started.
 
     Returns ``(exit_status, output)``. The password — if any — is written into
     the pty when OpenSSH asks for it and never appears anywhere else. Output is
@@ -776,23 +910,43 @@ async def run(host: str, creds: SshCredentials, command: list[str], *,
     their prompt travels back to the local pty where the same machinery that
     answers OpenSSH answers them. It is mutually exclusive with ``stdin_data``:
     with a remote tty, stdin *is* the terminal, so piped data and a password
-    prompt would be reading the same channel."""
+    prompt would be reading the same channel. ``answer_sudo`` also answers one
+    ``[sudo] password for`` there, for a command that calls ``sudo`` itself."""
     if not ssh_available():
-        raise SshError("no ssh client on this host")
+        raise SshError("no ssh client on this host", "ssh_client_missing")
     if not command:
         raise SshError("empty command")
     if request_tty and stdin_data:
         raise SshError("cannot pipe data into a command that needs a terminal")
-    with KnownHosts(known_hosts_lines or []) as known, MaterialisedKey(creds) as key:
-        argv = ["ssh"] + _base_options(known.path, creds, port, key.path)
-        if request_tty:
-            argv += ["-tt"]
-        # `-l user host`, never `user@host`: gluing them makes one argv element
-        # whose first character the caller chooses, and OpenSSH reads a leading
-        # dash as an option. `--` still separates the remote command.
-        argv += ["-l", creds.username, host, "--"] + list(command)
-        return await _spawn_with_pty(argv, creds, stdin_data, timeout,
-                                     on_output, tty_stdio=request_tty)
+    if not any(isinstance(line, str) and line.strip()
+               for line in known_hosts_lines or []):
+        raise HostKeyUnknown()
+    with KnownHosts(known_hosts_lines) as known, MaterialisedKey(creds) as key:
+        async with KeyAgent(creds, key.path) as agent:
+            argv = [SSH_PROGRAM] + _base_options(known.path, creds, port, key.path, agent)
+            if request_tty:
+                argv += ["-tt"]
+            # `-l user host`, never `user@host`: gluing them makes one argv
+            # element whose first character the caller chooses, and OpenSSH reads
+            # a leading dash as an option. `--` still separates the remote command.
+            argv += ["-l", creds.username, host, "--"]
+            argv += [shlex.quote(word) for word in command]
+            prompts = _Prompts(creds, escalates=request_tty, answer_sudo=answer_sudo)
+            status, text = await _spawn_with_pty(
+                argv, prompts, stdin_data, timeout, on_output,
+                tty_stdio=request_tty)
+    if prompts.refused:
+        raise SshError(*prompts.refused)
+    if status == SSH_FAILED:
+        said = text.lower()
+        if "host key verification failed" in said:
+            raise SshError(
+                "this machine did not show the identity that was confirmed, so "
+                "nothing was sent to it: scan again and compare its fingerprint",
+                "host_key_changed")
+        if any(marker in said for marker in _DENIED):
+            raise SshError("authentication failed", "auth_failed")
+    return status, text
 
 
 def _silence_echo(fd: int) -> None:
@@ -811,9 +965,10 @@ def _silence_echo(fd: int) -> None:
         pass                               # a tty that will not co-operate
 
 
-async def _spawn_with_pty(argv: list[str], creds: SshCredentials,
+async def _spawn_with_pty(argv: list[str], prompts,
                           stdin_data: bytes, timeout: float,
-                          on_output, tty_stdio: bool = False) -> tuple[int, str]:
+                          on_output, tty_stdio: bool = False,
+                          env: dict | None = None) -> tuple[int, str]:
     """Spawn ssh with a controlling pty for prompts and a pipe for payload data.
 
     The pty is what makes the "secret never on disk, never in argv" property
@@ -824,7 +979,11 @@ async def _spawn_with_pty(argv: list[str], creds: SshCredentials,
     remote terminal (``-tt``) needs: ``sudo``'s prompt then travels back over
     the channel to ssh's stdout, and the answer has to go into ssh's stdin to be
     forwarded on. Routing both through the pty keeps the secret in a terminal
-    from end to end instead of putting it through a pipe."""
+    from end to end instead of putting it through a pipe.
+
+    ``prompts`` decides what is typed. When it says a password was refused the
+    child is stopped: nothing else will ever be typed, and the program at the
+    prompt would wait there until the run's own timeout."""
     import pty
 
     parent_fd, child_fd = pty.openpty()
@@ -832,7 +991,7 @@ async def _spawn_with_pty(argv: list[str], creds: SshCredentials,
         _silence_echo(parent_fd)
         proc = await asyncio.create_subprocess_exec(
             *argv,
-            env=inherited_env(),
+            env=inherited_env() if env is None else env,
             stdin=child_fd if tty_stdio else asyncio.subprocess.PIPE,
             stdout=child_fd if tty_stdio else asyncio.subprocess.PIPE,
             stderr=child_fd,          # prompts and diagnostics go to the tty
@@ -848,25 +1007,18 @@ async def _spawn_with_pty(argv: list[str], creds: SshCredentials,
     os.close(child_fd)
 
     collected = bytearray()
-    prompts_answered = {"password": 0, "passphrase": 0, "elevate": 0,
-                        "may_elevate": 1 if tty_stdio else 0}
-    tail = b""
 
     def on_tty(chunk: bytes) -> None:
-        """Watch the terminal side: answer prompts, collect diagnostics.
-
-        The prompt match runs over a rolling tail rather than the chunk, so a
-        prompt split across two reads is still recognised."""
-        nonlocal tail
+        """Watch the terminal side: answer prompts, collect diagnostics."""
         _collect(collected, chunk, on_output)
-        tail = (tail + chunk.lower())[-512:]
-        answer = _prompt_answer(tail, creds, prompts_answered)
+        answer = prompts.feed(chunk)
         if answer is not None:
             try:
                 os.write(parent_fd, answer)
             except OSError:
                 pass
-            tail = b""          # never match the same prompt twice
+        if prompts.refused:
+            _kill(proc)
 
     stop_tty = watch_pty(parent_fd, on_tty)
 
@@ -875,6 +1027,7 @@ async def _spawn_with_pty(argv: list[str], creds: SshCredentials,
             chunk = await proc.stdout.read(65536)
             if not chunk:
                 return
+            prompts.connected = True      # the far command is running
             _collect(collected, chunk, on_output)
 
     async def feed_stdin() -> None:
@@ -895,9 +1048,18 @@ async def _spawn_with_pty(argv: list[str], creds: SshCredentials,
     try:
         async with asyncio.timeout(timeout):
             status = await proc.wait()
+        # What was written last says how it ended, and the exit can be seen
+        # before it is read.
+        if tasks:
+            await asyncio.wait(tasks, timeout=DRAIN_TIMEOUT)
+        for _ in range(MAX_OUTPUT // 1024):
+            chunk = _read_fd(parent_fd)
+            if not chunk:
+                break
+            on_tty(chunk)
     except asyncio.TimeoutError:
         _kill(proc)
-        status = -1
+        status = TIMED_OUT
         collected += b"\n[nmesh] timed out\n"
     finally:
         stop_tty()
@@ -909,8 +1071,6 @@ async def _spawn_with_pty(argv: list[str], creds: SshCredentials,
         except OSError:
             pass
     text = bytes(collected).decode("utf-8", "replace")
-    if status != 0 and any(marker in text.lower().encode() for marker in _DENIED):
-        raise SshError("authentication failed")
     return status, text
 
 
@@ -950,43 +1110,110 @@ def _collect(buffer: bytearray, chunk: bytes, on_output) -> None:
             pass
 
 
-def _prompt_answer(tail: bytes, creds: SshCredentials,
-                   answered: dict) -> bytes | None:
-    """Decide what (if anything) to type at the prompt now on screen.
+class _Prompts:
+    """What to type into the terminal ``ssh`` runs on, decided as it is written.
 
-    Each prompt kind is answered **once**: OpenSSH re-prompting means the secret
-    was wrong, and replaying it would just burn login attempts against a
-    lockout. A second prompt is left unanswered so the run fails cleanly."""
-    if any(marker in tail for marker in _PASSPHRASE_PROMPTS):
-        if creds._key_passphrase and answered["passphrase"] == 0:
-            answered["passphrase"] += 1
-            return creds._key_passphrase.encode("utf-8") + b"\n"
-        return None
-    if not any(marker in tail
-               for marker in _PASSWORD_PROMPTS + _ELEVATE_PROMPTS):
-        return None
-    # Which secret a password prompt wants is decided by *when* it appears, not
-    # by how it is worded: `sudo` prompts with "password for" and `su` with a
-    # bare "password:", both indistinguishable from OpenSSH's. The login prompt
-    # is the one that comes first — after it (or with key auth, where it never
-    # comes at all), a password prompt is an escalation asking for its own
-    # secret. Answering that one with the SSH password would burn a real login
-    # attempt against whatever lockout the target runs.
-    login_pending = creds._password is not None and answered["password"] == 0
-    if login_pending and not any(marker in tail for marker in _ELEVATE_PROMPTS):
-        answered["password"] += 1
-        return creds._password.encode("utf-8") + b"\n"
-    # Only a run that asked for a remote terminal can be facing sudo or su.
-    # Everywhere else a second password prompt is OpenSSH re-asking because the
-    # first answer was wrong, and replaying it just burns login attempts against
-    # whatever lockout the target runs.
-    if not answered.get("may_elevate"):
-        return None
-    secret = creds.elevate_secret
-    if secret and answered.get("elevate", 0) == 0:
-        answered["elevate"] = answered.get("elevate", 0) + 1
+    Two secrets can be wanted there and their prompts look alike, so *when* one
+    comes decides. The login password goes to the first prompt, before the far
+    command has said anything. The administrator's goes to the one that follows
+    :data:`ELEVATE_ASK`, which the install script writes just before it calls
+    ``sudo`` or ``su``. A prompt that is neither is output, and typing at it
+    would put a password into some other program, or on the screen.
+
+    Each is typed **once**. Asked again, it was wrong, and typing it again only
+    burns attempts against a lockout: ``refused`` then says so, as the arguments
+    of an :class:`SshError`, and the run ends there."""
+
+    def __init__(self, creds: SshCredentials, *, escalates: bool = False,
+                 answer_sudo: bool = False) -> None:
+        self._creds = creds
+        self._escalates = escalates
+        self._answer_sudo = (answer_sudo and creds.can_sudo
+                             and creds.sudo_user is None)
+        self._tail = b""
+        self._login_typed = False
+        self._sudo_typed = False
+        self._asking = False
+        self._typed = False
+        self._elevations = 0
+        self.connected = False
+        self.refused: tuple[str, str] | None = None
+
+    def feed(self, chunk: bytes) -> bytes | None:
+        text = self._tail + chunk.lower()
+        if self._escalates:
+            end = 0
+            for mark in _ELEVATE_MARK.finditer(text):
+                end = mark.end()
+                self.connected = True
+                self._asking = mark.group(1) == b"ask"
+                if self._asking:
+                    self._typed = False
+                    self._elevations += 1
+            text = text[end:]
+        if b"::step::" in text:
+            self.connected = True
+        self._tail = text[-_PROMPT_TAIL:]
+        if self.refused or not _PASSWORD_PROMPT.search(self._tail):
+            return None
+        secret = self._answer(bool(_SUDO_PROMPT.search(self._tail)))
+        if secret is None:
+            return None
+        self._tail = b""              # never match the same prompt twice
         return secret.encode("utf-8") + b"\n"
-    return None
+
+    def _answer(self, sudo: bool) -> str | None:
+        creds = self._creds
+        if self._asking:
+            if not creds.elevate_secret:
+                self.refused = ("the administrator account asks for a password "
+                                "and none was given", "elevation_password_missing")
+            elif self._typed or self._elevations > _MAX_ELEVATIONS:
+                self.refused = ("the administrator password was refused",
+                                "elevation_refused")
+            else:
+                self._typed = True
+                return creds.elevate_secret
+            return None
+        if not self.connected:
+            if creds._password is None:
+                return None
+            if self._login_typed:
+                self.refused = ("authentication failed", "auth_failed")
+                return None
+            self._login_typed = True
+            return creds._password
+        if sudo and self._answer_sudo and creds.elevate_secret:
+            if self._sudo_typed:
+                self.refused = ("sudo asked for the password a second time",
+                                "elevation_refused")
+                return None
+            self._sudo_typed = True
+            return creds.elevate_secret
+        return None
+
+
+class _Passphrase:
+    """The same, for ``ssh-add``: a program of this machine, and one prompt."""
+
+    def __init__(self, creds: SshCredentials) -> None:
+        self._secret = creds._key_passphrase
+        self._tail = b""
+        self._typed = False
+        self.connected = False
+        self.refused: tuple[str, str] | None = None
+
+    def feed(self, chunk: bytes) -> bytes | None:
+        self._tail = (self._tail + chunk.lower())[-_PROMPT_TAIL:]
+        if self.refused or not _PASSPHRASE_PROMPT.search(self._tail):
+            return None
+        self._tail = b""
+        if self._typed or not self._secret:
+            self.refused = ("that passphrase does not open the private key",
+                            "passphrase_refused")
+            return None
+        self._typed = True
+        return self._secret.encode("utf-8") + b"\n"
 
 
 def _kill(proc) -> None:

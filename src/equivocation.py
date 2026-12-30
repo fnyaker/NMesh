@@ -1,11 +1,9 @@
 """
 Proving that one identity said two contradictory things.
 
-Everything else a node hears about another node is an *opinion*, and
-`reputation.py` is careful about that for a good reason: if hearsay alone could
-get a node cut off, anybody able to speak could cut anybody off. So an
-accusation counts as one voice, capped strictly below the threshold that cuts
-anybody, and it has to be — the accuser could simply be lying.
+Everything else a node could hear about another one is an *opinion*, and is not
+listened to: if hearsay could get a node cut off, anybody able to speak could cut
+anybody off.
 
 This is the one report that is not like that. An equivocation proof is two
 records **signed by the same key** that cannot both have been meant: the same
@@ -51,12 +49,13 @@ VERSION = 1
 
 # What kind of record the pair is made of. A verifier that does not know a kind
 # refuses the proof rather than guessing at it.
-KIND_RELEASE = 1        # one publisher, one version, two different programs
+# 1 was two programs under one version, before `release_package.py`.
 KIND_PSEUDO = 2         # one node, one instant, two different names
+KIND_PACKAGE = 3        # one node, one instant, two packages of one name
 
 KIND_NAMES = {
-    KIND_RELEASE: "release",
     KIND_PSEUDO: "name claim",
+    KIND_PACKAGE: "package record",
 }
 
 # version(B) | kind(B) | len_a(H) | len_b(H)
@@ -101,22 +100,19 @@ def _split(data) -> tuple[int, bytes, bytes] | None:
     return kind, data[off:off + len_a], data[off + len_a:]
 
 
-def _release_pair(first: bytes, second: bytes, verify) -> dict | None:
-    """Same publisher, same version, different bytes."""
-    from .core_release import parse_release
-    one = parse_release(first, verify)
-    two = parse_release(second, verify)
-    if one["publisher"] != two["publisher"]:
+def _package_pair(first: bytes, second: bytes, verify) -> dict | None:
+    """Same node, same instant, one package name, two different statements."""
+    from .pkg_dir import entry_key, parse_record
+    one, two = parse_record(first, verify), parse_record(second, verify)
+    if (one is None or two is None or entry_key(one) != entry_key(two)
+            or one["ts"] != two["ts"]):
         return None
-    if one["version"] != two["version"]:
-        return None
-    if one["sha256"] == two["sha256"]:
+    if (one["version"], one["release"]) == (two["version"], two["release"]):
         return None
     return {
-        "subject_id": NodeID.from_public_key(one["publisher"]),
-        "subject_pub": one["publisher"],
-        "about": (f"signed two different programs as version "
-                  f"{one['version']}"),
+        "subject_id": NodeID(one["node_id"]),
+        "subject_pub": one["node"],
+        "about": "offered two different packages under one name for one instant",
     }
 
 
@@ -146,7 +142,7 @@ def _pseudo_pair(first: bytes, second: bytes, verify) -> dict | None:
     }
 
 
-_PAIRS = {KIND_RELEASE: _release_pair, KIND_PSEUDO: _pseudo_pair}
+_PAIRS = {KIND_PACKAGE: _package_pair, KIND_PSEUDO: _pseudo_pair}
 
 
 def verify(data, verify_signature) -> dict | None:

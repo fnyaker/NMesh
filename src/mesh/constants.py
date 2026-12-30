@@ -12,7 +12,6 @@ import re
 import socket
 import struct
 
-from ..core_release import PUBLISHER_ID_LEN as _RELEASE_ID_LEN
 from ..app_channel import builtin_id as _builtin_app_id
 from .messages import *  # noqa: F401,F403
 
@@ -84,76 +83,28 @@ _E2E_HEADER  = struct.Struct('!32sHHH')
 # directory and Kademlia discovery all work when the target is only reachable
 # through relays (A→…→X), not just a direct peer.
 _DIRECT_TYPES    = {GOV, HAVE, PING, PONG, OBSERVED_ADDR, REACH_PROBE, REACH_PROBE_ACK, CATALOG_ANNOUNCE,
-                    RELEASE_ANNOUNCE, PSEUDO_ANNOUNCE, PKG_ANNOUNCE,
-                    CERT_REVOKE, ABUSE_REPORT,
+                    PSEUDO_ANNOUNCE, PKG_ANNOUNCE,
+                    CERT_REVOKE,
                     # The keepalive accord is about *this link* and nothing
                     # else: a cadence is a property of the pair, so it can only
                     # ever be stated by the peer at the other end of it.
                     KA_PROPOSE, KA_REQUEST,
-                    # Re-stamped at each hop like a revocation: the record
-                    # inside is signed by the destination it speaks for.
-                    STOP_RELAY,
                     # About this link only, like the keepalive accord.
-                    LINK_RELEASE}
-# Stop-relay (`stop_relay.py`). How long a request asks to be honoured, how long
-# a relay is given to act on one before still being fed counts against it, the
-# rules a relay holds (in all, and for one destination), how many requests one
-# link may send per window, and the largest record read before any parse.
-_STOP_RELAY_TTL       = 900
-_STOP_RELAY_GRACE     = 10.0
-_STOP_RULES_MAX       = 4096
-_STOP_RULES_PER_DST   = 64
-_STOP_RELAY_RATE_WINDOW = 60.0
-_STOP_RELAY_RATE_MAX  = 32
-_STOP_RELAY_MAX       = 8192
-# What refusing one weighs against a relay: weak on its own (a relay restarting
-# mid-rule forgets it), and counted at most once per rule and link.
-_STOP_RELAY_REFUSAL_WEIGHT = 1.0
+                    LINK_RELEASE,
+                    # To and from the far end alone: an answer goes to the link.
+                    RELEASE2_ANNOUNCE, RELEASE2_ASK, RELEASE2_SLICE, RELEASE2_ANSWER}
 _CATALOG_RATE_WINDOW = 10.0     # seconds
 _CATALOG_RATE_MAX    = 128      # announces one link may push at us per window
-_RELEASE_RATE_WINDOW = 10.0     # seconds
-_RELEASE_RATE_MAX    = 32       # release announces one link may push per window
-# "Never go looking" (`update_check_minutes = 0`). Not an infinite wait: the
-# loop must still come round to notice the setting changed, and a day is far
-# enough away to be "never" while staying a number the loop can survive.
-_RELEASE_NEVER_TICK  = 86400.0
-# A release that arrives wakes the pass instead of waiting out a whole sweep,
-# and the first pass runs shortly after start rather than five minutes in — a
-# node that reboots into an update it was told to take should not spend the
-# next tick running the version it was meant to leave behind. The settle is
-# what keeps a burst of announces (a peer catching us up) to one pass.
-_RELEASE_FIRST_TICK  = 20.0     # seconds before the first pass after start
-_RELEASE_SETTLE      = 3.0      # seconds an announce waits for its neighbours
-_AUTO_PUBLISH_RETRY  = 3600.0   # before re-attempting a version that failed
-_RELEASE_TRIED_MAX   = 32       # release ids we remember failing to install
-# An automatic install that failed is tried again, later and later — never
-# given up on for the life of the process. Most failures are the mesh's, not the
-# release's: no holder reachable this minute, a link being rebuilt mid-download.
-# Giving up on the first one meant an update a peer flapped through was never
-# installed until somebody restarted the node by hand.
-_RELEASE_RETRY_MIN   = 60.0     # seconds before the first retry…
-_RELEASE_RETRY_MAX   = 3600.0   # …doubling to here
-# Directory records one sweep may follow to their descriptor when it goes
-# looking for node software signed by a key pinned for automatic install. Each
-# is a DHT lookup; a name anybody may file under must not buy more than this.
-_SEEK_RESOLVE_MAX    = 4
-# Reading and packing this node's own tree to find out whether it can serve the
-# release it runs. Seconds on a small machine; this is for one that is stuck.
-_OWN_TREE_TIMEOUT    = 120.0
-_RELEASE_SLICE       = 48 * 1024   # bytes of package per RELEASE_DATA packet
-_RELEASE_SLICE_TIMEOUT = 20.0   # waiting for one slice before trying elsewhere
-_RELEASE_FETCH_TIMEOUT = 3600.0 # one package, every source tried included
-_RELEASE_SERVE_WINDOW  = 10.0   # seconds
-_RELEASE_SERVE_MAX     = 64     # slices one link may pull from us per window
-_RELEASE_SOURCES_MAX   = 8      # nodes remembered as holding a given release
-_RELEASE_SOURCES_TRACKED = 64   # releases we remember any sources for at all
-_RELEASE_ASK_MAX       = 12     # nodes one fetch may ask before giving up
+# The sweep for watched apps (`MeshNode._app_watch_loop`). "Never go looking"
+# (`update_check_minutes = 0`) is a day, so that the loop still comes round.
+_APP_WATCH_NEVER     = 86400.0
+_APP_WATCH_FIRST     = 20.0     # seconds before the first pass after start
+_APP_WATCH_SETTLE    = 3.0      # what arrives together is one pass
 # Nodes that filed a record saying they hold a release, asked for its descriptor
 # directly before the DHT is (`_descriptor_for`). Each costs at most one
 # `_DHT_QUERY_TIMEOUT`, so this is the bound on what a dead holder can add.
 _DESCRIPTOR_HOLDERS_ASKED = 3
 _PUBLISH_CONCURRENCY   = 8      # DHT stores in flight while publishing an app
-_HEX_RELEASE = re.compile(r"[0-9a-f]{%d}" % (_RELEASE_ID_LEN * 2))
 _HEX_PKG = re.compile(r"[0-9a-f]{40}")     # a package-directory entry id
 _DIR_RATE_WINDOW     = 10.0     # seconds
 _DIR_RATE_MAX        = 128      # DIR_STORE claims one link may push per window
@@ -179,12 +130,10 @@ _PKG_RATE_MAX        = 64       # package records one link may push at us per wi
 _PKG_SEARCH_MAX      = 50       # results one package search may return
 _PKG_SYNC_MAX        = 64       # records pushed at a peer when it authenticates
 _PKG_OWN_MAX         = 32       # records this node signs and keeps re-filing
-_KEY_SHARE_WINDOW    = 60.0     # seconds
-_KEY_SHARE_MAX       = 8        # key-share messages one link may push per window
-# Offers held at once, in each direction. Small: each is a decision waiting for
-# a human, and an outgoing one holds an unlocked secret until it is answered.
-_MAX_KEY_OFFERS      = 8
 _HAVE_NAMES          = 1024     # records of one kind named to a new neighbour
+# Names, and packages, sent over a new link: under what a receiver of any version
+# takes per window (`_PSEUDO_RATE_MAX`, `_PKG_RATE_MAX`), with room for gossip.
+_CATCH_UP_BATCH      = 48
 _PSEUDO_SYNC_MAX     = 128      # claims pushed at a peer when it authenticates
 _REVOKE_RATE_WINDOW  = 10.0     # seconds
 _REVOKE_RATE_MAX     = 64       # revocations one link may gossip at us per window
@@ -195,28 +144,9 @@ _E2E_RATE_WINDOW     = 10.0
 _E2E_RATE_MAX        = 128
 _E2E_RATE_PER_SENDER = 8
 _REVOKE_SYNC_MAX     = 256      # revocations pushed at a peer when it authenticates
-_ABUSE_RATE_WINDOW   = 10.0     # seconds
-_ABUSE_RATE_MAX      = 32       # accusations one link may gossip at us per window
-# How long traffic from a peer we hold as suspect is dropped before the link is
-# quietly let go. Randomised per link so the delay itself is not a signal an
-# attacker can time — a fixed one is a message, just a slower one.
-_TARPIT_MIN          = 45.0
-_TARPIT_MAX          = 180.0
-# We say something about a node at most this often, however much it does. An
-# accusation is a broadcast: a node under attack must not answer by becoming the
-# flood itself.
-_ACCUSE_MIN_GAP      = 300.0
-_ACCUSE_TRACKED      = 256
-_ACCUSE_SEEN_MAX     = 4096     # accusation digests remembered (epidemic dedup)
-# How much of a quorum may descend from one issuer before it stops being a
-# quorum. Above half is the honest line: at half, two families disagree and a
-# human decides; above it, one family decides alone while looking like several.
-_FAMILY_SHARE        = 0.5
-_BEHAVIOUR_NOTICES   = 64       # findings held for the operator, never scored
-# Subjects whose arrival under an issuer we remember between two sweeps (rule
-# A1). A bound and not a target: a real window holds a handful, and a peer
-# pushing certificates at us must not be able to grow this one.
-_CERT_ARRIVALS_MAX   = 4096
+# Counts one node's budget is held in (`conduct.Budget`): every kind of message,
+# for every node that can hold a link and those that just left.
+_BUDGET_TRACKED      = 8192
 _MAX_DETACHED        = 64       # fire-and-forget tasks alive at once
 # Closing a link is not one of those: it is never refused, since a refused close
 # leaves a socket nobody owns and a far end that thinks it is linked. What
@@ -242,12 +172,6 @@ _ROUTABLE_TYPES  = {DATA, E2E_HANDSHAKE, E2E_HANDSHAKE_ACK, ECHO_REQUEST, ECHO_R
                     FIND_NODE, FOUND_NODE, FIND_VALUE, FOUND_VALUE, STORE,
                     DIR_STORE, DIR_FIND, DIR_FOUND,
                     PKG_STORE, PKG_FIND, PKG_FOUND,
-                    # Handing a publisher key to somebody is a conversation
-                    # between two operators who may be several hops apart.
-                    KEY_OFFER, KEY_ACCEPT, KEY_GRANT,
-                    # A package comes from whoever has it, which may be several
-                    # hops away — the publisher, or any node that kept a copy.
-                    RELEASE_FETCH, RELEASE_DATA,
                     # The issuer of a membership is rarely still a neighbour by
                     # the time it needs renewing.
                     CERT_RENEW, CERT_RENEWED}
@@ -363,8 +287,8 @@ _DEAD_LINK_PROBES = 4
 # both tests, so the verdict means the same thing at any cadence.
 _DEAD_LINK_SILENCE = _DEAD_LINK_PROBES * _LINK_KEEPALIVE_INTERVAL
 # -- multi-link operation and the keepalive accord (see mlo.py) -------------
-# The sweep the keepalive loop has always done — reap the silent, expire the
-# tarpits, judge behaviour — still runs on `_LINK_KEEPALIVE_INTERVAL`. What
+# The sweep the keepalive loop has always done — reap the silent,
+# re-form the bundles — still runs on `_LINK_KEEPALIVE_INTERVAL`. What
 # changed is that each *link* now has its own due time, because a bundle
 # member needs a probe ten times a second and everything else must go on
 # costing exactly one wake-up every twenty seconds.
@@ -420,7 +344,7 @@ _MLO_SOURCES_MAX = 16       # distinct things that can say "somebody is here"
 # link is all routing needs. So a bundle only ever formed when the pair
 # happened to dial each other over two media, or when an operator pressed
 # "retry every address" by hand.
-# What the map calls a lossy link: more than one probe in fifty lost recently,
+# What the map calls a lossy link: more than three probes in a hundred lost recently,
 # or a jitter that a call would hear. A failing one is the sweep's own verdict.
 _LINK_LOSSY_SHARE = 0.03
 _LINK_JITTER_MS = 150.0
@@ -819,14 +743,10 @@ _FIND_NODE_SCAN           = 64
 _QUERY_RATE_WINDOW        = 10.0
 _QUERY_RATE_MAX           = 512
 # Storing is cheap for us and cheap for the sender, but the store it fills is
-# where app chunks and release content live and eviction is one global LRU — so
-# a peer that can spray STOREs can evict the distribution layer. Well above any
+# where app chunks live, and room is made at the expense of whoever stored most. Well above any
 # legitimate publish (`dht_put_many` sends `_PUBLISH_CONCURRENCY` at a time).
 _STORE_RATE_WINDOW        = 10.0
 _STORE_RATE_MAX           = 256
-
-# Invite blocks (base64 join bundles: advertised URIs + invite code)
-_JOIN_BLOCK_MAX_LEN  = 8192   # base64 length cap before decode
 
 # Neighbours one seek is handed to at each hop. One was greedy XOR, which fails
 # precisely when that neighbour has no path — and a seek has no reply, no retry
@@ -849,18 +769,9 @@ _REACH_DIALS_MAX      = 8      # concurrent dial-backs across all peers (bounded
 # twice over, so anything much later than this is not an answer to our question.
 _REACH_PENDING_TTL    = 30.0
 _REACH_PENDING_MAX    = 64
-# A rendezvous an inviter left with a relay: "a joiner will come asking for
-# this code; here is the proof I authorised it". It is what lets an invitation
-# reach a node with no address of its own from a string short enough to put in a
-# QR code — the heavy part (an ML-DSA key and a signature, five kilobytes) stays
-# with the relay, and the ticket carries an identity and a seed.
-_RELAY_BLOCK_MAX_LEN = 32768   # v3 block cap (carries an ML-DSA key + signature)
 # How long a join from a ticket is waited for before the caller is told it is
 # still running. Under the 15 s a control operation may take from a distance.
 _JOIN_ANSWER_WITHIN = 12.0
-
-# Invitation codes (`invite.py`). Every limit is on whoever is presenting them.
-_INVITE_MAX_TTL    = 3 * 3600  # a provisioned machine installs before it joins
 
 # How long a dial waits for a link made by a meeting (`mesh/traversal.py`). The
 # meeting goes on without it: a link that comes later is as good.
@@ -899,6 +810,9 @@ _UPGRADE_MAX_TRACKED   = 256   # bounded per-target cooldown table
 _UPGRADE_LINK_SOFT     = 24    # links past which a lookup no longer buys a direct one
 
 __all__ = [
+    "_APP_WATCH_FIRST",
+    "_APP_WATCH_NEVER",
+    "_APP_WATCH_SETTLE",
     "_ADDRESSES_HEARD_RESERVE",
     "_ADDRESSES_VERIFIED_MAX",
     "_ADDRESS_SAVE_INTERVAL",
@@ -906,11 +820,6 @@ __all__ = [
     "_NETWORK_SETTLE",
     "_NETWORK_SETTLE_DIAL",
     "_PUNCH_WAIT",
-    "_ABUSE_RATE_MAX",
-    "_ABUSE_RATE_WINDOW",
-    "_ACCUSE_MIN_GAP",
-    "_ACCUSE_SEEN_MAX",
-    "_ACCUSE_TRACKED",
     "_ACK_HEADER",
     "_ADDR_GOSSIP_INTERVAL",
     "_ADDR_LEN",
@@ -924,13 +833,10 @@ __all__ = [
     "_AUTONAT_REFRESH",
     "_AUTONAT_RETRY_MAX",
     "_AUTONAT_RETRY_MIN",
-    "_AUTO_PUBLISH_RETRY",
     "_BALANCE_DEFAULT",
-    "_BEHAVIOUR_NOTICES",
     "_BROADCAST_ID",
     "_CATALOG_RATE_MAX",
     "_CATALOG_RATE_WINDOW",
-    "_CERT_ARRIVALS_MAX",
     "_CERT_HINT_MAX",
     "_CERT_LEN",
     "_CERT_REF",
@@ -969,7 +875,6 @@ __all__ = [
     "_ENTRY_COUNT_MAX",
     "_ENTRY_HEADER",
     "_ENTRY_POOL_MAX",
-    "_FAMILY_SHARE",
     "_FIND_NODE_SCAN",
     "_FOUND_NODE_MAX_BYTES",
     "_GOSSIP_FANOUT",
@@ -980,13 +885,10 @@ __all__ = [
     "_HANDSHAKE_DEADLINE",
     "_HEADER_BYTES",
     "_HEX_PKG",
-    "_HEX_RELEASE",
     "_HINTS_OK",
     "_HINT_PEERS_MAX",
     "_HS_HEADER",
-    "_INVITE_MAX_TTL",
     "_JOIN_ANSWER_WITHIN",
-    "_JOIN_BLOCK_MAX_LEN",
     "_KAD_LOOKUP_MAX_ROUNDS",
     "_KAD_LOOKUP_TIMEOUT",
     "_KA_GRACE",
@@ -996,8 +898,6 @@ __all__ = [
     "_KA_SEND_WAIT",
     "_KA_TICK_FLOOR",
     "_KA_TOLD_TTL",
-    "_KEY_SHARE_MAX",
-    "_KEY_SHARE_WINDOW",
     "_LATENCY_HALF_MS",
     "_LINK_KEEPALIVE_INTERVAL",
     "_LINK_NOTES_PER_MINUTE",
@@ -1017,10 +917,10 @@ __all__ = [
     "_MAX_DATA_QUEUE",
     "_MAX_DEFERRED_ROUTES",
     "_MAX_DETACHED",
+    "_BUDGET_TRACKED",
     "_MAX_E2E_SESSIONS",
     "_MAX_EXTRA_ADDRS",
     "_MAX_HANDSHAKE_ATTEMPTS",
-    "_MAX_KEY_OFFERS",
     "_MAX_MALFORMED",
     "_MAX_PEERS",
     "_MAX_PENDING_PER_TARGET",
@@ -1068,7 +968,6 @@ __all__ = [
     "_FINGER_DIALS",
     "_NEIGHBOR_WATCH_TRACKED",
     "_ON_DEMAND_TIMEOUT",
-    "_OWN_TREE_TIMEOUT",
     "_PATH_FLOOR",
     "_PATH_IDLE_MAX",
     "_PATH_PROBES_PER_PASS",
@@ -1092,6 +991,7 @@ __all__ = [
     "_PSEUDO_RATE_MAX",
     "_PSEUDO_RATE_WINDOW",
     "_PSEUDO_SEARCH_MAX",
+    "_CATCH_UP_BATCH",
     "_HAVE_NAMES",
     "_PSEUDO_SYNC_MAX",
     "_PUBLIC_IP_TIMEOUT",
@@ -1126,23 +1026,6 @@ __all__ = [
     "_RECONNECT_WINDOW",
     "_RECOVERY_TIMEOUT",
     "_REFUSALS_KEPT",
-    "_RELAY_BLOCK_MAX_LEN",
-    "_RELEASE_ASK_MAX",
-    "_RELEASE_FIRST_TICK",
-    "_RELEASE_NEVER_TICK",
-    "_RELEASE_RATE_MAX",
-    "_RELEASE_RATE_WINDOW",
-    "_RELEASE_RETRY_MAX",
-    "_RELEASE_RETRY_MIN",
-    "_RELEASE_SERVE_MAX",
-    "_RELEASE_SERVE_WINDOW",
-    "_RELEASE_SETTLE",
-    "_RELEASE_SLICE",
-    "_RELEASE_SLICE_TIMEOUT",
-    "_RELEASE_FETCH_TIMEOUT",
-    "_RELEASE_SOURCES_MAX",
-    "_RELEASE_SOURCES_TRACKED",
-    "_RELEASE_TRIED_MAX",
     "_RESCUE_ADDRESSES",
     "_RESCUE_PER_PASS",
     "_RESCUE_FLOOR",
@@ -1162,10 +1045,8 @@ __all__ = [
     "_ROUTE_HINT_TTL",
     "_ROUTE_SEND_FANOUT",
     "_SEEK_RATE_WINDOW",
-    "_SEEK_RESOLVE_MAX",
     "_SLEEP_ENDS_LINKS",
     "_SLOW_HANDLER",
-    "_MUTED_READ_PAUSE",
     "_SPEED_CHUNK",
     "_SPEED_IDLE_PROBES",
     "_SPEED_INFLIGHT",
@@ -1180,17 +1061,7 @@ __all__ = [
     "_STATE_RETRY_INTERVAL",
     "_STATE_WRITE_INTERVAL",
     "_STORE_RATE_MAX",
-    "_STOP_RELAY_TTL",
-    "_STOP_RELAY_GRACE",
-    "_STOP_RULES_MAX",
-    "_STOP_RULES_PER_DST",
-    "_STOP_RELAY_RATE_WINDOW",
-    "_STOP_RELAY_RATE_MAX",
-    "_STOP_RELAY_MAX",
-    "_STOP_RELAY_REFUSAL_WEIGHT",
     "_STORE_RATE_WINDOW",
-    "_TARPIT_MAX",
-    "_TARPIT_MIN",
     "_UPGRADE_COOLDOWN",
     "_UPGRADE_MAX_TRACKED",
     "_UPGRADE_LINK_SOFT",

@@ -1,104 +1,76 @@
 # Writing an NMesh transport
 
-A transport is the layer that moves bytes between two nodes. NMesh is entirely
-agnostic about the medium: TCP, Bluetooth, LoRa, WebSocket, a serial UART,
-carrier pigeons — anything that can carry bytes works.
+A transport moves bytes between two nodes. Anything that can carry them will do:
+TCP, Bluetooth, LoRa, a serial line, a shared folder.
 
----
+Start from [`template.py`](template.py). It runs as it is — a small medium inside
+one process, with a server, a client and a demo:
 
-## The two interfaces
-
-### BaseTransport — one connection
-
-Represents a bidirectional link between two nodes. One instance = one channel.
-The transport must:
-- delimit packets (framing) if the underlying protocol is stream-oriented
-- serialise/deserialise Packet objects
-
-```
-BaseTransport
-├── connect(address)   — opens an outbound connection
-├── send(packet)       — sends a packet
-├── receive()          — receives a packet (blocking)
-└── close()            — closes the link
+```bash
+. .venv/bin/activate          # the environment ./start.sh made
+python Docs/Transports/template.py
 ```
 
-`listen(address)` stays in BaseTransport for the single-connection case (tests,
-point-to-point links). For nodes that accept several clients, use BaseServer.
+Copy it, then replace what the `REPLACE:` comments mark. `MyTransport.make_pair()`
+gives two linked ends without a server, which is handy in tests.
 
+The contract, with every hook and its default, is
+[`src/transports/contract.py`](../../src/transports/contract.py). This page is
+what you need to know to implement it well.
 
-### BaseServer — several inbound connections
+## The two classes
 
-Listens on an address and creates a new BaseTransport per accepted client.
+**`BaseTransport` is one link** between two nodes:
 
+| Method | What it does |
+|---|---|
+| `connect(address)` | opens an outbound link |
+| `send(packet)` | sends one packet |
+| `receive()` | waits for one packet, and raises `ConnectionError` when the link is over |
+| `close()` | closes it |
+| `listen(address)` | one inbound link, for tests and point-to-point use |
+
+**`BaseServer` accepts several**: `listen(address)` returns at once and calls
+`on_new_connection(transport)` for each one; `close()` stops. `listen()` raises
+`ListenError` when the address cannot be had, keeps nothing in that case, and works
+when called again.
+
+## Registering it
+
+```python
+from src import MeshNode
+from src.transports.manager import TransportManager
+
+manager = TransportManager()
+manager.register("mine", MyTransport, MyServer)
+node = MeshNode(manager)
+await node.start(["mine://address"])
+await node.join_and_wait(invitation)       # the text another node made
 ```
-BaseServer
-├── listen(address)   — starts listening (non-blocking)
-└── close()           — stops accepting
-```
 
-`listen()` raises `ListenError` (`src/transports/contract.py`) when the address
-cannot be had, keeps nothing in that case, and works when called again.
+A transport that ships with NMesh is one entry of `BUILT_IN` in
+[`src/transports/registry.py`](../../src/transports/registry.py). Today: `tcp`,
+`udp`, `veil` (TCP that is random bytes to anyone without its key) and `spool`.
 
-The callback to set before listen():
+## Rules to respect
 
-    server.on_new_connection = async def(transport: BaseTransport) -> None
+### Framing
 
-A server also carries five optional capabilities, which the core *asks* for
-rather than reaching into your object. Most media implement none of them and
-inherit the defaults; a datagram medium that wants NAT traversal implements
-some. All five are documented on `BaseServer` in `src/transports/contract.py`:
+A stream has no boundaries, so give each packet a 2-byte length (uint16,
+big-endian). A medium of datagrams needs none: one datagram is one packet.
 
-| capability | default | what it is for |
+### `send()` is bounded
+
+It may wait for room, never for ever: a send that a peer can hold open by not
+reading holds up the other links too. Wait a few seconds at most, then refuse, and
+say which failure it was:
+
+| Raise | When | What the node does |
 |---|---|---|
-| `bound_endpoint() -> (host, port) \| None` | `None` | where this listener can be reached |
-| `send_raw(data, remote) -> bool` | `False` (does nothing) | one datagram out of the listener's own socket, for signals with no link yet |
-| `holds(remote) -> bool` | `False` | is a link to `remote` already live here? |
-| `adopt(remote) -> transport \| None` | `None` | a link carried by this listener's socket |
-| `async dial(address) -> transport \| None` | `None` | the same for `host:port` where the host may be a name; resolve it off the event loop |
+| `LinkBusy` | the packet could not be queued in time, and **nothing of it went out** | tries another route, keeps the link |
+| `ConnectionError` | the link is gone | closes it and dials again |
 
-Never override one to do something a stream cannot: return the default and the
-traversal it would have enabled does not happen, which is the correct outcome.
-
-A transport carries two more optional capabilities for the same reason. The
-keepalive burst that opens a punched link is sent before the link can speak
-packets, so it cannot go through `send()`; the core asks the link itself
-instead of reaching into it. Both default to "not a thing here", and a burst
-against a medium with no link-level liveness simply ends:
-
-| capability | default | what it is for |
-|---|---|---|
-| `is_closed() -> bool` | `False` | has this link been torn down? so a burst stops instead of sleeping out its count |
-| `keepalive() -> bool` | `False` (does nothing) | one link-level keepalive on the wire, before there is a session |
-
-### Addresses that come from the network
-
-Nodes announce their addresses to each other, so by default an address of your
-scheme may be dialled because a peer named it. If your addresses name something
-on the machine itself — a path, a device — set `DIAL_FROM_GOSSIP = False` on the
-transport class: they are then taken from the local configuration only. If they
-hold a host name, never let the socket resolve it: `src/transports/resolve.py`
-does it off the event loop, bounded.
-
-### What `send()` promises
-
-**A send is bounded.** It may wait for room, never for ever: the node probes its
-links one after another, and a send that a peer can hold open by not reading
-holds every probe on every other link with it — and the receive loop of any link
-forwarding through yours. Wait a few seconds at most, then refuse.
-
-**Say which kind of failure it was**, because the node acts on the difference:
-
-| raise | when | what the node does |
-|---|---|---|
-| `LinkBusy` (`src/transports/contract.py`) | the packet could not be queued in time — the link is *full*, and **nothing of the packet went out** | tries the next route, keeps the link |
-| `ConnectionError` | the link itself is gone | tears the link down and dials again |
-
-`LinkBusy` is deliberately not a `ConnectionError`. Under load the two used to
-be one exception, and a congested link was torn down — which threw away
-everything it was carrying and paid a handshake to get back to a congested
-link. Refuse *before* writing anything, so a refusal can never leave half a
-frame in a stream.
+Refuse before you write anything, so that half a frame never stays in a stream.
 
 ### Sealed links
 
@@ -113,113 +85,72 @@ frame, up to `packet.MAX_FRAME` bytes (26 more than the largest packet). Three r
   at all. There, a missing or altered frame closes the link. The default, `False`,
   drops it and goes on.
 
-### Saying what happened to the link
+### Addresses that come from the network
 
-Two optional calls let a medium tell the operator what only it can see. Both
-cost nothing when nobody is listening; both are bounded by the node, which does
-not trust a medium to be brief:
+Nodes tell each other their addresses, so by default an address of your scheme may
+be dialled because a peer named it. **If your addresses name something on the
+machine itself — a path, a device — set `DIAL_FROM_GOSSIP = False`** on the class:
+they are then taken from the local configuration only. If they hold a host name,
+resolve it with `src/transports/resolve.py`, off the event loop and bounded.
 
-| call | what it is for |
+### Nothing that arrives is trusted
+
+The node checks every packet, but the reading is yours: bound every length before
+you allocate, never raise anything but `ConnectionError` out of `receive()`, and
+drop what is malformed.
+
+## What the core may ask of it
+
+Every hook has a default, and the default is the right answer for most media.
+
+| On the server | Default | What it is for |
+|---|---|---|
+| `bound_endpoint()` | `None` | where this listener can be reached, as `(host, port)` |
+| `send_raw(data, remote)` | `False` | one datagram out of the listener's own socket |
+| `holds(remote)` | `False` | whether a link to `remote` is already live here |
+| `adopt(remote)` | `None` | a link carried by this listener's socket |
+| `dial(address)` (async) | `None` | the same, for a `host:port` that may be a name |
+
+These five exist for datagram media that cross NATs. Do not make one do something
+a stream cannot: the default means "no", which is correct.
+
+| On the link | Default | What it is for |
+|---|---|---|
+| `offer(packet)` | `False` | queues a packet without waiting, or says it cannot |
+| `is_closed()` | `False` | whether the link was torn down |
+| `keepalive()` | `False` | one link-level keepalive, before there is a session |
+| `idle_timeout()` | `None` | after how many seconds of silence your `receive()` gives up, `None` for never. The node probes at least three times in that time |
+| `endpoints()`, `remote_ip()` | unknown | where the link runs, and the peer's address as seen here |
+| `SCHEME` (attribute) | `None` | the name of the medium: set it to your scheme |
+| `stats()` | `{}` | counters for the console, and for the line that says a link dropped |
+| `end_reason()` | `""` | why the link ended: "the peer closed it", "nothing received for 60 s" |
+| `set_profile(profile)` | does nothing | what the traffic needs: `realtime`, `bulk` |
+
+`self.note(message, level, **fields)` writes a line in the node's log as something
+happens: a peer gone silent, a refused send. Throttle it; the node keeps 30 lines a
+minute from a link.
+
+## Settings
+
+Declare settings in `OPTIONS`; coercion, bounds and the console's form come with it
+([`../Architecture/transports.md`](../Architecture/transports.md)). The core reads
+three of them, and a medium that does not declare one takes no part in it:
+
+| Option | What the core does with it |
 |---|---|
-| `self.note(message, level, **fields)` | something worth a line in the node's log as it happens — a retransmit timeout, a peer that went silent, a refused send. Throttle it yourself: once per few seconds per kind of trouble is plenty, and the node caps a link at 30 lines a minute anyway |
-| `end_reason() -> str` | once the link has ended, why — "the peer closed it", "nothing received for 60 s", "connection reset". Read when the receive loop stops, and written on the line that says the link dropped. Without it that line can only name an exception class |
+| `priority` (−254…254) | how much this node prefers the medium, weighed against measured latency |
+| `retry_interval` (s, 0 = off) | how often a known but unlinked node is dialled again |
+| `mlo` (bool) | whether two links over this medium may carry one peer's traffic together |
 
-`stats()` (counters, polled by the console) is also written into the line that
-says a link dropped, zeros left out — so a counter worth reading after the fact
-belongs there.
+Declaring `mlo` offers the operator a checkbox. A bundled link is probed about ten
+times a second while the node is used, so leave it out for a radio or a
+store-and-forward medium.
 
----
+## A worked example: `spool`
 
-## Integrating with MeshNode
-
-The node takes a `TransportManager` — the registry of schemes it may speak — so
-the first thing to do is register yours:
-
-```python
-from src import MeshNode
-from src.transports.manager import TransportManager
-
-manager = TransportManager()
-manager.register("mine", MyTransport, MyServer)
-node = MeshNode(manager)
-await node.start(["mine://address"])
-await node.join_and_wait(invitation)       # the text another node made
-```
-
-The node ships with `tcp`, `udp`, `veil` (TCP that is random bytes to anyone without its key, see `Docs/Architecture/transports.md`) and `spool`; `scripts/nmesh_node.py` builds its
-manager from `src/transports/registry.py` (`register_all`), which is the single
-place those are declared.
-
----
-
-## Framing
-
-TCP is a byte stream with no boundaries between messages. Your transport must
-delimit packets. The recommended strategy: a 2-byte prefix (uint16 big-endian)
-giving the size of the packet that follows.
-
-```
-[0x00][0x4B]  →  the next 75 bytes = one Packet
-```
-
-For datagram-oriented protocols (UDP, LoRa, BLE) no framing is needed: one
-datagram = one packet.
-
----
-
-## Declaring what your medium is worth
-
-A transport declares its settings in `OPTIONS` (see
-[`../Architecture/transports.md`](../Architecture/transports.md)); the
-coercion, the bounds and the rendering are written once for everybody. Two of
-them are read by the **core** rather than by the transport, so a medium that
-does not declare them simply does not take part in what they decide:
-
-| option | what the core does with it |
-|---|---|
-| `priority` (−254…254) | how much this node prefers the medium when choosing between a peer's addresses, weighed against measured latency |
-| `retry_interval` (s, 0 = off) | how often a known but unlinked node's addresses on this medium are re-dialled |
-| `mlo` (bool) | may two links over this medium carry one peer's traffic together (**multi-link operation**) |
-
-There is one more hook the core reads and never interprets, alongside
-`endpoints()` and `stats()`:
-
-```python
-def idle_timeout(self) -> float | None:   # seconds of silence before this
-                                          # medium gives up on the link
-```
-
-Two nodes negotiate how often they probe each other (`Docs/Architecture/transports.md`)
-and can perfectly well agree on something slower than your medium will survive —
-neither of them can see that, because it is a fact about the wire and not about
-the pair. Report the number your `receive()` actually gives up at and the core
-keeps the idle cadence to a third of it. Return `None` if silence never kills a
-link on your medium (a spool directory fails on a write, not on a wait) and
-nothing is taken back.
-
-`mlo` deserves a word, because it is the one that costs something continuously.
-Declaring it does not turn anything on — it offers the operator a checkbox — but
-a bundled link is probed roughly every hundred milliseconds for as long as the
-node is being used. Offer it where that is cheap (Ethernet, Wi-Fi) and leave it
-undeclared where it is not: a medium that never declares the option can never be
-bundled, and for a store-and-forward or radio link that is the right answer
-rather than a gap.
-
----
-
-## Worked example: the spool transport (store-and-forward)
-
-The `spool` transport runs the whole mesh — joining, links, routing, sessions —
-over a **shared directory** instead of a socket. It is the substrate for
-store-and-forward: the directory can live on removable media (a USB stick).
-
-URL scheme: `spool://<directory_path>` (e.g. `spool:///mnt/usb/mesh`,
-`spool://./link`).
-
-### How it works
-
-A link is a directory containing, per session, two append-only journal files,
-one per direction:
+[`spool`](../../src/transports/spool.py) runs the whole mesh over a **shared
+folder**: `spool:///mnt/usb/mesh`, `spool://./link`. The folder may be on a stick
+that travels.
 
 ```
 <link>/sess-<random>/
@@ -227,51 +158,26 @@ one per direction:
     s2c.spool   server -> client
 ```
 
-- **Client** (it dials `spool://<link>`): creates a session
-  subdirectory, writes to `c2s.spool`, reads `s2c.spool`.
-- **Server** (`node.start(["spool://<link>"])`): watches the directory and
-  creates one transport per new session it detects (multi-client), writes
-  `s2c.spool`, reads `c2s.spool`.
+A client makes a session folder; the server watches for new ones. Each packet is a
+`magic | length | crc32 | payload` record, written with `fsync` so that it survives
+a stick being pulled. A record with a wrong CRC is skipped, and the reader finds the
+next one. A node may listen on several folders, never twice on the same.
 
-Each packet is written as a `magic | length | crc32 | payload` record and
-**fsync**ed, so it survives a power cut or the stick being pulled. The reader
-tracks an offset and **resynchronises** on corruption (the medium is hostile): a
-record with an invalid CRC is skipped, not fatal.
-
-When both ends are online on the same directory, the link behaves like a live
-(if asynchronous) connection. Carrying a file offline to another machine is the
-delay-tolerant case.
-
-### A portable container: `Bundle`
-
-To carry a batch of packets as a single file (the "USB stick file"),
-`src/transports/bundle.py` provides `Bundle`:
+To carry a batch of packets as one file:
 
 ```python
 from src.transports.bundle import write_bundle, read_bundle
 write_bundle("/mnt/usb/carry.bundle", [pkt.pack() for pkt in packets])
-raw_packets = read_bundle("/mnt/usb/carry.bundle")   # raises BundleError if corrupt
+raw_packets = read_bundle("/mnt/usb/carry.bundle")   # raises BundleError if altered
 ```
 
-SHA-256 integrity over the whole container: any truncation or alteration on the
-medium is detected and rejected. Confidentiality and authenticity stay at the
-packet level (already E2E encrypted/authenticated) — the carrier can neither
-read nor forge.
+**The folder is untrusted**: CRC and SHA-256 catch damage, not an attacker. What
+protects the content is the packet itself, encrypted and authenticated end to end:
+whoever carries the stick can neither read nor forge it.
 
-### Several spool directories
+## Testing it
 
-`TransportManager` keys listeners by their exact URI, so one node can listen on
-several `spool://` directories at once: the A—usb1—B—usb2—C topology works, and
-a duplicate address is refused (two servers on the same directory would accept
-the same sessions and double every peer).
-
-### Security
-
-- The medium is **untrusted**: every packet carried is already E2E encrypted,
-  and the node's hardened receive path rejects any malformed or forged packet.
-- Integrity at the record level (CRC) and at the container level (SHA-256).
-- Durable writes (fsync on the file and on the directory).
-
-## Example: an in-memory transport (for tests)
-
-See Docs/Transports/template.py
+Copy the tests of a transport close to yours (`tests/test_spool.py`,
+`tests/test_veil.py`), hostile input included: a truncated frame, a length that
+lies, a peer that never reads. `tests/test_medium_agnostic.py` checks that nothing
+of your medium leaks into the core.

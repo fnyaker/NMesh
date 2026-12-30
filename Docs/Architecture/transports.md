@@ -14,8 +14,8 @@ inside `node.py`: reachability, keepalive; and `mesh/traversal.py`, `proto2/meet
   duplicate URI is refused).
 - `src/transports/registry.py` is the single place the node declares which media
   it speaks (`BUILT_IN`), and `register_all()` is how they reach a manager. The
-  core still names no concrete transport *for its own operation* — the two
-  bounded exceptions are in `AGENTS.md` §3 and checked by the suite.
+  core still names no concrete transport *for its own operation* — the one
+  bounded exception, UDP, is in `AGENTS.md` §3 and checked by the suite.
 
 The transports live in one package so that everything a new medium must satisfy
 is in a directory somebody can read in an evening; the old flat import paths
@@ -175,14 +175,16 @@ a refused value is reported on the banner and left at its default — a node tha
 refuses to start because a timeout was mistyped is a worse outcome than a node
 running on its default.
 
-The console (Network → Reachability) renders the form **from the declaration**,
+The console (Advanced → Network) renders the form **from the declaration**,
 applies first and writes afterwards: a value the transport refuses never reaches
 the file, or the next startup would refuse it in turn with nobody at the
 keyboard to read why.
 
 Current settings: TCP (connect timeout, read timeout, `TCP_NODELAY`, unsent
 limit, address families, source address), UDP (keepalive interval and timeout,
-reorder buffer depth), spool (poll interval).
+reorder buffer depth), spool (poll interval), veil (TCP's, and its key). Each also
+declares its priority; TCP, UDP and veil, whether they join a bundle (`mlo`) and how
+often to retry quiet addresses (`retry_interval`).
 
 ## Observing itself: `endpoints()` and `stats()`
 
@@ -393,8 +395,8 @@ This is the one that covers a stock node, since the retries above are off on eve
 transport by default: an established link lost *involuntarily* enrols its
 identity and `_ensure_route_to` works down every address we hold for it and
 then tries a hole punch — hard for two minutes, patiently for as long as we
-want that node. A link **we** cut (tarpit, noise, a revocation enforced) never
-enrols: dialling it back undoes the cut and tells it what we noticed.
+want that node. A link **we** cut (a node refused, a revocation enforced) never
+enrols: dialling it back undoes the cut.
 
 **When a link stops working without dying** — `RESCUE`, below. Neither of
 the two above covers it: the link is up, so nothing died, and a node already
@@ -718,8 +720,7 @@ over it.
   accepted client connection** is closed, not only the listening socket.
   Closing a port while a peer stayed connected never returned (a hang). We bound
   the wait (the listening socket is already closed by `close()`, which is what
-  matters). It lived here as `_wait_closed_bounded` until a second caller needed
-  it and the connector was found still awaiting bare — see `gotchas.md` §1.
+  matters) — see `gotchas.md` §1.
 
 ## Veil: TCP with nothing recognisable on the wire (`transports/veil.py`)
 
@@ -1107,11 +1108,11 @@ rather than inspects (`src/transports/contract.py`):
 
 | capability | who calls it | why |
 |---|---|---|
-| `bound_endpoint()` | `udp_port`, the join check | the port a peer must reach — read off the socket, so a port-0 listener reports the real one |
+| `bound_endpoint()` | `udp_port`, the hole-opener | the port a peer must reach — read off the socket, so a port-0 listener reports the real one |
 | `send_raw(data, remote)` | meeting datagrams, questions about our address, hole-openers | signals that have no link yet, so no `send()`; best-effort, never raises |
 | `holds(remote)` | the hole-opener | "is a link forming?" — so opening stops the moment one is |
-| `dial(address)` | join | `adopt` for `host:port` as a person writes it: resolves a name off the loop, and answers `None` when the listener's socket cannot reach it, so the caller dials an ordinary link |
-| `adopt(remote)` | `dial`, `_open_met` | a link over the *listener's* socket (a fresh socket traverses nothing); idempotent, so one link per address |
+| `dial(address)` | nothing in the core today | `adopt` for `host:port` as a person writes it: resolves a name off the loop, and answers `None` when the listener's socket cannot reach it, so the caller dials an ordinary link |
+| `adopt(remote)` | `_open_met` | a link over the *listener's* socket (a fresh socket traverses nothing); idempotent, so one link per address |
 
 A medium that cannot punch inherits the defaults, which make the traversal
 simply not happen — the honest answer for a stream or a file. This is why the
@@ -1124,8 +1125,8 @@ prod a link that cannot yet speak packets, so they are not `send()`:
 | capability | who calls it | why |
 |---|---|---|
 | `scheme()` | `_peer_scheme` | "what medium is this link?" — the replacement for an `isinstance`, carried by the *link* rather than the listener |
-| `is_closed()` | `_udp_join_bridge`, `_open_met` | stop the burst the moment the link dies, instead of sleeping out the count on a dead socket |
-| `keepalive()` | the same two | one link-level keepalive on the wire, before there is a session; returns False on a medium with no such notion, ending the burst |
+| `is_closed()` | `_open_met` | stop the burst the moment the link dies, instead of sleeping out the count on a dead socket |
+| `keepalive()` | the same | one link-level keepalive on the wire, before there is a session; returns False on a medium with no such notion, ending the burst |
 
 `scheme()` is on the transport, not the server, and that placement is the
 whole point: a link may be *dialled* (`UDPTransport.connect`), in which case no
@@ -1134,10 +1135,7 @@ earlier draft of this contract asked `owns(transport)` of `BaseServer` and it
 was wrong for exactly that reason — the initiator half of every punch stopped
 being counted. A dialled link still knows what it is.
 
-The invariant watches the *name being read*, not the owner: the first sweep's
-reach-keyed-on-owner check missed `transport._closed` and `transport._link`
-inside a loop whose parameter was an unannotated local, so those two survived
-until the check was widened.
+The invariant watches the *name being read*, not the owner.
 
 ### How two nodes meet
 
@@ -1317,7 +1315,7 @@ off (`note_wrong_address`, "it answers as somebody else").
   another member before a short code is made of one.
 - **When a collision happens anyway, the cause is named.** "It answers as
   somebody else" is true and useless; `_wrong_node_detail` says *both nodes are
-  behind 93.184.216.33, and one port can only reach one of them*.
+  behind 203.0.113.33, and one port can only reach one of them*.
 
 `console_snapshot` carries the whole table under `own_addresses`.
 
@@ -1379,7 +1377,7 @@ the console fails to the person asking and is not retried.
   at most once per `_OWN_ADDR_NEWS_GAP` for one peer whatever it invents.
 - STUN (`stun.py`): the public reflexive UDP address. Only its **address** is
   compared between two checks: each request leaves from a new socket, so its port
-  differs every time. Bounded DNS resolution (`_bounded_getaddrinfo`, a daemon
+  differs every time. Bounded DNS resolution (`bounded_getaddrinfo`, a daemon
   thread abandoned on timeout — otherwise a stuck DNS freezes shutdown, see
   `gotchas.md`).
 - **Our own addresses are read without holding the loop**
@@ -1429,8 +1427,7 @@ probe every hundred millisecond, and every other link must go on costing one
 wake-up every twenty seconds. So the loop is a **due-time** loop: each link
 carries its own `ka_due`, the loop sleeps until the soonest of them (never less
 than `_KA_TICK_FLOOR`, and woken early by `_keepalive_wakeup`), and the *sweep*
-— reaping the silent, expiring tarpits, re-forming the bundles, judging
-behaviour — stays on `_LINK_KEEPALIVE_INTERVAL`, because none of that is
+— reaping the silent, re-forming the bundles — stays on `_LINK_KEEPALIVE_INTERVAL`, because none of that is
 per-link work.
 
 At rest nothing changed: every link is due in twenty seconds, so the loop
@@ -1622,8 +1619,8 @@ follow from it.
 
 ### Asking a peer to slow down (`KA_REQUEST`)
 
-`request_keepalive(target, wanted_ms)` asks the far end to probe this link less
-often — "I am going to sleep". It is **deliberate, never automatic**, and that
+The message asks the far end to probe this link less often — "I am going to sleep".
+This version honours it and never sends it. It is **deliberate, never automatic**, and that
 is a decision rather than an omission: a node that asked automatically would
 meet a node that automatically takes the fast lane back, and the pair would
 spend the link arguing about how often to probe it.
@@ -1646,21 +1643,11 @@ this node up nor slow it past the idle cadence the two of them already agreed.
 Once the request has lapsed, the next probe carries the fast cadence again —
 which is the announcement that legitimately refuses it.
 
-The peer has two correct answers, and only two:
+Nothing is held against a peer that announces something else: it is noted in the log,
+and what this node does with an announcement is bounded by the accord whatever it says.
 
-| what it announces | what it means | finding |
-|---|---|---|
-| `next_ms ≥ what was asked` | honoured | none; the request is cleared |
-| `next_ms = the accord's floor` | "I want the fast lane back" | none; the request is cancelled |
-| anything else, after the grace | a third cadence | **K2** |
-
-The floor announcement is what keeps a refusal from looking like silence: the
-peer is entitled to want the fast lane, it is only not entitled to say nothing.
-
-A proposed window whose floor sits above its own ceiling is **K3** — a claim
-that cannot be true — and the proposal is dropped rather than adopted: believing
-a window we have just called impossible would be the accusation and the
-compliance in one breath. See `behaviour-rules.md`.
+A proposed window whose floor sits above its own ceiling cannot be true, and is
+dropped rather than adopted.
 
 ### What silence means, in both directions
 
@@ -1746,9 +1733,9 @@ dropped in a forked child, or both sides would hand out the same bytes.
 
 ## What choosing a link costs
 
-`_route_candidates` runs per packet sent or forwarded, and it scores **every**
-authenticated link to keep the best one per identity (`_authenticated_peers` →
-`_link_score`). Two pieces of that score were doing per-packet work that only
+`_route_candidates` runs per packet sent or forwarded, and it keeps the best link per
+identity (`_authenticated_peers` → `_link_score`, asked only when an identity has two
+links). Two pieces of that score were doing per-packet work that only
 changes per probe or never:
 
 - **The medium's priority re-parsed the link's URI** — `_validate_uri`, a regex
@@ -1797,7 +1784,7 @@ Six tests, and each one is a way this could otherwise break a mesh.
 | the **node** is awake | `mlo_active()`: somebody is using it, or `mlo_always` |
 | the **peer announced** `mlo` **and** `keepalive` | one end missing is no MLO — which is the backward-compatibility story, and it is the negotiation's, not a special case |
 | the accord has a **fast mode** (`fast_ok`) | a cadence *both* call fast. Without one the pair would be measured at whatever the slower tolerates and called multi-link operation: fifty probes at twenty seconds is seventeen minutes of history. Either end declaring a fast range that does not reach the other's is how a node opts out, and that opt-out has to work |
-| the link is **direct** | not relayed, not `probation`, not tarpitted: a tunnelled link has no medium of its own to be a second one |
+| the link is **direct** | not relayed, not `probation`, not being cut: a tunnelled link has no medium of its own to be a second one |
 | there are **two of them** to one identity | one link is not a bundle and must not pay for one — and the node opens the second one itself, see [below](#where-the-second-link-comes-from) |
 
 A link that passes is a **candidate**, and candidacy is what buys the fast
@@ -1981,7 +1968,7 @@ re-derived by the page:
 The map draws `lossy` amber and `failing` red and dashed, and a second line
 beside the link for MLO: solid for `active`, dashed amber for `degraded`, dashed
 for `forming`, dotted for `seeking`, and plain grey — like `parallel` — for
-`apart`, whose label reads `MLO too far apart` and whose words give the gap.
+`apart`, whose label reads *too different to combine* and whose words give the gap.
 
 ### The contract this puts on apps
 

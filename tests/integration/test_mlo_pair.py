@@ -25,7 +25,16 @@ from src.mesh.links import SECOND
 from src.transport_manager import TransportManager
 from src.tcp_transport import TCPTransport, TCPServer
 from src.udp_transport import UDPTransport, UDPServer
+from tests.integration import free_port
 from tests.network_kit import join
+
+
+@pytest.fixture(autouse=True)
+def _settings_put_back(monkeypatch):
+    """The settings sit on the class: what a test turns on below would stay on
+    for every test after it in the same process."""
+    for transport in (TCPTransport, UDPTransport):
+        monkeypatch.setattr(transport, "SETTINGS", transport.SETTINGS)
 
 
 def make_node() -> MeshNode:
@@ -45,7 +54,7 @@ async def _wait(condition, timeout: float = 30.0, step: float = 0.05):
     return False
 
 
-async def _two_linked_nodes(tcp_addr: str, udp_addr: str):
+async def _two_linked_nodes():
     """A pair holding a TCP link and a UDP link to each other.
 
     Both media are marked MLO ready and both nodes are held awake, which is
@@ -53,16 +62,17 @@ async def _two_linked_nodes(tcp_addr: str, udp_addr: str):
     for transport in (TCPTransport, UDPTransport):
         transport.SETTINGS = dict(transport.SETTINGS, mlo=True)
     host, guest = make_node(), make_node()
-    await host.start([f"tcp://{tcp_addr}", f"udp://{udp_addr}"])
-    await join(guest, host, f"tcp://{tcp_addr}")
+    port = free_port()
+    await host.start([f"tcp://127.0.0.1:{port}", f"udp://127.0.0.1:{port}"])
+    await join(guest, host, f"tcp://127.0.0.1:{port}")
     # A second link over the other medium, to the same identity.
-    await guest._dial_uri(host.id, f"udp://{udp_addr}", 10.0)
+    await guest._dial_uri(host.id, f"udp://127.0.0.1:{port}", 10.0)
     for node in (host, guest):
         node.set_mlo_always(True)
     return host, guest
 
 
-async def _one_linked_pair(tcp_addr: str, udp_addr: str):
+async def _one_linked_pair():
     """A pair holding exactly **one** link — the state every pair starts in.
 
     The same two boxes ticked, and nothing dialled by hand: what happens next
@@ -70,9 +80,10 @@ async def _one_linked_pair(tcp_addr: str, udp_addr: str):
     for transport in (TCPTransport, UDPTransport):
         transport.SETTINGS = dict(transport.SETTINGS, mlo=True)
     host, guest = make_node(), make_node()
-    await host.start([f"tcp://{tcp_addr}", f"udp://{udp_addr}"])
+    port = free_port()
+    await host.start([f"tcp://127.0.0.1:{port}", f"udp://127.0.0.1:{port}"])
     await guest.start([])
-    await join(guest, host, f"tcp://{tcp_addr}")
+    await join(guest, host, f"tcp://127.0.0.1:{port}")
     for node in (host, guest):
         node.set_mlo_always(True)
     return host, guest
@@ -86,7 +97,7 @@ def _links_to(node: MeshNode, target) -> list:
 @pytest.mark.asyncio
 class TestABundleOverRealSockets:
     async def test_two_links_negotiate_probe_and_bundle(self):
-        host, guest = await _two_linked_nodes("127.0.0.1:19461", "127.0.0.1:19462")
+        host, guest = await _two_linked_nodes()
         try:
             assert await _wait(lambda: len(_links_to(guest, host.id)) >= 2), \
                 "the pair never held two links"
@@ -127,7 +138,7 @@ class TestABundleOverRealSockets:
     async def test_a_sleeping_node_holds_no_bundle_and_probes_slowly(self):
         """The trade an operator is agreeing to: a node nobody is using goes
         back to one probe per link every twenty seconds."""
-        host, guest = await _two_linked_nodes("127.0.0.1:19463", "127.0.0.1:19464")
+        host, guest = await _two_linked_nodes()
         try:
             assert await _wait(lambda: len(_links_to(guest, host.id)) >= 2)
             guest.set_mlo_always(False)
@@ -154,7 +165,7 @@ class TestNotSpendingSomebodyElsesBattery:
     peer that would otherwise probe it ten times a second."""
 
     async def test_a_peer_that_declared_it_is_frugal_is_left_alone(self):
-        host, guest = await _two_linked_nodes("127.0.0.1:19465", "127.0.0.1:19466")
+        host, guest = await _two_linked_nodes()
         try:
             assert await _wait(lambda: len(_links_to(guest, host.id)) >= 2)
             # The host announces a phone's bounds. The re-proposal leaves
@@ -192,7 +203,7 @@ class TestTheSecondLinkOpensItself:
     it is already linked to. So MLO asks."""
 
     async def test_a_pair_that_starts_with_one_link_ends_up_bundled(self):
-        host, guest = await _one_linked_pair("127.0.0.1:19467", "127.0.0.1:19468")
+        host, guest = await _one_linked_pair()
         try:
             assert len(_links_to(guest, host.id)) == 1
             # The address the second link will be made of is one the host
@@ -232,7 +243,7 @@ class TestTheSecondLinkOpensItself:
     async def test_a_first_dial_that_fails_is_tried_again(self):
         """One lost handshake used to cost a minute of backoff, and a pair that
         lost its first try stayed unbundled for it (BUGSVULNS 73)."""
-        host, guest = await _one_linked_pair("127.0.0.1:19471", "127.0.0.1:19472")
+        host, guest = await _one_linked_pair()
         real_dial, failed = guest._dial_uri, []
 
         async def lose_the_first(node_id, uri, timeout=None):
@@ -259,7 +270,7 @@ class TestTheSecondLinkOpensItself:
     async def test_a_sleeping_node_opens_nothing(self):
         """The trade, in the direction that costs: the second link exists to be
         probed ten times a second, so a node nobody is using does not open it."""
-        host, guest = await _one_linked_pair("127.0.0.1:19469", "127.0.0.1:19470")
+        host, guest = await _one_linked_pair()
         try:
             guest.set_mlo_always(False)
             guest._awake_since.clear()

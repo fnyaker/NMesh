@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import concurrent.futures
 import hashlib
 import hmac
 import json
@@ -45,13 +46,16 @@ from . import i18n
 from . import app_web
 from . import control
 from .control import listing
-from . import updater
+from . import boot, updater
 from . import console_auth
 from . import console_throttle
 from . import console_sessions
 from . import safe_file
+from .app_package import AppPackageError
 from .version import __version__
-from .control.modules.settings import write_settings
+from .control import causes
+from .control import said
+from .control.in_force import InForce
 from .webassets import (NODE_HTML, NODE_JS, NODE_CSS,
                         PKG_HTML, PKG_JS, PKG_CSS,
                         INDEX_HTML, APP_JS, STYLE_CSS, CHAT_HTML, CHAT_JS,
@@ -59,9 +63,10 @@ from .webassets import (NODE_HTML, NODE_JS, NODE_CSS,
                         TERM_HTML, TERM_JS, TERM_CSS)
 from .webassets.ui import FAVICON_SVG, THEME_JS
 from .apps.fleet import (console_path_refusal as fleet_console_refusal,
-                         FileTransferError as FleetFileError)
+                         FileTransferError as FleetFileError, ShellInputError)
 from .apps.fleet_docker import DockerError
 from .apps.fleet_provision import ProvisionError
+from .apps.fleet_ssh import SshError
 from . import console_feed
 from . import faults
 from .http_server import CONNECTION_TIMEOUT, HardenedServer
@@ -80,7 +85,7 @@ _THEN_HEADER = "X-NMesh-Then"
 # through here as a frame (`src/control/frame.py`), whichever node it is for:
 # the header above decides whether this console answers it or relays it, and
 # that is the only difference between managing this machine and managing
-# another. The routes beside it are what has not moved onto the plane yet —
+# another. The routes beside it are what a frame does not carry —
 # `Docs/Architecture/control-plane.md` keeps the ledger.
 CONTROL_PATH = "/api/control"
 
@@ -110,9 +115,21 @@ _CODE_BY_STATUS = {status: code for code, status in _STATUS_BY_CODE.items()}
 _CODE_BY_STATUS.update({502: "unavailable", 504: "unavailable"})
 
 
+# What a write raises when the page went away: nothing to report.
+_CLIENT_LEFT = (ConnectionError, TimeoutError, ssl.SSLError)
+
+
 def _is_node_hex(value) -> bool:
     return (isinstance(value, str) and len(value) == 40
             and all(c in "0123456789abcdef" for c in value))
+
+
+def _size(count: int) -> str:
+    """A size for a sentence: whole units, never rounded down to a lie."""
+    for unit, name in ((1 << 20, "MB"), (1 << 10, "KB")):
+        if count >= unit:
+            return f"{-(-count // unit)} {name}"
+    return f"{count} bytes"
 
 
 def _safe_filename(name) -> str:
@@ -126,7 +143,6 @@ def _safe_filename(name) -> str:
     return cleaned or "download"
 
 _MAX_BODY = 64 * 1024
-_MAX_APP_BODY = 4 * 1024 * 1024   # larger cap for app publish uploads
 _MAX_CONTACTS_IMPORT = 2 * 1024 * 1024   # a vCard file pasted into the contacts page
 _MAX_CHAT_UPLOAD = 64 * 1024 * 1024   # chat file/avatar uploads (base64)
 _MAX_KEY_UPLOAD = 128 * 1024          # one private key, generously bounded
@@ -134,7 +150,10 @@ _MAX_KEY_UPLOAD = 128 * 1024          # one private key, generously bounded
 # actually crosses the mesh; this is that, base64-encoded, plus the JSON around
 # it — so an oversized body is refused by the socket rather than after a decode.
 _MAX_FILE_UPLOAD = 46 * 1024 * 1024
-_APP_CALL_TIMEOUT = 60.0          # DHT publish/fetch can touch several peers
+_APP_CALL_TIMEOUT = 60.0          # a DHT fetch can touch several peers
+_MAX_FETCHES = 2                  # apps brought in at once…
+_MAX_DOWNLOAD = 64 * 1024 * 1024  # …and the most one answer hands to a page
+_NOT_FETCHED = object()
 _TOKEN_TTL = 3600.0            # session idle lifetime, seconds
 _CALL_TIMEOUT = 10.0          # max seconds to wait on a loop-marshalled call
 # What a list may be asked for, from the one place that decides it
@@ -147,13 +166,6 @@ _LIST_MAX_QUERY = listing.MAX_QUERY
 # 0.5s, which makes every stop() block that long. Poll tighter so teardown is
 # near-instant (idle cost is one cheap select wakeup per interval).
 _SHUTDOWN_POLL = 0.02
-_SCRYPT = dict(n=16384, r=8, p=1, dklen=32)
-# The older routes that do outside the plane what an operation needing `govern`
-# does on it — signing something in its name — and so ask for the same grant
-# (`_post`).
-_GOVERN_ROUTES = frozenset({
-    "/api/app/publish", "/api/store/publish"})
-
 
 def _cookie_name(node_id: bytes, secure: bool) -> str:
     """This node's own cookie name. Browsers keep cookies per *host* and ignore
@@ -207,10 +219,6 @@ def _same_origin(origin: str, host: str, secure: bool) -> bool:
     return where + port == host or where == host + port
 
 
-def _scrypt(password: str, salt: bytes) -> bytes:
-    return hashlib.scrypt(password.encode("utf-8"), salt=salt, **_SCRYPT)
-
-
 # ---------------------------------------------------------------------------
 # Changes, coalesced
 # ---------------------------------------------------------------------------
@@ -257,13 +265,19 @@ class _Changes:
                 self._at.popitem(last=False)
             self._cond.notify_all()
 
-    def since(self, seq: int, timeout: float):
+    def wake(self) -> None:
+        """Have every waiting listener look at its own ``given_up``."""
+        with self._cond:
+            self._cond.notify_all()
+
+    def since(self, seq: int, timeout: float, given_up=lambda: False):
         """``(topics, seq)`` — what changed after ``seq``, waiting up to
-        ``timeout`` seconds for the first of it. Empty on timeout, and on
-        close, so a caller's loop ends rather than spinning."""
+        ``timeout`` seconds for the first of it. Empty on timeout, on close,
+        and once ``given_up`` says yes, so a caller's loop ends rather than
+        spinning."""
         deadline = time.monotonic() + max(0.0, timeout)
         with self._cond:
-            while self._seq <= seq and not self._closed:
+            while self._seq <= seq and not self._closed and not given_up():
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     return [], self._seq
@@ -299,17 +313,38 @@ _STREAM_PING = 10.0
 # room for the pages of a couple of browsers plus whatever a reload left
 # behind for a ping or two.
 _MAX_STREAMS = 16
+# …and by one browser. It opens six connections to a site at most, all its tabs
+# together, and a stream keeps one for as long as its tab is open: six tabs left
+# none for anything else, and every page of the console loaded for ever. The
+# newest tab is the one somebody is looking at, so past this the oldest stream
+# is let go; it asks again `_STREAM_TURN` later, and meanwhile its page reads
+# on its timer.
+_MAX_STREAMS_PER_SESSION = 2
+_STREAM_TURN = 15.0
+_STREAM_RETRY = 3.0         # after anything else that cut it: a restart, a network
 # A terminal read that is *held* until the pty has something to say. Bounded
 # for the same reason a stream is — it parks a server thread — and shorter than
 # the ceiling on a proxied console call, so a terminal driven through another
 # node's console answers before that call gives up on it.
 _SHELL_HOLD = 15.0
 _MAX_SHELL_HOLDS = 8
+_MAX_SHELL_HOLDS_PER_SESSION = 3    # with the two streams, one connection stays
 # What a docker request body may carry through to a managed node. Named rather
 # than forwarded whole: a body passed straight through is every field the far
 # side does not know about, and there is no list of those to reason about.
 _DOCKER_ARGS = ("id", "action", "tail", "image", "spec", "stack", "compose",
-                "url", "token", "fingerprint", "clear", "portainer", "rid")
+                "url", "token", "fingerprint", "clear", "portainer", "rid",
+                "replace")
+
+
+class _Stream:
+    """One open change stream: whose it is, and whether it was asked to go."""
+
+    __slots__ = ("session", "given_up")
+
+    def __init__(self, session: str) -> None:
+        self.session = session
+        self.given_up = False
 
 
 class _WebSurface:
@@ -322,6 +357,12 @@ class _WebSurface:
     # Which bundles make up each app's page. The terminal is fleet's: its
     # file browser is the `shell` right through another door.
     _BUNDLES = {"/chat": ("CHAT_JS",), "/contacts": ("CONTACTS_JS",), "/fleet": ("FLEET_JS", "TERM_JS")}
+
+    # What a program is not offered although the page does it: giving a right
+    # over this machine, installing on another with a password, and reading the
+    # password an installed machine made up, are for a person in front of the page.
+    PERSON_ONLY = frozenset({"/api/fleet/approve", "/api/fleet/caps-set",
+                             "/api/fleet/provision", "/api/fleet/password"})
 
     def __init__(self, console) -> None:
         self._console = console
@@ -342,7 +383,8 @@ class _WebSurface:
             pairs = app_web.routes_in(bundle, "/api/" + str(app.get("id")) + "/")
             out.append({"app": app.get("id"), "title": app.get("name"),
                         "routes": [{"method": method, "path": path}
-                                   for method, path in pairs]})
+                                   for method, path in pairs
+                                   if path not in self.PERSON_ONLY]})
         return out
 
     def call(self, method: str, path: str, body):
@@ -362,7 +404,8 @@ class WebConsole:
     def __init__(self, node, *, host: str = "127.0.0.1", port: int = 8787,
                  state_dir: str | None = None, use_tls: bool = True,
                  password: str | None = None, chat_bridge=None,
-                 app_host=None, config_path: str | None = None) -> None:
+                 app_host=None, config_path: str | None = None,
+                 started_with: dict | None = None, fixed_by_launch=()) -> None:
         self._node = node
         self.host = host
         self.port = port
@@ -385,9 +428,11 @@ class WebConsole:
         # subscribes on start() and unsubscribes on stop(): a listener left
         # hooked to a node whose console is gone is a reference nothing drops.
         self._changes = _Changes()
-        self._streams = 0
+        self._streams: list[_Stream] = []       # oldest first
         self._streams_lock = threading.Lock()
         self._shell_holds = 0
+        self._fetches = threading.BoundedSemaphore(_MAX_FETCHES)
+        self._shell_holds_by: dict[str, int] = {}
 
         # The management plane, and the context the modules on it act through.
         # Built here rather than at the first request: what this node can be
@@ -397,7 +442,10 @@ class WebConsole:
         self._control_context = control.Context(
             node=node, config_path=config_path, apps=self._apps,
             changes=self._changes, api=lambda: self._api,
-            host=lambda: self._app_host, restart=self.restart)
+            host=lambda: self._app_host, restart=self.restart,
+            # What the launcher settled on, and which of it the command line
+            # said: the file alone does not know what is running.
+            in_force=InForce(config_path, started_with, fixed_by_launch))
         self._plane = control.build(self._control_context)
         self._control_context.provide(web=_WebSurface(self))
         # Apps that reach the plane through the data connector: none until a
@@ -428,6 +476,7 @@ class WebConsole:
         # the node (`set_shutdown`); and what to do if that never answers.
         self._stop_everything = None
         self._abandon = None
+        self._restarting = False
 
         self.generated_password: str | None = None
         self.launch_password_ignored = False
@@ -543,7 +592,9 @@ class WebConsole:
         ctx.set_ciphers("ECDHE+AESGCM:ECDHE+CHACHA20")
         # load_cert_chain needs files; use a temp dir only if we have no state dir.
         import tempfile
-        d = self._state_dir or tempfile.mkdtemp(prefix="nmesh-console-")
+        temporary = None if self._state_dir else tempfile.TemporaryDirectory(
+            prefix="nmesh-console-")
+        d = self._state_dir or temporary.name
         cert_path = os.path.join(d, "console_cert.pem")
         key_path = os.path.join(d, "console_key.pem")
         if not loaded:
@@ -568,6 +619,9 @@ class WebConsole:
                 "the stored one was damaged; browsers will ask to accept the "
                 "new one, whose fingerprint the node prints at start"))
             return self._build_ssl_context()
+        finally:
+            if temporary is not None:
+                temporary.cleanup()     # a private key is not left lying about
         self.cert_fingerprint = hashlib.sha256(
             ssl.PEM_cert_to_DER_cert(cert_pem.decode())
         ).hexdigest()
@@ -575,12 +629,9 @@ class WebConsole:
 
     @staticmethod
     def _write_private(path: str, data: bytes) -> None:
-        """Create 0600 at open time, not by a chmod afterwards — the private
-        half of a TLS pair must never exist world-readable, however briefly
-        (the rule AGENTS.md states for the identity file)."""
-        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(descriptor, "wb") as handle:
-            handle.write(data)
+        """0600 from the start, and whole or not at all: a full disk must not
+        leave half a key beside a certificate."""
+        safe_file.write_atomic(path, data)
 
     def _load_or_create_cert(self) -> tuple[bytes, bytes, bool]:
         """``(cert, key, loaded_from_disk)``."""
@@ -665,12 +716,22 @@ class WebConsole:
 
     # -- loop marshalling -------------------------------------------------
 
-    def _call(self, coro, timeout: float = _CALL_TIMEOUT):
-        """Run a coroutine on the node's event loop from the server thread."""
+    def _call(self, coro, timeout: float = _CALL_TIMEOUT, *,
+              reading: bool = False):
+        """Run a coroutine on the node's event loop from the server thread.
+
+        ``reading``: nobody wants it once this has given up, so it is stopped
+        rather than left running. A change is not: half of one is worse than
+        one that ends late."""
         if self._loop is None:
             raise RuntimeError("console not started")
         fut = asyncio.run_coroutine_threadsafe(coro, self._loop)
-        return fut.result(timeout=timeout)
+        try:
+            return fut.result(timeout=timeout)
+        except concurrent.futures.TimeoutError:
+            if reading:
+                fut.cancel()
+            raise
 
     def _note_awake(self, source: str) -> None:
         """Tell the node somebody is here, from the server thread.
@@ -695,7 +756,51 @@ class WebConsole:
         after `_MLO_AWAKE_TTL`. The connection it is holding is the state that
         says otherwise."""
         with self._streams_lock:
-            return self._streams
+            return len(self._streams)
+
+    def _open_stream(self, token: str | None) -> "_Stream | None":
+        """A place for one more change stream, or ``None`` when there is none.
+        One browser too many of them gives up its oldest."""
+        stream = _Stream(self._handle(token or ""))
+        with self._streams_lock:
+            held = [other for other in self._streams if not other.given_up]
+            mine = [other for other in held if other.session == stream.session]
+            leaving = mine[:max(0, len(mine) - _MAX_STREAMS_PER_SESSION + 1)]
+            if len(held) - len(leaving) >= _MAX_STREAMS:
+                return None
+            for other in leaving:
+                other.given_up = True
+            self._streams.append(stream)
+        if leaving:
+            self._changes.wake()
+        return stream
+
+    def _close_stream(self, stream: "_Stream") -> None:
+        with self._streams_lock:
+            self._streams.remove(stream)
+
+    def _hold_shell(self, token: str | None) -> bool:
+        """May this terminal read wait for its answer? Asked with
+        :meth:`_release_shell` behind it."""
+        session = self._handle(token or "")
+        with self._streams_lock:
+            mine = self._shell_holds_by.get(session, 0)
+            if (self._shell_holds >= _MAX_SHELL_HOLDS
+                    or mine >= _MAX_SHELL_HOLDS_PER_SESSION):
+                return False
+            self._shell_holds += 1
+            self._shell_holds_by[session] = mine + 1
+            return True
+
+    def _release_shell(self, token: str | None) -> None:
+        session = self._handle(token or "")
+        with self._streams_lock:
+            self._shell_holds -= 1
+            left = self._shell_holds_by.get(session, 0) - 1
+            if left > 0:
+                self._shell_holds_by[session] = left
+            else:
+                self._shell_holds_by.pop(session, None)
 
     # -- lifecycle --------------------------------------------------------
 
@@ -730,14 +835,6 @@ class WebConsole:
                          "installed": True, "enabled": True, "running": True,
                          "description": ""})
         return apps
-
-    def _update_branch(self) -> str:
-        """Which branch *this* node follows for updates, or "" for releases.
-
-        Read from this console's own configuration file rather than from
-        wherever the default would be: a node started with ``--config``
-        elsewhere must not be told what some other file says."""
-        return updater.update_branch(self._config_path)
 
     def _i18n_script(self, accept_language: str | None) -> str:
         """The strings a page speaks with, as the one script every page loads.
@@ -783,15 +880,6 @@ class WebConsole:
         bind = getattr(connector, "bind_plane", None)
         if bind is not None:
             bind(self._plane)
-
-    def _persist_setting(self, name: str, value) -> bool:
-        """Remember one live toggle in the configuration file.
-
-        Best effort: a node with no file still applies the change to the
-        running process, it just will not remember it — the toggle never
-        depends on this working. The write itself is the config module's, so
-        this file has one fewer copy of "load, merge, save"."""
-        return write_settings(self._config_path, {name: value})[0]
 
     def start(self, loop: asyncio.AbstractEventLoop | None = None) -> None:
         self.attach(loop)
@@ -907,7 +995,12 @@ class WebConsole:
             # status meant, so a page reads one shape of answer whatever went
             # wrong. `unauthorized` here is *that* node's session, never ours —
             # which is why this never travels as an HTTP 401 to the page.
-            note = _parse_json(payload) or {}
+            note = _parse_json(payload)
+            note = note if isinstance(note, dict) else {}
+            if (note.get("v") == control.frame.VERSION and note.get("ok") is False
+                    and isinstance(note.get("code"), str)):
+                return payload           # the far plane's own refusal: its
+                #                          `detail` and `id` are for the page
             message = note.get("error") if isinstance(note.get("error"), str) else ""
             code = _CODE_BY_STATUS.get(int(status), "failed")
             # A `conflict` is also an ordinary answer of a node that is there
@@ -924,11 +1017,13 @@ class WebConsole:
     # node starts again on the tree that was just written, and an operator who
     # asked for a restart outright.
     #
-    # Two ways back, and `updater.restart_plan` picks between them. With a
+    # Three ways back, and `updater.restart_plan` picks between them. Under a
+    # `start.sh` that watches a version on trial, exiting with its status. With a
     # supervisor (`NMESH_SERVICE_MANAGED`) the node exits and is started again —
     # the whole process image goes, which is the cleanest thing an update can
     # ask for. Without one it **re-execs itself**: `os.execv` is not an exit, it
-    # replaces this process with a fresh interpreter on the same command line,
+    # replaces this process with the installation's `start.sh` (or, where there is
+    # none, a fresh interpreter on the same command line),
     # keeping the pid and the terminal. That is what a phone needs — Android has
     # no init a package can reach, so a node under Termux with no
     # `termux-services` used to install an update and then sit on it until
@@ -948,6 +1043,12 @@ class WebConsole:
 
     def _restart_worker(self, mode: str) -> None:
         """Stop the node properly, then come back. Never returns on success."""
+        try:
+            self._restart_now(mode)
+        finally:
+            self._restarting = False
+
+    def _restart_now(self, mode: str) -> None:
         time.sleep(self._RESTART_DELAY)
         try:
             if self._loop is not None and not self._loop.is_closed():
@@ -963,6 +1064,8 @@ class WebConsole:
             # Going down regardless; state writes are bounded.
             if self._abandon is not None:
                 self._abandon()
+        if mode == updater.RESTART_WATCHED:
+            os._exit(boot.RESTART_STATUS)
         if mode == updater.RESTART_REEXEC:
             try:
                 updater.reexec()
@@ -972,6 +1075,10 @@ class WebConsole:
                 # staying up would serve a console attached to nothing.
                 pass
         os._exit(0)
+
+    def bind_updates(self, service) -> None:
+        """Hand the control plane what installs versions (`src/update_service.py`)."""
+        self._control_context.provide(updates=service)
 
     def restart(self) -> bool:
         """Come back running the code that is on disk now.
@@ -983,6 +1090,10 @@ class WebConsole:
         mode, _launch, _reason = updater.restart_plan()
         if not mode:
             return False
+        with self._streams_lock:
+            if self._restarting:
+                return True         # a second click is the same restart
+            self._restarting = True
         threading.Thread(target=self._restart_worker, args=(mode,), daemon=True,
                          name="nmesh-restart").start()
         return True
@@ -1010,7 +1121,8 @@ class WebConsole:
     @property
     def url(self) -> str:
         scheme = "https" if self._use_tls else "http"
-        return f"{scheme}://{self.host}:{self.port}/"
+        host = f"[{self.host}]" if ":" in self.host else self.host
+        return f"{scheme}://{host}:{self.port}/"
 
 
 # ---------------------------------------------------------------------------
@@ -1112,7 +1224,7 @@ _FLEET_STATIC = {
 }
 
 
-def _parse_list_query(path: str, *, nodes: bool = False) -> tuple[str | None, str, int, int]:
+def _parse_list_query(path: str) -> tuple[str, int, int]:
     raw_query = path.partition("?")[2]
     for index, char in enumerate(raw_query):
         if (char == "%" and (index + 2 >= len(raw_query)
@@ -1121,16 +1233,12 @@ def _parse_list_query(path: str, *, nodes: bool = False) -> tuple[str | None, st
             raise ValueError("invalid query")
     try:
         params = parse_qs(raw_query, keep_blank_values=True, strict_parsing=True,
-                          max_num_fields=4, encoding="utf-8", errors="strict")
+                          max_num_fields=3, encoding="utf-8", errors="strict")
     except (UnicodeError, ValueError) as exc:
         raise ValueError("invalid query") from exc
-    allowed = {"q", "limit", "offset"} | ({"scope"} if nodes else set())
-    if set(params) - allowed or any(len(values) != 1 for values in params.values()):
+    if set(params) - {"q", "limit", "offset"} or any(len(values) != 1 for values in params.values()):
         raise ValueError("invalid query")
 
-    scope = params.get("scope", [None])[0]
-    if nodes and scope not in ("active", "known"):
-        raise ValueError("invalid scope")
     query = params.get("q", [""])[0]
     if len(query) > _LIST_MAX_QUERY:
         raise ValueError("query too long")
@@ -1148,15 +1256,7 @@ def _parse_list_query(path: str, *, nodes: bool = False) -> tuple[str | None, st
     offset = pagination_value("offset", 0)
     if limit < 1 or limit > _LIST_MAX_LIMIT:
         raise ValueError("invalid limit")
-    return scope, query.casefold(), limit, offset
-
-
-def _number(raw, default: int = 0) -> int:
-    """A JSON scalar as an int, without trusting it to be one."""
-    try:
-        return int(raw)
-    except (TypeError, ValueError):
-        return default
+    return query.casefold(), limit, offset
 
 
 def _make_handler(console: WebConsole):
@@ -1184,16 +1284,27 @@ def _make_handler(console: WebConsole):
             if self.command != "HEAD":
                 self.wfile.write(body)
 
-        def _query(self, name: str):
-            """One query-string value, or None when it was not given."""
-            if "?" not in self.path:
-                return None
-            values = parse_qs(self.path.split("?", 1)[1]).get(name)
-            return values[0] if values else None
-
         def _json(self, code: int, obj, extra_headers: list | None = None) -> None:
+            if code >= 400 and isinstance(obj, dict) and obj.get("error") == "":
+                # An empty sentence is a page showing that nothing went wrong.
+                obj = dict(obj, error=control.ControlError(
+                    _CODE_BY_STATUS.get(code, "failed")).message)
+            if code >= 400 and isinstance(obj, dict):
+                # A sentence of ours leaves with its identifier, whichever door
+                # it takes: the page says it in its reader's language.
+                known = said.of(obj.get("error"))
+                if known is not None:
+                    obj = dict(obj, **{**known, **(
+                        {"cause": obj["cause"]} if obj.get("cause")
+                        and known["cause"].startswith("code_") else {})})
             self._send(code, "application/json; charset=utf-8",
                        json.dumps(obj).encode("utf-8"), extra_headers)
+
+        def _send_file(self, data: bytes, name: str) -> None:
+            """Bytes to save, under a name, and never to render."""
+            self._send(200, "application/octet-stream", data, [
+                ("Content-Disposition",
+                 "attachment; filename=\"%s\"" % _safe_filename(name))])
 
         def _send_binary(self, data: bytes, name: str) -> None:
             # Images are served with their type so the UI can render them inline;
@@ -1206,17 +1317,49 @@ def _make_handler(console: WebConsole):
             }.get(ext, "application/octet-stream")
             self._send(200, ctype, data)
 
-        def _read_body(self, max_len: int = _MAX_BODY) -> bytes | None:
+        def _body_length(self) -> int | None:
+            """What the request says it carries, or ``None`` when it does not
+            say it in a way this server reads."""
+            if self.headers.get("Transfer-Encoding"):
+                return None         # its end is in the bytes, which we do not read
             try:
-                length = int(self.headers.get("Content-Length", 0))
+                length = int(self.headers.get("Content-Length") or 0)
             except ValueError:
-                self.close_connection = True
                 return None
-            if length < 0 or length > max_len:
-                # Don't drain a hostile oversized body — cut the connection.
-                self.close_connection = True
+            return length if length >= 0 else None
+
+        def _refuse(self, code: int, obj: dict) -> None:
+            """An answer to a request whose body was not read. What is still
+            coming is thrown away for a moment: a connection closed on somebody
+            still sending tells them "connection reset", never this answer."""
+            self.close_connection = True
+            self._json(code, obj)
+            self.wfile.flush()
+            self.discard_body()
+
+        def _read_body(self, max_len: int = _MAX_BODY) -> bytes | None:
+            """The body, or ``None`` once this has answered why not."""
+            length = self._body_length()
+            if length is None:
+                self._refuse(400, {"error": "this request does not say how long "
+                                            "it is"})
                 return None
-            return self.rfile.read(length) if length else b""
+            if length > max_len:
+                self._refuse(413, {
+                    "error": f"that is too big: {_size(length)}, where at most "
+                             f"{_size(max_len)} are taken",
+                    "cause": "too_big", "limit": max_len})
+                return None
+            try:
+                body = self.rfile.read(length) if length else b""
+            except TimeoutError:
+                body = None
+            if body is None or len(body) < length:
+                self.close_connection = True
+                self._json(408, {"error": "the rest of that request never "
+                                          "arrived — try again"})
+                return None
+            return body
 
         def _cookie_token(self) -> str | None:
             raw = self.headers.get("Cookie")
@@ -1430,12 +1573,10 @@ def _make_handler(console: WebConsole):
                        "application/json; charset=utf-8", answer)
 
         def _from_plane(self, op: str, params=None) -> None:
-            """Answer one of the older routes from the plane.
+            """Answer a route of its own from the plane.
 
-            The route stays because things call it — a page nobody has
-            rewritten, a script, a `curl` in a runbook — but it is not a second
-            implementation: it asks the plane exactly what a frame would and
-            unwraps the answer into the shape that route always had."""
+            Never a second implementation: it asks the plane exactly what a
+            frame would and unwraps the answer into the shape that route has."""
             if not self._authed():
                 self._json(401, {"error": "unauthorized"})
                 return
@@ -1470,16 +1611,53 @@ def _make_handler(console: WebConsole):
             reached `_json`, `json.dumps` raised, and the package page spun. The
             answer is a floor under every route rather than a `try` around the
             one that failed."""
+            self._answered = False
             try:
                 handler()
-            except Exception:
-                # Nothing about the failure travels: an exception's text is our
-                # internals, and this is answered before anybody has proved
-                # anything on some routes.
-                try:
-                    self._json(500, {"error": "the console could not answer"})
-                except Exception:
+            except Exception as exc:                # noqa: BLE001 — answered
+                if self._answered:
+                    # Half an answer cannot be taken back; the end of the
+                    # connection is what says that it is not whole.
                     self.close_connection = True
+                    if not isinstance(exc, _CLIENT_LEFT):
+                        faults.note(self._place(), exc)
+                    return
+                # Nothing of the exception's own text travels — it is our
+                # internals, and this is answered before anybody has proved
+                # anything on some routes. What it means does, and the rest is
+                # in the log: an answer that says neither is a dead end.
+                refusal = causes.refusal(exc, self._place())
+                try:
+                    self._json(_STATUS_BY_CODE.get(refusal.code, 500),
+                               {"error": refusal.message, **refusal.detail})
+                except Exception:                   # noqa: BLE001
+                    self.close_connection = True
+
+        def _failed(self, exc: BaseException) -> None:
+            """A route that could not do what it was asked: 400 when it was the
+            value, else what the failure means, with the status it deserves."""
+            cause = causes.cause_of(exc)
+            mistake = isinstance(exc, (ValueError, AppPackageError))
+            status = (400 if mistake else
+                      503 if cause == "too_slow" else 500)
+            if not mistake and isinstance(exc, control.ControlError):
+                status = _STATUS_BY_CODE.get(exc.code, 500)
+            told = {"ok": False, "error": causes.phrase(exc, self._place())}
+            if cause != causes.UNEXPECTED or told["error"] == causes.explain(exc):
+                told["cause"] = cause       # else the sentence says more than it
+            self._json(status, told)
+
+        def _place(self) -> str:
+            """This route, for the log. Two steps of it: the rest is what the
+            caller typed, and a place must not be a name of theirs."""
+            steps = self.path.split("?", 1)[0].split("/")[1:4]
+            return "console " + "/".join(
+                step[:24] if step.isascii() and step.isprintable() else "?"
+                for step in steps)
+
+        def send_response(self, code, message=None) -> None:
+            self._answered = True
+            super().send_response(code, message)
 
         def _get(self) -> None:
             path = self.path.split("?", 1)[0]
@@ -1548,9 +1726,8 @@ def _make_handler(console: WebConsole):
             if path.startswith("/api/fleet/"):
                 self._handle_fleet_get(path)
                 return
-            if path in ("/api/nodes", "/api/store/catalog",
-                        "/api/store/installed"):
-                self._handle_list_get(path)
+            if path == "/api/store/installed":
+                self._handle_installed_get()
                 return
             if path == "/api/state":
                 self._from_plane("node.state")
@@ -1597,139 +1774,49 @@ def _make_handler(console: WebConsole):
                     return
                 self._send_binary(data, "avatar")
                 return
-            if path == "/api/update/check":
-                self._from_plane("releases.check")
-                return
-            if path == "/api/releases":
-                self._from_plane("releases.overview")
-                return
-            if path == "/api/pseudo":
-                # `q` searches; without it, this is "what am I called?". And
-                # `wide` is a different question rather than a louder one — it
-                # asks the directory, which costs a Kademlia round, so it is a
-                # named operation with its own ceiling (`pseudo.lookup`).
-                query = self._query("q")
-                if query is None:
-                    self._from_plane("pseudo.get")
-                elif self._query("wide") == "1":
-                    self._from_plane("pseudo.lookup", {"query": query})
-                else:
-                    self._from_plane("pseudo.search", {"query": query})
-                return
-            if path == "/api/config":
-                self._from_plane("config.get")
-                return
-            if path == "/api/transports":
-                self._from_plane("transports.options")
-                return
-            if path == "/api/trace":
-                self._from_plane("trace.status",
-                                 {"events": self._query("events") == "1"})
-                return
-            if path == "/api/trace/export":
-                self._handle_trace_export()
-                return
-            if path == "/api/rootcert":
-                self._from_plane("node.rootcert")
-                return
-            if path == "/api/store":
-                self._from_plane("store.overview")
-                return
-            if path == "/api/keys":
-                self._from_plane("keys.overview")
-                return
-            if path == "/api/packages":
-                self._handle_packages_get()
-                return
-            if path.startswith("/api/packages/"):
-                self._handle_package_get(path[len("/api/packages/"):])
-                return
             self._json(404, {"error": "not found"})
 
-        # -- the package directory ----------------------------------------
-        #
-        # There is no catalogue to list, which is the point: an unlisted
-        # directory is one nobody can flood with entries nobody asked for. You
-        # ask it a question — this name, or this node — and it answers.
+        def _fetch(self, coro):
+            """An app, whole, from the mesh. ``_NOT_FETCHED`` once
+            the reason has been answered.
 
-        def _handle_packages_get(self) -> None:
-            """Ask the directory: by name, or about one node.
+            Each one is held in memory until it is sent, so there are few at a
+            time; one nobody waits for any more is stopped."""
+            if not console._fetches.acquire(blocking=False):
+                coro.close()
+                self._json(503, {"error": "other downloads are under way — "
+                                          "try again when they are done"})
+                return _NOT_FETCHED
+            try:
+                return console._call(coro, timeout=_APP_CALL_TIMEOUT,
+                                     reading=True)
+            except Exception as exc:                # noqa: BLE001 — answered
+                self._failed(exc)
+                return _NOT_FETCHED
+            finally:
+                console._fetches.release()
 
-            `wide` is a different question rather than a louder one — it costs a
-            Kademlia round plus a query to every target — so it is its own
-            operation with its own ceiling, and a keystroke never triggers it.
-            """
-            node = self._query("node")
-            query = self._query("q")
-            if self._query("wide") == "1":
-                self._from_plane("packages.lookup",
-                                 {"query": query or "", "node": node or ""})
-            elif node is not None:
-                self._from_plane("packages.held", {"node": node})
-            elif query:
-                self._from_plane("packages.search", {"query": query})
-            else:
-                self._json(400, {"error": "q or node required"})
-
-        def _handle_package_get(self, rest: str) -> None:
-            if not self._authed():
-                self._json(401, {"error": "unauthorized"})
-                return
-            record_id, _, action = rest.partition("/")
-            if action not in ("", "download"):
-                self._json(404, {"error": "not found"})
-                return
-            if action == "download":
-                # The bytes an operator wants to open by hand before trusting
-                # anything: every one of them checked against a hash the author
-                # signed, and served as an opaque download (nosniff) rather than
-                # anything a browser might decide to render.
-                try:
-                    fetched = console._call(
-                        console._node.fetch_package(record_id),
-                        timeout=_APP_CALL_TIMEOUT)
-                except Exception:
-                    self._json(503, {"error": "the package could not be fetched"})
-                    return
-                if fetched is None:
-                    self._json(404, {"error": "not found"})
-                    return
-                _entry, blob, name = fetched
-                self._send_binary(blob, name)
-                return
-            self._from_plane(
-                "packages.describe" if self._query("fetch") == "1"
-                else "packages.entry", {"record": record_id})
-
-        def _handle_list_get(self, path: str) -> None:
-            """The older paged lists, in their query-string spelling.
+        def _handle_installed_get(self) -> None:
+            """The installed apps, a page at a time, in the query-string
+            spelling the console's own page uses.
 
             The parsing is this door's — a query string is HTTP's idea, not the
-            plane's — and everything after it belongs to the operation that
-            answers: the sort, the filter, the page and the bounds
+            plane's — and everything after it belongs to `store.list`
             (`src/control/listing.py`)."""
             try:
-                scope, query, limit, offset = _parse_list_query(
-                    self.path, nodes=path == "/api/nodes")
+                query, limit, offset = _parse_list_query(self.path)
             except ValueError:
                 self._json(400, {"error": "invalid query"})
                 return
-            params = {"query": query, "limit": limit, "offset": offset}
-            if path == "/api/nodes":
-                self._from_plane("node.list", {"scope": scope, **params})
-            else:
-                self._from_plane("store.list", {
-                    "scope": "catalog" if path.endswith("/catalog")
-                    else "installed", **params})
+            self._from_plane("store.list", {"scope": "installed", "query": query,
+                                            "limit": limit, "offset": offset})
 
         def do_HEAD(self) -> None:
             self.do_GET()
 
         def _post(self) -> None:
             path = self.path.split("?", 1)[0]
-            if path in ("/api/app/publish", "/api/store/publish"):
-                cap = _MAX_APP_BODY
-            elif path in ("/api/chat/file", "/api/chat/profile"):
+            if path in ("/api/chat/file", "/api/chat/profile"):
                 cap = _MAX_CHAT_UPLOAD
             elif path == "/api/contacts/import":
                 cap = _MAX_CONTACTS_IMPORT
@@ -1742,9 +1829,8 @@ def _make_handler(console: WebConsole):
             remote = self._remote_node()
             if (not self._bearer() and self._foreign_page()
                     and (path == "/api/login" or self._cookie_token())):
-                self.close_connection = True
-                self._json(403, {"error": "this request did not come from "
-                                          "this console's own page"})
+                self._refuse(403, {"error": "this request did not come from "
+                                            "this console's own page"})
                 return
             # The session is checked before a large body is read into memory.
             # The upload caps are generous — 64 MiB for a chat file — and the
@@ -1754,14 +1840,12 @@ def _make_handler(console: WebConsole):
             # (small) body before it can possibly be authorised.
             if path != "/api/login" or remote is not None:
                 if not self._authed():
-                    self.close_connection = True
-                    self._json(401, {"error": "unauthorized"})
+                    self._refuse(401, {"error": "unauthorized"})
                     return
             elif cap > _MAX_BODY:
                 cap = _MAX_BODY
             body = self._read_body(cap)
             if body is None:
-                self._json(413, {"error": "body too large or malformed"})
                 return
             if path == "/api/login" and remote is None:
                 self._handle_login(body)
@@ -1780,11 +1864,6 @@ def _make_handler(console: WebConsole):
                     return
                 self._proxy_remote(remote, self.path, body)
                 return
-            if path in _GOVERN_ROUTES and not control.reaches(
-                    self._origin(), {"reach": "govern"}):
-                self._json(403, {"error": "this needs the govern capability "
-                                          "on that node"})
-                return
             if path.startswith("/api/remote/"):
                 self._handle_remote_post(path, _parse_json(body))
                 return
@@ -1799,87 +1878,6 @@ def _make_handler(console: WebConsole):
                 self._json(200, {"ok": True},
                            extra_headers=[_clear_cookie_header(
                                console.cookie_name, console._use_tls)])
-                return
-            if path == "/api/trust":
-                data = _parse_json(body) or {}
-                self._from_plane("trust.add", {"cert": data.get("cert_hex", "")})
-                return
-            if path.startswith("/api/trust/"):
-                data = _parse_json(body) or {}
-                # One name per route, and the plane spells the middle one with
-                # an underscore like every other operation.
-                action = path.rsplit("/", 1)[1].replace("-", "_")
-                params = {"node": data.get("node", "")}
-                if action == "revoke":
-                    params["reason"] = _number(data.get("reason"))
-                if action == "witness":
-                    params["remove"] = bool(data.get("remove"))
-                self._from_plane("trust." + action, params)
-                return
-            if path == "/api/reachability/probe":
-                self._from_plane("network.probe")
-                return
-            if path == "/api/ping":
-                self._from_plane("node.ping")
-                return
-            if path == "/api/ping/node":
-                # These routes name the node `id`; the plane calls it what it
-                # is everywhere else. One translation, at the door.
-                self._from_plane("node.ping_node",
-                                 {"node": (_parse_json(body) or {}).get("id", "")})
-                return
-            if path == "/api/nodes/forget":
-                self._from_plane("node.forget",
-                                 {"node": (_parse_json(body) or {}).get("id", "")})
-                return
-            if path == "/api/peers/retry":
-                data = _parse_json(body) or {}
-                self._from_plane("node.retry", {"node": data.get("id", ""),
-                                                "uri": data.get("uri", "")})
-                return
-            if path == "/api/addressing/balance":
-                data = _parse_json(body) or {}
-                self._from_plane("network.balance",
-                                 {"value": data.get("value")})
-                return
-            if path == "/api/mlo":
-                # Two settings and two shapes on purpose: "always on" is a
-                # yes/no an operator flips, the other two are numbers a bundle
-                # is judged on. Which *media* may be bundled is not here at all
-                # — that is the transport's own `mlo` option, because only the
-                # medium knows what a probe ten times a second costs on it.
-                data = _parse_json(body)
-                if not isinstance(data, dict):
-                    self._json(400, {"error": "object required"})
-                    return
-                self._from_plane("network.mlo", {
-                    name: data[name] for name in
-                    ("always", "skew_ms", "drop_percent", "keepalive_fast_min",
-                     "keepalive_fast_max", "keepalive_slow_min",
-                     "keepalive_slow_max") if name in data})
-                return
-            if path == "/api/punch":
-                data = _parse_json(body) or {}
-                self._from_plane("network.punch",
-                                 {"enabled": data.get("enabled")})
-                return
-            if path == "/api/udp":
-                data = _parse_json(body) or {}
-                params = {"action": data.get("action") or ""}
-                if data.get("port") is not None:
-                    params["port"] = data["port"]
-                self._from_plane("network.udp", params)
-                return
-            if path == "/api/listen":
-                data = _parse_json(body) or {}
-                self._from_plane("network.listen", {"uri": data.get("uri", "")})
-                return
-            if path == "/api/unlisten":
-                data = _parse_json(body) or {}
-                self._from_plane("network.unlisten", {"uri": data.get("uri", "")})
-                return
-            if path == "/api/net/recheck":
-                self._from_plane("network.recheck")
                 return
             if path == "/api/app-call":
                 data = _parse_json(body) or {}
@@ -1907,80 +1905,11 @@ def _make_handler(console: WebConsole):
                     return
                 self._handle_fleet_post(path, _parse_json(body))
                 return
-            if path.startswith("/api/apps/"):
-                data = _parse_json(body) or {}
-                # ``id`` is the registry key; ``name`` is accepted as the older
-                # spelling so a caller written against either keeps working.
-                app = data.get("id") or data.get("name") or ""
-                action = path.rsplit("/", 1)[1]
-                if action == "grant":
-                    self._from_plane("apps.grant",
-                                     {"app": app,
-                                      "capability": data.get("capability") or "",
-                                      "granted": data.get("granted") is True})
-                    return
-                self._from_plane("apps.set", {"app": app, "action": action})
-                return
-            if path == "/api/update/apply":
-                data = _parse_json(body) or {}
-                self._from_plane("releases.apply",
-                                 {"version": data.get("version") or "",
-                                  "confirm": data.get("confirm") is True})
-                return
-            if path == "/api/restart":
-                data = _parse_json(body) or {}
-                self._from_plane("node.restart",
-                                 {"confirm": data.get("confirm") is True})
-                return
-            if path.startswith("/api/releases/"):
-                self._handle_release_post(path, _parse_json(body))
-                return
-
-            if path.startswith("/api/packages/"):
-                self._handle_package_post(path, _parse_json(body))
-                return
-            if path.startswith("/api/keys/"):
-                self._handle_key_post(path, _parse_json(body))
-                return
-            if path == "/api/pseudo":
-                data = _parse_json(body) or {}
-                self._from_plane("pseudo.save", {"pseudo": data.get("pseudo", "")})
-                return
-            if path == "/api/config":
-                data = _parse_json(body) or {}
-                self._from_plane("config.save",
-                                 {"settings": data.get("settings") or {}})
-                return
-            if path == "/api/transports":
-                data = _parse_json(body) or {}
-                self._from_plane("transports.save",
-                                 {"scheme": data.get("scheme") or "",
-                                  "values": data.get("values") or {}})
-                return
-            if path == "/api/trace":
-                data = _parse_json(body) or {}
-                self._from_plane("trace.set", {
-                    "action": data.get("action") or "",
-                    "seconds": _number(data.get("seconds")),
-                    "events": _number(data.get("events"))})
-                return
             if path == "/api/password":
                 self._handle_password(_parse_json(body))
                 return
-            if path == "/api/app/publish":
-                self._handle_app_publish(body)
-                return
             if path == "/api/app/fetch":
                 self._handle_app_fetch(body)
-                return
-            if path == "/api/store/publish":
-                self._handle_store_publish(body)
-                return
-            if path in ("/api/store/install", "/api/store/uninstall",
-                        "/api/store/update"):
-                data = _parse_json(body) or {}
-                self._from_plane("store." + path.rsplit("/", 1)[1],
-                                 {"app": data.get("app_id") or ""})
                 return
             self._json(404, {"error": "not found"})
 
@@ -2015,12 +1944,13 @@ def _make_handler(console: WebConsole):
                 else:
                     refused = 403, "the current password is wrong"
             except console_auth.CredentialError as exc:
-                refused = 400, str(exc)
+                refused = 400, causes.phrase(exc, "the console password")
             except OSError as exc:
                 # The old password still works: set_password swaps the stored
                 # hash only after the file is written.
-                refused = 500, (f"could not save the new password: "
-                                f"{exc.strerror or 'error'}")
+                refused = 500, (
+                    "could not save the new password, the old one still works: "
+                    + causes.phrase(exc, "saving the console password"))
             finally:
                 # Held until here because writing the new one is a scrypt too.
                 console._throttle.end(source, ok)
@@ -2029,148 +1959,6 @@ def _make_handler(console: WebConsole):
                 return
             revoked = console._revoke_all_tokens_except(self._session_token())
             self._json(200, {"changed": True, "sessions_revoked": revoked})
-
-        def _handle_trace_export(self) -> None:
-            """The trace as a file.
-
-            The one migrated route that is not a plain unwrap: the *answer* is
-            the same document the plane returns, but it is served as an opaque
-            download rather than as JSON a page reads — a trace is routing
-            metadata and has no business being rendered inline by the browser."""
-            if not self._authed():
-                self._json(401, {"error": "unauthorized"})
-                return
-            reply = self._control_channel().call("trace.export")
-            if not reply.ok:
-                self._json(_STATUS_BY_CODE.get(reply.code, 500),
-                           {"error": reply.error})
-                return
-            self._send_binary(
-                json.dumps(reply.result, indent=1).encode("utf-8"),
-                "nmesh-trace.json")
-
-        def _handle_key_post(self, path: str, data) -> None:
-            """Making, offering, accepting and forgetting a publisher key.
-
-            One translation per route. The rule the operations carry is the one
-            these had to repeat: a passphrase is typed at the machine that will
-            hold the key, so none of this is reachable from a console managing
-            this node — only the overview is
-            (`src/control/modules/keys.py`)."""
-            data = data if isinstance(data, dict) else {}
-            action = path.rsplit("/", 1)[1]
-            label = data.get("label")
-            label = label if isinstance(label, str) else ""
-
-            def secret(name):
-                """A passphrase passed through exactly as typed, or not at all:
-                the field is never trimmed, and a `null` is not an empty one."""
-                value = data.get(name)
-                return {name: value} if isinstance(value, str) else {}
-
-            if action == "create":
-                self._from_plane("keys.create",
-                                 {"label": label, **secret("passphrase")})
-            elif action == "import":
-                self._from_plane("keys.adopt",
-                                 {"path": data.get("path") or "",
-                                  "label": label, **secret("passphrase")})
-            elif action == "offer":
-                self._from_plane("keys.offer", {
-                    "node": data.get("node") or "",
-                    "key": data.get("key_id") or "",
-                    "confirm": data.get("confirm") is True,
-                    "label": label, **secret("passphrase")})
-            elif action == "accept":
-                self._from_plane("keys.accept", {
-                    "offer": data.get("offer_id") or "",
-                    "confirm": data.get("confirm") is True,
-                    **secret("passphrase")})
-            elif action == "refuse":
-                self._from_plane("keys.refuse",
-                                 {"offer": data.get("offer_id") or ""})
-            elif action == "forget":
-                self._from_plane("keys.forget",
-                                 {"key": data.get("key_id") or "",
-                                  "confirm": data.get("confirm") is True})
-            else:
-                self._json(404, {"error": "not found"})
-
-        def _handle_package_post(self, path: str, data) -> None:
-            """Installing, pinning and subscribing from a package record.
-
-            One translation per route. What the operations own — and what this
-            used to spell out three times — is that the publisher key comes from
-            *inside the record*, checked against the signature it made, so
-            pinning is a confirmation of a record rather than a hex string
-            copied from a channel nobody could vouch for."""
-            data = data if isinstance(data, dict) else {}
-            record = data.get("id")
-            record = record if isinstance(record, str) else ""
-            action = path.rsplit("/", 1)[1]
-            if action == "install":
-                self._from_plane("packages.install",
-                                 {"record": record,
-                                  "confirm": data.get("confirm") is True})
-            elif action == "trust":
-                self._from_plane("packages.trust", {
-                    "record": record, "confirm": data.get("confirm") is True,
-                    "auto": data.get("auto") is True,
-                    "endorsed": data.get("endorsed") is True})
-            elif action == "subscribe":
-                quorum = data.get("quorum")
-                self._from_plane("packages.subscribe", {
-                    "record": record,
-                    "on": data.get("on") is not False,
-                    "auto": data.get("auto") is True,
-                    "quorum": quorum if isinstance(quorum, int)
-                    and not isinstance(quorum, bool) else 1})
-            else:
-                self._json(404, {"error": "not found"})
-
-        def _handle_release_post(self, path: str, data) -> None:
-            """Publishing, pinning and installing mesh-native releases.
-
-            One translation per route and nothing else: these carried their own
-            validation, their own error mapping and their own idea of what a
-            publisher id is. The operations own all three now
-            (`src/control/modules/releases.py`); what is left here is the older
-            spelling of each argument."""
-            data = data if isinstance(data, dict) else {}
-            action = path.rsplit("/", 1)[1]
-            if action == "publish":
-                params = {"notes": data.get("notes") or "",
-                          "key_id": data.get("key_id") or ""}
-                # Absent rather than null: naming a field is saying you meant
-                # to set it, so `{"passphrase": null}` is a value the field
-                # cannot take — while *not* sending one is "there is no
-                # passphrase", which is what an unlocked key means.
-                if data.get("passphrase") is not None:
-                    params["passphrase"] = data["passphrase"]
-                self._from_plane("releases.publish", params)
-            elif action == "install":
-                self._from_plane("releases.install", {
-                    "release": data.get("release") or "",
-                    "confirm": data.get("confirm") is True})
-            elif action == "trust":
-                self._from_plane("releases.trust", {
-                    "key": str(data.get("key") or "").strip(),
-                    "name": data.get("name") or "",
-                    "auto": data.get("auto") is True,
-                    "endorsed": data.get("endorsed") is True})
-            elif action == "untrust":
-                self._from_plane("releases.untrust",
-                                 {"publisher": data.get("publisher_id") or ""})
-            elif action == "auto":
-                self._from_plane("releases.auto", {
-                    "publisher": data.get("publisher_id") or "",
-                    "auto": data.get("auto") is True})
-            elif action == "endorse":
-                self._from_plane("releases.endorse", {
-                    "publisher": data.get("publisher_id") or "",
-                    "endorsed": data.get("endorsed") is True})
-            else:
-                self._json(404, {"error": "not found"})
 
         # -- fleet (remote management) ------------------------------------
         #
@@ -2238,12 +2026,8 @@ def _make_handler(console: WebConsole):
             rid = (query.get("rid") or [""])[0][:64]
             offset = _int_param(query, "offset", 0)
             wanted = (query.get("wait") or [""])[0] in ("1", "true", "yes")
-            parked = False
-            if wanted:
-                with console._streams_lock:
-                    if console._shell_holds < _MAX_SHELL_HOLDS:
-                        console._shell_holds += 1
-                        parked = True
+            token = self._session_token()
+            parked = wanted and console._hold_shell(token)
             hold = parked
             try:
                 # A page that has just asked for a shell knows the node, not the
@@ -2276,8 +2060,7 @@ def _make_handler(console: WebConsole):
                         else console._fleet.shell_data(sid, offset))
             finally:
                 if parked:
-                    with console._streams_lock:
-                        console._shell_holds -= 1
+                    console._release_shell(token)
             self._json(200 if data else 404, data or {"error": "no session"})
 
         def _handle_files_get(self, path: str, query: dict) -> None:
@@ -2297,19 +2080,14 @@ def _make_handler(console: WebConsole):
                     return
                 name, data = console._fleet.files_download(node, target)
             except FleetFileError as exc:
-                self._json(502, {"error": str(exc)[:200]})
+                self._json(502, {"error": causes.phrase(exc, self._place())})
                 return
             except TimeoutError:
                 self._json(504, {"error": "that node did not answer in time"})
                 return
-            except Exception as exc:            # noqa: BLE001 — never leak a trace
-                self._json(500, {"error": f"that failed ({type(exc).__name__})"})
-                return
             # Named on the way out, and only ever as an attachment: a file from
             # somebody else's machine is not something this page should render.
-            self._send(200, "application/octet-stream", data, [
-                ("Content-Disposition",
-                 "attachment; filename=\"%s\"" % _safe_filename(name))])
+            self._send_file(data, name)
 
         # -- remote consoles ---------------------------------------------
 
@@ -2334,18 +2112,16 @@ def _make_handler(console: WebConsole):
             if not self._authed():
                 self._json(401, {"error": "unauthorized"})
                 return
-            with console._streams_lock:
-                if console._streams >= _MAX_STREAMS:
-                    self._json(503, {"error": "too many open streams"})
-                    return
-                console._streams += 1
+            stream = console._open_stream(self._session_token())
+            if stream is None:
+                self._json(503, {"error": "too many open streams"})
+                return
             try:
-                self._run_stream()
+                self._run_stream(stream)
             finally:
-                with console._streams_lock:
-                    console._streams -= 1
+                console._close_stream(stream)
 
-        def _run_stream(self) -> None:
+        def _run_stream(self, stream: _Stream) -> None:
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream; charset=utf-8")
             self.send_header("Cache-Control", "no-store")
@@ -2368,11 +2144,16 @@ def _make_handler(console: WebConsole):
                 # names the build answering, so a page whose assets were
                 # replaced under it can reload instead of asking questions this
                 # node no longer recognises.
+                self._ask_again_in(_STREAM_RETRY)
                 self._emit("ready", {"at": time.time(), "seq": seq,
                                      "build": __version__,
                                      "proto": console_feed.PROTO})
                 while console._server is not None:
-                    topics, seq = console._changes.since(seq, _STREAM_PING)
+                    topics, seq = console._changes.since(
+                        seq, _STREAM_PING, lambda: stream.given_up)
+                    if stream.given_up:
+                        self._ask_again_in(_STREAM_TURN)
+                        return
                     if not topics:
                         if console._changes.closed:
                             return
@@ -2387,6 +2168,11 @@ def _make_handler(console: WebConsole):
                     time.sleep(_STREAM_FRAME)
             except (BrokenPipeError, ConnectionResetError, OSError, ValueError):
                 return          # the page went away; nothing to report
+
+        def _ask_again_in(self, seconds: float) -> None:
+            """How long the browser waits before it opens this stream again."""
+            self.wfile.write(b"retry: %d\n\n" % int(seconds * 1000))
+            self.wfile.flush()
 
         def _emit(self, name: str, document: dict, event_id=None) -> None:
             head = "" if event_id is None else f"id: {int(event_id)}\n"
@@ -2422,7 +2208,9 @@ def _make_handler(console: WebConsole):
             self._json(200, {
                 "me": console._node.id.raw.hex(),
                 "available": fleet is not None,
-                "targets": fleet.remote_targets() if fleet is not None else [],
+                # A session over there belongs to the sign-in that opened it.
+                "targets": fleet.remote_targets(self._session_token() or "")
+                if fleet is not None else [],
             })
 
         def _handle_remote_post(self, path: str, data) -> None:
@@ -2467,6 +2255,13 @@ def _make_handler(console: WebConsole):
                 answer["error"] = (str(error) if error else refused
                                    or "that request was refused")[:200]
             self._json(status, answer)
+
+        def _fleet_refused(self, status: int, exc) -> None:
+            """What a refusal says to a person, and its ``code`` to the page."""
+            answer = {"error": causes.phrase(exc, self._place())}
+            if exc.code:
+                answer["code"] = exc.code
+            self._fleet_json(status, answer)
 
         def _handle_fleet_post(self, path: str, data) -> None:
             fleet = console._fleet
@@ -2522,7 +2317,7 @@ def _make_handler(console: WebConsole):
                 elif action == "update":
                     self._fleet_json(200, {"rid": fleet.update(node)})
                 elif action == "password":
-                    # Read once: the bridge forgets it as it hands it over.
+                    # Readable for ten minutes from the first time, then gone.
                     entry = fleet.take_password(str(node))
                     if entry is None:
                         self._fleet_json(404, {"error": "no password waiting for that node"})
@@ -2535,9 +2330,8 @@ def _make_handler(console: WebConsole):
                     result = fleet.api_invite(node, str(data.get("form") or "short"))
                     self._fleet_json(200 if not result.get("error") else 502, result)
                 elif action == "scan":
-                    # ``targets`` mixes subnets and precise machines; ``subnets``
-                    # is accepted as the older spelling of the same field.
-                    targets = data.get("targets") or data.get("subnets")
+                    # Subnets and precise machines, mixed.
+                    targets = data.get("targets")
                     if node and node != fleet.me:
                         self._fleet_json(200, {"rid": fleet.scan(node, targets)})
                     else:
@@ -2624,27 +2418,27 @@ def _make_handler(console: WebConsole):
             except DockerError as exc:
                 # The far node refused, or has no docker. Not this console
                 # failing, and an operator has to be able to tell them apart.
-                self._fleet_json(502, {"error": str(exc)[:200]})
+                self._fleet_refused(502, exc)
             except FleetFileError as exc:
                 # The far node refused, or never answered. Not this console
                 # failing, and an operator has to be able to tell them apart.
-                self._fleet_json(502, {"error": str(exc)[:200]})
-            except ProvisionError as exc:
+                self._fleet_refused(502, exc)
+            except (ProvisionError, SshError) as exc:
                 # Refused before anything was sent: no right chosen, no way to
-                # root, nothing to push.
-                self._fleet_json(400, {"error": str(exc)[:200]
-                                       or "that installation was refused"})
+                # root, nothing to push, a login that cannot be used.
+                self._fleet_refused(400, exc)
+            except ShellInputError as exc:
+                self._fleet_json(413, {"error": causes.phrase(exc, self._place()),
+                                       "code": "input_too_long"})
             except ValueError:
                 self._fleet_json(400, {"error": "bad request"})
-            except (TypeError, AttributeError, KeyError, IndexError) as exc:
-                # A value of the wrong shape got further than it should. What
-                # went wrong is for the log: the interpreter's own words about
-                # its internals are nothing an operator can act on.
-                faults.note(f"fleet console {action}", exc)
-                self._fleet_json(503, {"error": "that request could not be carried out"})
-            except Exception as exc:
-                self._fleet_json(503, {"error": str(exc)[:200]
-                                       or "that request could not be carried out"})
+            except Exception as exc:            # noqa: BLE001 — answered
+                # A value of the wrong shape that got further than it should, a
+                # node that did not answer: said as what it means, with the
+                # interpreter's own words kept for the log.
+                self._fleet_json(503, {
+                    "error": causes.phrase(exc, self._place()),
+                    "cause": causes.cause_of(exc)})
 
         def _handle_docker(self, fleet, node: str, data) -> None:
             """One docker operation on a managed node.
@@ -2668,9 +2462,14 @@ def _make_handler(console: WebConsole):
             is a way of pointing at several of them at once from here."""
             operation = str(data.get("op") or "")[:16]
             if operation == "set":
-                entry = fleet.set_group(data.get("group"), data.get("nodes"))
+                entry = fleet.set_group(data.get("group"), data.get("nodes"),
+                                        create=data.get("create") is True)
                 self._fleet_json(200 if entry else 400,
-                           entry or {"error": "that group name is not usable"})
+                                 entry or {"error": fleet.refusal()})
+            elif operation == "rename":
+                entry = fleet.rename_group(data.get("group"), data.get("to"))
+                self._fleet_json(200 if entry else 400,
+                                 entry or {"error": fleet.refusal()})
             elif operation == "remove":
                 ok = fleet.remove_group(data.get("group"))
                 self._fleet_json(200 if ok else 404, {"ok": bool(ok)},
@@ -2696,7 +2495,8 @@ def _make_handler(console: WebConsole):
                 self._fleet_json(400, {"error": "a name is required"})
                 return
             self._fleet_json(200, fleet.files_upload(
-                node, str(data.get("path") or "")[:4096], name, raw))
+                node, str(data.get("path") or "")[:4096], name, raw,
+                overwrite=data.get("overwrite") is True))
 
         def _handle_provision(self, fleet, node: str, data) -> None:
             """Start a provisioning run.
@@ -2725,10 +2525,6 @@ def _make_handler(console: WebConsole):
                 sudo_password=data.get("sudo_password") or None,
                 mode="user" if data.get("mode") == "user" else "system",
                 caps=data.get("caps"),
-                # On unless the operator turned it off: a machine nobody will
-                # log into again is a machine that has to be able to update
-                # itself, and it can only be told whose code to take now.
-                auto_update=data.get("auto_update", True) is not False,
                 # What the install itself should be: docker access, the update
                 # grant, where it lands, which apps come up. Cleaned by the app
                 # — this console decides nothing about another machine.
@@ -2851,32 +2647,7 @@ def _make_handler(console: WebConsole):
                 self._json(403, {"ok": False, "error": "permission",
                                  "permission": str(exc)[:64]})
             except Exception as exc:
-                self._json(400, {"ok": False, "error": str(exc)[:200]})
-
-        def _handle_app_publish(self, body: bytes) -> None:
-            data = _parse_json(body)
-            if (not data or not isinstance(data.get("name"), str)
-                    or not isinstance(data.get("version"), str)
-                    or not isinstance(data.get("files"), dict)):
-                self._json(400, {"error": "name, version, files required"})
-                return
-            try:
-                files: dict[str, bytes] = {}
-                total = 0
-                for p, b64 in data["files"].items():
-                    if not isinstance(p, str) or not isinstance(b64, str):
-                        raise ValueError("bad file entry")
-                    raw = base64.b64decode(b64, validate=True)
-                    total += len(raw)
-                    if total > _MAX_APP_BODY:
-                        raise ValueError("app too large")
-                    files[p] = raw
-                app_id = console._call(
-                    console._node.publish_app(data["name"], data["version"], files),
-                    timeout=_APP_CALL_TIMEOUT)
-                self._json(200, {"app_id": app_id.hex()})
-            except Exception as exc:
-                self._json(400, {"error": str(exc)[:200]})
+                self._failed(exc)
 
         def _handle_app_fetch(self, body: bytes) -> None:
             data = _parse_json(body)
@@ -2887,16 +2658,18 @@ def _make_handler(console: WebConsole):
             if len(app_id) != 20:
                 self._json(400, {"error": "bad app_id"})
                 return
-            try:
-                result = console._call(console._node.fetch_app(app_id),
-                                       timeout=_APP_CALL_TIMEOUT)
-            except Exception:
-                self._json(503, {"error": "fetch failed"})
+            result = self._fetch(console._node.fetch_app(app_id))
+            if result is _NOT_FETCHED:
                 return
             if result is None:
                 self._json(404, {"found": False})
                 return
             manifest, files = result
+            if sum(map(len, files.values())) > _MAX_DOWNLOAD:
+                self._json(413, {"error": "that app is too big for a page: "
+                                 f"at most {_size(_MAX_DOWNLOAD)}",
+                                 "cause": "too_big", "limit": _MAX_DOWNLOAD})
+                return
             self._json(200, {
                 "found": True,
                 "name": manifest.get("name"),
@@ -2904,34 +2677,6 @@ def _make_handler(console: WebConsole):
                 "files": {p: base64.b64encode(d).decode("ascii")
                           for p, d in files.items()},
             })
-
-        def _handle_store_publish(self, body: bytes) -> None:
-            data = _parse_json(body)
-            if (not data or not isinstance(data.get("name"), str)
-                    or not isinstance(data.get("version"), str)
-                    or not isinstance(data.get("files"), dict)):
-                self._json(400, {"error": "name, version, files required"})
-                return
-            try:
-                files: dict[str, bytes] = {}
-                total = 0
-                for p, b64 in data["files"].items():
-                    if not isinstance(p, str) or not isinstance(b64, str):
-                        raise ValueError("bad file entry")
-                    raw = base64.b64decode(b64, validate=True)
-                    total += len(raw)
-                    if total > _MAX_APP_BODY:
-                        raise ValueError("app too large")
-                    files[p] = raw
-                notes = data.get("notes")
-                info = console._call(
-                    console._node.publish_store_app(
-                        data["name"], data["version"], files,
-                        notes=notes if isinstance(notes, str) else ""),
-                    timeout=_APP_CALL_TIMEOUT)
-                self._json(200, {"ok": True, **info})
-            except Exception as exc:
-                self._json(400, {"ok": False, "error": str(exc)[:200]})
 
         def _handle_login(self, body: bytes) -> None:
             source = self._source()

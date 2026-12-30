@@ -1,17 +1,10 @@
 """
 A signing key that is not sitting in memory.
 
-The node's identity key has to be loaded: it signs handshakes, certificates and
-directory claims continuously, and a mesh node that cannot sign is not a node.
-A **publisher** key is the opposite case. It is used a handful of times a year,
-it is the key that decides what code every node pinning it will run, and until
-now it was the same key — so the most consequential secret in the project was
-also the one most exposed, kept unlocked on a machine reachable from the network
-it publishes to.
-
-This separates them. A publisher key lives on disk encrypted under a passphrase
-and is unlocked only for as long as it takes to sign a release. Nothing in the
-running node holds it, and nothing in the running node can be made to.
+The key that signs releases (``scripts/nmesh_release.py``) decides what every
+node accepting it will run, and is used a handful of times a year. It lives on
+disk encrypted under a passphrase, unlocked only for as long as it takes to
+sign, on a machine that is preferably no node at all. No node ever reads one.
 
 What the passphrase buys, and what it does not
 ----------------------------------------------
@@ -20,7 +13,7 @@ laptop, a misconfigured share, a compromised host read at rest. Against those
 the passphrase is the whole defence, which is why the derivation is deliberately
 expensive rather than merely correct.
 
-It does not buy anything against an attacker who is present *while you publish*.
+It does not buy anything against an attacker who is present *while you sign*.
 At that moment the key is in memory by necessity. Nothing here pretends
 otherwise, and an operator who needs that property needs a machine that is not
 the node.
@@ -37,7 +30,7 @@ Choices, and why
   who can edit the file cannot weaken the derivation and hand it back, which is
   the attack a header outside the tag invites.
 - **The public half is stored in the clear**, and the pair is checked against
-  itself on unlock. A publisher needs to be able to say which key it is without
+  itself on unlock. Whoever signs needs to be able to say which key it is without
   typing a passphrase, and a mismatched pair would otherwise produce signatures
   nobody can verify with no diagnostic anywhere — the same failure
   ``CryptoIdentity.load`` already refuses.
@@ -45,17 +38,13 @@ Choices, and why
 from __future__ import annotations
 
 import hashlib
-import json
 import os
-import re
 import struct
-import time
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
 
-from . import faults, safe_file
-from .state_file import StateFile
+from . import safe_file
 
 MAGIC = b"NMPK"
 VERSION = 1
@@ -64,9 +53,6 @@ VERSION = 1
 # publisher id elsewhere: there is no id to lie about, only a key that does or
 # does not produce it.
 PUBLISHER_ID_LEN = 20
-_HEX_ID = re.compile(r"[0-9a-f]{%d}" % (PUBLISHER_ID_LEN * 2))
-_MAX_KEYS = 32             # publisher keys one node may hold
-_MAX_LABEL = 64
 
 
 def publisher_id(public_key: bytes) -> bytes:
@@ -131,17 +117,6 @@ def save(path: str, public_key: bytes, secret_key: bytes, passphrase: str, *,
             f"the key could not be written ({exc.strerror or exc})") from None
 
 
-def public_of(path: str) -> bytes:
-    """The public half, without the passphrase.
-
-    A publisher has to be able to say which key it is — to show an operator, to
-    compare against a pin — and needing the secret for that would mean typing
-    the passphrase to answer a question that is public by definition."""
-    header, public, _sealed = _read(path)
-    del header
-    return public
-
-
 def load(path: str, passphrase: str) -> tuple[bytes, bytes]:
     """Unlock and return ``(public_key, secret_key)``.
 
@@ -189,150 +164,3 @@ def _read(path: str) -> tuple[bytes, bytes, bytes]:
     if end >= len(blob):
         raise PublisherKeyError("the key file is truncated")
     return blob[:_HDR.size], blob[_HDR.size:end], blob[end:]
-
-
-# ---------------------------------------------------------------------------
-# The keys this node holds
-# ---------------------------------------------------------------------------
-
-class KeyStore:
-    """A directory of publisher keys, one file per key id.
-
-    Without this a publisher key is a path an operator has to remember and
-    retype, which is the ergonomics that made pasting hex keys around normal in
-    the first place. A key received from somebody else has no path they chose at
-    all, so it needed a home before it could have a name.
-
-    The **files are the truth**: the id of a key is derived from its public half
-    (:func:`publisher_id`), so the store is re-read from disk rather than from
-    an index that could disagree with it. ``index.json`` beside them carries
-    only what the files cannot say — a label, when it arrived, and who handed it
-    over — and a corrupt or missing index costs those and nothing else."""
-
-    def __init__(self, directory: str | None = None) -> None:
-        self._dir = directory
-        if self._dir:
-            try:
-                os.makedirs(self._dir, mode=0o700, exist_ok=True)
-            except OSError:
-                self._dir = None          # no store; this node holds no keys
-
-    # -- where things are -------------------------------------------------
-
-    def path_for(self, key_id_hex: str) -> str | None:
-        """The file a key id lives in, or None when the id is not one."""
-        if not self._dir or not _HEX_ID.fullmatch(key_id_hex or ""):
-            return None
-        return os.path.join(self._dir, f"{key_id_hex}.key")
-
-    def _index_path(self) -> str | None:
-        return os.path.join(self._dir, "index.json") if self._dir else None
-
-    def _index(self) -> dict:
-        path = self._index_path()
-        return (StateFile(path, _MAX_FILE).read_json() if path else None) or {}
-
-    def _edit_index(self, change) -> None:
-        """Apply ``change`` to the index. The keys are the truth, so an index
-        that cannot be read or written costs a label and never a key."""
-        path = self._index_path()
-        if not path:
-            return
-        file = StateFile(path, _MAX_FILE)
-        index = file.read_json() or {}
-        change(index)
-        try:
-            file.write(json.dumps(index))
-        except OSError as exc:
-            faults.note("publisher key index", exc)
-
-    # -- mutation ---------------------------------------------------------
-
-    def put(self, public_key: bytes, secret_key: bytes, passphrase: str, *,
-            label: str = "", received_from: str = "", **costs) -> dict:
-        """Keep a key, encrypted under ``passphrase``. Returns its row.
-
-        The id is derived from the public half, so a key that arrives twice
-        replaces itself rather than accumulating — including under a new
-        passphrase, which is how somebody changes one."""
-        key_id = publisher_id(public_key).hex()
-        path = self.path_for(key_id)
-        if path is None:
-            raise PublisherKeyError("this node has nowhere to keep a key")
-        save(path, public_key, secret_key, passphrase, **costs)
-
-        def record(index: dict) -> None:
-            existing = index.get(key_id)
-            existing = existing if isinstance(existing, dict) else {}
-            index[key_id] = {
-                "label": str(label or existing.get("label", ""))[:_MAX_LABEL],
-                "added": existing.get("added") or int(time.time()),
-                "received_from": str(received_from
-                                     or existing.get("received_from", ""))[:40],
-            }
-            while len(index) > _MAX_KEYS:
-                index.pop(next(iter(index)))
-
-        self._edit_index(record)
-        return self.get(key_id) or {}
-
-    def forget(self, key_id_hex: str) -> bool:
-        """Delete a key from this machine. It is not recoverable from here —
-        which is the point of a store that holds secrets rather than a cache."""
-        path = self.path_for(key_id_hex)
-        if path is None or not os.path.isfile(path):
-            return False
-        try:
-            os.unlink(path)
-        except OSError:
-            return False
-        if key_id_hex in self._index():
-            self._edit_index(lambda index: index.pop(key_id_hex, None))
-        return True
-
-    # -- reading ----------------------------------------------------------
-
-    def ids(self) -> list[str]:
-        if not self._dir:
-            return []
-        try:
-            names = os.listdir(self._dir)
-        except OSError:
-            return []
-        return sorted(name[:-4] for name in names if name.endswith(".key")
-                      and _HEX_ID.fullmatch(name[:-4]))
-
-    def get(self, key_id_hex: str) -> dict | None:
-        """One key as a page reads it: id, public half, label, provenance.
-
-        The public half is re-read from the file and the id re-derived from it,
-        so a file renamed to somebody else's id answers as what it actually
-        is — never as what it is filed under."""
-        path = self.path_for(key_id_hex)
-        if path is None or not os.path.isfile(path):
-            return None
-        try:
-            public = public_of(path)
-        except PublisherKeyError:
-            return None
-        if publisher_id(public).hex() != key_id_hex:
-            return None
-        meta = self._index().get(key_id_hex)
-        meta = meta if isinstance(meta, dict) else {}
-        return {
-            "id": key_id_hex,
-            "key": public.hex(),
-            "label": str(meta.get("label", ""))[:_MAX_LABEL],
-            "added": int(meta["added"]) if isinstance(meta.get("added"), int)
-                     and not isinstance(meta.get("added"), bool) else 0,
-            "received_from": str(meta.get("received_from", ""))[:40],
-        }
-
-    def list(self) -> list[dict]:
-        rows = [row for row in (self.get(key_id) for key_id in self.ids())
-                if row is not None]
-        rows.sort(key=lambda row: (row["label"].lower(), row["id"]))
-        return rows
-
-    def __len__(self) -> int:
-        return len(self.ids())

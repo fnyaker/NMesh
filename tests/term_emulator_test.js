@@ -6,6 +6,10 @@
 // against either. What a test can hold here is what the cells say, which is
 // also what a copy takes and what a screen reader is given.
 const src = require('fs').readFileSync(process.argv[2], 'utf8');
+// The page asks the browser which machine this is; node answers for its own.
+const on = platform => Object.defineProperty(globalThis, "navigator",
+                                             {value:{platform}, configurable:true});
+on("Linux x86_64");
 eval(src);
 
 function screen(t){ return t.lines(); }
@@ -348,12 +352,56 @@ check("Enter is not", keyIsText({key:"Enter"}), false);
 check("…and keyBytes gives the character", keyBytes({key:"|", ctrlKey:true, altKey:true}, null), "|");
 check("Ctrl-Left carries its modifier", keyBytes({key:"ArrowLeft", ctrlKey:true}, null), "\x1b[1;5D");
 check("Shift-Delete too", keyBytes({key:"Delete", shiftKey:true}, null), "\x1b[3;2~");
-// `T_MAC` is a const inside the evaluated source; the text test says which
-// side of it this machine is on.
-check("Alt as Meta off a Mac", keyBytes({key:"b", altKey:true}, null),
-      keyIsText({key:"b", altKey:true}) ? "b" : "\x1bb");
+check("Alt as Meta off a Mac", keyBytes({key:"b", altKey:true}, null), "\x1bb");
+on("MacIntel");
+check("Option composes a character on a Mac",
+      new Function(src + "; return keyBytes")()({key:"|", altKey:true}, null), "|");
 check("Alt-Backspace deletes a word", keyBytes({key:"Backspace", altKey:true}, null), "\x1b\x7f");
 check("Ctrl-/ is ^_", keyBytes({key:"/", ctrlKey:true}, null), "\x1f");
 check("an unknown chord is nobody's", keyBytes({key:"Unidentified"}, null), null);
+
+// ---- a count is the program's, the work is ours -------------------------------
+// Nine digits are eleven bytes on the wire. Each of these once looped as many
+// times as it was told, and the tab with it. Counted in this process's own time,
+// so that a busy machine is not a failure.
+const spent = () => process.cpuUsage().user / 1000;
+for(const final of ["S", "T", "L", "M", "@", "P", "X", "I", "Z", "b", "A", "B", "C", "D"]){
+  t = new Term(200, 60);
+  t.write("one\r\ntwo\x1b[1;2H");
+  const from = spent();
+  t.write("\x1b[999999999" + final);
+  t.write("\x1b[" + "9".repeat(400) + final);
+  check("a huge count of " + final + " is bounded", spent() - from < 500, true);
+  check("…and the grid is whole after " + final,
+        t.grid.length + "x" + t.grid.every((row) => row.length === 200), "60xtrue");
+}
+// …and many of them in one read, with the dearest thing each can ask for.
+for(const [name, bytes] of [["repeats", "x\x1b[99999b"], ["scrolls", "x\x1b[999S"],
+    ["clears", "\x1b[2J"], ["resets", "\x1bc"], ["insertions", "\x1b[999L"],
+    ["screens", "\x1b[?1049h\x1b[?1049l"], ["open strings", "\x1bP"]]){
+  t = new Term(200, 60);
+  const from = spent();
+  t.write(bytes.repeat(Math.ceil(65536 / bytes.length)));
+  check("64 KiB of " + name + " costs moments", spent() - from < 3000, true);
+}
+// The bound is the screen's: what a count inside it does is unchanged.
+t = new Term(6, 4);
+t.write("a\r\nb\r\nc\r\nd\x1b[2S");
+check("scroll up two", screen(t).join("|"), "a|b|c|d||");
+t.write("\x1b[1T");
+check("scroll down one", screen(t).slice(-4).join("|"), "|c|d|");
+t = new Term(6, 4);
+t.write("a\r\nb\r\nc\r\nd\x1b[2;1H\x1b[2L");
+check("insert two lines", screen(t).join("|"), "a|||b");
+t.write("\x1b[2M");
+check("delete two lines", screen(t).join("|"), "a|b||");
+t = new Term(6, 1);
+t.write("abcdef\x1b[1;2H\x1b[2@");
+check("insert two characters", screen(t)[0], "a  bcd");
+t.write("\x1b[3P");
+check("delete three characters", screen(t)[0], "acd");
+t = new Term(6, 1);
+t.write("e" + "\u0301".repeat(5000));
+check("a cell holds so many marks and no more", t.cell(0, 0).c.length <= 40, true);
 
 process.exit(fails ? 1 : 0);

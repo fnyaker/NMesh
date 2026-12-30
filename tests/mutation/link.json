@@ -11,6 +11,36 @@
     ]
   },
   {
+    "id": "found-node-ourselves",
+    "what": "An answer naming this node counts as a discovery, and starts the next search.",
+    "file": "src/node.py",
+    "old": "news = entry.node_id != self._id and not",
+    "new": "news = not",
+    "tests": [
+      "tests/test_routing_stability.py::TestNoSelfInflictedLookupLoop::test_only_a_node_we_did_not_know_is_a_discovery"
+    ]
+  },
+  {
+    "id": "reach-probe-metered",
+    "what": "A peer may have this node dial it back as often as it likes.",
+    "file": "src/node.py",
+    "old": "return self._within_budget(peer, \"reach probe\", _REACH_PROBE_RATE_MAX,\n                                   _SEEK_RATE_WINDOW)",
+    "new": "return True",
+    "tests": [
+      "tests/test_ipv6_autonat.py::TestAutoNAT::test_reach_probe_rate_limited"
+    ]
+  },
+  {
+    "id": "ka-negotiation-metered",
+    "what": "A peer may change the cadence of a link as often as it likes.",
+    "file": "src/node.py",
+    "old": "return self._within_budget(peer, \"keepalive\", _KA_REQUEST_MAX,\n                                   _KA_REQUEST_WINDOW)",
+    "new": "return True",
+    "tests": [
+      "tests/test_mlo.py::TestNegotiatingTheCadence::test_the_plane_is_metered_like_every_other"
+    ]
+  },
+  {
     "id": "cert-subject-id",
     "what": "A certificate's subject id need not be the hash of its key.",
     "file": "src/cert.py",
@@ -304,262 +334,6 @@
     ]
   },
   {
-    "id": "links-one-dial-per-node",
-    "what": "Two dials may run to one node at once.",
-    "file": "src/mesh/links.py",
-    "old": "        taken = set(self._dials)\n",
-    "new": "        taken = set()\n",
-    "tests": [
-      "tests/test_links.py::TestTheBook::test_one_dial_for_a_node_wanted_for_everything"
-    ]
-  },
-  {
-    "id": "links-urgency",
-    "what": "The least failures go first, whatever the reason.",
-    "file": "src/mesh/links.py",
-    "old": "        rows.sort(key=lambda row: row[:2])\n",
-    "new": "        rows.sort(key=lambda row: (-row[0], row[1]))\n",
-    "tests": [
-      "tests/test_links.py::TestTheBook::test_the_most_urgent_reason_goes_first"
-    ]
-  },
-  {
-    "id": "links-fewest-failures",
-    "what": "A node that never answers is tried before one never tried.",
-    "file": "src/mesh/links.py",
-    "old": "        rows.sort(key=lambda row: row[:2])\n",
-    "new": "        rows.sort(key=lambda row: row[0])\n",
-    "tests": [
-      "tests/test_links.py::TestTheBook::test_a_node_that_never_answers_does_not_starve_one_that_would"
-    ]
-  },
-  {
-    "id": "links-bounded",
-    "what": "The book of wanted links grows without end.",
-    "file": "src/mesh/links.py",
-    "old": "            if len(book) > RULES[reason].tracked:\n",
-    "new": "            if False:\n",
-    "tests": [
-      "tests/test_links.py::TestTheBook::test_it_is_bounded_and_keeps_the_newest"
-    ]
-  },
-  {
-    "id": "links-rest",
-    "what": "A place is free again the moment its dial ends.",
-    "file": "src/mesh/links.py",
-    "old": "if at + gap > now]",
-    "new": "if False]",
-    "tests": [
-      "tests/test_links.py::TestTheBook::test_a_place_rests_after_a_dial"
-    ]
-  },
-  {
-    "id": "links-backoff-outlives-want",
-    "what": "A link flapping round the threshold sheds its back-off.",
-    "file": "src/mesh/links.py",
-    "old": "            if reason in _UNLINKED or not held.attempts:\n",
-    "new": "            if True:\n",
-    "tests": [
-      "tests/test_links.py::TestTheBook::test_which_back_off_outlives_the_want",
-      "tests/test_link_rescue.py::TestTheBoundsHold::test_a_link_that_flaps_does_not_shed_the_backoff"
-    ]
-  },
-  {
-    "id": "links-schedule-kept",
-    "what": "A second loss re-arms the first attempt.",
-    "file": "src/mesh/links.py",
-    "old": "        held.wanted = True\n        held.urgent",
-    "new": "        held.wanted, held.due = True, now + RULES[reason].start\n        held.urgent",
-    "tests": [
-      "tests/test_reconnect.py::TestTheBoundsHold::test_a_second_loss_does_not_re_arm_the_backoff"
-    ]
-  },
-  {
-    "id": "links-near-once",
-    "what": "A near node is chased round the clock.",
-    "file": "src/mesh/links.py",
-    "old": "            held.wanted = not rule.once\n",
-    "new": "",
-    "tests": [
-      "tests/test_links.py::TestTheBook::test_a_near_node_is_dialled_once_per_naming"
-    ]
-  },
-  {
-    "id": "links-patient",
-    "what": "A chase never turns patient.",
-    "file": "src/mesh/links.py",
-    "old": "            patient = each is LOST and now >= held.urgent_until\n",
-    "new": "            patient = False\n",
-    "tests": [
-      "tests/test_reconnect.py::TestTheSchedule::test_the_patient_cadence_is_flat_and_not_the_ladder_continued"
-    ]
-  },
-  {
-    "id": "links-refused-when-due",
-    "what": "Who may be dialled is only asked when a node is named.",
-    "file": "src/mesh/links.py",
-    "old": "                if self._refused(node):\n                    self.forget(node)\n                elif",
-    "new": "                if",
-    "tests": [
-      "tests/test_links.py::TestTheBook::test_who_may_not_be_dialled_is_asked_both_times",
-      "tests/test_links.py::TestTheNode::test_nobody_goes_after_a_node_we_refuse"
-    ]
-  },
-  {
-    "id": "links-refused-when-named",
-    "what": "Who may be dialled is only asked when a node falls due.",
-    "file": "src/mesh/links.py",
-    "old": "        if self._refused(node):\n            self.forget(node)\n            return False\n",
-    "new": "",
-    "tests": [
-      "tests/test_links.py::TestTheBook::test_who_may_not_be_dialled_is_asked_both_times",
-      "tests/test_reconnect.py::TestWhatWeCutWeDoNotChase::test_our_own_evidence_decides_not_the_crowd_s"
-    ]
-  },
-  {
-    "id": "links-banned",
-    "what": "A node banned from the network is dialled.",
-    "file": "src/mesh/keeping.py",
-    "old": "                or node_id.raw in self._registry.banned_ids()\n",
-    "new": "",
-    "tests": [
-      "tests/test_links.py::TestTheNode::test_nobody_goes_after_a_node_we_refuse"
-    ]
-  },
-  {
-    "id": "links-forgotten",
-    "what": "A node the operator forgot comes back by neighbour maintenance.",
-    "file": "src/mesh/keeping.py",
-    "old": "node_id == self._id or node_id in self._forgotten\n",
-    "new": "node_id == self._id\n",
-    "tests": [
-      "tests/test_reconnect.py::TestAMembershipTakenBackEndsIt::test_forgetting_a_node_stops_chasing_it"
-    ]
-  },
-  {
-    "id": "links-moved-restarts",
-    "what": "A dial from the old network is left to run out.",
-    "file": "src/mesh/keeping.py",
-    "old": "                self._link_dials[node_id].cancel()\n",
-    "new": "                pass\n",
-    "tests": [
-      "tests/test_network_move.py::TestReconnectionWakes::test_a_dial_from_the_old_address_is_made_again",
-      "tests/test_links.py::TestTheNode::test_a_dial_cut_short_by_a_move_is_still_waited_for"
-    ]
-  },
-  {
-    "id": "links-moved-ladder",
-    "what": "Another network leaves the back-offs of the last one.",
-    "file": "src/mesh/links.py",
-    "old": "                held.attempts, held.due = 0, now\n",
-    "new": "                pass\n",
-    "tests": [
-      "tests/test_links.py::TestTheBook::test_another_network_starts_the_routes_again_and_nothing_else",
-      "tests/test_network_move.py::TestReconnectionWakes::test_a_new_address_makes_every_missing_node_due"
-    ]
-  },
-  {
-    "id": "links-recheck",
-    "what": "A link that recovered is replaced anyway.",
-    "file": "src/mesh/keeping.py",
-    "old": "            return link is None or not self._link_is_failing(link)\n",
-    "new": "            return link is None\n",
-    "tests": [
-      "tests/test_link_rescue.py::TestTheRescueItself::test_a_link_that_recovered_between_sweep_and_pass_is_not_dialled"
-    ]
-  },
-  {
-    "id": "meet-tag",
-    "what": "A meeting datagram's tag is no longer checked.",
-    "file": "src/proto2/meeting.py",
-    "old": "        if not wire.same(self._tag(data[:-16]), data[-16:]):",
-    "new": "        if False:",
-    "tests": [
-      "tests/test_proto2_meeting.py"
-    ]
-  },
-  {
-    "id": "meet-role",
-    "what": "A side takes its own datagram, sent back, for the other's.",
-    "file": "src/proto2/meeting.py",
-    "old": "        if role != 3 - self._role or seen > 1:",
-    "new": "        if seen > 1:",
-    "tests": [
-      "tests/test_proto2_meeting.py"
-    ]
-  },
-  {
-    "id": "meet-round-trip",
-    "what": "A way counts wherever its answer came from.",
-    "file": "src/proto2/meeting.py",
-    "old": "            if self._numbers.get(number) == source and self.way is None:",
-    "new": "            if number in self._numbers and self.way is None:",
-    "tests": [
-      "tests/test_proto2_meeting.py"
-    ]
-  },
-  {
-    "id": "meet-answers-bound",
-    "what": "Answers to meeting datagrams are no longer counted.",
-    "file": "src/proto2/meeting.py",
-    "old": "        if self._answers >= V2_MEET_ANSWERS:\n            return None\n",
-    "new": "",
-    "tests": [
-      "tests/test_proto2_meeting.py"
-    ]
-  },
-  {
-    "id": "meet-private",
-    "what": "Private addresses of any network are tried.",
-    "file": "src/proto2/meeting.py",
-    "old": "            if not guesses:\n                continue\n",
-    "new": "",
-    "tests": [
-      "tests/test_proto2_meeting.py",
-      "tests/test_v2_traversal.py::test_private_addresses_are_refused_from_somebody_elsewhere"
-    ]
-  },
-  {
-    "id": "meet-rate",
-    "what": "One member may have us send towards others without end.",
-    "file": "src/mesh/traversal.py",
-    "old": "                or self._meet_rate.full(src.raw, now)\n",
-    "new": "",
-    "tests": [
-      "tests/test_v2_traversal.py::test_a_member_buys_few_datagrams_towards_somebody_else"
-    ]
-  },
-  {
-    "id": "meet-switch",
-    "what": "Questions about an address are answered with meetings switched off.",
-    "file": "src/mesh/traversal.py",
-    "old": "        if (not self._punch_enabled or told >= V2_OUTSIDE_PER_SOURCE",
-    "new": "        if (told >= V2_OUTSIDE_PER_SOURCE",
-    "tests": [
-      "tests/test_v2_traversal.py::test_the_switch_and_the_listener_decide"
-    ]
-  },
-  {
-    "id": "outside-per-port",
-    "what": "Questions about an address are counted per port.",
-    "file": "src/mesh/traversal.py",
-    "old": "        source = source_key(addr[0]) or b\"\"",
-    "new": "        source = repr(addr).encode()",
-    "tests": [
-      "tests/test_v2_traversal.py::test_a_node_says_where_it_sees_somebody_and_never_more_than_it_is_asked"
-    ]
-  },
-  {
-    "id": "outside-place",
-    "what": "An answer about our address is believed from anywhere.",
-    "file": "src/mesh/traversal.py",
-    "old": " or addr != asked.place\n",
-    "new": "\n",
-    "tests": [
-      "tests/test_v2_traversal.py::test_only_the_place_asked_is_believed"
-    ]
-  },
-  {
     "id": "reach-ack-failure",
     "what": "A failed dial-back counts as proof of being reachable.",
     "file": "src/node.py",
@@ -761,6 +535,453 @@
     ]
   },
   {
+    "id": "directory-fill",
+    "what": "A flood of free identities evicts the records of everybody else.",
+    "file": "src/dht.py",
+    "old": "        heaviest = max(load, key=load.get)\n",
+    "new": "        heaviest = next(iter(load))\n",
+    "tests": [
+      "tests/test_directory_bounds.py::TestFillingTheNames::test_a_flood_pushes_out_itself_and_nobody_else"
+    ]
+  },
+  {
+    "id": "directory-known-last",
+    "what": "A stranger's record is worth as much as one of a node we know.",
+    "file": "src/dht.py",
+    "old": "        lowest = min(ranks.values())\n",
+    "new": "        ranks = dict.fromkeys(ranks, 0)\n        lowest = 0\n",
+    "tests": [
+      "tests/test_directory_bounds.py::TestFillingTheNames::test_whom_the_node_knows_outlives_any_number_of_strangers",
+      "tests/test_directory_bounds.py::TestFillingTheNames::test_a_stranger_does_not_enter_a_book_full_of_known_nodes"
+    ]
+  },
+  {
+    "id": "directory-admission",
+    "what": "One link may bring any number of new identities.",
+    "file": "src/dht.py",
+    "old": "        allowed = left >= 1.0\n",
+    "new": "        allowed = True\n",
+    "tests": [
+      "tests/test_directory_bounds.py::TestFillingTheNames::test_one_link_brings_only_so_many_strangers"
+    ]
+  },
+  {
+    "id": "directory-freeze",
+    "what": "Whoever filled a search term first is all it ever answers.",
+    "file": "src/dht.py",
+    "old": "            drawn = self._rng.sample(ordered[head:], self._seats - head)\n",
+    "new": "            drawn = ordered[head:self._seats]\n",
+    "tests": [
+      "tests/test_directory_bounds.py::TestFreezingAnAnswer::test_a_crowd_of_known_nodes_leaves_a_seat_for_a_stranger"
+    ]
+  },
+  {
+    "id": "directory-chosen-first",
+    "what": "A publisher the operator chose gets no seat before strangers.",
+    "file": "src/pkg_dir.py",
+    "old": "        return (self._rank(entry), entry[\"keys\"][2:3] == [key])\n",
+    "new": "        return (0, entry[\"keys\"][2:3] == [key])\n",
+    "tests": [
+      "tests/test_directory_bounds.py::TestFreezingAnAnswer::test_eight_strangers_do_not_hide_a_publisher_this_operator_chose"
+    ]
+  },
+  {
+    "id": "directory-proof-room",
+    "what": "Eight strangers fill the table of contradictions for good.",
+    "file": "src/dht.py",
+    "old": "            if ranks[least] >= self._rank(held):\n",
+    "new": "            if True:\n",
+    "tests": [
+      "tests/test_directory_bounds.py::TestContradictions::test_a_full_table_makes_room_for_somebody_the_node_knows"
+    ]
+  },
+  {
+    "id": "directory-mute-node",
+    "what": "One node that never answers loses the answers of all the others.",
+    "file": "src/dht.py",
+    "old": "                                         return_when=asyncio.FIRST_COMPLETED)\n",
+    "new": "                                         return_when=asyncio.ALL_COMPLETED)\n            if len(done) < len(waiting):\n                break\n",
+    "tests": [
+      "tests/test_directory_bounds.py::TestAsking::test_a_mute_node_takes_nobodys_answer_with_it"
+    ]
+  },
+  {
+    "id": "directory-rollback",
+    "what": "An older record that arrives last replaces the newer one.",
+    "file": "src/dht.py",
+    "old": "        if held is None or record[\"ts\"] > held[\"record\"][\"ts\"]:\n",
+    "new": "        if True:\n",
+    "tests": [
+      "tests/test_directory_bounds.py::TestMerging::test_an_old_record_that_comes_last_does_not_win"
+    ]
+  },
+  {
+    "id": "directory-empty-answers",
+    "what": "Three quick empty answers end a search before the nodes nearest the key are asked.",
+    "file": "src/dht.py",
+    "old": "            if (finding is None and result.quorum\n",
+    "new": "            if (result.quorum\n",
+    "tests": [
+      "tests/test_directory_bounds.py::TestAsking::test_empty_answers_do_not_end_it_before_the_nearest_are_asked"
+    ]
+  },
+  {
+    "id": "directory-frozen-name",
+    "what": "Strangers who spend a link's allowance keep everybody else's older record in force.",
+    "file": "src/dht.py",
+    "old": "                and (current is None or now - current[\"moved\"] < _ADMIT_EVERY)\n",
+    "new": "",
+    "tests": [
+      "tests/test_directory_bounds.py::TestFillingTheNames::test_a_name_already_held_moves_on_whatever_its_link_has_spent"
+    ]
+  },
+  {
+    "id": "directory-answered-member",
+    "what": "Whoever answers a question makes members of the identities it invents.",
+    "file": "src/dht.py",
+    "old": "return max(rank, ASKED) if entry[\"asked\"]",
+    "new": "return max(rank, KNOWN) if entry[\"asked\"]",
+    "tests": [
+      "tests/test_directory_bounds.py::TestFillingTheNames::test_an_answer_does_not_make_a_member_of_whoever_is_in_it"
+    ]
+  },
+  {
+    "id": "directory-old-name",
+    "what": "A name a node gave up is still found under it.",
+    "file": "src/dht.py",
+    "old": "                or row[\"record\"][\"ts\"] >= self._newest(ident)]",
+    "new": "                or True]",
+    "tests": [
+      "tests/test_directory_node.py::test_a_name_given_up_is_not_found_again"
+    ]
+  },
+  {
+    "id": "app-removed-still-kept",
+    "what": "An app removed goes on being kept and served.",
+    "file": "src/node.py",
+    "old": "        self._let_go(held.get(\"release_id\"))\n",
+    "new": "",
+    "tests": [
+      "tests/test_directory_node.py::test_an_app_removed_is_neither_offered_nor_kept"
+    ]
+  },
+  {
+    "id": "app-removed-still-offered",
+    "what": "An app removed goes on being offered to the network.",
+    "file": "src/node.py",
+    "old": "                self._package_records.pop(ident, None)\n                self._package_book.forget(ident)\n",
+    "new": "",
+    "tests": [
+      "tests/test_directory_node.py::test_an_app_removed_is_neither_offered_nor_kept"
+    ]
+  },
+  {
+    "id": "app-shared-parts",
+    "what": "Removing an app loses the parts another one is made of too.",
+    "file": "src/node.py",
+    "old": "        for key in self._app_values(gone) - still:\n",
+    "new": "        for key in self._app_values(gone):\n",
+    "tests": [
+      "tests/test_directory_node.py::test_an_app_removed_is_neither_offered_nor_kept"
+    ]
+  },
+  {
+    "id": "app-replaced-kept",
+    "what": "Every version replaced stays on disk, until ours no longer fit.",
+    "file": "src/node.py",
+    "old": "            self._let_go(before[\"release\"])     # the version this one replaces\n",
+    "new": "            pass\n",
+    "tests": [
+      "tests/test_directory_node.py::test_a_version_replaced_is_no_longer_kept"
+    ]
+  },
+  {
+    "id": "dht-fill",
+    "what": "One link's values push out everybody's, ours first.",
+    "file": "src/dht.py",
+    "old": "        return max(sources, key=self._load)\n",
+    "new": "        return sources[0]\n",
+    "tests": [
+      "tests/test_directory_bounds.py::TestFillingTheStore::test_a_link_pushes_out_only_what_it_brought"
+    ]
+  },
+  {
+    "id": "dht-our-half",
+    "what": "Enough links together take the room of what this node publishes.",
+    "file": "src/dht.py",
+    "old": "            sources.remove(None)\n",
+    "new": "            pass\n",
+    "tests": [
+      "tests/test_directory_bounds.py::TestFillingTheStore::test_many_links_together_leave_us_our_half"
+    ]
+  },
+  {
+    "id": "dht-kept-altered",
+    "what": "A kept value altered on the disk is served.",
+    "file": "src/dht.py",
+    "old": "        if value is None or content_key(value) != key:\n            self.release(key) ",
+    "new": "        if value is None:\n            self.release(key) ",
+    "tests": [
+      "tests/test_directory_bounds.py::TestKeeping::test_an_altered_file_is_no_answer"
+    ]
+  },
+  {
+    "id": "links-one-dial-per-node",
+    "what": "Two dials may run to one node at once.",
+    "file": "src/mesh/links.py",
+    "old": "        taken = set(self._dials)\n",
+    "new": "        taken = set()\n",
+    "tests": [
+      "tests/test_links.py::TestTheBook::test_one_dial_for_a_node_wanted_for_everything"
+    ]
+  },
+  {
+    "id": "links-urgency",
+    "what": "The least failures go first, whatever the reason.",
+    "file": "src/mesh/links.py",
+    "old": "        rows.sort(key=lambda row: row[:2])\n",
+    "new": "        rows.sort(key=lambda row: (-row[0], row[1]))\n",
+    "tests": [
+      "tests/test_links.py::TestTheBook::test_the_most_urgent_reason_goes_first"
+    ]
+  },
+  {
+    "id": "links-fewest-failures",
+    "what": "A node that never answers is tried before one never tried.",
+    "file": "src/mesh/links.py",
+    "old": "        rows.sort(key=lambda row: row[:2])\n",
+    "new": "        rows.sort(key=lambda row: row[0])\n",
+    "tests": [
+      "tests/test_links.py::TestTheBook::test_a_node_that_never_answers_does_not_starve_one_that_would"
+    ]
+  },
+  {
+    "id": "links-bounded",
+    "what": "The book of wanted links grows without end.",
+    "file": "src/mesh/links.py",
+    "old": "            if len(book) > RULES[reason].tracked:\n",
+    "new": "            if False:\n",
+    "tests": [
+      "tests/test_links.py::TestTheBook::test_it_is_bounded_and_keeps_the_newest"
+    ]
+  },
+  {
+    "id": "links-rest",
+    "what": "A place is free again the moment its dial ends.",
+    "file": "src/mesh/links.py",
+    "old": "if at + gap > now]",
+    "new": "if False]",
+    "tests": [
+      "tests/test_links.py::TestTheBook::test_a_place_rests_after_a_dial"
+    ]
+  },
+  {
+    "id": "links-backoff-outlives-want",
+    "what": "A link flapping round the threshold sheds its back-off.",
+    "file": "src/mesh/links.py",
+    "old": "            if reason in _UNLINKED or not held.attempts:\n",
+    "new": "            if True:\n",
+    "tests": [
+      "tests/test_links.py::TestTheBook::test_which_back_off_outlives_the_want",
+      "tests/test_link_rescue.py::TestTheBoundsHold::test_a_link_that_flaps_does_not_shed_the_backoff"
+    ]
+  },
+  {
+    "id": "links-schedule-kept",
+    "what": "A second loss re-arms the first attempt.",
+    "file": "src/mesh/links.py",
+    "old": "        held.wanted = True\n        held.urgent",
+    "new": "        held.wanted, held.due = True, now + RULES[reason].start\n        held.urgent",
+    "tests": [
+      "tests/test_reconnect.py::TestTheBoundsHold::test_a_second_loss_does_not_re_arm_the_backoff"
+    ]
+  },
+  {
+    "id": "links-near-once",
+    "what": "A near node is chased round the clock.",
+    "file": "src/mesh/links.py",
+    "old": "            held.wanted = not rule.once\n",
+    "new": "",
+    "tests": [
+      "tests/test_links.py::TestTheBook::test_a_near_node_is_dialled_once_per_naming"
+    ]
+  },
+  {
+    "id": "links-patient",
+    "what": "A chase never turns patient.",
+    "file": "src/mesh/links.py",
+    "old": "            patient = each is LOST and now >= held.urgent_until\n",
+    "new": "            patient = False\n",
+    "tests": [
+      "tests/test_reconnect.py::TestTheSchedule::test_the_patient_cadence_is_flat_and_not_the_ladder_continued"
+    ]
+  },
+  {
+    "id": "links-refused-when-due",
+    "what": "Who may be dialled is only asked when a node is named.",
+    "file": "src/mesh/links.py",
+    "old": "                if self._refused(node):\n                    self.forget(node)\n                elif",
+    "new": "                if",
+    "tests": [
+      "tests/test_links.py::TestTheBook::test_who_may_not_be_dialled_is_asked_both_times",
+      "tests/test_links.py::TestTheNode::test_nobody_goes_after_a_node_we_refuse"
+    ]
+  },
+  {
+    "id": "links-refused-when-named",
+    "what": "Who may be dialled is only asked when a node falls due.",
+    "file": "src/mesh/links.py",
+    "old": "        if self._refused(node):\n            self.forget(node)\n            return False\n",
+    "new": "",
+    "tests": [
+      "tests/test_links.py::TestTheBook::test_who_may_not_be_dialled_is_asked_both_times",
+      "tests/test_reconnect.py::TestWhatWeCutWeDoNotChase::test_nor_is_a_node_refused_here"
+    ]
+  },
+  {
+    "id": "links-banned",
+    "what": "A node banned from the network is dialled.",
+    "file": "src/mesh/keeping.py",
+    "old": "                or node_id.raw in self._registry.banned_ids()\n",
+    "new": "",
+    "tests": [
+      "tests/test_links.py::TestTheNode::test_nobody_goes_after_a_node_we_refuse"
+    ]
+  },
+  {
+    "id": "links-forgotten",
+    "what": "A node the operator forgot comes back by neighbour maintenance.",
+    "file": "src/mesh/keeping.py",
+    "old": "node_id == self._id or node_id in self._forgotten\n",
+    "new": "node_id == self._id\n",
+    "tests": [
+      "tests/test_reconnect.py::TestAMembershipTakenBackEndsIt::test_forgetting_a_node_stops_chasing_it"
+    ]
+  },
+  {
+    "id": "links-moved-restarts",
+    "what": "A dial from the old network is left to run out.",
+    "file": "src/mesh/keeping.py",
+    "old": "                self._link_dials[node_id].cancel()\n",
+    "new": "                pass\n",
+    "tests": [
+      "tests/test_network_move.py::TestReconnectionWakes::test_a_dial_from_the_old_address_is_made_again",
+      "tests/test_links.py::TestTheNode::test_a_dial_cut_short_by_a_move_is_still_waited_for"
+    ]
+  },
+  {
+    "id": "links-moved-ladder",
+    "what": "Another network leaves the back-offs of the last one.",
+    "file": "src/mesh/links.py",
+    "old": "                held.attempts, held.due = 0, now\n",
+    "new": "                pass\n",
+    "tests": [
+      "tests/test_links.py::TestTheBook::test_another_network_starts_the_routes_again_and_nothing_else",
+      "tests/test_network_move.py::TestReconnectionWakes::test_a_new_address_makes_every_missing_node_due"
+    ]
+  },
+  {
+    "id": "links-recheck",
+    "what": "A link that recovered is replaced anyway.",
+    "file": "src/mesh/keeping.py",
+    "old": "            return link is None or not self._link_is_failing(link)\n",
+    "new": "            return link is None\n",
+    "tests": [
+      "tests/test_link_rescue.py::TestTheRescueItself::test_a_link_that_recovered_between_sweep_and_pass_is_not_dialled"
+    ]
+  },
+  {
+    "id": "meet-tag",
+    "what": "A meeting datagram's tag is no longer checked.",
+    "file": "src/proto2/meeting.py",
+    "old": "        if not wire.same(self._tag(data[:-16]), data[-16:]):",
+    "new": "        if False:",
+    "tests": [
+      "tests/test_proto2_meeting.py"
+    ]
+  },
+  {
+    "id": "meet-role",
+    "what": "A side takes its own datagram, sent back, for the other's.",
+    "file": "src/proto2/meeting.py",
+    "old": "        if role != 3 - self._role or seen > 1:",
+    "new": "        if seen > 1:",
+    "tests": [
+      "tests/test_proto2_meeting.py"
+    ]
+  },
+  {
+    "id": "meet-round-trip",
+    "what": "A way counts wherever its answer came from.",
+    "file": "src/proto2/meeting.py",
+    "old": "            if self._numbers.get(number) == source and self.way is None:",
+    "new": "            if number in self._numbers and self.way is None:",
+    "tests": [
+      "tests/test_proto2_meeting.py"
+    ]
+  },
+  {
+    "id": "meet-answers-bound",
+    "what": "Answers to meeting datagrams are no longer counted.",
+    "file": "src/proto2/meeting.py",
+    "old": "        if self._answers >= V2_MEET_ANSWERS:\n            return None\n",
+    "new": "",
+    "tests": [
+      "tests/test_proto2_meeting.py"
+    ]
+  },
+  {
+    "id": "meet-private",
+    "what": "Private addresses of any network are tried.",
+    "file": "src/proto2/meeting.py",
+    "old": "            if not guesses:\n                continue\n",
+    "new": "",
+    "tests": [
+      "tests/test_proto2_meeting.py",
+      "tests/test_v2_traversal.py::test_private_addresses_are_refused_from_somebody_elsewhere"
+    ]
+  },
+  {
+    "id": "meet-rate",
+    "what": "One member may have us send towards others without end.",
+    "file": "src/mesh/traversal.py",
+    "old": "                or self._meet_rate.full(src.raw, now)\n",
+    "new": "",
+    "tests": [
+      "tests/test_v2_traversal.py::test_a_member_buys_few_datagrams_towards_somebody_else"
+    ]
+  },
+  {
+    "id": "meet-switch",
+    "what": "Questions about an address are answered with meetings switched off.",
+    "file": "src/mesh/traversal.py",
+    "old": "        if (not self._punch_enabled or told >= V2_OUTSIDE_PER_SOURCE",
+    "new": "        if (told >= V2_OUTSIDE_PER_SOURCE",
+    "tests": [
+      "tests/test_v2_traversal.py::test_the_switch_and_the_listener_decide"
+    ]
+  },
+  {
+    "id": "outside-per-port",
+    "what": "Questions about an address are counted per port.",
+    "file": "src/mesh/traversal.py",
+    "old": "        source = source_key(addr[0]) or b\"\"",
+    "new": "        source = repr(addr).encode()",
+    "tests": [
+      "tests/test_v2_traversal.py::test_a_node_says_where_it_sees_somebody_and_never_more_than_it_is_asked"
+    ]
+  },
+  {
+    "id": "outside-place",
+    "what": "An answer about our address is believed from anywhere.",
+    "file": "src/mesh/traversal.py",
+    "old": " or addr != asked.place\n",
+    "new": "\n",
+    "tests": [
+      "tests/test_v2_traversal.py::test_only_the_place_asked_is_believed"
+    ]
+  },
+  {
     "id": "box-unbounded",
     "what": "What is left on a full link piles up without end.",
     "file": "src/mesh/sending.py",
@@ -864,8 +1085,8 @@
     "id": "have-ignored",
     "what": "A new link is sent again all that it said it had.",
     "file": "src/mesh/catchup.py",
-    "old": "                if name_of(record) in known:\n",
-    "new": "                if False:\n",
+    "old": "\n                           if name_of(r) not in known]",
+    "new": "]",
     "tests": [
       "tests/test_catchup.py::test_only_what_it_lacks_is_sent_and_once"
     ]
@@ -878,6 +1099,16 @@
     "new": "        if False:\n",
     "tests": [
       "tests/test_catchup.py::test_only_what_it_lacks_is_sent_and_once"
+    ]
+  },
+  {
+    "id": "catch-up-cap",
+    "what": "A new link is sent more records than its other end reads, and it drops the rest.",
+    "file": "src/mesh/catchup.py",
+    "old": "[:shelf.most]:",
+    "new": ":",
+    "tests": [
+      "tests/test_pseudo_mesh.py"
     ]
   },
   {
@@ -1038,6 +1269,16 @@
     "new": "b\"\"",
     "tests": [
       "tests/test_duplicate_links.py::TestWhichLinkSurvives::test_both_ends_order_two_sealed_links_alike"
+    ]
+  },
+  {
+    "id": "nonce-pool-fork",
+    "what": "A forked child hands out the nonces its parent is about to use.",
+    "file": "src/packet.py",
+    "old": "    os.register_at_fork(after_in_child=_reset_nonce_pool)\n",
+    "new": "    pass\n",
+    "tests": [
+      "tests/test_packet.py::TestBuildingAPacketCheaply::test_the_pool_is_dropped_in_a_forked_child"
     ]
   }
 ]

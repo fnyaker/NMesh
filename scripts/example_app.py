@@ -8,7 +8,7 @@ against ``ConnectorClient``.
 
 Run standalone (with a node exposing a connector) via the injected environment;
 the shared token is in <data>/connector.token:
-    NMESH_CONNECTOR_HOST=127.0.0.1 NMESH_CONNECTOR_PORT=8790 \
+    NMESH_CONNECTOR_HOST=127.0.0.1 NMESH_CONNECTOR_PORT=8795 \
     NMESH_CONNECTOR_TOKEN=... python scripts/example_app.py
 """
 import asyncio

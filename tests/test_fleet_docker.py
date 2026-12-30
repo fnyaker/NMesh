@@ -20,6 +20,7 @@ against a socket that answers like one.
 import asyncio
 import json
 import os
+import shutil
 import socket
 import tempfile
 
@@ -124,6 +125,16 @@ class TestLogStream:
 # The wire
 # ---------------------------------------------------------------------------
 
+@pytest.fixture(autouse=True)
+def _docker_host_put_back():
+    """These tests point it at a daemon of their own; the machine's is put back."""
+    kept = os.environ.pop("DOCKER_HOST", None)
+    yield
+    os.environ.pop("DOCKER_HOST", None)
+    if kept is not None:
+        os.environ["DOCKER_HOST"] = kept
+
+
 class _Daemon:
     """A socket that answers like a docker daemon, and only like one."""
 
@@ -141,9 +152,9 @@ class _Daemon:
         return self.path
 
     async def stop(self):
-        os.environ.pop("DOCKER_HOST", None)
         self.server.close()
         await self.server.wait_closed()
+        shutil.rmtree(os.path.dirname(self.path), ignore_errors=True)
 
     async def _serve(self, reader, writer):
         line = await reader.readline()

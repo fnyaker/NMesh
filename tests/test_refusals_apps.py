@@ -1,4 +1,4 @@
-"""What the apps and the update path must refuse, each beside what they accept.
+"""What the apps must refuse, each beside what they accept.
 
 Every test here starts from a request that is valid in full and is accepted,
 then changes one thing and reads the refusal in what the node did, not in the
@@ -12,17 +12,17 @@ import ssl
 
 import pytest
 
-from src import pkg_dir, updater
 from src.app_auth import AppAuth
 from src.apps import fleet
 from src.apps import fleet_portainer as portainer
 from src.apps.fleet import FleetApp
 from src.crypto import CryptoIdentity
+from src.node import MeshNode
 from src.node_id import NodeID
 from src.webconsole import _generate_self_signed
+from tests.conftest import make_manager
 from tests.test_console_fleet import _make as _fleet_console
 from tests.test_console_fleet import _post
-from tests.test_release_mesh import _node, _tree
 from tests.test_webconsole import _login
 
 
@@ -111,7 +111,7 @@ class TestAWatchedAppInstallsItself:
     """The refusals of this pass mean nothing until it is seen installing."""
 
     async def _watched(self, *, auto=True, quorum=1, pinned=True):
-        node = _node()
+        node = MeshNode(transport_manager=make_manager())
         await node.publish_store_app("Sketchpad", "1.0.0",
                                      {"main.py": b"print(1)\n"})
         record_id = node.find_packages("sketch")[0]["id"]
@@ -139,57 +139,6 @@ class TestAWatchedAppInstallsItself:
             assert node.installed_list() == []
         finally:
             await node.stop()
-
-
-class TestWatchedNodeSoftwareInstallsItself:
-    """The same pass on the payload that replaces the node's own program: a
-    subscription widens none of the gates an unattended release goes through."""
-
-    async def _watched(self, tmp_path, monkeypatch, *, version="9.9.9",
-                       pinned_auto=True, quorum=1):
-        publisher, node = _node(), _node()
-        info = await publisher.publish_release(_tree(str(tmp_path), version))
-        node._packages = publisher._packages
-        # What the DHT would have carried across: the signed descriptor.
-        release = publisher._releases.get(info["release"])
-        node._dht_store.put(release["key"], release["release"])
-        for raw in publisher._package_records.values():
-            node._package_book.offer(
-                pkg_dir.parse_record(raw, node._identity.verify), raw)
-        record_id = node.find_packages("nmesh")[0]["id"]
-        node.trust_package_signer(record_id, auto=pinned_auto)
-        node.subscribe_package(record_id, auto=True, quorum=quorum)
-        installed = []
-
-        async def apply_files(files, version, **kwargs):
-            installed.append(version)
-            return {"applied": version, "restart_required": True}
-
-        monkeypatch.setattr(updater, "apply_files", apply_files)
-        node.set_restart_hook(lambda: True)
-        return publisher, node, installed
-
-    async def test_it_installs_what_a_key_pinned_for_it_signed(self, tmp_path,
-                                                               monkeypatch):
-        publisher, node, installed = await self._watched(tmp_path, monkeypatch)
-        try:
-            await node._subscribed_install_pass()
-            assert installed == ["9.9.9"]
-        finally:
-            await publisher.stop(); await node.stop()
-
-    @pytest.mark.parametrize("changed", [
-        {"pinned_auto": False}, {"quorum": 2}, {"version": "0.0.1"},
-    ], ids=["pinned for a person to press", "one party short", "older than ours"])
-    async def test_it_does_not_with_one_condition_missing(self, tmp_path,
-                                                          monkeypatch, changed):
-        publisher, node, installed = await self._watched(tmp_path, monkeypatch,
-                                                         **changed)
-        try:
-            await node._subscribed_install_pass()
-            assert installed == []
-        finally:
-            await publisher.stop(); await node.stop()
 
 
 # ---------------------------------------------------------------------------

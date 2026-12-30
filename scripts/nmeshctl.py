@@ -21,6 +21,11 @@ node gains tomorrow is a command tomorrow.
     nmeshctl fleet requests               # who is asking to manage this node
     nmeshctl fleet approve <id> --caps status,manage
     nmeshctl fleet grant <id> manage apps # what an operator may do here
+    nmeshctl update                       # look, show, ask, install, wait
+    nmeshctl update --file nmesh-0.5.0.json
+    nmeshctl update --all                 # every node this one manages, then this one
+    nmeshctl rollback                     # back to the previous version
+    nmeshctl keys add release-key.json    # accept one more signing key
     nmeshctl logout
 
 The session token is kept in ``~/.config/nmesh/ctl.json`` (0600). The console's
@@ -34,9 +39,11 @@ needed most.
 from __future__ import annotations
 
 import argparse
+import base64
 import getpass
 import hashlib
 import http.client
+import importlib.util
 import json
 import os
 import re
@@ -63,11 +70,21 @@ EXIT_OK, EXIT_FAILED, EXIT_USAGE, EXIT_SIGNED_OUT = 0, 1, 2, 3
 
 
 class CtlError(Exception):
-    """Something to say to the operator, and the code to leave with."""
+    """Something to say to the operator, and the code to leave with. ``kind``
+    is the node's own word for it, or ``unreachable``."""
 
-    def __init__(self, message: str, code: int = EXIT_FAILED) -> None:
+    def __init__(self, message: str, code: int = EXIT_FAILED, kind: str = "") -> None:
         super().__init__(message)
         self.code = code
+        self.kind = kind
+
+
+def _password(prompt: str) -> str:
+    try:
+        return getpass.getpass(prompt)
+    except EOFError:
+        raise CtlError("nobody to type the password: run this in a terminal",
+                       EXIT_USAGE) from None
 
 
 # ---------------------------------------------------------------------------
@@ -227,7 +244,8 @@ class Console:
             return response.status, document if isinstance(document, dict) else {
                 "result": document}
         except (OSError, socket.timeout, http.client.HTTPException) as exc:
-            raise CtlError(f"console unreachable at {self.url}: {exc}") from None
+            raise CtlError(f"console unreachable at {self.url}: {exc}",
+                           kind="unreachable") from None
         finally:
             connection.close()
 
@@ -305,7 +323,8 @@ def refused(reply: dict) -> CtlError:
     if isinstance(detail, dict) and detail.get("rejected"):
         message += "\n  " + "\n  ".join(str(item) for item in detail["rejected"])
     exit_code = EXIT_SIGNED_OUT if code == "unauthorized" else EXIT_FAILED
-    return CtlError(f"{code}: {message}", exit_code)
+    why = detail.get("why") if isinstance(detail, dict) else ""
+    return CtlError(f"{code}: {message}", exit_code, why or code)
 
 
 # ---------------------------------------------------------------------------
@@ -352,7 +371,7 @@ def connect(console: Console, target: dict, password: str | None = None) -> None
         return
     if password is None and not target.get("passwordless"):
         name = target.get("label") or target.get("pseudo") or target["id"][:12]
-        password = getpass.getpass(f"Console password of {name}: ")
+        password = _password(f"Console password of {name}: ")
     status, answer = console.request("POST", "/api/remote/connect",
                                      {"node": target["id"], "password": password},
                                      here=True)
@@ -520,7 +539,7 @@ def cmd_login(args) -> int:
     if args.password_stdin:
         password = sys.stdin.readline().rstrip("\n")
     else:
-        password = os.environ.get("NMESH_PASSWORD") or getpass.getpass(
+        password = os.environ.get("NMESH_PASSWORD") or _password(
             "Console password: ")
     console = Console(url, fingerprint=fingerprint)
     seconds = parse_duration(args.for_)
@@ -652,12 +671,420 @@ def cmd_remote(args) -> int:
     target = resolve_node(console, args.target)
     if args.action == "connect":
         connect(console, target, None if target.get("passwordless") else
-                getpass.getpass("Console password: "))
+                _password("Console password: "))
         print(f"ok  session open on {target['id']}")
     else:
         console.request("POST", "/api/remote/disconnect", {"node": target["id"]},
                         here=True)
         print(f"ok  session on {target['id']} handed back")
+    return EXIT_OK
+
+
+# -- versions -------------------------------------------------------------------
+#
+# One node at a time, through the restart. Nothing here decides anything: the
+# node checks the signatures and says what became of the version.
+
+UPDATE_POLL = 2.0
+UPDATE_PATIENCE = 2 * 3600.0    # liboqs compiled on a small machine, then a trial
+SEND_CHUNK = 12 * 1024          # what one frame carries (src/control/transfer.py)
+
+
+# What takes longer than the rest, on a node this console runs on.
+_SLOW = {"updates.check": 75.0, "releases.check": 45.0, "releases.apply": 1230.0}
+
+
+class Node:
+    """One node being updated: this console's, or one behind it."""
+
+    def __init__(self, console: Console, target: dict | None = None) -> None:
+        self.console, self.target, self._password = console, target, None
+        self.refusal = ""           # why the last `look` saw nothing
+        self.name = "this node"
+        if target is not None:      # two machines may go by one name
+            called = target.get("label") or target.get("pseudo")
+            self.name = (f"{called} ({target['id'][:8]})" if called
+                         else target["id"][:12])
+
+    def open(self) -> None:
+        """A session there. It ends with the node, so it is opened again after
+        a restart; the password is typed once and kept in this process only."""
+        if self.target is None:
+            return
+        self.console.node = None
+        if not self.target.get("passwordless") and self._password is None:
+            self._password = _password(f"Console password of {self.name}: ")
+        connect(self.console, {**self.target, "connected": False}, self._password)
+        self.console.node = self.target["id"]
+
+    def ask(self, op: str, **params) -> dict:
+        return run_operation(self.console, op, params, {"timeout": _SLOW.get(op, 15.0)},
+                             quiet=True) or {}
+
+    def has(self, module: str) -> bool:
+        return any(row.get("module") == module for row in catalogue(self.console))
+
+    def look(self, op: str, **params) -> dict | None:
+        """``ask`` during a restart: None while the node is not there."""
+        try:
+            try:
+                return self.ask(op, **params)
+            except CtlError as exc:
+                if exc.kind != "unauthorized" or self.target is None:
+                    raise
+                self.open()
+                return self.ask(op, **params)
+        except CtlError as exc:
+            if exc.code == EXIT_SIGNED_OUT and self.target is None:
+                raise
+            self.refusal = exc.kind
+            return None
+
+
+def _version(tag) -> str:
+    return str(tag or "").strip().removeprefix("v")
+
+
+def _confirm(question: str, yes: bool) -> bool:
+    if yes:
+        return True
+    if not sys.stdin.isatty():
+        raise CtlError("nobody to ask: say --yes", EXIT_USAGE)
+    return input(question + " [y/N] ").strip().lower() in ("y", "yes")
+
+
+def _wait_for(node: Node, wanted: str, run: str) -> None:
+    """Follow an installation to its end. Returns when ``wanted`` is proven,
+    raises with the reason when it is not."""
+    said, deadline = "", time.monotonic() + UPDATE_PATIENCE
+
+    def say(text: str) -> None:
+        nonlocal said
+        if text != said:
+            said = text
+            print(f"  {text}", flush=True)
+    while time.monotonic() < deadline:
+        state = node.look("updates.status")
+        if state is None:
+            if node.refusal == "not_found":     # it answers, as an older version
+                raise CtlError(f"{node.name} went back to the version it had: its "
+                               "log says why")
+            say("restarting…")
+        elif state.get("version") == wanted:
+            if state.get("state") == "proven":
+                return
+            say(f"{wanted} runs, on trial until it has proved itself…")
+        elif state.get("run") != run:
+            # It came back, and not on the version asked for: that is the end.
+            refused = [row.get("reason") for row in state.get("refused") or []
+                       if row.get("version") == wanted]
+            reason = state.get("reason") or (refused or [""])[0] or "it did not say why"
+            raise CtlError(f"{node.name} is on {state.get('version')}, not {wanted}: {reason}")
+        elif state.get("error"):
+            raise CtlError(f"{node.name}: {state['error'].get('reason')}")
+        else:
+            done = state.get("progress") or {}
+            say({"download": "downloading…", "install": "preparing the version…",
+                 "restart": "restarting…"}.get(state.get("busy"), "waiting…")
+                if not done.get("total") else
+                f"downloading… {done['done'] * 100 // done['total'] // 10 * 10} %")
+        time.sleep(UPDATE_POLL)
+    raise CtlError(f"{node.name} has not finished: see `nmeshctl updates status`")
+
+
+def _package_files(path: str) -> tuple:
+    """``(envelope, directory)`` for ``--file``: either of a release's two files."""
+    directory, name = os.path.split(os.path.abspath(path))
+    if name.endswith(".nmpkg"):
+        match = re.match(r"nmesh-(.+?)-(?:any|[a-z0-9_]+-[a-z0-9_]+)\.nmpkg\Z", name)
+        if match is None:
+            raise CtlError(f"{name}: give the release's .json file", EXIT_USAGE)
+        path = os.path.join(directory, f"nmesh-{match.group(1)}.json")
+    return path, directory
+
+
+def _read_file(path: str, limit: int) -> bytes:
+    try:
+        with open(path, "rb") as handle:
+            data = handle.read(limit + 1)
+    except OSError as exc:
+        raise CtlError(f"{path}: {exc.strerror or exc}") from None
+    if len(data) > limit:
+        raise CtlError(f"{path} is too large")
+    return data
+
+
+def _send(node: Node, part: str, data: bytes) -> dict:
+    answer: dict = {}
+    for at in range(0, max(1, len(data)), SEND_CHUNK):
+        chunk = data[at:at + SEND_CHUNK]
+        answer = node.ask("updates.send", part=part, at=at,
+                          data=base64.b64encode(chunk).decode("ascii"),
+                          last=at + len(chunk) >= len(data))
+    return answer
+
+
+def _send_package(node: Node, path: str) -> None:
+    envelope, directory = _package_files(path)
+    wants = _send(node, "envelope", _read_file(envelope, 48 * 1024))
+    name = f"nmesh-{wants['version']}-{wants['platform']}.nmpkg"
+    data = _read_file(os.path.join(directory, name), int(wants["size"]))
+    if hashlib.sha256(data).hexdigest() != wants["sha256"]:
+        raise CtlError(f"{name} is not the package that was signed")
+    print(f"sending {name}…", flush=True)
+    _send(node, "artifact", data)
+
+
+def _plain(text) -> str:
+    """What another node says, without what would drive this terminal."""
+    return "".join(c if c.isprintable() else " " for c in str(text))[:500]
+
+
+def _show_offer(node: Node, current: str, offer: dict) -> None:
+    print(_plain(f"{node.name}: {current} -> {offer['version']}  (from {offer.get('source')})"))
+    for signer in offer.get("signers") or []:
+        print(f"  signed by {_plain(signer.get('name') or signer['key_id'][:16])}"
+              + ("" if signer.get("accepted") else "  NOT ACCEPTED HERE"))
+    if not offer.get("signers"):
+        print("  signed by nobody")
+    for line in str(offer.get("notes") or "").splitlines():
+        print(f"  | {_plain(line)}")
+
+
+def _convert(node: Node, yes: bool) -> None:
+    """One restart turns an installation of the layout before into this one."""
+    print(f"{node.name} still has the older layout: it restarts once to change it.")
+    if not _confirm("Restart it now?", yes):
+        raise CtlError(f"{node.name} was not changed")
+    before = node.ask("updates.status")
+    _wait_for(node, before["version"], before["run"])       # no trial left open
+    node.ask("node.restart", confirm=True)
+    deadline = time.monotonic() + JOB_PATIENCE
+    while time.monotonic() < deadline:
+        time.sleep(UPDATE_POLL)
+        state = node.look("updates.status")
+        if state is not None and state.get("run") != before["run"]:
+            if state.get("blocked") == "old_layout":
+                break
+            return
+    raise CtlError(f"{node.name} kept the older layout: its log says why")
+
+
+def _update_old(node: Node, args) -> str:
+    """A node whose version has no ``updates`` yet: it follows its own rules,
+    and what it installs is taken from GitHub without a signature."""
+    if args.file:
+        raise CtlError(f"{node.name} is too old to take a file: update it once "
+                       "without --file")
+    found = node.ask("releases.check")
+    if found.get("error"):
+        raise CtlError(f"{node.name}: {found['error']}")
+    latest, wanted = found.get("latest"), _version(found.get("latest"))
+    print(f"{node.name} runs {found.get('current')}, which updates the old way: "
+          "from GitHub, with no signature to check.")
+    if not found.get("available"):
+        print(f"{node.name} is up to date")
+        return ""
+    print(f"{node.name}: {found.get('current')} -> {wanted}")
+    if args.check:
+        return ""
+    if found.get("can_apply") is False:
+        raise CtlError(f"{node.name}: {found.get('blocked')}")
+    if not _confirm("Install it?", args.yes or wanted in args.agreed):
+        raise CtlError(f"{node.name} was not updated")
+    args.agreed.add(wanted)
+    try:
+        node.ask("releases.apply", version=latest, confirm=True)
+    except CtlError as exc:
+        # Its answer may be lost with the node that gave it; the version tells.
+        if exc.kind not in ("unreachable", "unauthorized", "unavailable", "not_found"):
+            raise
+    print("  installed, restarting…", flush=True)
+    deadline = time.monotonic() + JOB_PATIENCE
+    while time.monotonic() < deadline:
+        time.sleep(UPDATE_POLL)
+        state = node.look("node.state")
+        if state is not None and _version(state.get("version")) == wanted:
+            if not node.has("updates"):
+                print("  it runs; that version proves itself without saying so")
+                return wanted
+            _wait_for(node, wanted, "")
+            return wanted
+    raise CtlError(f"{node.name} did not come back on {wanted}")
+
+
+def _update_one(node: Node, args) -> str:
+    """Update one node. The version it is on now, or ``""`` if none was newer."""
+    if not node.has("updates"):
+        return _update_old(node, args)
+    state = node.ask("updates.status")
+    if state.get("blocked") == "old_layout" and not args.check:
+        _convert(node, args.yes)
+        state = node.ask("updates.status")
+    if state.get("blocked") and not args.check:
+        raise CtlError(f"{node.name}: {state.get('blocked_reason')}", kind=state["blocked"])
+    if args.file:
+        try:
+            _send_package(node, args.file)
+        except CtlError as exc:
+            if exc.kind != "nothing":
+                raise
+            print(f"{node.name} is up to date ({state.get('version')})")
+            return ""           # with --all, the next may still want it
+        state = node.ask("updates.status")
+    else:
+        state = node.ask("updates.check")
+    offer = state.get("available")
+    if not offer:
+        print(f"{node.name} is up to date ({state.get('version')})")
+        return ""
+    _show_offer(node, state["version"], offer)
+    if offer.get("why") and offer["why"] != "unsigned":
+        print(f"  {offer.get('reason')}")
+    if args.check:
+        return ""
+    if not offer.get("can_install"):
+        raise CtlError(f"{node.name}: {offer.get('reason')}", kind=offer.get("why", ""))
+    if offer.get("unsigned") and not args.unsigned:
+        raise CtlError(f"{node.name}: {offer.get('reason')}. To install it all the "
+                       "same: --unsigned", kind="unsigned")
+    wanted = offer["version"]
+    if not _confirm(f"Install {wanted} and restart?", args.yes or wanted in args.agreed):
+        raise CtlError(f"{node.name} was not updated")
+    args.agreed.add(wanted)
+    node.ask("updates.install", version=wanted, confirm=True, unsigned=args.unsigned)
+    _wait_for(node, wanted, state["run"])
+    return wanted
+
+
+def cmd_update(args, node: Node) -> int:
+    args.agreed = set()
+    if not args.all:
+        wanted = _update_one(node, args)
+        if wanted:
+            print(f"ok  {node.name} runs {wanted}, and it has proved itself")
+        return EXIT_OK
+    rows, without = [], []
+    for row in targets(node.console):
+        caps = set(row.get("caps") or [])
+        if "full" in caps or {"manage", "govern"} <= caps:
+            rows.append(row)
+        elif "manage" in caps:
+            without.append(Node(node.console, row).name)
+    # This one last: it is the way to all the others.
+    waiting = [Node(Console(node.console.url, token=node.console.token,
+                            fingerprint=node.console.fingerprint), row)
+               for row in rows] + [node]
+    while waiting:
+        current = waiting[0]
+        try:
+            current.open()
+            wanted = _update_one(current, args)
+        except CtlError as exc:
+            left = ", ".join(entry.name for entry in waiting[1:])
+            raise CtlError(f"{exc}\nstopped there; not touched: {left or 'none'}",
+                           exc.code, exc.kind) from None
+        if wanted:
+            print(f"ok  {current.name} runs {wanted}, and it has proved itself")
+        waiting.pop(0)
+    if without:
+        raise CtlError("not updated, they did not grant govern: " + ", ".join(without))
+    return EXIT_OK
+
+
+def cmd_rollback(args, node: Node) -> int:
+    if not node.has("updates"):
+        raise CtlError(f"{node.name} is too old for this: its version goes back on "
+                       "its own only")
+    state = node.ask("updates.status")
+    if not state.get("can_rollback"):
+        raise CtlError(state.get("blocked_reason") or
+                       f"{node.name} has no version to go back to")
+    print(f"{node.name}: {state['version']} -> {state['previous']}")
+    if not _confirm("Go back and restart?", args.yes):
+        raise CtlError(f"{node.name} was not changed")
+    wanted = node.ask("updates.rollback", confirm=True)["version"]
+    deadline = time.monotonic() + JOB_PATIENCE
+    while time.monotonic() < deadline:
+        time.sleep(UPDATE_POLL)
+        after = node.look("updates.status")
+        if after is not None and after.get("run") != state["run"]:
+            if after.get("version") != wanted:
+                raise CtlError(f"{node.name} is still on {after.get('version')}: "
+                               f"{after.get('reason')}")
+            print(f"ok  {node.name} is back on {wanted}")
+            return EXIT_OK
+    raise CtlError(f"{node.name} did not come back in time")
+
+
+def _root_owned_prefix() -> str | None:
+    """The installation this file is part of, when it is root's and so are we.
+    What root runs is decided here, by root, and never through the console."""
+    tree = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+    holder = os.path.dirname(tree)
+    if os.path.basename(holder) != "versions" or os.geteuid() != 0:
+        return None
+    prefix = os.path.dirname(holder)
+    return prefix if os.stat(prefix).st_uid == 0 else None
+
+
+def _key_argument(text: str, name: str) -> tuple:
+    """``(hex, name)`` from a key typed out, or the file `keygen`'s line is in."""
+    if os.path.exists(text):
+        text = _read_file(text, 64 * 1024).decode("utf-8", "replace")
+    try:
+        found = json.loads(text)
+    except ValueError:
+        found = None
+    if isinstance(found, dict):
+        text, name = str(found.get("key")), name or str(found.get("name") or "")
+    if not name:
+        raise CtlError("whose key is it? say --name", EXIT_USAGE)
+    return "".join(text.split()), name
+
+
+def cmd_keys(args, node) -> int:
+    prefix = None if node is not None else _root_owned_prefix()
+    keys = None
+    if prefix is not None:
+        spec = importlib.util.spec_from_file_location("nmesh_release_keys", os.path.join(
+            os.path.dirname(os.path.dirname(os.path.realpath(__file__))),
+            "src", "release_keys.py"))
+        keys = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(keys)
+        path = os.path.join(prefix, "keys.json")
+    if args.action == "list":
+        rows = node.ask("updates.keys")["keys"] if keys is None else [
+            {"key_id": keys.key_id(key), "name": name, "from": "operator"}
+            for key, name in keys.release_package.load_keys(path).items()]
+        if args.json:
+            emit(rows, True)
+        else:
+            table(rows, (("key_id", "KEY"), ("name", "NAME"), ("from", "COMES WITH")))
+        return EXIT_OK
+    if not args.key:
+        raise CtlError(f"usage: nmeshctl keys {args.action} <key>", EXIT_USAGE)
+    if args.action == "add":
+        key, name = _key_argument(args.key, args.name or "")
+        shown = hashlib.sha256(bytes.fromhex(key)).hexdigest()[:40] \
+            if re.fullmatch("(?:[0-9a-fA-F]{2})+", key) else "?"
+        print(f"key {shown}  {name}\nWhat it signs may replace the program here.")
+    else:
+        key, name = args.key, ""
+    if not _confirm("Accept it?" if args.action == "add" else "Stop accepting it?",
+                    args.yes):
+        raise CtlError("nothing was changed")
+    if keys is None and args.action == "add":
+        node.ask("updates.trust", key=key, name=name, confirm=True)
+    elif keys is None:
+        node.ask("updates.untrust", key_id=key, confirm=True)
+    else:
+        try:
+            keys.add(path, keys.parse_key(key), name) if args.action == "add" \
+                else keys.remove(path, key)
+        except keys.KeyFileError as exc:
+            raise CtlError(str(exc)) from None
+    print("ok")
     return EXIT_OK
 
 
@@ -868,6 +1295,10 @@ WHY = {
     "refused": "The other machine refused. Ask for a new invitation.",
     "too_old": "The two machines run versions of NMesh that are too far apart. "
                "Update both, then try again.",
+    "refused_for_now": "The other machine refuses this one for a while: it sent too "
+                       "many messages that break the rules. Try again in half an "
+                       "hour, or have it cleared there: nmeshctl call "
+                       "trust.forgive '{\"node\": \"NODE\"}'",
     "failed": "That did not work. Look again at how things stand (nmeshctl "
               "members), then try again; the log says more: nmeshctl logs query",
     # Inviting.
@@ -1232,7 +1663,9 @@ def cmd_link(args, console: Console) -> int:
 
 FLEET_ACTIONS = ("requests", "approve", "deny", "operators", "grant", "revoke",
                  "managed", "request", "drop", "caps")
-COMMANDS = ("login", "logout", "status", "ops", "call", "remote", "fleet", "link")
+COMMANDS = ("login", "logout", "status", "ops", "call", "remote", "fleet",
+            "update", "rollback", "keys", "link")
+KEYS_ACTIONS = ("list", "add", "remove")
 NETWORK_ACTIONS = ("status", "create", "adopt", "rename", "leave")
 MEMBER_ACTIONS = ("list", "ban", "unban", "accept", "designate", "retire", "drop")
 # The role the node gives a row, for a reader.
@@ -1357,6 +1790,24 @@ def build_parser() -> argparse.ArgumentParser:
                        help="grant: take these away from what it holds")
     fleet.add_argument("--reason", help="deny: what to tell it")
     fleet.add_argument("--label", help="request: what to call that node here")
+
+    update = sub.add_parser("update", help="install the newest version and see it through")
+    update.add_argument("--check", action="store_true", help="look, change nothing")
+    update.add_argument("--file", metavar="F", help="from a release's file on this "
+                        "machine (its .json, with the .nmpkg beside it)")
+    update.add_argument("--yes", action="store_true", help="do not ask")
+    update.add_argument("--unsigned", action="store_true",
+                        help="accept a version nobody signed, where no key is accepted")
+    update.add_argument("--all", action="store_true",
+                        help="every node this one manages, one at a time, this one last")
+    back = sub.add_parser("rollback", help="go back to the previous version")
+    back.add_argument("--yes", action="store_true", help="do not ask")
+    keys = sub.add_parser("keys", help="whose signature may replace the program")
+    keys.add_argument("action", choices=KEYS_ACTIONS)
+    keys.add_argument("key", nargs="?", help="add: the key, or a file with it; "
+                                             "remove: its id")
+    keys.add_argument("--name", help="add: whose it is")
+    keys.add_argument("--yes", action="store_true", help="do not ask")
     return parser
 
 
@@ -1399,12 +1850,21 @@ def main(argv=None) -> int:
             return cmd_status(args)
         if args.command == "remote":
             return cmd_remote(args)
+        if args.command == "keys" and not args.node and _root_owned_prefix():
+            return cmd_keys(args, None)
         console = signed_in()
         if args.then and not args.node:
             raise CtlError("--then needs --node: the node to reach it through",
                            EXIT_USAGE)
+        versions = {"update": cmd_update, "rollback": cmd_rollback, "keys": cmd_keys}
         if args.node:
             target = resolve_node(console, args.node)
+            if args.command in versions:
+                if args.then or getattr(args, "all", False):
+                    raise CtlError("--then and --all do not go with this", EXIT_USAGE)
+                node = Node(console, target)
+                node.open()
+                return versions[args.command](args, node)
             connect(console, target)
             console.node = target["id"]
             if args.then:
@@ -1415,6 +1875,8 @@ def main(argv=None) -> int:
                     raise CtlError("reaching on through that node needs its "
                                    "full grant")
                 console.then = then
+        if args.command in versions:
+            return versions[args.command](args, Node(console))
         handlers = {"ops": cmd_ops, "call": cmd_call, "fleet": cmd_fleet,
                     "invite": cmd_invite, "join": cmd_join,
                     "network": cmd_network, "members": cmd_members,
@@ -1429,5 +1891,18 @@ def main(argv=None) -> int:
         return EXIT_FAILED
 
 
+def _run() -> int:
+    """`main`, for a shell: `nmeshctl ops | head` closes the pipe before the end,
+    which is the reader's right and no failure of ours."""
+    try:
+        code = main()
+        sys.stdout.flush()
+        return code
+    except BrokenPipeError:
+        # Python flushes stdout once more on its way out.
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        return EXIT_FAILED
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(_run())

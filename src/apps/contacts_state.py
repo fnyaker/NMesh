@@ -22,11 +22,12 @@ its rules: no sockets, no clock beyond a timestamp, no node.
 Every collection is hard-bounded. A book is one value of the node's per-app
 drawer (a quarter of a megabyte at most), so a book that no longer fits is
 refused rather than truncated; tombstones are kept to carry a deletion to the
-nodes that have not heard of it yet, and are the first thing to go when room is
-needed.
+nodes that have not heard of it yet, and go when room is needed — once everybody
+the book is shared with has heard.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import secrets
@@ -53,6 +54,9 @@ OFFER_TTL = 14 * 24 * 3600.0
 TOMBSTONE_TTL = 90 * 24 * 3600.0
 MAX_RESULTS = 200
 MAX_COUNTER = 1 << 40           # an entry's version cannot be pushed past this
+MAX_JUMP = 1000                 # how far ahead of what the owner holds an edit may be
+
+UID_PREFIX = "nmesh-"           # how an exported contact carries its id
 
 COLORS = ("blue", "green", "teal", "amber", "red", "purple", "pink", "gray")
 ROLES = ("read", "write")
@@ -152,6 +156,15 @@ def newer(candidate: dict, current: dict | None) -> bool:
     return tuple(candidate["v"]) > tuple(current["v"])
 
 
+def owner_prevails(candidate: dict, current: dict | None) -> bool:
+    """Does what the owner sent win over the copy held here?
+
+    The owner numbers, so a later number is its later word, whatever the version
+    says: a version is a counter any writer pushed up, and one pushed to
+    :data:`MAX_COUNTER` would otherwise never be passed again."""
+    return newer(candidate, current) or candidate["seq"] > current["seq"]
+
+
 def search_key(entry: dict) -> str:
     parts = [entry.get("name", "")] + [n.get("label", "") for n in entry.get("nodes", ())]
     return pseudo_mod.fold(" ".join(p for p in parts if p))
@@ -245,6 +258,8 @@ class ContactsState:
                 state = row.get("state") if row.get("state") in MEMBER_STATES else "offered"
                 members[node] = {"role": row["role"], "state": state,
                                  "tries": min(_count(row.get("tries")), 99)}
+                if _count(row.get("seen")):
+                    members[node]["seen"] = row["seen"]
         dirty = [c for c in (raw.get("dirty") if isinstance(raw.get("dirty"), list) else [])
                  if is_cid(c)][:MAX_ENTRIES]
         return {"id": book_id,
@@ -273,9 +288,11 @@ class ContactsState:
         self._write(_INDEX_KEY, {"books": list(self._books), "default": self.default,
                                  "offers": self._offers})
 
+    def _document(self, book_id: str) -> dict:
+        return {"meta": self._books[book_id], "entries": self._entries[book_id]}
+
     def _persist_book(self, book_id: str) -> bool:
-        doc = {"meta": self._books[book_id], "entries": self._entries[book_id]}
-        return self._write(BOOK_PREFIX + book_id, doc)
+        return self._write(BOOK_PREFIX + book_id, self._document(book_id))
 
     def _changed(self) -> None:
         self.version += 1
@@ -376,7 +393,9 @@ class ContactsState:
                 row.update(count=live, default=(book_id == self.default),
                            writable=meta["role"] in (OWNER, "write"),
                            shared=bool(meta["members"]) or meta["role"] != OWNER)
-                row.pop("dirty", None)
+                row["unsent"] = len(row.pop("dirty", ()))
+                for member in row["members"].values():
+                    member.pop("seen", None)
                 out.append(row)
             out.sort(key=lambda r: (not r["default"], r["name"].casefold()))
             return out
@@ -388,33 +407,50 @@ class ContactsState:
 
     # -- contacts ----------------------------------------------------------
 
-    def _store_entry(self, book_id: str, entry: dict) -> bool:
-        """Put ``entry`` in its book if it fits; the book is left as it was
-        when it does not."""
+    def _put(self, book_id: str, rows: list[dict]) -> int:
+        """Put ``rows`` in their book, in order, with one write to disk. Returns
+        how many went in: all of them, or the first ones that fit. The book is
+        left as it was for the rest."""
         entries = self._entries[book_id]
-        previous = entries.get(entry["id"])
-        if previous is None and len(entries) >= MAX_ENTRIES:
-            self._prune(book_id)
-            if len(entries) >= MAX_ENTRIES:
-                return False
-        entries[entry["id"]] = entry
-        if not self._persist_book(book_id):
-            if previous is None:
-                del entries[entry["id"]]
-            else:
-                entries[entry["id"]] = previous
-            return False
-        self._folded[(book_id, entry["id"])] = search_key(entry)
-        self._changed()
-        return True
+        before = dict(entries)
+        entries.update((row["id"], row) for row in rows)
+        over = len(entries) - MAX_ENTRIES
+        if over > 0:
+            self._prune(book_id, over)
+        stored = len(entries) <= MAX_ENTRIES
+        if stored and not self._persist_book(book_id):
+            stored = self._prune(book_id, MAX_ENTRIES) > 0 and self._persist_book(book_id)
+        if stored:
+            for row in rows:
+                self._folded[(book_id, row["id"])] = search_key(row)
+            for cid in [c for c in (*before, *(r["id"] for r in rows)) if c not in entries]:
+                self._folded.pop((book_id, cid), None)
+            self._changed()
+            return len(rows)
+        self._entries[book_id] = before
+        if len(rows) < 2:
+            return 0
+        half = len(rows) // 2
+        done = self._put(book_id, rows[:half])
+        return done if done < half else half + self._put(book_id, rows[half:])
 
-    def _prune(self, book_id: str) -> None:
-        """Make room: forget the tombstones that have had time to travel."""
-        entries = self._entries[book_id]
-        horizon = time.time() - TOMBSTONE_TTL
-        for cid in [c for c, e in entries.items() if e["del"] and e["t"] < horizon]:
-            del entries[cid]
-            self._folded.pop((book_id, cid), None)
+    def _prune(self, book_id: str, wanted: int) -> int:
+        """Forget up to ``wanted`` tombstones, the oldest first, and say how
+        many went. One that somebody has still to hear of stays until it is
+        :data:`TOMBSTONE_TTL` old: dropping it sooner would leave the contact on
+        that node for good."""
+        meta, entries = self._books[book_id], self._entries[book_id]
+        if meta["role"] == OWNER:
+            heard = min((m.get("seen", 0) for m in meta["members"].values()
+                         if m["state"] == "active"), default=MAX_COUNTER)
+        else:
+            heard = meta["synced"]
+        horizon, dirty = time.time() - TOMBSTONE_TTL, set(meta["dirty"])
+        gone = sorted((e for e in entries.values() if e["del"] and e["id"] not in dirty
+                       and (e["seq"] <= heard or e["t"] < horizon)), key=lambda e: e["seq"])
+        for entry in gone[:wanted]:
+            del entries[entry["id"]]
+        return min(len(gone), wanted)
 
     def _stamp(self, book_id: str, entry: dict, previous: dict | None) -> dict:
         meta = self._books[book_id]
@@ -452,7 +488,7 @@ class ContactsState:
                 return False, "empty"
             saved = (meta["seq"], list(meta["dirty"]))
             entry = self._stamp(book_id, entry, previous)
-            if not self._store_entry(book_id, entry):
+            if not self._put(book_id, [entry]):
                 meta["seq"], meta["dirty"] = saved
                 return False, "full"
             return True, json.loads(json.dumps(entry))
@@ -470,10 +506,82 @@ class ContactsState:
             saved = (meta["seq"], list(meta["dirty"]))
             tomb = clean_entry({"id": cid, "del": True})
             tomb = self._stamp(book_id, tomb, previous)
-            if not self._store_entry(book_id, tomb):
+            if not self._put(book_id, [tomb]):
                 meta["seq"], meta["dirty"] = saved
                 return False, "full"
             return True, None
+
+    def take_in(self, book_id: str, cards: list[dict]):
+        """Contacts from a file, each one once however often the file is read.
+
+        ``(True, {"added", "same", "differ", "full", "ids"})`` or ``(False,
+        why)``. A card is a contact already here when it carries its id, when it
+        was imported before, when it names the same node, or when it says the
+        same thing. What is here is kept: a file may fill in a missing name or
+        note, and **never changes which nodes a contact answers to** — a file
+        somebody sent would otherwise be a way to put their node under a name
+        this person already trusts. Those are counted in ``differ``."""
+        with self._lock:
+            meta = self._books.get(book_id)
+            if meta is None:
+                return False, "no_book"
+            if meta["role"] not in (OWNER, "write"):
+                return False, "read_only"
+            entries = self._entries[book_id]
+            by_node, by_words, used, times = {}, {}, set(), {}
+            for entry in entries.values():
+                if entry["del"]:
+                    continue
+                for node in entry["nodes"]:
+                    by_node.setdefault(node["id"], []).append(entry)
+                if not entry["nodes"]:
+                    by_words.setdefault((entry["name"], entry["note"]), []).append(entry)
+            rows, new, same, differ = [], set(), 0, 0
+            saved = (meta["seq"], list(meta["dirty"]))
+            for card in cards:
+                draft = clean_entry(dict(card, id="0" * 32))
+                if draft is None:
+                    continue
+                nodes = {n["id"] for n in draft["nodes"]}
+                uid = card.get("uid") if isinstance(card.get("uid"), str) else ""
+                own = uid[len(UID_PREFIX):] if uid.startswith(UID_PREFIX) else ""
+                said = uid or json.dumps([draft["name"], draft["note"], sorted(nodes)])
+                times[said] = times.get(said, 0) + 1
+                cid = own if own in entries else hashlib.sha256(json.dumps(
+                    [book_id, said, times[said]]).encode()).hexdigest()[:32]
+                held = entries.get(cid)
+                if held is None or held["del"]:
+                    alike = [e for n in draft["nodes"] for e in by_node.get(n["id"], ())]
+                    if not nodes:
+                        alike = by_words.get((draft["name"], draft["note"]), ())
+                    name = pseudo_mod.fold(draft["name"])
+                    held = min((e for e in alike if e["id"] not in used), default=held,
+                               key=lambda e: pseudo_mod.fold(e["name"]) != name)
+                if cid in used or cid in new:
+                    same += 1
+                elif held is None or held["del"]:
+                    draft["id"] = cid
+                    new.add(cid)
+                    rows.append(self._stamp(book_id, draft, held))
+                else:
+                    used.add(held["id"])
+                    fill = {k: draft[k] for k in ("name", "note") if draft[k] and not held[k]}
+                    if fill:
+                        rows.append(self._stamp(book_id, dict(held, **fill), held))
+                    if nodes - {n["id"] for n in held["nodes"]}:
+                        differ += 1
+                    else:
+                        same += 1
+            stored = self._put(book_id, rows) if rows else 0
+            for row in rows[stored:]:
+                if row["id"] not in saved[1] and row["id"] in meta["dirty"]:
+                    meta["dirty"].remove(row["id"])
+            if rows and stored < len(rows):
+                self._persist_book(book_id)
+            ids = [row["id"] for row in rows[:stored]]
+            added = sum(1 for cid in ids if cid in new)
+            return True, {"added": added, "same": same, "differ": differ,
+                          "full": len(new) - added, "ids": ids}
 
     def add_node(self, node: str, name: str = "", book_id: str = ""):
         """The one thing other apps ask: "this node is somebody I know".
@@ -567,7 +675,7 @@ class ContactsState:
 
     def node_ids(self) -> set:
         """Every node a screen of this app can name: the ones in a contact, and
-        the owner and members of each book."""
+        the owner and members of each book, and whoever offers one."""
         with self._lock:
             out = {n["id"] for entries in self._entries.values()
                    for e in entries.values() if not e["del"] for n in e["nodes"]}
@@ -575,6 +683,7 @@ class ContactsState:
                 out.update(meta["members"])
                 if meta.get("owner") and meta["owner"] != self.me:
                     out.add(meta["owner"])
+            out.update(offer["from"] for offer in self._offers)
             return out
 
     def search(self, query: str, limit: int = 50) -> list[dict]:
@@ -618,10 +727,8 @@ class ContactsState:
                 return False
             if node not in meta["members"] and len(meta["members"]) >= MAX_MEMBERS:
                 return False
-            previous = meta["members"].get(node)
-            meta["members"][node] = {"role": role,
-                                     "state": previous["state"] if previous else "offered",
-                                     "tries": 0 if not previous else previous.get("tries", 0)}
+            previous = meta["members"].get(node) or {"state": "offered", "tries": 0}
+            meta["members"][node] = dict(previous, role=role)
             self._persist_book(book_id)
             self._changed()
             return True
@@ -650,6 +757,18 @@ class ContactsState:
             self._persist_book(book_id)
             self._changed()
             return True
+
+    def note_seen(self, book_id: str, node: str, seq: int) -> None:
+        """A member asks for what came after ``seq``: it has everything up to
+        there, so what was deleted by then has been heard."""
+        with self._lock:
+            meta = self._books.get(book_id)
+            row = meta["members"].get(node) if meta else None
+            seq = min(seq, meta["seq"]) if row else 0
+            if row is not None:
+                # Kept in memory until the book is next written: forgetting it
+                # only makes a deletion wait for the next question.
+                row["seen"] = seq
 
     def note_try(self, book_id: str, node: str) -> int:
         with self._lock:
@@ -700,7 +819,7 @@ class ContactsState:
             return False
         with self._lock:
             self._expire_offers()
-            if book in self._books:
+            if book in self._books and not self._let_go(book):
                 return False
             same = [o for o in self._offers if o["from"] == sender and o["book"] == book]
             if same:
@@ -712,6 +831,13 @@ class ContactsState:
             self._persist_index()
             self._changed()
             return True
+
+    def _let_go(self, book_id: str) -> bool:
+        """Is this the copy an owner stopped sharing with this node, still under
+        the id it was shared by? Versions up to 0.4.124 left it so, and the id
+        is what a new invitation to the same book comes with."""
+        meta = self._books[book_id]
+        return meta["role"] == OWNER and not meta["members"]
 
     def take_offer(self, book: str, sender: str) -> dict | None:
         with self._lock:
@@ -726,8 +852,12 @@ class ContactsState:
     def accept_offer(self, offer: dict) -> bool:
         """Make the mirror an accepted invitation promised."""
         with self._lock:
-            if len(self._books) >= MAX_BOOKS or offer["book"] in self._books:
+            if len(self._books) >= MAX_BOOKS:
                 return False
+            if offer["book"] in self._books:
+                if not self._let_go(offer["book"]):
+                    return False
+                self._rename_id(offer["book"])
             meta = {"id": offer["book"], "name": offer["name"], "color": offer["color"],
                     "owner": offer["from"], "role": offer["role"], "members": {},
                     "seq": 0, "synced": 0, "created": time.time(), "dirty": []}
@@ -738,17 +868,40 @@ class ContactsState:
             self._changed()
             return True
 
-    def detach(self, book_id: str) -> bool:
-        """The owner let this node go: the copy stays, and becomes this node's."""
+    def detach(self, book_id: str) -> str:
+        """The owner let this node go: the copy stays, and becomes this node's,
+        **under an id of its own**. Keeping the shared one made every later
+        invitation to the same book look like a book already here. Returns the
+        new id, or ``""``."""
         with self._lock:
             meta = self._books.get(book_id)
             if meta is None or meta["role"] == OWNER:
-                return False
+                return ""
             meta.update(role=OWNER, owner=self.me, members={}, dirty=[],
                         seq=max((e["seq"] for e in self._entries[book_id].values()), default=0))
-            self._persist_book(book_id)
-            self._changed()
-            return True
+            return self._rename_id(book_id)
+
+    def _rename_id(self, book_id: str) -> str:
+        """Give a book nobody follows a new id. The old one leaves the disk
+        last: stopped halfway, the book is there twice rather than not at all."""
+        fresh = secrets.token_hex(16)
+        meta = self._books.pop(book_id)
+        meta["id"] = fresh
+        self._books[fresh] = meta
+        self._entries[fresh] = self._entries.pop(book_id)
+        for key in [k for k in self._folded if k[0] == book_id]:
+            self._folded[(fresh, key[1])] = self._folded.pop(key)
+        if self.default == book_id:
+            self.default = fresh
+        if self._persist_book(fresh):
+            self._persist_index()
+            if self._store is not None:
+                try:
+                    self._store.delete(BOOK_PREFIX + book_id)
+                except Exception:
+                    pass
+        self._changed()
+        return fresh
 
     def set_role(self, book_id: str, role: str) -> bool:
         with self._lock:
@@ -760,10 +913,6 @@ class ContactsState:
             self._changed()
             return True
 
-    def mirrors_of(self, owner: str) -> list[str]:
-        with self._lock:
-            return [b for b, m in self._books.items() if m["role"] != OWNER and m["owner"] == owner]
-
     def dirty_entries(self, book_id: str, limit: int) -> list[dict]:
         with self._lock:
             meta = self._books.get(book_id)
@@ -771,6 +920,14 @@ class ContactsState:
                 return []
             rows = [self._entries[book_id][c] for c in meta["dirty"] if c in self._entries[book_id]]
             return [json.loads(json.dumps(e)) for e in rows[:limit]]
+
+    def rotate_dirty(self, book_id: str, count: int) -> None:
+        """What was just offered goes behind the rest: edits the owner keeps
+        refusing must not stand in front of the others for ever."""
+        with self._lock:
+            meta = self._books.get(book_id)
+            if meta is not None and len(meta["dirty"]) > count:
+                meta["dirty"] = meta["dirty"][count:] + meta["dirty"][:count]
 
     def clear_dirty(self, book_id: str, cids) -> None:
         with self._lock:
@@ -780,6 +937,7 @@ class ContactsState:
             drop = set(cids)
             meta["dirty"] = [c for c in meta["dirty"] if c not in drop]
             self._persist_book(book_id)
+            self._changed()
 
     def mark_synced(self, book_id: str, seq: int) -> None:
         with self._lock:
@@ -791,42 +949,57 @@ class ContactsState:
     # -- merging what a peer sent ------------------------------------------
 
     def merge(self, book_id: str, entries, *, from_owner: bool, writer: str = "") -> list[str]:
-        """Fold peer entries into a book. Returns the ids that were taken.
+        """:meth:`fold`, for a caller that only wants the ids that were taken."""
+        return self.fold(book_id, entries, from_owner=from_owner, writer=writer)[0]
+
+    def fold(self, book_id: str, entries, *, from_owner: bool,
+             writer: str = "") -> tuple[list[str], list[str]]:
+        """Fold peer entries into a book: the ids that were taken, and those
+        that were **refused** — a contact there was no room for, or a version no
+        honest edit reaches. One that merely lost to what is held is in neither.
 
         ``from_owner`` is the direction: an owner's entries arrive with the
         sequence the owner gave them; a member's are stamped here, with the
         next sequence, because the owner is the only one who numbers."""
-        taken: list[str] = []
         with self._lock:
             meta = self._books.get(book_id)
             if meta is None:
-                return taken
+                return [], []
+            rows, refused, first_seq = {}, [], meta["seq"]
             for raw in entries[:MAX_ENTRIES] if isinstance(entries, list) else []:
                 entry = clean_entry(raw, keep_version=True)
-                if entry is None:
-                    continue
-                if not is_node(entry["v"][1]):
+                if entry is None or not is_node(entry["v"][1]):
                     continue
                 if not from_owner and entry["v"][1] != writer:
                     # A member writes under its own id and nobody else's.
                     continue
-                current = self._entries[book_id].get(entry["id"])
-                if not newer(entry, current):
+                current = rows.get(entry["id"]) or self._entries[book_id].get(entry["id"])
+                if from_owner:
+                    if not (newer if entry["id"] in meta["dirty"] else owner_prevails)(entry, current):
+                        continue
+                elif not newer(entry, current):
+                    continue
+                elif entry["id"] in rows or entry["v"][0] > MAX_JUMP + (current["v"][0] if current else 0):
+                    # An edit adds one. A counter far ahead of the one held is
+                    # somebody making theirs the last word for ever.
+                    refused.append(entry["id"])
                     continue
                 if meta["role"] == OWNER:
                     meta["seq"] += 1
                     entry["seq"] = meta["seq"]
-                if self._store_entry(book_id, entry):
-                    taken.append(entry["id"])
-                    if meta["role"] != OWNER and entry["id"] in meta["dirty"] and from_owner:
-                        # The owner's word on this contact came back to us; ours
-                        # either won (and the owner has it) or lost (and is gone).
-                        meta["dirty"].remove(entry["id"])
-                elif meta["role"] == OWNER:
-                    meta["seq"] -= 1
-            if taken:
+                rows[entry["id"]] = entry
+            listed = list(rows.values())
+            stored = self._put(book_id, listed) if listed else 0
+            taken = [row["id"] for row in listed[:stored]]
+            refused += [row["id"] for row in listed[stored:]]
+            if meta["role"] == OWNER:
+                meta["seq"] = first_seq + stored
+            elif from_owner and set(taken) & set(meta["dirty"]):
+                # The owner's word on this contact came back to us; ours
+                # either won (and the owner has it) or lost (and is gone).
+                meta["dirty"] = [c for c in meta["dirty"] if c not in taken]
                 self._persist_book(book_id)
-        return taken
+            return taken, refused
 
     def stats(self) -> dict:
         with self._lock:

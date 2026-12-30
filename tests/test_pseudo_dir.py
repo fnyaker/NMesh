@@ -16,7 +16,8 @@ from src.pseudo_dir import (
 from src.crypto import CryptoIdentity
 from src.metrics import LinkQuality
 from src.node_id import NodeID
-from src.node import MeshNode, PSEUDO_ANNOUNCE, DIR_STORE, DIR_FIND, DIR_FOUND, _QID_LEN
+from src.node import (MeshNode, _Peer, PSEUDO_ANNOUNCE, DIR_STORE, DIR_FIND,
+                      DIR_FOUND, _QID_LEN)
 from src.packet import Packet
 from tests.conftest import make_manager
 
@@ -273,10 +274,9 @@ class _FakePeer:
         self.last_rtt = None
         self.quality = LinkQuality()
 
-    def note_abuse(self) -> bool:
-        from src.node import _MAX_MALFORMED
-        self._malformed += 1
-        return self._malformed > _MAX_MALFORMED
+    cut = False
+    on_abuse = None
+    charge, note_abuse = _Peer.charge, _Peer.note_abuse
 
     async def send(self, pkt):
         self.sent.append(pkt)
@@ -426,11 +426,13 @@ class TestPlaneCeilings:
         from src.node import DIR_FIND, _QUERY_RATE_MAX
         node, peer = await _node_with_peer()
         payload = os.urandom(20) + os.urandom(8)
+        looked, look = [], node._pseudo_book.get
+        node._pseudo_book.get = lambda key: looked.append(key) or look(key)
         for _ in range(_QUERY_RATE_MAX + 200):
             await node._handle_dir_find(
                 peer, Packet.create(DIR_FIND, peer.authenticated_id.raw,
                                     node.id.raw, payload))
-        assert node._query_rate[node._rate_key(peer)][0] <= _QUERY_RATE_MAX
+        assert len(looked) == _QUERY_RATE_MAX
         await node.stop()
 
     async def test_store_is_rate_limited(self):
@@ -445,5 +447,5 @@ class TestPlaneCeilings:
             await node._handle_store(
                 peer, Packet.create(STORE, peer.authenticated_id.raw,
                                     node.id.raw, content_key(value) + value))
-        assert len(node._dht_store) <= _STORE_RATE_MAX
+        assert len(node._dht_store) == _STORE_RATE_MAX
         await node.stop()

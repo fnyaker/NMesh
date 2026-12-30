@@ -1,4 +1,4 @@
-"""What the Network section decides, run as the browser runs it but without one:
+"""What the pages about the network decide, run as the browser runs it but without one:
 the whole of `webassets/network.py` over stand-in elements and a node that
 answers what each case needs. `test_console_network.py` drives the real pages.
 """
@@ -36,7 +36,9 @@ const shortId = (id) => String(id).slice(0, 4);
 const setHTML = (id, html) => { $(id).innerHTML = html; };
 const setMessage = (id, text, bad) => { $(id).textContent = text; $(id).bad = !!bad; };
 const paintLive = (id, _shape, html) => setHTML(id, html());
-const paintFirstRun = () => {};
+const paintHome = () => {}, paintAdd = () => {};
+const refusalText = (reply) => reply.error || "";
+const SCREENS = {};
 const paintPager = () => {};
 const badge = (text) => "[" + text + "]";
 const qrHTML = (svg) => svg;
@@ -45,7 +47,7 @@ const debounce = (run) => run;
 const toast = (text) => toasts.push(text);
 const tick = () => {};
 const withBusy = (_, run) => run();
-const confirmAction = async (what) => { asked.push(what); return AGREE; };
+const confirmHere = async (what) => { asked.push(what); return AGREE; };
 const isStale = () => false;
 const EVENTS = {on(){}}, PALETTE = {add(){}};
 const ROUTER = {section:"", sub:"", go: (...where) => went.push(where.join("/"))};
@@ -253,6 +255,9 @@ def test_an_address_nobody_checked_is_said():
     (_net(), {}, None),
     ({"adopted": False, "offers": []}, {"standing": "none"}, "net.bar_none"),
     ({"adopted": False, "offers": []}, {"standing": "member"}, None),
+    ({"adopted": False, "offers": []}, {"standing": "expired"}, "net.bar_v1_expired"),
+    # A page that could not read it says nothing of it.
+    (None, {"standing": "none"}, None),
     ({"adopted": False, "offers": [{"net": "aa"}]}, {}, "net.bar_choose"),
     (_net(banned=True), {}, "net.bar_banned"),
     (_net(membership=None), {}, "net.bar_expired"),
@@ -263,6 +268,52 @@ def test_the_bar_speaks_only_when_something_is_wrong(net, trust, says):
     out = _run(f"return netNotice({json.dumps(net)}, {json.dumps(trust)});")
     assert (out["out"] or {}).get("head", "").startswith(says or "") \
         and bool(out["out"]) is bool(says)
+
+
+def test_a_machine_from_before_is_told_to_update():
+    out = _run("await loadNet(); return [NET_OLD, netNotice(NET, {standing:'none'}).go,"
+               " netNotice(NET, {standing:'member'})];")
+    assert out["out"] == [True, "update", None]
+    assert out["els"]["net-loading"]["text"] == "net.too_old"
+    assert out["els"]["net-line"]["hidden"] and out["els"]["net-v1"]["hidden"] is False
+
+
+@pytest.mark.parametrize("section, hidden", [("home", True), ("machines", True), ("apps", False)])
+def test_the_bar_does_not_repeat_the_page_under_it(section, hidden):
+    out = _run(f"ROUTER.section = '{section}'; await loadNet();",
+               members__status=[_ok(adopted=False, offers=[])])
+    assert out["els"]["standing-bar"]["hidden"] is hidden
+
+
+@pytest.mark.parametrize("net, says", [
+    (_net(), "net.see"), ({"adopted": False, "offers": [{"net": "aa"}]}, "console.home_choose"),
+    ({"adopted": False, "offers": []}, "net.create")])
+def test_the_way_from_the_list_to_the_network_says_what_is_there(net, says):
+    els = _run("await loadNet();", members__status=[_ok(**net)])["els"]
+    assert els["net-line-go"]["text"] == says
+
+
+@pytest.mark.parametrize("net, says, asking", [
+    (_net(counts={"members": 3}), "3 machine", False),
+    (_net(unrecognised=[{"key": "c" * 64}]), "0 machine", True),
+    # Whoever may not let them in is not told of them.
+    (_net(may_invite=False, unrecognised=[{"key": "c" * 64}]), "0 machine", False),
+    ({"adopted": False, "offers": [{"net": "aa"}]}, "net.bar_choose", False),
+    ({"adopted": False, "offers": [], "other_root": "ab" * 20}, "net.elsewhere", False),
+    ({"adopted": False, "offers": []}, "net.bar_none", False)])
+def test_the_list_of_machines_says_which_network_this_is(net, says, asking):
+    els = _run("await loadNet();", members__status=[_ok(**net)])["els"]
+    assert els["net-line"]["hidden"] is False
+    assert els["net-line-what"]["text"] == says
+    assert els["net-line-asking"]["hidden"] is not asking
+
+
+def test_a_machine_of_version_1_is_not_said_to_be_in_no_network():
+    els = _run("await loadNet();", members__status=[
+        _ok(adopted=False, offers=[], other_root="ab" * 20)])["els"]
+    assert els["invite-none-title"]["text"] == "net.elsewhere"
+    assert "net.elsewhere_text" in els["invite-none-text"]["text"]
+    assert els["invite-create"]["hidden"] is True
 
 
 def test_who_may_do_what_is_what_the_page_offers():
@@ -430,9 +481,9 @@ def test_an_address_is_sent_as_it_was_written_and_never_with_the_local_one():
         params = next(p for op, p in out["calls"] if op == "invite.create")
         assert params.get("addresses") == sent
     assert out["els"]["invite-problem-text"]["text"].startswith("invite.why.address")
-    assert "invite.address_warning" in network.HTML
-    advanced = network.HTML.index('<details id="invite-advanced">')
-    assert advanced < network.HTML.index('id="invite-address"')
+    assert "invite.address_warning" in network.INVITE_HTML
+    advanced = network.INVITE_HTML.index('<details id="invite-advanced">')
+    assert advanced < network.INVITE_HTML.index('id="invite-address"')
 
 
 @pytest.mark.parametrize("why, says", [

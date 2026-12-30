@@ -431,9 +431,9 @@ td.tight{width:1%;white-space:nowrap}
 tbody tr[data-clickable]{cursor:pointer}
 
 /* -- key/value lists ----------------------------------------------------- */
-.kv{display:grid;grid-template-columns:minmax(120px,auto) minmax(0,1fr);gap:var(--s-2) var(--s-4);
+.kv{display:grid;grid-template-columns:fit-content(60%) minmax(0,1fr);gap:var(--s-2) var(--s-4);
   font-size:var(--fs-sm);align-items:baseline}
-.kv dt{color:var(--text-muted)}
+.kv dt{min-width:min(120px,100%);color:var(--text-muted)}
 .kv dd{margin:0;min-width:0;overflow-wrap:anywhere}
 
 /* -- empty, loading, error ----------------------------------------------- */
@@ -527,6 +527,7 @@ progress.meter.crit::-moz-progress-bar{background:var(--danger)}
 .menu button.item[disabled]:hover{background:transparent}
 /* Why an item is unavailable, under the item — a disabled control that does not
    say what would enable it is a dead end. */
+.confirm-on{margin-top:var(--s-3);font-weight:620;overflow-wrap:anywhere}
 .menu .menu-note{margin:0;padding:0 var(--s-3) var(--s-2);
   font-size:var(--fs-xs);color:var(--text-muted)}
 .menu .sep{height:1px;background:var(--border);margin:var(--s-1) var(--s-2)}
@@ -903,11 +904,11 @@ def ctx_bar(leave: bool = True) -> str:
     place a context is changed on purpose."""
     return """
     <div id="ctx-bar" class="ctx-bar" role="status" hidden>
-      <span>Managing <b id="ctx-label"></b></span>
+      <span><span data-i18n="ui.you_are_acting_on">You are acting on:</span> <b id="ctx-label"></b></span>
       <span id="ctx-id" class="mono tiny"></span>
       <span id="ctx-note" class="ctx-note"></span>
       <span id="ctx-trouble" class="ctx-trouble" hidden data-i18n="ui.not_answering">not answering</span>
-""" + ('      <button id="ctx-leave" class="sm" data-i18n="ui.back_to_this_node">Back to this node</button>\n'
+""" + ('      <button id="ctx-leave" class="sm" data-i18n="ui.back_to_this_node">Back to this machine</button>\n'
        if leave else "") + """    </div>
 """
 
@@ -964,7 +965,7 @@ const $ = (id) => document.getElementById(id);
 const $$ = (selector, root) => Array.from((root || document).querySelectorAll(selector));
 const esc = (value) => String(value == null ? "" : value).replace(/[&<>"']/g,
   (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-const shortId = (id) => id ? id.slice(0, 6) + "…" + id.slice(-4) : "unknown";
+const shortId = (id) => id ? String(id).slice(0, 6) + "…" + String(id).slice(-4) : t("ui.unknown");
 // A pseudo is a label somebody chose, not an identity: two nodes may wear the
 // same one, and a lookalike costs an attacker nothing to register. So the id
 // always travels with it — never a name on its own.
@@ -989,6 +990,37 @@ const t = (key, params) => {
     (whole, name) => Object.prototype.hasOwnProperty.call(values, name)
       ? String(values[name]) : whole);
 };
+// What the node says in English, it also names: `said` beside a row, `cause` in
+// a refusal (`src/control/said.py`). A page says what it knows the name of, and
+// shows the node's own words for the rest — a node of another version, or an app
+// somebody else wrote.
+const wordsOr = (key, otherwise, params) =>
+  Object.prototype.hasOwnProperty.call(STRINGS, key) ? t(key, params) : String(otherwise || "");
+// A name the node gives for reading (`send buffer`, `cert-renewal`), as the end
+// of a key.
+const keyPart = (name) => String(name).toLowerCase().replace(/[^a-z0-9]+/g, "_");
+const nameAndValue = (name, value) => t("ui.name_and_value", {name, value});
+// "" when it has no name, or when a sentence inside it has none: half a
+// translation is not one.
+function causeText(said){
+  if(!said || typeof said !== "object" || typeof said.cause !== "string") return "";
+  const values = {};
+  for(const [name, value] of Object.entries(said.with || {}).slice(0, 8)){
+    if(value && typeof value === "object"){
+      values[name] = causeText(value);
+      if(!values[name]) return "";
+    }else values[name] = name === "setting" ? settingName(value) : value;
+  }
+  const text = wordsOr("cause." + said.cause, "", values);
+  return text && said.setting ? nameAndValue(settingName(said.setting), text) : text;
+}
+const settingName = (name) => name === "language" ? t("language.label")
+  : wordsOr("setting." + name, String(name).replace(/_/g, " "));
+const saidIn = (row, field) => causeText(((row || {}).said || {})[field]) ||
+  String((row || {})[field] == null ? "" : row[field]);
+// A list of lines, or a map of field -> why, each beside its name.
+const saidLines = (document, key) => ((document || {})[key] || []).map((line, at) =>
+  causeText(((document || {})[key + "_said"] || [])[at]) || String(line));
 // Markup carries its words as data: data-i18n="key" for the text,
 // data-i18n-attr="title:key;placeholder:key" for attributes. One pass names
 // every static sentence of a page; what JS builds calls t() itself.
@@ -1067,11 +1099,8 @@ const ICONS = {
   star:       '<path d="m12 3.5 2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.8-5.2 2.8 1-5.8-4.3-4.1 5.9-.9Z"/>',
   share:      '<circle cx="6" cy="12" r="2.6"/><circle cx="18" cy="6" r="2.6"/><circle cx="18" cy="18" r="2.6"/><path d="m8.3 10.8 7.4-3.6M8.3 13.2l7.4 3.6"/>',
   download:   '<path d="M12 4v11M7 11l5 5 5-5M5 20h14"/>',
-  upload:     '<path d="M12 16V5M7 9l5-5 5 5M5 20h14"/>',
   book:       '<path d="M5 4.5A1.5 1.5 0 0 1 6.5 3H19v16H6.5A1.5 1.5 0 0 0 5 20.5ZM5 20.5A1.5 1.5 0 0 0 6.5 22H19v-3"/>',
   userAdd:    '<circle cx="10" cy="8" r="3.6"/><path d="M3.5 20a6.5 6.5 0 0 1 12-3.4M18 13v6M15 16h6"/>',
-  users:      '<circle cx="9" cy="8.5" r="3.2"/><path d="M3 19.5a6 6 0 0 1 12 0M16 5.5a3.2 3.2 0 0 1 0 6M18 14.4a6 6 0 0 1 3 5.1"/>',
-  lock:       '<rect x="5" y="10.5" width="14" height="10" rx="2"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/>',
   mic:        '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3"/>',
   play:       '<path d="M7 4.5v15l12-7.5Z"/>',
   pause:      '<path d="M8 5v14M16 5v14"/>',
@@ -1112,21 +1141,28 @@ function plural(count, word){
 function fmtNum(value){
   return value == null ? "—" : Number(value).toLocaleString(undefined, {maximumFractionDigits:1});
 }
+// A number with its unit as the reader's language writes it: `2d` is `2j` in
+// French and `2 д` in Russian.
+function fmtUnit(value, unit, unitDisplay){
+  try{ return new Intl.NumberFormat(LANG, {style: "unit", unit, unitDisplay: unitDisplay || "narrow",
+    maximumFractionDigits: 1}).format(value); }
+  catch(_){ return value + " " + unit; }
+}
 function fmtDuration(value){
   let seconds = Math.max(0, Math.floor(value || 0));
   const days = Math.floor(seconds / 86400); seconds %= 86400;
   const hours = Math.floor(seconds / 3600); seconds %= 3600;
   const minutes = Math.floor(seconds / 60);
-  if(days) return days + "d " + hours + "h";
-  if(hours) return hours + "h " + minutes + "m";
-  if(minutes) return minutes + "m";
-  return Math.max(0, Math.floor(value || 0)) + "s";
+  if(days) return fmtUnit(days, "day") + " " + fmtUnit(hours, "hour");
+  if(hours) return fmtUnit(hours, "hour") + " " + fmtUnit(minutes, "minute");
+  if(minutes) return fmtUnit(minutes, "minute");
+  return fmtUnit(Math.max(0, Math.floor(value || 0)), "second");
 }
 function fmtAgo(seconds){
   if(seconds == null) return "—";
   seconds = Math.max(0, Math.floor(seconds));
-  if(seconds < 45) return "just now";
-  return fmtDuration(seconds) + " ago";
+  if(seconds < 45) return t("ui.just_now");
+  return t("ui.ago", {duration: fmtDuration(seconds)});
 }
 function fmtTime(epochSeconds){
   try{ return new Date(epochSeconds * 1000).toLocaleTimeString(); }
@@ -1174,7 +1210,7 @@ const local = (path) => ALWAYS_HERE.some((prefix) => path.startsWith(prefix)) ||
 // Thrown rather than returned: every caller already has a catch, and the one
 // thing none of them should do is paint it.
 class StaleContext extends Error {
-  constructor(){ super("the node being managed changed"); this.stale = true; }
+  constructor(){ super("stale"); this.stale = true; }
 }
 const isStale = (error) => !!(error && error.stale);
 
@@ -1192,6 +1228,9 @@ const CONTEXT = {
   listeners: [],
 
   get remote(){ return !!this.node; },
+  // The machine the controls on this page act on, as a sentence names it. The
+  // id goes with the name: two machines may wear the same one.
+  get name(){ return this.node ? nodeLabel(this.node, this.label) : t("ui.this_machine"); },
 
   // Remembered for this tab only — never localStorage. It is the same lifetime
   // as the session token it travels with, and a context that outlived the tab
@@ -1219,7 +1258,11 @@ const CONTEXT = {
     // Nothing becomes reachable because a link said so.
     try{
       const asked = new URLSearchParams(location.search).get("node") || "";
-      if(/^[0-9a-f]{40}$/.test(asked)){
+      const known = this.stored();
+      // What this tab already learned about that same machine is kept: a page
+      // that reloads on every switch would otherwise learn it, reload, forget
+      // it and learn it again for ever.
+      if(/^[0-9a-f]{40}$/.test(asked) && !(known && known.node === asked)){
         this.node = asked;
         this.label = "";
         this.caps = [];
@@ -1228,7 +1271,7 @@ const CONTEXT = {
       }
     }catch(_){}
     try{
-      const stored = JSON.parse(sessionStorage.getItem("nmesh_context") || "null");
+      const stored = this.stored();
       if(stored && /^[0-9a-f]{40}$/.test(stored.node || "")){
         this.node = stored.node;
         this.label = typeof stored.label === "string" ? stored.label : "";
@@ -1239,6 +1282,35 @@ const CONTEXT = {
     return this.node;
   },
 
+  stored(){
+    try{ return JSON.parse(sessionStorage.getItem("nmesh_context") || "null"); }
+    catch(_){ return null; }
+  },
+
+  // A page about another machine is another page: whatever it was showing —
+  // conversations, a list, a half-typed message — is the last one's. Only the
+  // console resets itself (`data-ctx-stays`); every other page is loaded again,
+  // so none of them has to know what it was holding.
+  //
+  // False where the switch could not be written down: the page would come back
+  // as it was, find the same difference, and load itself again for ever.
+  renew(){
+    if(!document.body || document.body.dataset.ctxStays !== undefined) return false;
+    const kept = this.stored() || {};
+    if((kept.node || "") !== this.node ||
+       (this.node && (kept.caps || []).join() !== this.caps.join())) return false;
+    try{
+      const here = new URL(location.href);
+      if(here.searchParams.has("node")){
+        if(this.node) here.searchParams.set("node", this.node);
+        else here.searchParams.delete("node");
+        history.replaceState(null, "", here.href);
+      }
+      location.reload();
+    }catch(_){ return false; }
+    return true;
+  },
+
   set(node, label, caps){
     this.node = /^[0-9a-f]{40}$/.test(node || "") ? node : "";
     this.label = this.node ? (label || "") : "";
@@ -1246,6 +1318,7 @@ const CONTEXT = {
     this.epoch += 1;
     this.save();
     this.paint();
+    if(this.renew()) return;
     this.listeners.forEach((fn) => { try{ fn(this); }catch(_){} });
     // Everything anybody was holding has just been dropped, so this is the
     // moment to start again — and it happens here, for every page, rather than
@@ -1280,9 +1353,21 @@ const CONTEXT = {
 
   lost(reason){
     if(!this.node) return;
-    const name = this.label || shortId(this.node);
+    const said = t("ui.is_no_longer_reachable_back_on_this", {name: this.name});
+    // Kept for the page that is about to replace this one, which is the only
+    // one anybody will read it on.
+    try{ sessionStorage.setItem("nmesh_said", JSON.stringify([said, String(reason || "")])); }
+    catch(_){}
     this.set("", "");
-    toast(t("ui.is_no_longer_reachable_back_on_this", {name}), "warn", reason);
+    if(document.body.dataset.ctxStays !== undefined) this.saySaid();
+  },
+  saySaid(){
+    let said = null;
+    try{
+      said = JSON.parse(sessionStorage.getItem("nmesh_said") || "null");
+      sessionStorage.removeItem("nmesh_said");
+    }catch(_){}
+    if(Array.isArray(said)) toast(said[0], "warn", said[1]);
   },
 
   // Hand the remote session back and return to this node. The local console
@@ -1377,7 +1462,7 @@ async function api(path, method, body, options){
     // same bug the control plane fixed by never letting a remote refusal
     // travel as a status (`Docs/Architecture/control-plane.md`).
     if(!here && CONTEXT.node){
-      CONTEXT.lost("that node asked for its password again");
+      CONTEXT.lost(t("ui.it_asks_for_its_password_again"));
       throw new StaleContext();
     }
     SESSION.clear(); SESSION.onLost(); throw new Error("unauthorized");
@@ -1391,6 +1476,8 @@ async function api(path, method, body, options){
 async function apiJson(path, method, body, options){
   const response = await api(path, method, body, options);
   const data = await response.json().catch(() => ({}));
+  if(!response.ok && data && data.error && data.cause)
+    data.error = causeText(data) || data.error;
   return {ok: response.ok, status: response.status, data};
 }
 
@@ -1512,12 +1599,16 @@ const FEED = {
   held: {},
   reloading: false,
 
-  // A node whose build changed under an open page. Reloaded once, and only
-  // once: a reload loop is worse than a stale page, and this is the one place
-  // that can start one.
+  // The machine serving this page changed its build under it. Reloaded once per
+  // build, and only once: where the page that comes back is still the old one,
+  // loading it again would never end.
   agrees(data){
     if(this.reloading) return false;
     if(!data.build || !BUILD || data.build === BUILD) return true;
+    try{
+      if(sessionStorage.getItem("nmesh_reloaded_for") === String(data.build)) return true;
+      sessionStorage.setItem("nmesh_reloaded_for", String(data.build));
+    }catch(_){ return true; }
     this.reloading = true;
     toast(t("ui.this_node_was_updated_reloading"), "warn");
     setTimeout(() => location.reload(), 400);
@@ -1535,7 +1626,9 @@ const FEED = {
     const answer = await apiJson(path + "?" + query.toString());
     if(!answer.ok || !answer.data || typeof answer.data !== "object") return null;
     const data = answer.data;
-    if(!this.agrees(data)) return null;
+    // The page came from this machine. What version another one runs says
+    // nothing about it, and reloading would not change it either.
+    if((!CONTEXT.node || local(path)) && !this.agrees(data)) return null;
     if(data.proto !== 2 || !data.sections){
       // A node that does not speak this shape answered the flat one. Keep
       // working against it — that is the whole point of a version number.
@@ -1595,25 +1688,89 @@ async function copyText(text){
 // Destructive actions ask first, in the page rather than through window.confirm:
 // it can be styled, it says what will actually happen, and it cannot be
 // suppressed by a browser that has decided the page asks too often.
+let QUESTION = null;                       // settles the question being asked
 function confirmAction(options){
   const dialog = $("confirm-dialog");
   return new Promise((resolve) => {
     if(!dialog){ resolve(false); return; }
-    $("confirm-title").textContent = options.title || "Are you sure?";
-    $("confirm-body").innerHTML = options.body || "";
+    if(QUESTION) QUESTION();
+    // `lines` are sentences and are written as text; `body` is markup, for a
+    // page that escaped what it put in it. The machine is named whenever it is
+    // not the one serving the page, whoever asks.
+    const machine = options.machine || (CONTEXT.node ? CONTEXT.name : "");
+    const at = CONTEXT.epoch;
+    $("confirm-title").textContent = options.title || t("ui.are_you_sure");
+    $("confirm-body").innerHTML = (options.body || "") +
+      (options.lines || []).filter(Boolean).map((line) =>
+        '<p class="muted small">' + esc(line) + "</p>").join("") +
+      (machine ? '<p class="confirm-on">' + esc(t("ui.on_machine", {name: machine})) +
+        "</p>" : "");
     const ok = $("confirm-ok");
-    ok.textContent = options.confirmLabel || "Confirm";
+    ok.textContent = options.confirmLabel || t("common.confirm");
     ok.className = options.danger ? "danger solid" : "primary";
     let answer = false;
     const accept = () => { answer = true; dialog.close(); };
-    ok.addEventListener("click", accept, {once:true});
-    dialog.addEventListener("close", () => {
+    const settle = () => {
+      QUESTION = null;
       ok.removeEventListener("click", accept);
-      resolve(answer);
-    }, {once:true});
-    dialog.showModal();
+      dialog.removeEventListener("close", closed);
+      // The question was about the machine on screen when it was asked. A yes
+      // given after the page moved to another one is not an answer about it.
+      resolve(answer && CONTEXT.epoch === at);
+    };
+    // `close` arrives in a later task. While the dialog is open it is the end of
+    // the question before this one, and answers nothing here.
+    const closed = () => { if(!dialog.open) settle(); };
+    ok.addEventListener("click", accept);
+    dialog.addEventListener("close", closed);
+    QUESTION = settle;
+    if(!dialog.open) dialog.showModal();
   });
 }
+
+// ---- a machine that went away on purpose --------------------------------------
+// After a restart or an installed update there is nothing to read for a while,
+// and "reload in a moment" asks a person to guess when. So the page asks, and
+// comes back by itself: this one is loaded again, another machine's is read
+// again (`back`). `gone` is what the state said before it left.
+const RETURNING = {
+  EVERY: 2000, FOR: 240000, run: 0,
+  // The same machine, running since after it was told to go.
+  isBack(gone, state, waited){
+    if(!state || typeof state !== "object") return false;
+    if(gone.version && state.version && state.version !== gone.version) return true;
+    return Number(state.uptime) < Math.min(Number(gone.uptime) || Infinity, waited + 5);
+  },
+  async ask(){
+    if(CONTEXT.node){
+      const reply = await CHANNEL.frame("node.state");
+      return reply.ok ? reply.result : null;
+    }
+    const response = await fetch(CONTROL_PATH, {method:"POST",
+      headers:{"Content-Type":"application/json",
+               ...(TOKEN ? {Authorization:"Bearer " + TOKEN} : {})},
+      body: JSON.stringify({v:1, id:"back", op:"node.state", params:{}})});
+    // It answers, and wants its password again: it is back.
+    if(response.status === 401) return {uptime:-1};
+    const reply = await response.json();
+    return reply.ok ? reply.result : null;
+  },
+  async wait(gone, back, lasts){
+    const turn = ++this.run, at = CONTEXT.epoch, since = Date.now();
+    while(Date.now() - since < (lasts || this.FOR)){
+      await new Promise((wake) => setTimeout(wake, this.EVERY));
+      if(turn !== this.run || CONTEXT.epoch !== at) return false;
+      let state = null;
+      try{ state = await this.ask(); }catch(_){}
+      if(turn !== this.run || CONTEXT.epoch !== at) return false;
+      if(!this.isBack(gone || {}, state, (Date.now() - since) / 1000)) continue;
+      if(CONTEXT.node) back(true); else location.reload();
+      return true;
+    }
+    back(false);
+    return false;
+  },
+};
 
 // ---- opening another part of the product -----------------------------------
 // A link from one app to another is not a navigation *away*: whoever clicked it
@@ -1678,11 +1835,11 @@ function openLinked(rawUrl, name){
   if(OPEN.effective() === "tab"){ window.open(url, "_blank", "noopener"); return; }
   const width = Math.min(760, Math.max(420, Math.round(screen.availWidth * 0.5)));
   const height = Math.min(900, Math.max(480, Math.round(screen.availHeight * 0.8)));
-  const opened = window.open(url, name || "nmesh-linked",
+  // One call, whatever it answers: with `noopener` that is null for a window
+  // that opened as well as for one that did not, and reading it as a refusal
+  // opened every page twice.
+  window.open(url, name || "nmesh-linked",
     "noopener,width=" + width + ",height=" + height);
-  // Popup blocked, or a browser that refuses the feature string: a tab is a
-  // worse fit but an infinitely better outcome than nothing happening.
-  if(!opened) window.open(url, "_blank", "noopener");
 }
 
 // A list painted on a timer must not be rebuilt when nothing changed. It is not
@@ -1720,22 +1877,24 @@ function paintLive(element, shape, build, values){
 
 function patchValues(root, values){
   if(!root || !values) return;
-  Object.keys(values).forEach((key) => {
+  // Walked from the page, not looked up by name: a key is often something a
+  // node said, and one with a quote in it is not a selector.
+  $$("[data-v]", root).forEach((slot) => {
+    const key = slot.dataset.v;
+    if(!Object.prototype.hasOwnProperty.call(values, key)) return;
     const value = values[key];
-    $$('[data-v="' + key + '"]', root).forEach((slot) => {
-      if(value && value.html !== undefined){
-        if(slot.innerHTML !== value.html) slot.innerHTML = value.html;
-      }else{
-        const text = value && value.text !== undefined ? value.text : value;
-        const shown = text == null ? "—" : String(text);
-        if(slot.textContent !== shown) slot.textContent = shown;
-      }
-      if(value && value.tone !== undefined){
-        const base = slot.dataset.base || "";
-        const wanted = (value.tone ? base + " " + value.tone : base).trim();
-        if(slot.className !== wanted) slot.className = wanted;
-      }
-    });
+    if(value && value.html !== undefined){
+      if(slot.innerHTML !== value.html) slot.innerHTML = value.html;
+    }else{
+      const text = value && value.text !== undefined ? value.text : value;
+      const shown = text == null ? "—" : String(text);
+      if(slot.textContent !== shown) slot.textContent = shown;
+    }
+    if(value && value.tone !== undefined){
+      const base = slot.dataset.base || "";
+      const wanted = (value.tone ? base + " " + value.tone : base).trim();
+      if(slot.className !== wanted) slot.className = wanted;
+    }
   });
 }
 
@@ -1797,7 +1956,7 @@ function skeletonHTML(rows){
   return out + "</div>";
 }
 function badge(text, tone){
-  return '<span class="badge ' + (tone || "") + '">' + esc(text) + "</span>";
+  return '<span class="badge ' + esc(tone || "") + '">' + esc(text) + "</span>";
 }
 // A shape, not a chart: thirty numbers in the space of a word. Used wherever a
 // series would otherwise be a single figure that hides how it got there.
@@ -1886,12 +2045,21 @@ const EXPERT = {
 // data-panel>`, sub-panels are `data-sub` inside them. The screens are asked for
 // as screens, never by the attribute alone: a widget inside one that wore the
 // same attribute was taken for a screen of its own, and stood in for it.
+//
+// An address may go one step further and name a part of the screen
+// (`data-part`), which is then brought into view. And an address that was given
+// out before a screen moved still works: `moved` says where it went.
 const ROUTER = {
-  section: "", sub: "", onChange: () => {},
+  section: "", sub: "", part: "", onChange: () => {},
+  moved: {},
   parse(){
-    const raw = (location.hash || "").replace(/^#/, "");
-    const [section, sub] = raw.split("/");
-    return {section: section || "", sub: sub || ""};
+    let raw = (location.hash || "").replace(/^#/, "");
+    if(Object.prototype.hasOwnProperty.call(this.moved, raw)){
+      raw = this.moved[raw];
+      history.replaceState(null, "", "#" + raw);
+    }
+    const [section, sub, part] = raw.split("/");
+    return {section: section || "", sub: sub || "", part: part || ""};
   },
   go(section, sub, replace){
     const hash = "#" + section + (sub ? "/" + sub : "");
@@ -1920,12 +2088,43 @@ const ROUTER = {
       if(!subs.some((element) => element.dataset.sub === sub)) sub = subs[0].dataset.sub;
       subs.forEach((element) => { element.hidden = element.dataset.sub !== sub; });
       $$("[data-subtab]", panel).forEach((button) => {
-        button.setAttribute("aria-selected", button.dataset.subtab === sub ? "true" : "false");
+        const on = button.dataset.subtab === sub;
+        const view = subs.find((element) => element.dataset.sub === button.dataset.subtab);
+        button.setAttribute("aria-selected", on ? "true" : "false");
+        button.tabIndex = on ? 0 : -1;
+        if(!view) return;
+        view.id = view.id || "view-" + section + "-" + view.dataset.sub;
+        view.setAttribute("role", "tabpanel");
+        button.setAttribute("aria-controls", view.id);
       });
     }
     this.sub = subs.length ? sub : "";
+    this.part = subs.length ? wanted.part : wanted.sub;
     document.title = this.title();
     this.onChange(this.section, this.sub);
+    this.reveal(panel);
+  },
+  // Not on every visit: only when the address asks for a part of the screen.
+  reveal(panel){
+    if(this.release) this.release();
+    if(!panel || !this.part) return;
+    const part = $$("[data-part]", panel).find((el) => el.dataset.part === this.part);
+    if(!part) return;
+    if(part.tagName === "DETAILS") part.open = true;
+    if(!part.scrollIntoView) return;
+    const place = () => part.scrollIntoView({block: "start"});
+    place();
+    // What sits above it is still being filled in and pushes it down: held in
+    // place for a moment, or until the person moves the page themselves.
+    if(typeof ResizeObserver === "undefined") return;
+    const watch = new ResizeObserver(place), moved = ["wheel", "touchstart", "pointerdown", "keydown"];
+    const release = this.release = () => {
+      watch.disconnect(); clearTimeout(timer); this.release = null;
+      moved.forEach((name) => removeEventListener(name, release, true));
+    };
+    const timer = setTimeout(release, 4000);
+    moved.forEach((name) => addEventListener(name, release, true));
+    watch.observe(panel);
   },
   title(){
     const button = $$("[data-tab]").find((b) => b.dataset.tab === this.section);
@@ -2035,6 +2234,23 @@ const EVENTS = {
   // for good, and the page sat on its timer for the rest of the session.
   retry: 0,
   reopen: null,
+  // A browser holds about six connections to one site, whatever the number of
+  // tabs. One stream per tab, kept while nobody looks at it, and the seventh
+  // page never loads: so a hidden tab lets go of its own, and reads everything
+  // once when it is looked at again.
+  wanted: false,
+  watching: false,
+  watch(){
+    if(this.watching || typeof document === "undefined" || !document.addEventListener) return;
+    this.watching = true;
+    document.addEventListener("visibilitychange", () => {
+      if(!this.wanted) return;
+      if(document.hidden){ this.close(); this.dropped = true; return; }
+      const missed = CONTEXT.remote || typeof EventSource === "undefined";
+      this.start();
+      if(missed){ this.dropped = false; this.everything(); REFRESH.run(); }
+    });
+  },
 
   // `topics` is a list of names, or "*" for anything at all.
   on(topics, fn){
@@ -2045,6 +2261,9 @@ const EVENTS = {
 
   start(){
     this.stop();
+    this.wanted = true;
+    this.watch();
+    if(typeof document !== "undefined" && document.hidden){ this.dropped = true; return; }
     // Driving another node: there is nothing to listen to *here*. The topics
     // still arrive — asked for over the channel, which is the one thing the
     // relay can carry — and land in the same `pending` set as a stream event.
@@ -2098,7 +2317,8 @@ const EVENTS = {
     this.schedule();
   },
 
-  stop(){
+  stop(){ this.wanted = false; this.close(); },
+  close(){
     if(this.source){ this.source.close(); this.source = null; }
     if(this.reopen){ clearTimeout(this.reopen); this.reopen = null; }
     if(this.timer){ clearTimeout(this.timer); this.timer = null; }
@@ -2192,16 +2412,12 @@ const REFRESH = {
       // Two different things, said in one place so they cannot contradict:
       // whether changes arrive by themselves, and how often the numbers that
       // never stop moving are re-read.
-      const stream = EVENTS.live
-        ? "Links and nodes update as they change. "
-        : "Not streaming — everything is read on this interval. ";
+      const stream = t(EVENTS.live ? "ui.live_changes_arrive" : "ui.live_no_stream");
       const every = CONTEXT.remote ? Math.max(seconds, this.REMOTE_MIN) : seconds;
       const cadence = seconds === 0
-        ? "The interval is off, so ping, jitter, throughput and everything on "
-          + "a node's card stand still."
-        : "Ping, jitter and throughput every " + every + " seconds" +
-          (every !== seconds ? " (the floor while another node is driven)." : ".");
-      box.title = stream + cadence;
+        ? t("ui.interval_off")
+        : t(every !== seconds ? "ui.interval_floor" : "ui.interval_every", {count: every});
+      box.title = stream + " " + cadence;
       const dot = $("refresh-live");
       if(dot) dot.title = cadence;
     }
@@ -2345,6 +2561,7 @@ function mountShell(){
     // fresh sign-in reads the stored context again.
     CONTEXT.restore();
     CONTEXT.paint();
+    CONTEXT.saySaid();
     return;
   }
   SHELL_MOUNTED = true;
@@ -2379,6 +2596,15 @@ function mountShell(){
   document.addEventListener("click", (event) => {
     const button = event.target.closest("[data-subtab]");
     if(button) ROUTER.go(ROUTER.section, button.dataset.subtab);
+  });
+  // A row of tabs is one stop for the Tab key, and the arrows walk it.
+  document.addEventListener("keydown", (event) => {
+    const step = {ArrowLeft: -1, ArrowRight: 1}[event.key];
+    const button = step && event.target.closest && event.target.closest("[data-subtab]");
+    if(!button) return;
+    const row = $$("[data-subtab]", button.parentElement);
+    const next = row[(row.indexOf(button) + step + row.length) % row.length];
+    next.focus(); ROUTER.go(ROUTER.section, next.dataset.subtab); event.preventDefault();
   });
 
   // A click on the backdrop closes the dialog it belongs to — the pattern every
@@ -2417,6 +2643,7 @@ function mountShell(){
   document.body.dataset.appHome = document.body.dataset.appName || "NMesh";
   CONTEXT.restore();
   CONTEXT.paint();
+  CONTEXT.saySaid();
   // Satellite pages embed the strip without this button on purpose
   // (`ui.ctx_bar`): they follow a context, and one place changes it.
   const leave = $("ctx-leave");

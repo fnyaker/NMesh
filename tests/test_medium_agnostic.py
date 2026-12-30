@@ -12,27 +12,20 @@ either of them to anything.
 
 These tests hold the *corrected* claim, which is narrower and true:
 
-* every module in `src/` **except** the core's own modules (below) and the
-  transport implementations is medium-agnostic — it never names a concrete
-  transport at all;
-* the core's exception is bounded to exactly one medium, and the bound is what
-  is checked. NAT traversal cannot be written without knowing it is speaking
-  datagrams; a *second* concrete transport appearing in the core would be
-  something else entirely, and this is what makes that visible on the day it is
-  written rather than on the day somebody reads the file. (There were two: a
-  relayed transport existed for invitations by code. It went with them.)
-
-**Where the exception lives now.** `node.py` used to be one 14,000-line module
-holding the whole core, so "the core's exception" and "what `node.py` names"
-were the same sentence. The core is now split into focused modules, and the
-datagram work sits in the node alone. So the rule names the modules that may know a medium
-rather than continuing to imply that one filename is the whole core.
+* no module of `src/` outside the transports names a concrete transport, under
+  any spelling, except the one `MEDIUM_SITES` declares;
+* that exception is exactly one medium. NAT traversal cannot be written without
+  knowing it is speaking datagrams; a *second* concrete transport appearing in
+  the core would be something else entirely, and this makes it visible on the
+  day it is written rather than on the day somebody reads the file.
 """
 import ast
 import pathlib
 import re
 
 import pytest
+
+from src.transports.registry import BUILT_IN
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SRC = ROOT / "src"
@@ -41,9 +34,8 @@ SRC = ROOT / "src"
 # and declare which media exist. These are allowed to name themselves.
 #
 # The transports live in `src/transports/` as a package, so a basename no longer
-# identifies one: `src/transports/tcp.py` is a medium and `src/transports/tcp.py`'s
-# old address, `src/tcp_transport.py`, is now an alias that re-exports it. Paths
-# are relative to `src/`.
+# identifies one: `src/transports/tcp.py` is a medium and `src/tcp_transport.py`
+# is its old address (`ALIASES` below). Paths are relative to `src/`.
 IMPLEMENTATIONS = {
     # the media themselves
     "transports/tcp.py", "transports/udp.py", "transports/spool.py", "transports/veil.py",
@@ -60,48 +52,35 @@ IMPLEMENTATIONS = {
     "transports/__init__.py",
 }
 
-# The old flat paths, kept as aliases so `Docs/Transports/guide` keeps working.
-# They are *not* exempt: an alias that could name a medium unseen would be a
-# hole in this rule. They pass on their own merits — each imports a module
-# rather than a class, so there is no concrete name in them to find. Listing
-# them here as a second category would only hide that, so there is no such list.
-
-# The modules that *are* the core. `node.py` was one file; it is now split into
-# the node itself and the parts it is assembled from, some of which live in the
-# `src/mesh/` package. Naming them is the point: the rule below checks every
-# other module in `src/` is medium-agnostic, so the set of exceptions has to be
-# written down rather than inferred from a filename. Paths are relative to the
-# repo root, because "which file is this" is no longer answerable by basename
-# alone now that the core has a package of its own.
-CORE = {
-    "src/node.py",
-    "src/mesh/messages.py",
-    "src/mesh/constants.py",
-    "src/mesh/codecs.py",
-    "src/mesh/peers.py",
-}
-
-# Anything that names one particular way of moving bytes.
-CONCRETE = re.compile(
-    r"\b(UDPTransport|TCPTransport|SpoolTransport|RelayedTransport|UDPServer"
-    r"|TCPServer|SpoolServer)\b|\b(udp|tcp|spool)_transport\b")
-
-# What `AGENTS.md` §3 declares the core may know, and why.
+# The only modules that may know a medium, and the medium each may know. The
+# permission is per module on purpose: the node does the datagram work, and
+# splitting the core must not quietly spread the exception. Everything else in
+# `src/` is medium-agnostic until somebody says otherwise here.
 #
 #   udp      — NAT traversal. A hole is punched through a *stateful datagram*
 #              NAT by sending from the same socket the listener owns; there is
 #              no medium-agnostic spelling of that, and a transport interface
 #              general enough to express it would be a UDP interface with
 #              another name.
-CORE_MAY_KNOW = {"UDPTransport", "UDPServer"}
+MEDIUM_SITES = {"src/node.py": {"udp"}}
 
-# Which module of the core may know a medium, and the medium it may know. The
-# permission is per module on purpose: the node does the datagram work, and
-# nothing else in the core has any business naming a medium. A new module added to CORE is medium-agnostic
-# until somebody says otherwise here.
-CORE_MEDIUM_SITES = {
-    "src/node.py": {"UDPTransport", "UDPServer"},
-}
+
+def _naming(module, *classes):
+    """What names one medium: its classes, its module by either address, and
+    `from .transports import <it>`, whatever it is imported as."""
+    return re.compile(
+        rf"\b(?:{'|'.join(classes)}|{module}_transport|transports\.{module}|"
+        rf"transports import [^\n]*\b{module})\b")
+
+
+# Read off the registry, so a medium added there is watched from that day on.
+# The list used to be written here, and had never heard of `veil`.
+MEDIA = {scheme: _naming(module, transport, server)
+         for scheme, module, transport, server in BUILT_IN}
+
+# The old flat paths, kept so `Docs/Transports/guide` keeps working: each is one
+# medium's other address, and re-exports that one.
+ALIASES = {f"{module}_transport.py" for _scheme, module, _t, _s in BUILT_IN}
 
 
 def _in_src(path):
@@ -114,9 +93,8 @@ def _in_src(path):
 
 def _modules():
     for path in sorted(SRC.rglob("*.py")):
-        if _in_src(path) in IMPLEMENTATIONS:
-            continue
-        yield path, path.read_text()
+        if _in_src(path) not in IMPLEMENTATIONS | ALIASES:
+            yield path, path.read_text()
 
 
 def _rel(path):
@@ -125,55 +103,35 @@ def _rel(path):
     return str(path.relative_to(ROOT))
 
 
-def test_only_the_core_knows_a_concrete_medium():
-    """Every other module in `src/` is medium-agnostic, and that is the half of
-    the principle that actually holds everywhere."""
-    offenders = {}
-    for path, text in _modules():
-        if _rel(path) in CORE:
-            continue
-        found = {m.group(0) for m in CONCRETE.finditer(text)}
-        if found:
-            offenders[_rel(path)] = sorted(found)
-    assert offenders == {}, (
-        "these modules name a concrete transport, which the core may not: "
-        f"{offenders}")
+def _core():
+    """The node, and the package it is assembled from."""
+    return [SRC / "node.py", *sorted((SRC / "mesh").rglob("*.py"))]
 
 
-def test_the_core_knows_exactly_the_one_medium_the_charter_declares():
-    """And no second one appears without somebody saying why.
+def _media_named(text):
+    return {scheme for scheme, naming in MEDIA.items() if naming.search(text)}
 
-    This is not a style rule. A core that knows a medium cannot be ported to
+
+def test_only_the_module_the_charter_names_knows_a_medium_and_only_one():
+    """This is not a style rule. A core that knows a medium cannot be ported to
     one it has never seen, which is the whole third principle — so the list is
     short, written down in `AGENTS.md`, and checked."""
-    named = set()
-    for path, text in _modules():
-        if _rel(path) in CORE:
-            named |= {m.group(0) for m in CONCRETE.finditer(text)}
-    unexpected = named - CORE_MAY_KNOW
-    assert unexpected == set(), (
-        f"the core names {sorted(unexpected)}. It may know "
-        f"{sorted(CORE_MAY_KNOW)} and nothing else — see AGENTS.md §3. If this "
-        "is genuinely unavoidable, say so there first; if it is not, it belongs "
-        "behind BaseTransport.")
+    found = {_rel(path): named for path, text in _modules()
+             if (named := _media_named(text))}
+    assert found == MEDIUM_SITES, (
+        f"the modules that name a concrete medium are {found}, and may only be "
+        f"{MEDIUM_SITES} — see AGENTS.md §3. A second one belongs behind "
+        "BaseTransport; if it is genuinely unavoidable, say so there first.")
 
 
-def test_each_medium_the_core_knows_is_confined_to_the_module_that_owns_it():
-    """The exception used to be one module wide because the core was one module.
-    It is not any more, so the permission is written per module: this asserts
-    that splitting the file did not quietly spread the exception across the new
-    modules, which is the way a refactor weakens a rule without anybody
-    choosing it."""
-    found = {}
-    for path, text in _modules():
-        if _rel(path) in CORE:
-            names = {m.group(0) for m in CONCRETE.finditer(text)}
-            if names:
-                found[_rel(path)] = names
-    assert found == CORE_MEDIUM_SITES, (
-        "the core's medium-naming sites moved. Expected "
-        f"{CORE_MEDIUM_SITES}, found {found}. If a medium genuinely belongs in "
-        "another module, add it here and record why in AGENTS.md §3.")
+@pytest.mark.parametrize("scheme,module,transport,server", BUILT_IN)
+def test_every_way_of_naming_a_medium_is_seen(scheme, module, transport, server):
+    for line in (f"x = {transport}()", f"isinstance(s, {server})",
+                 f"from .transports.{module} import {transport} as Link",
+                 f"from .transports.{module} import *",
+                 f"from ..transports import medium, {module} as m",
+                 f"from . import {module}_transport"):
+        assert _media_named(line) == {scheme}, line
 
 
 def test_the_charter_and_the_transports_document_say_the_same_thing():
@@ -213,19 +171,18 @@ def test_every_declared_medium_is_reached_only_through_the_interface():
     so an owner-name check walked straight past them. A transport-typed
     variable is spelled `transport`/`server` here, and that is what is watched.
     """
-    text = (SRC / "node.py").read_text()
-    tree = ast.parse(text)
     reaching = set()
     owners = ("_udp_server", "UDPTransport", "transport", "server")
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Attribute) or not node.attr.startswith("_"):
-            continue
-        owner = node.value
-        name = getattr(owner, "attr", None) or getattr(owner, "id", None)
-        if name in owners:
-            reaching.add(f"{name}.{node.attr}")
+    for path in _core():
+        for node in ast.walk(ast.parse(path.read_text())):
+            if not isinstance(node, ast.Attribute) or not node.attr.startswith("_"):
+                continue
+            owner = node.value
+            name = getattr(owner, "attr", None) or getattr(owner, "id", None)
+            if name in owners:
+                reaching.add(f"{_rel(path)}: {name}.{node.attr}")
     assert not reaching, (
-        f"src/node.py reaches into {sorted(reaching)}. A transport's privates "
+        f"the core reaches into {sorted(reaching)}. A transport's privates "
         "are its own: ask the medium through `BaseServer`/`BaseTransport` "
         "instead (see AGENTS.md §3), and add the capability there rather than "
         "the reach here."
@@ -242,11 +199,9 @@ def test_a_peer_is_made_by_the_node_and_never_half_wired():
     So there is one constructor call in the core, and it is the factory's. The
     core is now several modules, so this counts across all of them rather than
     letting a new module add a second site out of sight."""
-    built = 0
-    for page in sorted(SRC.glob("node*.py")):
-        text = page.read_text()
-        built += len([m for m in re.finditer(r"^\s+\w+ = _Peer\(", text,
-                                             re.MULTILINE)])
+    built = sum(getattr(call.func, "id", None) == "_Peer"
+                for path in _core() for call in ast.walk(ast.parse(path.read_text()))
+                if isinstance(call, ast.Call))
     assert built == 1, (
         f"{built} places build a `_Peer`. The node builds its own peers "
         "(`_new_peer`) so a half-wired one cannot exist — see AGENTS.md, "

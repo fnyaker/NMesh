@@ -163,7 +163,7 @@ _GRANT_NAMES = tuple(grant["name"] for grant in GRANTS)
 _GRANT_PERMISSION = {grant["name"]: grant["permission"] for grant in GRANTS}
 
 _BY_NAME = {app["name"]: app for app in BUILTIN_APPS}
-_BY_APP_ID = {app["app_id"]: app["name"] for app in BUILTIN_APPS}
+
 _FILENAME = "apps.json"
 
 
@@ -236,10 +236,6 @@ class AppRegistry:
     def known(self, name: str) -> bool:
         return name in _BY_NAME
 
-    def is_installed(self, name: str) -> bool:
-        with self._lock:
-            return bool(self._state.get(name, {}).get("installed"))
-
     def is_enabled(self, name: str) -> bool:
         """Enabled *and* installed — an uninstalled app never runs."""
         with self._lock:
@@ -287,15 +283,6 @@ class AppRegistry:
             return False
         return self.perms.allows(entry["app_id"].hex(),
                                  _GRANT_PERMISSION[capability])
-
-    def granted_to_id(self, app_id: bytes, capability: str) -> bool:
-        """The same question, asked with the identifier a connector has.
-
-        An app the mesh deployed is not in this registry and is therefore
-        refused, which is the right answer: nothing here has granted it
-        anything."""
-        return self.granted(_BY_APP_ID.get(bytes(app_id) if app_id else b"", ""),
-                            capability)
 
     # -- mutations --------------------------------------------------------
 

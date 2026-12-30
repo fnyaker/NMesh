@@ -12,6 +12,7 @@ import pytest
 from src import MeshNode
 from src.transport_manager import TransportManager
 from src.tcp_transport import TCPTransport, TCPServer
+from tests.integration import free_port
 from tests.network_kit import join
 
 
@@ -21,11 +22,12 @@ def make_node() -> MeshNode:
     return MeshNode(mgr)
 
 
-async def _pair(addr: str):
+async def _pair():
     host = make_node()
     guest = make_node()
-    await host.start([f"tcp://{addr}"])
-    await join(guest, host, f"tcp://{addr}")
+    uri = f"tcp://127.0.0.1:{free_port()}"
+    await host.start([uri])
+    await join(guest, host, uri)
     # Advertise addresses so on-demand DHT links can be built either way.
     await guest.bootstrap()
     await host.bootstrap()
@@ -34,7 +36,7 @@ async def _pair(addr: str):
 
 class TestDHTAppSharing:
     async def test_publish_then_fetch(self):
-        host, guest = await _pair("127.0.0.1:19160")
+        host, guest = await _pair()
         files = {
             "app.py": b"# a shared app\n" + b"payload " * 5000,  # multi-chunk
             "README": b"an app shared across the mesh",
@@ -54,7 +56,7 @@ class TestDHTAppSharing:
             await host.stop()
 
     async def test_fetch_unknown_returns_none(self):
-        host, guest = await _pair("127.0.0.1:19161")
+        host, guest = await _pair()
         try:
             missing = b"\x00" * 20
             assert await asyncio.wait_for(host.fetch_app(missing), timeout=15.0) is None
@@ -65,14 +67,13 @@ class TestDHTAppSharing:
     async def test_third_node_fetches_via_query(self):
         # A node that joins AFTER publication holds none of the data locally, so
         # its fetch must go through FIND_VALUE / FOUND_VALUE against a holder.
-        addr = "127.0.0.1:19162"
-        host, guest = await _pair(addr)
+        host, guest = await _pair()
         files = {"f": b"shared via query " * 300}
         try:
             app_id = await guest.publish_app("x", "1", files)
 
             third = make_node()
-            await join(third, host, f"tcp://{addr}")
+            await join(third, host)
             await third.bootstrap()
             assert app_id not in third._dht_store  # nothing cached yet
 

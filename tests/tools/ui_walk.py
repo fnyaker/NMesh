@@ -86,11 +86,22 @@ def main() -> int:
             page.fill("#password", args.password)
             page.press("#password", "Enter")
             page.wait_for_selector("#nav", state="visible", timeout=15000)
-            tabs = page.eval_on_selector_all("#nav [data-tab]", "els => els.map(e => e.dataset.tab)")
-            for tab in tabs:
-                page.click(f'#nav [data-tab="{tab}"]')
+            page.evaluate("() => EXPERT.set(true)")   # the last tab is an expert's
+            places = page.evaluate("""() => [...document.querySelectorAll('#nav [data-tab]')]
+              .flatMap((tab) => {
+                const subs = [...document.querySelectorAll('section[data-panel="' +
+                  tab.dataset.tab + '"] [data-subtab]')].map((b) => b.dataset.subtab);
+                return subs.length ? subs.map((sub) => tab.dataset.tab + '/' + sub)
+                                   : [tab.dataset.tab];
+              })""")
+            for tab in places:
+                section, _, sub = tab.partition("/")
+                page.click(f'#nav [data-tab="{section}"]')
+                if sub:
+                    page.click(f'section[data-panel="{section}"] [data-subtab="{sub}"]')
                 page.wait_for_timeout(600)
-                page.screenshot(path=os.path.join(args.out, f"{label}-{tab}.png"), full_page=True)
+                shot = f"{label}-{tab.replace('/', '-')}.png"
+                page.screenshot(path=os.path.join(args.out, shot), full_page=True)
                 for text in _text_blocks(page, args.long):
                     findings.append(f"[{label}/{tab}] long text: {text}")
                 for name in _unnamed(page):

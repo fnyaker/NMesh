@@ -14,7 +14,7 @@ import pytest
 
 from src.apps import fleet_host
 from src.apps.fleet_state import (
-    CAPABILITIES, MAX_GROUPS, MAX_MANAGED, MAX_OPERATORS, MAX_PENDING_IN,
+    CAPABILITIES, MAX_GROUPS, MAX_MANAGED, MAX_OPERATORS, MAX_PENDING_IN, MAX_STRANGERS,
     MAX_PROVISION_RECORDS, MAX_SSH_KEYS,
     FleetState, clean_caps, clean_group, clean_label, clean_stack_names,
 )
@@ -311,7 +311,7 @@ class TestTheLedgerSurvivesItsSize:
                                  label="x" * 128, proof=PROOF)
         again = FleetState(drawer())
         assert again.allows(A, "shell") is True
-        assert len(again.pending_in()) == MAX_PENDING_IN
+        assert len(again.pending_in()) == MAX_STRANGERS
 
     def test_strangers_requests_give_way_to_an_accepted_relation(self):
         class Tight(MemoryStore):
@@ -332,7 +332,8 @@ class TestTheLedgerSurvivesItsSize:
         state = FleetState()
         state.add_operator(A, PUB, caps=["status"])
         for i in range(MAX_PENDING_IN):
-            state.add_pending_in(f"{i:040x}", PUB, caps=["full"], label="", proof=b"")
+            state.add_pending_in(f"{i:040x}", PUB, caps=["full"], label="", proof=b"",
+                                 near=i % 2 == 0)
         assert state.add_pending_in(B, PUB, caps=["full"], label="", proof=b"") is None
         assert state.add_pending_in(A, PUB, caps=["shell"], label="", proof=b"")
         assert len(state.pending_in()) == MAX_PENDING_IN

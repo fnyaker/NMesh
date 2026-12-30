@@ -5,7 +5,9 @@ bounded book that holds them.
 Everything here is about one question — can a record say something its signer
 did not sign? — asked from every side a hostile peer could ask it from.
 """
+import io
 import struct
+import tarfile
 
 import pytest
 
@@ -186,6 +188,18 @@ class TestTheSourceDigest:
         assert pkg_dir.is_documentation("scripts/readme_builder.py") is False
 
 
+class TestTheTarball:
+    FILES = {"b.py": b"two", "a/a.py": b"one"}
+
+    def test_it_holds_the_files_and_is_the_same_everywhere(self):
+        blob = pkg_dir.tarball(self.FILES)
+        assert blob == pkg_dir.tarball(dict(reversed(self.FILES.items())))
+        with tarfile.open(fileobj=io.BytesIO(blob)) as tar:
+            assert [(m.name, m.mode, m.mtime, m.uid) for m in tar] == [
+                ("a/a.py", 0o644, 0, 0), ("b.py", 0o644, 0, 0)]
+            assert tar.extractfile("b.py").read() == b"two"
+
+
 class TestTheBook:
     def test_a_record_is_found_by_name_by_node_and_by_release(self, signer):
         book = pkg_dir.PackageBook()
@@ -213,13 +227,12 @@ class TestTheBook:
 
     def test_two_nodes_holding_one_name_are_two_entries(self, signer, other):
         book = pkg_dir.PackageBook()
-        mine = _record(signer, name="NMesh", kind=pkg_dir.KIND_CORE)
-        theirs = _record(other, name="NMesh", kind=pkg_dir.KIND_CORE)
+        mine, theirs = _record(signer), _record(other)
         book.offer(pkg_dir.parse_record(mine, signer.verify), mine)
         book.offer(pkg_dir.parse_record(theirs, signer.verify), theirs)
         assert len(book) == 2
 
-    def test_one_node_may_offer_a_core_release_and_an_app(self, signer):
+    def test_a_core_release_and_an_app_of_one_name_are_two(self, signer):
         book = pkg_dir.PackageBook()
         core = _record(signer, name="NMesh", kind=pkg_dir.KIND_CORE)
         app = _record(signer, name="NMesh", kind=pkg_dir.KIND_APP)
@@ -230,8 +243,7 @@ class TestTheBook:
     def test_agreement_is_counted_over_the_source(self, signer, other):
         book = pkg_dir.PackageBook()
         for identity in (signer, other):
-            raw = _record(identity, name="NMesh", kind=pkg_dir.KIND_CORE,
-                          src=b"\x33" * 32, release=b"\x44" * 20)
+            raw = _record(identity, src=b"\x33" * 32, release=b"\x44" * 20)
             book.offer(pkg_dir.parse_record(raw, identity.verify), raw)
         assert len(book.by_source(b"\x33" * 32)) == 2
 

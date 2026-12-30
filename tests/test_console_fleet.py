@@ -2,8 +2,7 @@
 Console tests for the fleet page and the built-in app toggles.
 
 Two boundaries are checked here. First, the usual console one: nothing under
-``/api/fleet/*`` or ``/api/apps/*`` is reachable without a session, and a
-disabled app is a 404 rather than a half-wired surface. Second, the toggle
+``/api/fleet/*`` is reachable without a session, and a disabled app is a 404 rather than a half-wired surface. Second, the toggle
 itself — enabling an app must actually start it, disabling must stop it and take
 its page away, and uninstalling must purge its drawer.
 
@@ -30,9 +29,10 @@ from src.crypto import CryptoIdentity
 from src.node import MeshNode
 from src.node_id import NodeID
 from src.proto2 import codes
+from src import webconsole
 from src.webconsole import WebConsole
 from tests.conftest import make_manager
-from tests.test_webconsole import _request, _login, PW
+from tests.test_webconsole import _login, _op as ask_operation, _request, PW
 
 
 class StubClient:
@@ -99,6 +99,10 @@ async def _make(enabled=False, state_dir=None):
 async def _post(console, path, token, body, headers=None):
     return await asyncio.to_thread(_request, console, "POST", path, token, body,
                                    None, False, None, headers)
+
+
+async def _op(console, name, params, token):
+    return await asyncio.to_thread(ask_operation, console, name, params, token)
 
 
 async def _get(console, path, token=None, headers=None):
@@ -279,8 +283,8 @@ class TestAppToggles:
         node, console, host, built = await _make(enabled=False)
         try:
             _status, token = await _login(console)
-            status, _, _, body = await _post(console, "/api/apps/enable", token,
-                                             {"id": "fleet"})
+            status, _, _, body = await _op(
+                console, "apps.set", {"app": "fleet", "action": "enable"}, token)
             assert status == 200
             entry = next(a for a in body["apps"] if a["id"] == "fleet")
             assert entry["enabled"] is True and entry["running"] is True
@@ -298,8 +302,8 @@ class TestAppToggles:
         try:
             _status, token = await _login(console)
             assert (await _get(console, "/api/fleet/state", token))[0] == 200
-            status, _, _, body = await _post(console, "/api/apps/disable", token,
-                                             {"id": "fleet"})
+            status, _, _, body = await _op(
+                console, "apps.set", {"app": "fleet", "action": "disable"}, token)
             assert status == 200
             entry = next(a for a in body["apps"] if a["id"] == "fleet")
             assert entry["running"] is False
@@ -315,7 +319,8 @@ class TestAppToggles:
             node, console, host, _ = await _make(enabled=False, state_dir=data)
             try:
                 _status, token = await _login(console)
-                await _post(console, "/api/apps/enable", token, {"id": "fleet"})
+                await _op(
+                console, "apps.set", {"app": "fleet", "action": "enable"}, token)
             finally:
                 console.stop()
                 await host.stop_all()
@@ -328,8 +333,8 @@ class TestAppToggles:
             node.app_store_put(FLEET_APP_ID, "fleet-state", b"a ledger")
             assert node.app_store_get(FLEET_APP_ID, "fleet-state") is not None
             _status, token = await _login(console)
-            status, _, _, _ = await _post(console, "/api/apps/uninstall", token,
-                                          {"id": "fleet"})
+            status, _, _, _ = await _op(
+                console, "apps.set", {"app": "fleet", "action": "uninstall"}, token)
             assert status == 200
             # Uninstall means the state is gone, not just the wiring.
             assert node.app_store_get(FLEET_APP_ID, "fleet-state") is None
@@ -343,9 +348,9 @@ class TestAppToggles:
         node, console, host, _ = await _make()
         try:
             _status, token = await _login(console)
-            for body in ({"id": "../etc"}, {"id": ""}, {"id": 5}, {}):
-                status, _, _, _ = await _post(console, "/api/apps/enable", token,
-                                              body)
+            for app in ("../etc", "", 5):
+                status, _, _, _ = await _op(
+                    console, "apps.set", {"app": app, "action": "enable"}, token)
                 assert status == 400
         finally:
             console.stop()
@@ -391,7 +396,7 @@ class TestFleetRoutes:
                          {"node": "", "caps": ["status"]}):
                 status, _, _, _ = await _post(console, "/api/fleet/enrol", token,
                                               body)
-                assert status in (400, 503)
+                assert status == 400, body
         finally:
             console.stop()
             await host.stop_all()
@@ -474,6 +479,33 @@ class TestFleetRoutes:
             await host.stop_all()
             await node.stop()
 
+    async def test_a_request_turned_down_and_a_relation_ended_reach_the_ledger(self):
+        node, console, host, built = await _make(enabled=True)
+        try:
+            _status, token = await _login(console)
+            state, asking, boss = built["app"].state, "cc" * 20, "dd" * 20
+            state.add_pending_in(asking, b"\x01" * 32, caps=["full"], label="x",
+                                 proof=b"")
+            state.add_operator(boss, b"\x02" * 32, caps=["status"], label="boss")
+            status, _, _, answer = await _post(
+                console, "/api/fleet/deny", token, {"node": asking})
+            assert status == 200 and answer["ok"] is True
+            assert state.pending_in() == [] and state.operator(asking) is None
+            assert state.allows(boss, "status") is True
+            status, _, _, answer = await _post(
+                console, "/api/fleet/revoke", token, {"node": boss})
+            assert status == 200 and answer["ok"] is True
+            assert state.allows(boss, "status") is False
+            # Said once: there is nothing left to do it to.
+            for route, peer in (("deny", asking), ("revoke", boss)):
+                status, _, _, answer = await _post(
+                    console, "/api/fleet/" + route, token, {"node": peer})
+                assert status in (400, 404) and answer["ok"] is False
+        finally:
+            console.stop()
+            await host.stop_all()
+            await node.stop()
+
     async def test_a_refused_action_says_so_in_one_shape(self):
         """``ok`` false and a sentence, whatever the route: a page reading
         neither announced success on the actions that had been refused."""
@@ -525,7 +557,7 @@ class TestFleetRoutes:
                                 ("caps-drop", {"node": peer, "caps": "shell"})):
                 status, _, _, _ = await _post(console, "/api/fleet/" + route,
                                               token, body)
-                assert status in (400, 503), (route, body)
+                assert status == 400, (route, body)
             # An unknown capability must not have quietly become a grant.
             assert set(built["app"].state.operator(peer)["caps"]) == {"status"}
         finally:
@@ -969,6 +1001,32 @@ class TestFleetRoutes:
                     token)
                 assert status == 200
             assert console._shell_holds == 0
+            # And the one that really waited, for as long as it did.
+            bridge._open_shell_record("cd" * 16, "dd" * 20)
+            waiting = asyncio.create_task(_get(
+                console, "/api/fleet/shell?sid=" + "cd" * 16 + "&wait=1", token))
+            async with asyncio.timeout(10):
+                while not console._shell_holds:
+                    await asyncio.sleep(0.01)
+            assert not waiting.done()
+            bridge._append_shell("cd" * 16, b"at last")
+            status, _, _, data = await asyncio.wait_for(waiting, 10)
+            assert status == 200 and base64.b64decode(data["data"]) == b"at last"
+            assert console._shell_holds == 0
+        finally:
+            console.stop()
+            await host.stop_all()
+            await node.stop()
+
+    async def test_every_browser_together_has_a_ceiling_of_held_reads(self):
+        """One browser's own share is another test's (`test_webconsole.py`)."""
+        node, console, host, _ = await _make(enabled=True)
+        try:
+            sessions = [f"browser {n}" for n in range(webconsole._MAX_SHELL_HOLDS)]
+            assert all(console._hold_shell(session) for session in sessions)
+            assert console._hold_shell("one more") is False
+            console._release_shell(sessions[0])
+            assert console._hold_shell("one more") is True
         finally:
             console.stop()
             await host.stop_all()
@@ -1022,13 +1080,18 @@ class TestFleetRoutes:
             await host.stop_all()
             await node.stop()
 
-    async def test_local_keys_never_return_key_material(self, tmp_path):
+    async def test_local_keys_never_return_key_material(self, tmp_path, monkeypatch):
+        folder = tmp_path / ".ssh"
+        folder.mkdir()
+        (folder / "id_test").write_text(TestKeyUpload.KEY)
+        monkeypatch.setenv("HOME", str(tmp_path))
         node, console, host, _ = await _make(enabled=True)
         try:
             _status, token = await _login(console)
             _s, _h, raw, body = await _get(console, "/api/fleet/keys", token)
-            assert "keys" in body
+            assert [key["name"] for key in body["keys"]] == ["id_test"]
             assert b"PRIVATE KEY" not in raw
+            assert TestKeyUpload.KEY.splitlines()[1].encode() not in raw
         finally:
             console.stop()
             await host.stop_all()
@@ -1094,14 +1157,14 @@ class TestInviteRoute:
 
 class TestProvisionedPasswordRoute:
     """A provisioned machine's console password reaches the operator who
-    installed it, and is handed over exactly once."""
+    installed it, and is forgotten soon after it was read."""
 
     def _adopted(self, password="generated-password-123"):
         from src.apps.fleet import NodeAdopted
         return NodeAdopted(NodeID(bytes.fromhex("cd" * 20)), "10.0.0.5",
                            "new box", password)
 
-    async def test_it_is_handed_over_once_and_never_polled(self):
+    async def test_it_is_handed_over_then_forgotten_and_never_polled(self, monkeypatch):
         node, console, host, _ = await _make(enabled=True)
         try:
             _status, token = await _login(console)
@@ -1114,8 +1177,18 @@ class TestProvisionedPasswordRoute:
             status, _, _, body = await _post(console, "/api/fleet/password", token,
                                              {"node": "cd" * 20})
             assert status == 200 and body["password"] == "generated-password-123"
+            # The answer can be lost with the tab: it can be asked for again...
+            status, _, _, again = await _post(console, "/api/fleet/password", token,
+                                              {"node": "cd" * 20})
+            assert status == 200 and again["forget_at"] == body["forget_at"]
+            # ...for a while.
+            from src.apps import fleet_state
+            now = fleet_state.time.time()
+            monkeypatch.setattr(fleet_state.time, "time",
+                                lambda: now + fleet_state.PASSWORD_GRACE + 1)
             status, _, _, _ = await _post(console, "/api/fleet/password", token,
                                           {"node": "cd" * 20})
+            monkeypatch.undo()
             assert status == 404
             assert bridge.waiting_passwords() == []
         finally:
@@ -1131,15 +1204,15 @@ class TestProvisionedPasswordRoute:
             console.stop(); await host.stop_all(); await node.stop()
 
     async def test_what_it_holds_is_bounded(self):
-        from src.apps import fleet_web
+        from src.apps import fleet_state
         node, console, host, _ = await _make(enabled=True)
         try:
             bridge = host.bridge("fleet")
             from src.apps.fleet import NodeAdopted
-            for index in range(fleet_web.MAX_PASSWORDS + 5):
+            for index in range(fleet_state.MAX_PASSWORDS + 5):
                 bridge._on_event(NodeAdopted(
                     NodeID(index.to_bytes(20, "big")), "h", "", "password-%06d" % index))
-            assert len(bridge.waiting_passwords()) == fleet_web.MAX_PASSWORDS
+            assert len(bridge.waiting_passwords()) == fleet_state.MAX_PASSWORDS
         finally:
             console.stop(); await host.stop_all(); await node.stop()
 
@@ -1174,7 +1247,7 @@ class TestOperationTracking:
             rid = await asyncio.to_thread(bridge.status, "aa" * 20)
             job = next(j for j in bridge.snapshot()["jobs"] if j["rid"] == rid)
             assert job == {"rid": rid, "kind": "status", "node": "aa" * 20,
-                           "state": "running", "detail": "", "at": job["at"]}
+                           "state": "running", "detail": "", "why": "", "at": job["at"]}
         finally:
             bridge.stop()
             await node.stop()
@@ -1183,7 +1256,7 @@ class TestOperationTracking:
         """The page has a sentence for the key; the words are the other node's."""
         node, app, bridge = await self._bridge()
         try:
-            for why, shown in (("not_allowed", "not_allowed"), ("<b>", None)):
+            for why, shown in (("not_allowed", "not_allowed"), ("<b>", "")):
                 rid = await asyncio.to_thread(bridge.status, "aa" * 20)
                 bridge._on_event(CommandResult(
                     src=NodeID(bytes.fromhex("aa" * 20)), rid=rid, kind="provision",

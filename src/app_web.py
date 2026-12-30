@@ -22,8 +22,10 @@ import re
 # `FEED.read("/api/chat/messages", …)` — the shared runtime's three doors
 # (`webassets/ui.py`), plus a bare `fetch` for the page that signs in before
 # the runtime has a token. No method named means GET, as in the runtime.
+# `ask` (fleet) and `change` (chat) are a page's own door for a change: they
+# always POST, and say why when the node refuses.
 _CALL = re.compile(
-    r'\b(?:apiJson|api|FEED\.read|fetch)\(\s*"(/api/[a-z][a-z0-9_]*/[a-z0-9_\-/]*)'
+    r'\b(?:(ask|change)|apiJson|api|FEED\.read|fetch)\(\s*"(/api/[a-z][a-z0-9_]*/[a-z0-9_\-/]*)'
     r'[^"]*"(?:[^,)]*?)\s*(?:,\s*"(GET|POST|PUT|DELETE)")?')
 MAX_ROUTES = 64
 
@@ -33,8 +35,8 @@ def routes_in(bundle: str, prefix: str) -> tuple:
     """``(method, path)`` pairs under ``prefix`` that ``bundle`` calls, sorted."""
     found = set()
     for match in _CALL.finditer(bundle or ""):
-        path = match.group(1)
+        door, path, method = match.groups()
         if not path.startswith(prefix) or path == prefix:
             continue
-        found.add((match.group(2) or "GET", path.rstrip("/")))
+        found.add(("POST" if door else method or "GET", path.rstrip("/")))
     return tuple(sorted(found, key=lambda pair: (pair[1], pair[0])))[:MAX_ROUTES]

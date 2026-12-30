@@ -18,6 +18,7 @@ from src.data_connector import (
     _AUTH, _SEND, _WHOAMI, _AUTH_OK, _RECV, _WHOAMI_RESP,
 )
 from src.app_channel import GENERIC_APP_ID
+from tests.integration import free_port
 from tests.network_kit import join
 
 TOKEN = "integration-token"
@@ -41,10 +42,11 @@ async def _app(conn, app_id=APP):
 
 class TestAppToApp:
     async def test_message_flows_app_to_app(self):
+        port = free_port()
         host = make_node()
         guest = make_node()
-        await host.start(["tcp://127.0.0.1:19140"])
-        await join(guest, host, "tcp://127.0.0.1:19140")
+        await host.start([f"tcp://127.0.0.1:{port}"])
+        await join(guest, host, f"tcp://127.0.0.1:{port}")
 
         host_conn = DataConnector(host, port=0, token=TOKEN)
         guest_conn = DataConnector(guest, port=0, token=TOKEN)

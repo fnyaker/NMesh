@@ -29,6 +29,7 @@ from src.node_id import NodeID
 from src.tcp_transport import TCPTransport, TCPServer
 from src.transport_manager import TransportManager
 from src.webconsole import CONTROL_PATH
+from tests.integration import free_port
 from tests import network_kit
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(
@@ -83,21 +84,19 @@ async def _party(node, *, mesh_invite=None) -> Party:
     return Party(node, connector, app)
 
 
-async def _linked_pair(port: int):
-    """Two nodes joined by invitation, with an E2E session established.
-
-    A fixed port, **unique per test** (see `Docs/Architecture/gotchas.md`: a port
-    shared between tests would collide across xdist workers)."""
+async def _linked_pair():
+    """Two nodes joined by invitation, with an E2E session established."""
     host = MeshNode(_mgr())
     guest = MeshNode(_mgr())
-    await host.start([f"tcp://127.0.0.1:{port}"])
-    await network_kit.join(guest, host, f"tcp://127.0.0.1:{port}")
+    uri = f"tcp://127.0.0.1:{free_port()}"
+    await host.start([uri])
+    await network_kit.join(guest, host, uri)
     return await _party(host), await _party(guest)
 
 
 class TestEnrolmentOverRealMesh:
     async def test_full_flow_enrol_then_status(self):
-        operator, agent = await _linked_pair(19500)
+        operator, agent = await _linked_pair()
         try:
             await operator.app.request_enrolment(agent.id, caps=["status"],
                                                  label="my laptop")
@@ -124,7 +123,7 @@ class TestEnrolmentOverRealMesh:
     async def test_unenrolled_operator_gets_nothing(self):
         """The ledger gate holds across a real mesh, not only in a unit test:
         the E2E session authenticates, it does not authorise."""
-        operator, agent = await _linked_pair(19311)
+        operator, agent = await _linked_pair()
         try:
             await operator.app.request_status(agent.id)
             failure = await operator.wait_for(Failure)
@@ -135,7 +134,7 @@ class TestEnrolmentOverRealMesh:
             await agent.close()
 
     async def test_capability_not_granted_is_refused(self):
-        operator, agent = await _linked_pair(19312)
+        operator, agent = await _linked_pair()
         try:
             await operator.app.request_enrolment(agent.id, caps=["status"])
             await agent.wait_for(EnrolRequested)
@@ -155,7 +154,7 @@ class TestEnrolmentOverRealMesh:
             await agent.close()
 
     async def test_revoke_cuts_access_for_real(self):
-        operator, agent = await _linked_pair(19313)
+        operator, agent = await _linked_pair()
         try:
             await operator.app.request_enrolment(agent.id, caps=["status"])
             await agent.wait_for(EnrolRequested)
@@ -181,7 +180,7 @@ class TestRightsOverRealMesh:
     async def test_asking_for_more_waits_for_a_human(self):
         """Asking for one more right crosses a real mesh granting nothing: it is
         the local approval that opens the gate, not the request."""
-        operator, agent = await _linked_pair(19318)
+        operator, agent = await _linked_pair()
         try:
             await operator.app.request_enrolment(agent.id, caps=["status"])
             await agent.wait_for(EnrolRequested)
@@ -210,7 +209,7 @@ class TestRightsOverRealMesh:
             await agent.close()
 
     async def test_giving_a_right_back_needs_no_approval(self):
-        operator, agent = await _linked_pair(19319)
+        operator, agent = await _linked_pair()
         try:
             await operator.app.request_enrolment(agent.id,
                                                  caps=["status", "update"])
@@ -254,7 +253,7 @@ class TestRemoteConsoleOverRealMesh:
     async def test_a_console_call_crosses_the_mesh_and_comes_back(self):
         """A response larger than one frame: the splitting and the reassembly go
         over a real link, not a transport stub."""
-        operator, agent = await _linked_pair(19502)
+        operator, agent = await _linked_pair()
         console = StubConsole()
         agent.app._local_console = console
         try:
@@ -277,7 +276,7 @@ class TestRemoteConsoleOverRealMesh:
             await agent.close()
 
     async def test_without_the_grant_the_call_is_refused(self):
-        operator, agent = await _linked_pair(19503)
+        operator, agent = await _linked_pair()
         console = StubConsole()
         agent.app._local_console = console
         try:
@@ -339,8 +338,8 @@ class TestControlFrameOverRealMesh:
             channel = control.LocalChannel(self._plane, origin)
             return 200, "application/json", channel.send(body)
 
-    async def _managed(self, port, caps=("manage",)):
-        operator, agent = await _linked_pair(port)
+    async def _managed(self, caps=("manage",)):
+        operator, agent = await _linked_pair()
         await operator.app.request_enrolment(agent.id, caps=list(caps))
         await agent.wait_for(EnrolRequested)
         await agent.app.approve_enrolment(operator.hex)
@@ -372,7 +371,7 @@ class TestControlFrameOverRealMesh:
         return control.RemoteChannel(agent.hex, relay)
 
     async def test_an_operation_is_answered_by_the_node_it_was_addressed_to(self):
-        operator, agent = await self._managed(19345)
+        operator, agent = await self._managed()
         try:
             agent.node.set_pseudo("the far one")
             channel = self._channel(operator, agent)
@@ -389,7 +388,7 @@ class TestControlFrameOverRealMesh:
         """A directory round takes thirty seconds and the relay carries
         fifteen. It is not refused for good: the node says *ask me as a job*,
         and the ticket and the poll are what cross the mesh."""
-        operator, agent = await self._managed(19346)
+        operator, agent = await self._managed()
         try:
             channel = self._channel(operator, agent)
             reply = await asyncio.to_thread(
@@ -414,7 +413,7 @@ class TestControlFrameOverRealMesh:
         `govern`. Over a real mesh, because the marker that carries it is
         written by the agent out of its own ledger — the one place a stub
         cannot prove anything."""
-        operator, agent = await self._managed(19348)
+        operator, agent = await self._managed()
         try:
             channel = self._channel(operator, agent)
             reply = await asyncio.to_thread(channel.call, "invite.list")
@@ -425,11 +424,11 @@ class TestControlFrameOverRealMesh:
             await agent.close()
 
     async def test_with_the_second_grant_it_is_reached(self):
-        operator, agent = await self._managed(19349, caps=("manage", "govern"))
+        operator, agent = await self._managed(caps=("manage", "govern"))
         try:
             channel = self._channel(operator, agent)
             reply = await asyncio.to_thread(
-                channel.call, "releases.trust", {})
+                channel.call, "packages.trust", {})
             # Refused for the argument it is missing rather than for where it
             # came from, which is the whole difference the grant makes.
             assert reply.ok is False and reply.code == "bad_request"
@@ -438,7 +437,7 @@ class TestControlFrameOverRealMesh:
             await agent.close()
 
     async def test_a_frame_that_is_not_one_is_answered_rather_than_dropped(self):
-        operator, agent = await self._managed(19347)
+        operator, agent = await self._managed()
         try:
             channel = self._channel(operator, agent, body=b"{not a frame")
             reply = await asyncio.to_thread(channel.call, "pseudo.get")
@@ -455,7 +454,7 @@ class TestFilesOverRealMesh:
     async def test_a_file_goes_up_and_comes_back_whole(self, tmp_path):
         """Bigger than one slice in both directions: what is proved is the
         chunking, not that a small string survives a round trip."""
-        operator, agent = await _linked_pair(19504)
+        operator, agent = await _linked_pair()
         bridge = FleetBridge(operator.app)
         bridge.start(asyncio.get_running_loop())
         try:
@@ -485,7 +484,7 @@ class TestFilesOverRealMesh:
             await agent.close()
 
     async def test_without_the_shell_right_nothing_is_listed(self, tmp_path):
-        operator, agent = await _linked_pair(19505)
+        operator, agent = await _linked_pair()
         bridge = FleetBridge(operator.app)
         bridge.start(asyncio.get_running_loop())
         try:
@@ -514,7 +513,7 @@ class TestSectionIsolation:
     async def test_fleet_traffic_stays_in_its_section(self):
         """An app plugged into another section sees nothing of Fleet's traffic
         (the connector demultiplexes by app_id)."""
-        operator, agent = await _linked_pair(19314)
+        operator, agent = await _linked_pair()
         other = ConnectorClient(agent.connector.host, agent.connector.port,
                                 agent.connector.token, b"\x09" * 8)
         await other.connect()
@@ -544,8 +543,9 @@ class TestProvisionedNodeJoinsTheMesh:
 
     TARGET = {"ip": "10.0.0.5"}
 
-    async def _provisioner(self, port, monkeypatch):
+    async def _provisioner(self, monkeypatch):
         node = MeshNode(_mgr())
+        port = free_port()
         await node.start([f"tcp://127.0.0.1:{port}"])
         await node.create_network("home")
         # A test machine has no local network of its own to be reached on.
@@ -554,7 +554,7 @@ class TestProvisionedNodeJoinsTheMesh:
         return await _party(node, mesh_invite=node.create_invitation)
 
     async def test_the_new_machine_becomes_a_member(self, monkeypatch):
-        party = await self._provisioner(19323, monkeypatch)
+        party = await self._provisioner(monkeypatch)
         newcomer = MeshNode(_mgr())
         try:
             text, refusal, why = await party.app._fresh_invitation(self.TARGET)
@@ -569,7 +569,7 @@ class TestProvisionedNodeJoinsTheMesh:
 
     async def test_the_invitation_is_single_use_and_one_per_machine(self, monkeypatch):
         """The first to use one consumes it; another machine has its own."""
-        party = await self._provisioner(19321, monkeypatch)
+        party = await self._provisioner(monkeypatch)
         first, second = MeshNode(_mgr()), MeshNode(_mgr())
         try:
             one, *_ = await party.app._fresh_invitation(self.TARGET)
@@ -617,12 +617,12 @@ class TestRemoteScan:
 
     @staticmethod
     async def _via_thread(fn, *args):
-        """Le pont marshalle vers la boucle : l'appeler *depuis* la boucle
-        interbloque (cf. `gotchas.md`). Comme la console, on passe par un thread."""
+        """The bridge hands its work to the loop: called *from* the loop it waits
+        for itself (see `gotchas.md`). Like the console, this goes by a thread."""
         return await asyncio.to_thread(fn, *args)
 
-    async def _enrolled(self, port_base, caps):
-        operator, agent = await _linked_pair(port_base)
+    async def _enrolled(self, caps):
+        operator, agent = await _linked_pair()
         await operator.app.request_enrolment(agent.id, caps=caps)
         await agent.wait_for(EnrolRequested)
         await agent.app.approve_enrolment(operator.hex)
@@ -638,7 +638,7 @@ class TestRemoteScan:
         async def no_keys(_ip, _port, _timeout):
             return ""
         monkeypatch.setattr(fleet_ssh, "_keyscan", no_keys)
-        operator, agent = await self._enrolled(19501, ["scan"])
+        operator, agent = await self._enrolled(["scan"])
         bridge = FleetBridge(operator.app)
         bridge.start(asyncio.get_running_loop())
         server, port = await self._ssh_listener()
@@ -663,8 +663,8 @@ class TestRemoteScan:
             await agent.close()
 
     async def test_remote_scan_without_the_capability_is_reported(self):
-        """Un refus doit se voir comme un refus, pas comme un silence."""
-        operator, agent = await self._enrolled(19331, ["status"])
+        """A refusal has to be seen as a refusal, not as silence."""
+        operator, agent = await self._enrolled(["status"])
         bridge = FleetBridge(operator.app)
         bridge.start(asyncio.get_running_loop())
         try:
@@ -681,7 +681,7 @@ class TestRemoteScan:
             await agent.close()
 
     async def test_remote_status_closes_its_job(self):
-        operator, agent = await self._enrolled(19332, ["status"])
+        operator, agent = await self._enrolled(["status"])
         bridge = FleetBridge(operator.app)
         bridge.start(asyncio.get_running_loop())
         try:

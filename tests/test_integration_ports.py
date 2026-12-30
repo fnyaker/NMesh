@@ -1,88 +1,68 @@
 """
-No two integration tests may listen on the same port.
+No integration test writes the number of a port it listens on.
 
-The integration suite runs under `pytest-xdist` (`-n auto`, see the pyproject
-addopts), so two tests in the same file are routinely alive at the same moment
-on different workers. Two of them binding one port is a race: whichever loses
-does not fail on what it was testing — it fails fifteen seconds later on
-`wait_for_session`, which reads as "the mesh is flaky" rather than as "somebody
-reused a number".
+The suite runs under `pytest-xdist`, and more than one copy of it may run on a
+machine. A number two of them share is a race whose loser does not fail on what
+it was testing: `MeshNode.start` survives a refused bind, so the test fails
+seconds later, waiting for a session. It hides, too: locally the pair may never
+overlap, and on a busier runner the failure lands on an unrelated change.
 
-It is a bug that hides, too. Locally the pair may never overlap, so the suite is
-green for weeks; on a busier runner it overlaps and the failure lands on a
-change that had nothing to do with it. This is the second time it happened —
-three tests in `test_chat.py` and three in `test_pseudo_dir.py` had been
-sharing 19170-19172 for a while, and a new pair of tests collided with the two
-above them in their own file.
-
-So the rule is checked rather than remembered, and it is checked in the **fast**
-suite: a guard that only runs when you already ran the thing it guards is a
-guard you find out about from CI.
-
-A port handed to a helper as a bare number — `_linked_pair(19341)` — is claimed
-too. Reading only the `127.0.0.1:` form missed exactly that: `test_fleet` and
-`test_idle_chatter` both listened on 19341, and `test_fleet` failed most runs
-under xdist with a session timeout.
+`tests.integration.free_port()` gives a port nobody holds. This is checked in
+the **fast** suite: a guard that runs only with what it guards is one you find
+out about from CI.
 """
 from __future__ import annotations
 
 import ast
-import collections
 import pathlib
 import re
 
+import pytest
+
 INTEGRATION = pathlib.Path(__file__).resolve().parent / "integration"
-# The loopback addresses these tests bind and dial. Only this form is claimed:
-# a port built at runtime is somebody's own business, and this file has no way
-# to reason about it.
-_ADDRESS = re.compile(r"127\.0\.0\.1:(\d{4,5})")
-# The range these tests write their fixed ports in. A bare number is claimed only
-# as a call argument inside it — an event count or a timeout is not a port.
+# An address this machine listens on, with a port written in it. Port 0 is the
+# kernel's choice, and no test may listen under 1024.
+_ADDRESS = re.compile(r"(?:127\.0\.0\.1|0\.0\.0\.0|\[::1?\]|localhost):[1-9]\d{3,4}\b")
+# A bare number handed to a helper is a port too when it looks like one: the
+# range these tests once wrote theirs in.
 _PORT_RANGE = range(19000, 20000)
 
 
-def _owners() -> dict[str, set[str]]:
-    """``port -> {file::test}`` for every literal loopback address."""
-    found: dict[str, set[str]] = collections.defaultdict(set)
-    for path in sorted(INTEGRATION.glob("*.py")):
-        text = path.read_text()
-        functions = sorted(
-            (node.lineno, node.end_lineno, node.name)
-            for node in ast.walk(ast.parse(text))
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)))
-        claims = [(number, port)
-                  for number, line in enumerate(text.splitlines(), 1)
-                  for port in _ADDRESS.findall(line)]
-        claims += [(arg.lineno, str(arg.value))
-                   for call in ast.walk(ast.parse(text))
-                   if isinstance(call, ast.Call)
-                   for arg in call.args
-                   if isinstance(arg, ast.Constant) and type(arg.value) is int
-                   and arg.value in _PORT_RANGE]
-        for number, port in claims:
-            # A helper shared by a whole module (`_pair`, a fixture) is
-            # attributed to itself, and several tests calling it is not a
-            # collision — they pass the port in.
-            owner = next((name for start, end, name in functions
-                          if start <= number <= end), "<module>")
-            found[port].add(f"{path.name}::{owner}")
+def _written_ports(source: str) -> list[tuple[int, str]]:
+    """``(line, what)`` for every port written as a number in ``source``."""
+    found = []
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            found += [(node.lineno, said) for said in _ADDRESS.findall(node.value)]
+        elif isinstance(node, ast.Call):
+            given = [*node.args, *(word.value for word in node.keywords)]
+            found += [(arg.lineno, str(arg.value)) for arg in given
+                      if isinstance(arg, ast.Constant) and type(arg.value) is int
+                      and arg.value in _PORT_RANGE]
     return found
 
 
-def test_the_suite_has_some_ports_to_check():
-    """A guard that silently checks nothing is worse than none: if the address
-    form ever changes, this is what says so."""
-    assert len(_owners()) > 20
+@pytest.mark.parametrize("line, wrong", [
+    ('node.start(["tcp://127.0.0.1:19100"])', True),
+    ('node.start(["tcp://0.0.0.0:9000"])', True),
+    ("_linked_pair(19341)", True),
+    ("_linked_pair(port=19341)", True),
+    ('node.start([f"tcp://127.0.0.1:{port}"])', False),
+    ('server.listen("127.0.0.1:0")', False),
+    ('scan(["127.0.0.1:22"])', False),
+    ("trace.start(events=20000)", False),
+])
+def test_what_counts_as_a_written_port(line, wrong):
+    assert bool(_written_ports(line)) is wrong
 
 
-def test_no_port_is_claimed_by_two_tests():
-    shared = {port: sorted(owners) for port, owners in _owners().items()
-              if len(owners) > 1}
-    assert not shared, (
-        "these ports are bound by more than one integration test, which under "
-        "xdist is a race that surfaces as a session timeout somewhere else:\n"
-        + "\n".join(f"  {port}: {', '.join(who)}"
-                    for port, who in sorted(shared.items())))
+def test_no_integration_test_writes_its_port():
+    files = sorted(INTEGRATION.glob("*.py"))
+    assert len(files) > 15, "the integration tests are not where they were"
+    found = [f"{path.name}:{line}: {said}" for path in files
+             for line, said in _written_ports(path.read_text())]
+    assert not found, ("use tests.integration.free_port():\n  "
+                       + "\n  ".join(found))
 
 
 def test_no_test_picks_a_port_at_random():

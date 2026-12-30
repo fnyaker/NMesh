@@ -16,7 +16,7 @@ from src.apps.chat import ChatApp, TextMessage
 from src.apps.chat_web import ChatBridge
 from src.node_id import NodeID
 from tests.conftest import make_manager
-from tests.test_webconsole import _request, _login, PW
+from tests.test_webconsole import _op, _request, _login, PW
 import time
 
 PEER = NodeID(bytes(range(20)))
@@ -76,6 +76,24 @@ class TestConsoleChat:
             texts = [m["text"] for m in j["messages"] if m["kind"] == "text"]
             assert "hello via console" in texts
             assert j["peer"] == PEER.raw.hex()
+        finally:
+            console.stop(); await node.stop()
+
+    async def test_the_route_reads_the_shape_the_page_asked_for(self):
+        node, console, _ = await _make_console_with_chat()
+        try:
+            _, token = await _login(console)
+
+            async def read(query):
+                _, _, _, j = await asyncio.to_thread(
+                    _request, console, "GET", "/api/chat/messages?since=0" + query, token)
+                return j
+            flat = await read("")
+            assert flat["proto"] == 1 and "sections" not in flat
+            sectioned = await read("&proto=2")
+            assert sectioned["proto"] == 2 and "contacts" in sectioned["sections"]
+            held = await read("&proto=2&have=contacts:" + sectioned["revs"]["contacts"])
+            assert "contacts" not in held["sections"]
         finally:
             console.stop(); await node.stop()
 
@@ -145,7 +163,7 @@ class TestConsoleSocial:
                 _post, console, token, "/api/chat/pseudo", {"pseudo": "alice"})
             assert st == 404
             st2, _, _, j2 = await asyncio.to_thread(
-                _post, console, token, "/api/pseudo", {"pseudo": "alice"})
+                _op, console, "pseudo.save", {"pseudo": "alice"}, token)
             assert st2 == 200 and j2["pseudo"] == "alice"
             assert node.pseudo == "alice"
         finally:
@@ -193,7 +211,7 @@ class TestConsoleSocial:
         try:
             _, token = await _login(console)
             app.state.add_contact(CONTACT.raw.hex())
-            app.state.learn_pseudo(CONTACT.raw.hex(), "Alice")
+            app.state.learn_pseudos({CONTACT.raw.hex(): "Alice"})
             st, _, _, j = await asyncio.to_thread(
                 _post, console, token, "/api/chat/search", {"pseudo": "ali"})
             assert st == 200
@@ -204,9 +222,11 @@ class TestConsoleSocial:
     async def test_social_requires_auth(self):
         node, console, _ = await _make_console_social()
         try:
-            st, _, _, _ = await asyncio.to_thread(
-                _post, console, None, "/api/chat/pseudo", {"pseudo": "x"})
-            assert st == 401
+            for route in ("contact", "group", "search", "profile", "edit", "delete",
+                          "react", "read", "typing", "file", "send"):
+                st, _, _, _ = await asyncio.to_thread(
+                    _post, console, None, "/api/chat/" + route, {})
+                assert st == 401, route
         finally:
             console.stop(); await node.stop()
 

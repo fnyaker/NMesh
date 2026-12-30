@@ -26,7 +26,11 @@ def main(action: str, *given: str) -> int:
         page.goto("https://127.0.0.1:8787")
         page.fill("#password", os.environ["NMESH_CONSOLE_PASSWORD"])
         page.press("#password", "Enter")
-        page.click("#go-join")
+        page.wait_for_selector("#shell:not(.hidden)")
+        # By the menu, as a person goes there: Machines, Add a machine.
+        page.click('#nav [data-tab="machines"]')
+        page.click('section[data-panel="machines"] a[href="#machines/add"]')
+        page.click('[data-add="%s"]' % ("invite" if action == "invite" else "use"))
         if action == "invite":
             page.click("#invite-long")
             page.wait_for_selector("#invite-made", state="visible")

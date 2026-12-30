@@ -125,7 +125,7 @@ one), and the same label is on every trace event that crossed it.
 | `peers` / `handshake` | `handshake refused` | warn | the refusal's reason |
 | `peers` / `keepalive` | `keepalive accord`; `a peer announced a cadence outside the accord`; `…window refused` | info / warn | the agreed fast and slow cadences |
 | `mlo` / `mlo` | `bundle changed` | info | members, benched, skew — on a change only |
-| `peers` / `abuse` | `behaviour rule … fired`, `a peer's standing crossed to …`, `link tarpitted…` | warn | rule, weight, score, how long the tarpit holds |
+| `peers` / `abuse` | `protocol violation charged to a peer`, `an app reported a peer`, `a peer is refused for a while` | warn | node, reason |
 | `peers` / `rate` | `a peer went over a rate limit: dropped` | info | which plane, its allowance |
 
 Three rules keep this from becoming the problem it diagnoses:
@@ -215,7 +215,7 @@ whose packet headers you have no business recording.
 
 ## Looking at it
 
-Console → **Settings → Logs** ([`../WebConsole/guide`](../WebConsole/guide)).
+Console → **Advanced → Diagnostics** ([`../WebConsole/guide`](../WebConsole/guide)).
 The ring had a control plane and no page: the only log anybody could look at in
 the product was the copy a fleet console collected from somebody else. The page
 has two halves — the recording (start, stop, size, clear, and who is keeping

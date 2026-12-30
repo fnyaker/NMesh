@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import re
 
-__version__ = "0.5.0"
+__version__ = "0.6.0"
 
 # Releases are tagged ``vX.Y.Z`` (see .github/workflows/release.yml). Anything
 # after the numbers (``-rc1``, ``+build``) is kept but only used to break ties
@@ -34,24 +34,3 @@ def parse(text) -> tuple | None:
         return (int(major), int(minor or 0), int(patch or 0), suffix or "")
     except ValueError:
         return None
-
-
-def is_newer(candidate, current=__version__) -> bool:
-    """Is ``candidate`` strictly newer than ``current``?
-
-    A pre-release suffix sorts *before* the plain version (``1.2.0-rc1`` is
-    older than ``1.2.0``), so a release candidate never supersedes the release
-    it leads to."""
-    left, right = parse(candidate), parse(current)
-    if left is None or right is None:
-        return False
-    if left[:3] != right[:3]:
-        return left[:3] > right[:3]
-    # Same numbers: no suffix beats a suffix, otherwise compare textually.
-    if left[3] == right[3]:
-        return False
-    if not left[3]:
-        return True
-    if not right[3]:
-        return False
-    return left[3] > right[3]

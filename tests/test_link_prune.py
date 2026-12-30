@@ -183,14 +183,17 @@ class TestClosingOnPurpose:
         await node.stop()
 
     async def test_the_book_of_closed_links_is_bounded(self):
+        """The one closed now is remembered; the oldest makes the room."""
         node, made = await _node()
-        for _ in range(nodemod._IDLE_CLOSED_MAX + 50):
-            node._idle_closed[NodeID(os.urandom(20))] = time.monotonic()
-            while len(node._idle_closed) > nodemod._IDLE_CLOSED_MAX:
-                node._idle_closed.popitem(last=False)
+        full = [NodeID(os.urandom(20)) for _ in range(nodemod._IDLE_CLOSED_MAX)]
+        node._idle_closed.update((one, time.monotonic()) for one in full)
         extra, _ = await _link(node, _at(node, 20, 5))
+        before = _open(node)
         node._prune_idle_links()
-        assert len(node._idle_closed) <= nodemod._IDLE_CLOSED_MAX
+        closed = before - _open(node)
+        assert closed and closed <= set(node._idle_closed)
+        assert len(node._idle_closed) == nodemod._IDLE_CLOSED_MAX
+        assert not set(full[:len(closed)]) & set(node._idle_closed)
         await node.stop()
 
     async def test_a_link_that_comes_back_is_not_ours_to_close(self):
@@ -224,12 +227,12 @@ class TestBeingToldItWasOnPurpose:
         assert peer.released is True
         await node.stop()
 
-    async def test_a_release_that_carries_something_is_charged_and_ignored(self):
+    async def test_a_release_that_says_more_is_a_newer_build_s(self):
         node = MeshNode(transport_manager=make_manager())
         peer, _ = await _link(node, NodeID(os.urandom(20)))
         await node._handle_link_release(peer, Packet.create(
             LINK_RELEASE, peer.authenticated_id.raw, node.id.raw, b"x" * 10))
-        assert peer.released is False
+        assert peer.released is True and peer._malformed == 0
         await node.stop()
 
     async def test_a_release_before_authentication_is_ignored(self):

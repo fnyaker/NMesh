@@ -32,6 +32,19 @@ def _error(ident, message: str) -> dict:
             "error": {"code": -32603, "message": message[:300]}}
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """The token is for the address somebody wrote down, not for wherever that
+    address sends us."""
+
+    def redirect_request(self, *_args, **_kwargs):
+        return None
+
+
+# No proxy either, whatever the environment says: ``urllib`` hands one the whole
+# request, token included, even for this machine's own address.
+_DIRECT = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)
+
+
 def forward(url: str, token: str, line: bytes):
     """One message to the server; its answer, ``None`` for a notification."""
     request = urllib.request.Request(url, data=line, method="POST")
@@ -39,7 +52,7 @@ def forward(url: str, token: str, line: bytes):
     request.add_header("Accept", "application/json")
     request.add_header("Authorization", "Bearer " + token)
     try:
-        with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
+        with _DIRECT.open(request, timeout=TIMEOUT) as response:
             body = response.read(MAX_LINE * 8)
     except urllib.error.HTTPError as exc:
         body = exc.read(MAX_LINE)

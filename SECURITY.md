@@ -18,7 +18,7 @@ Please include what an adversary gains, how to reproduce it, and the version
 203.0.113.0/24 and placeholder node names: never those of a live mesh.
 
 Only the latest release is supported; a fix ships as a new patch version, which
-nodes following GitHub pick up through the updater.
+nodes are offered from GitHub and from their neighbours.
 
 ## Checking what you downloaded
 
@@ -39,13 +39,13 @@ gh attestation verify oci://ghcr.io/fnyaker/nmesh:latest --repo fnyaker/NMesh \
 ```
 
 That proves where a file came from, not that its code is right; what a node
-installs from the mesh is decided by the publishers its operator pinned
+installs is decided by the signing keys it accepts
 ([`Docs/Updates/guide`](Docs/Updates/guide)).
 
 ## What the repository runs on its own
 
 - **CodeQL** code scanning (extended query suite) on Python, JavaScript and the
-  workflows themselves, on every push, every pull request and weekly — plus the
+  workflows themselves, on every push to `main`, every pull request and weekly — plus the
   same security queries run with **what a peer sends** as their source
   (`.github/codeql/nmesh`): the standard models know HTTP servers, not the
   mesh's sockets, spool frames and message handlers.
@@ -69,7 +69,7 @@ installs from the mesh is decided by the publishers its operator pinned
   ML-DSA-65), and a node with no liboqs refuses to start rather than let the
   wrapper fetch one. liboqs's own advisories are checked against the locked
   version on every change and every week. The base image installs a
-  hash-locked package set (`docker/requirements.lock`) that `pip-audit` checks
+  hash-locked package set (`scripts/requirements.lock`) that `pip-audit` checks
   the same way.
 - The image a node runs carries no compiler or build tools, and is scanned by
   Trivy on every build, every release and every week: a fixable HIGH or

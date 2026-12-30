@@ -10,6 +10,36 @@
     ]
   },
   {
+    "id": "connector-clients-bounded",
+    "what": "Any number of apps may be connected to the data connector.",
+    "file": "src/data_connector.py",
+    "old": "        if (len(self._clients) >= _MAX_CLIENTS\n                or self._pending",
+    "new": "        if (False\n                or self._pending",
+    "tests": [
+      "tests/test_data_connector.py::TestConnectionsThatSayNothing::test_only_so_many_may_be_connected"
+    ]
+  },
+  {
+    "id": "connector-pending-bounded",
+    "what": "Any number of connections may wait to authenticate on the data connector.",
+    "file": "src/data_connector.py",
+    "old": "        if (len(self._clients) >= _MAX_CLIENTS\n                or self._pending >= _MAX_PENDING_CLIENTS):",
+    "new": "        if len(self._clients) >= _MAX_CLIENTS:",
+    "tests": [
+      "tests/test_data_connector.py::TestConnectionsThatSayNothing::test_only_so_many_may_be_waiting"
+    ]
+  },
+  {
+    "id": "connector-auth-deadline",
+    "what": "A connection to the data connector may wait for ever before it authenticates.",
+    "file": "src/data_connector.py",
+    "old": "asyncio.timeout(_AUTH_DEADLINE):",
+    "new": "asyncio.timeout(None):",
+    "tests": [
+      "tests/test_data_connector.py::TestConnectionsThatSayNothing::test_one_that_never_authenticates_is_hung_up_on"
+    ]
+  },
+  {
     "id": "system-install-needs-root",
     "what": "A system install with no route to root is no longer refused before the SSH session opens.",
     "file": "src/apps/fleet.py",
@@ -156,8 +186,7 @@
     "old": "        for subscription in self._subscriptions.list():\n            if not subscription[\"auto\"]:\n                continue\n",
     "new": "        for subscription in ():\n            if not subscription[\"auto\"]:\n                continue\n",
     "tests": [
-      "tests/test_refusals_apps.py::TestAWatchedAppInstallsItself::test_it_installs_once_everybody_asked_for_agrees",
-      "tests/test_refusals_apps.py::TestWatchedNodeSoftwareInstallsItself::test_it_installs_what_a_key_pinned_for_it_signed"
+      "tests/test_refusals_apps.py::TestAWatchedAppInstallsItself::test_it_installs_once_everybody_asked_for_agrees"
     ]
   },
   {
@@ -182,16 +211,6 @@
     ]
   },
   {
-    "id": "TD7-pin",
-    "what": "Watched node software installs itself under a key pinned for manual installs only.",
-    "file": "src/node.py",
-    "old": "            if not allowed or not self._may_try(release[\"release_id\"]):\n                continue\n            if self._auto_journal.exhausted(release[\"release_id\"].hex(),\n                                            release[\"version\"]):\n                continue      # the release pass says so, once\n            await",
-    "new": "            if not self._may_try(release[\"release_id\"]):\n                continue\n            if self._auto_journal.exhausted(release[\"release_id\"].hex(),\n                                            release[\"version\"]):\n                continue      # the release pass says so, once\n            await",
-    "tests": [
-      "tests/test_refusals_apps.py::TestWatchedNodeSoftwareInstallsItself::test_it_does_not_with_one_condition_missing[pinned for a person to press]"
-    ]
-  },
-  {
     "id": "TD8",
     "what": "The certificate of a pinned Portainer is no longer compared with the pin.",
     "file": "src/apps/fleet_portainer.py",
@@ -209,26 +228,6 @@
     "new": "        if True:\n            # A pin",
     "tests": [
       "tests/test_refusals_apps.py::TestAPinnedPortainer::test_without_a_pin_an_unknown_issuer_is_refused"
-    ]
-  },
-  {
-    "id": "TD10-complete",
-    "what": "The initiator of an app login accepts a proof signed by another node.",
-    "file": "src/app_auth.py",
-    "old": "        if principal is None or principal.node_id != peer:\n            return None\n        self._pending.pop(nonce_a, None)",
-    "new": "        if principal is None:\n            return None\n        self._pending.pop(nonce_a, None)",
-    "tests": [
-      "tests/test_app_auth.py::TestMutualLogin::test_third_party_cannot_answer"
-    ]
-  },
-  {
-    "id": "TD10-accept",
-    "what": "The responder of an app login accepts a proof signed by another node.",
-    "file": "src/app_auth.py",
-    "old": "        if principal is None or principal.node_id != peer:\n            return None\n        self._pending.pop(nonce_b, None)",
-    "new": "        if principal is None:\n            return None\n        self._pending.pop(nonce_b, None)",
-    "tests": [
-      "tests/test_app_auth.py::TestMutualLogin::test_third_party_cannot_finish_a_login"
     ]
   },
   {
@@ -309,6 +308,951 @@
     "new": "rows = list(rows)",
     "tests": [
       "tests/test_alerts.py::TestAnAppFillsOnlyItsOwnPlaces"
+    ]
+  },
+  {
+    "id": "TC4",
+    "what": "The memory of who spent their allowance grows with every identity.",
+    "file": "src/app_guard.py",
+    "old": "            while len(spent) >= max(1, self._limits[kind].max_senders):\n                spent.popitem(last=False)\n",
+    "new": "",
+    "tests": [
+      "tests/test_app_guard.py::TestTheMemoryOfWhoSpentTheirs"
+    ]
+  },
+  {
+    "id": "E13-node",
+    "what": "A drawer value over 70 KB cuts the app's connection.",
+    "file": "src/data_connector.py",
+    "old": "larger={_STORE_PUT: _MAX_STORE_FRAME}",
+    "new": "larger={}",
+    "tests": [
+      "tests/test_data_connector.py::TestLocalStore::test_the_largest_value_the_drawer_takes_goes_through"
+    ]
+  },
+  {
+    "id": "E13-others",
+    "what": "The larger limit applies to every frame.",
+    "file": "src/data_connector.py",
+    "old": "    if length > larger.get(ftype, limit):\n        raise ValueError(\"frame length out of bounds\")\n",
+    "new": "",
+    "tests": [
+      "tests/test_data_connector.py::TestLocalStore::test_only_a_drawer_value_may_be_that_long"
+    ]
+  },
+  {
+    "id": "E13-old-node",
+    "what": "A node from before is sent a value it hangs up on.",
+    "file": "src/data_connector.py",
+    "old": "len(reason) >= _LEN.size else _OLD_MAX_VALUE)",
+    "new": "len(reason) >= _LEN.size else MAX_VALUE)",
+    "tests": [
+      "tests/test_data_connector.py::TestLocalStore::test_a_node_from_before_is_not_sent_what_it_hangs_up_on"
+    ]
+  },
+  {
+    "id": "M22-proxy",
+    "what": "The MCP bridge hands its token to a proxy named in the environment.",
+    "file": "scripts/nmesh_mcp_stdio.py",
+    "old": "urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)",
+    "new": "urllib.request.build_opener(_NoRedirect)",
+    "tests": [
+      "tests/test_mcp.py::TestWhereTheTokenGoes::test_a_proxy_in_the_environment_never_sees_it"
+    ]
+  },
+  {
+    "id": "M22-redirect",
+    "what": "The MCP bridge follows a redirection with its token.",
+    "file": "scripts/nmesh_mcp_stdio.py",
+    "old": "ProxyHandler({}), _NoRedirect)",
+    "new": "ProxyHandler({}))",
+    "tests": [
+      "tests/test_mcp.py::TestWhereTheTokenGoes::test_a_redirection_is_not_followed"
+    ]
+  },
+  {
+    "id": "E13-answer",
+    "what": "An app's answer over the frame limit has the node hang up on it.",
+    "file": "src/data_connector.py",
+    "old": "            if len(blob) + 1 > _MAX_FRAME:",
+    "new": "            if False:",
+    "tests": [
+      "tests/test_app_connector.py::TestAnAppsOwnApi::test_an_app_that_breaks_is_said_to_and_stays"
+    ]
+  },
+  {
+    "id": "E13-question",
+    "what": "A request over the frame limit is sent, and ends the connection.",
+    "file": "src/data_connector.py",
+    "old": "            self._fits(req_body)\n",
+    "new": "            pass\n",
+    "tests": [
+      "tests/test_app_connector.py::TestAnAppsOwnApi::test_an_app_that_breaks_is_said_to_and_stays"
+    ]
+  },
+  {
+    "id": "fleet-answer-from-who-was-asked",
+    "what": "An answer to a fleet request is taken from a node other than the one asked.",
+    "file": "src/apps/fleet_requests.py",
+    "old": "        if request is None or request.target != src or request.kind != kind:\n            return None\n        request.at",
+    "new": "        if request is None or request.kind != kind:\n            return None\n        request.at",
+    "tests": [
+      "tests/test_fleet_endings.py::TestOnlyTheNodeThatWasAsked::test_update_output_from_another_node_is_dropped",
+      "tests/test_fleet_endings.py::TestOnlyTheNodeThatWasAsked::test_a_run_is_reported_by_its_relay_only"
+    ]
+  },
+  {
+    "id": "fleet-progress-of-that-kind",
+    "what": "A machine asked for its status reports an installation instead, and its token is recorded.",
+    "file": "src/apps/fleet_requests.py",
+    "old": "        if request is None or request.target != src or request.kind != kind:\n            return None\n        request.at",
+    "new": "        if request is None or request.target != src:\n            return None\n        request.at",
+    "tests": [
+      "tests/test_fleet_endings.py::TestOnlyTheNodeThatWasAsked::test_output_answers_an_update_and_nothing_else"
+    ]
+  },
+  {
+    "id": "fleet-refusal-from-who-was-asked",
+    "what": "Any node that knows a request id can cancel it with an error.",
+    "file": "src/apps/fleet_requests.py",
+    "old": "        if (request is None or request.target != src\n",
+    "new": "        if (request is None\n",
+    "tests": [
+      "tests/test_fleet_endings.py::TestAnUpdateIsNotForgottenForAnotherMachine::test_a_refusal_from_another_node_takes_nothing_away"
+    ]
+  },
+  {
+    "id": "fleet-relay-names-its-machines",
+    "what": "The node doing an installation adds a machine nobody asked it to install.",
+    "file": "src/apps/fleet.py",
+    "old": "        if named is None:\n            return              # not one",
+    "new": "        if named is None:\n            named = (str(host), str(host)); detail[\"labels\"].append(named)\n        if False:\n            return              # not one",
+    "tests": [
+      "tests/test_fleet_endings.py::TestOnlyTheNodeThatWasAsked::test_the_relay_expects_only_the_machines_we_named"
+    ]
+  },
+  {
+    "id": "fleet-adoption-rights",
+    "what": "A machine that was installed dictates the rights the operator records for it.",
+    "file": "src/apps/fleet.py",
+    "old": "    return [cap for cap in claimed if cap in allowed] or asked",
+    "new": "    return claimed or asked",
+    "tests": [
+      "tests/test_fleet_endings.py::TestWhatAnAdoptedMachineIsRecordedWith"
+    ]
+  },
+  {
+    "id": "fleet-ending-kept",
+    "what": "An ending sent to a machine that is off is never said again.",
+    "file": "src/apps/fleet.py",
+    "old": "        self.state.add_notice(node_hex, kind)\n        self._telling[node_hex] = [0, time",
+    "new": "        self._telling[node_hex] = [0, time",
+    "tests": [
+      "tests/test_fleet_endings.py::TestAnEndingAMachineDidNotHear::test_it_is_said_again_until_it_is_heard"
+    ]
+  },
+  {
+    "id": "fleet-ending-not-over-a-new-relation",
+    "what": "An old ending said again undoes a relation made since.",
+    "file": "src/apps/fleet_state.py",
+    "old": "        left = _NOTICE_LEFT[side].get(entry[\"kind\"]) if entry else None",
+    "new": "        left = None",
+    "tests": [
+      "tests/test_fleet_endings.py::TestAnEndingAMachineDidNotHear::test_a_relation_made_again_is_not_undone_later"
+    ]
+  },
+  {
+    "id": "fleet-withdrawn-is-said",
+    "what": "A request taken back stays on the other machine, where it can still be accepted.",
+    "file": "src/apps/fleet.py",
+    "old": "        if document.get(\"withdraw\") is True:",
+    "new": "        if False:",
+    "tests": [
+      "tests/test_fleet_endings.py::TestTakingARequestBack::test_the_other_machine_stops_asking_its_human"
+    ]
+  },
+  {
+    "id": "fleet-queue-shared",
+    "what": "Strangers of one sort fill the whole queue of requests.",
+    "file": "src/apps/fleet_state.py",
+    "old": "MAX_STRANGERS = MAX_PENDING_IN // 2",
+    "new": "MAX_STRANGERS = MAX_PENDING_IN",
+    "tests": [
+      "tests/test_fleet_endings.py::TestRoomInTheQueue::test_a_flood_from_afar_leaves_room_for_a_neighbour"
+    ]
+  },
+  {
+    "id": "fleet-queue-asking-again",
+    "what": "Asking again keeps a stranger's place in the queue for ever.",
+    "file": "src/apps/fleet_state.py",
+    "old": "_number(self._pending_in[key].get(\"since\"))",
+    "new": "_number(self._pending_in[key].get(\"at\"))",
+    "tests": [
+      "tests/test_fleet_endings.py::TestRoomInTheQueue::test_a_full_queue_is_not_full_for_a_week"
+    ]
+  },
+  {
+    "id": "fleet-job-share",
+    "what": "One operator takes every place this node has for work.",
+    "file": "src/apps/fleet.py",
+    "old": "        return (running >= MAX_JOBS or mine >= MAX_PEER_JOBS\n                or (running >= MAX_JOBS - SPARE_JOBS and mine >= FEW_JOBS))",
+    "new": "        return running >= MAX_JOBS",
+    "tests": [
+      "tests/test_fleet_endings.py::TestOneOperatorIsNotEverybody::test_the_busiest_leaves_places_for_the_rest"
+    ]
+  },
+  {
+    "id": "fleet-upload-asks-first",
+    "what": "An upload replaces a file that appeared during the transfer without being told to.",
+    "file": "src/apps/fleet_files.py",
+    "old": "            if self.overwrite:\n                os.replace(",
+    "new": "            if True:\n                os.replace(",
+    "tests": [
+      "tests/test_fleet_files.py::TestUploads::test_a_file_that_appears_during_the_transfer_stays"
+    ]
+  },
+  {
+    "id": "fleet-paste-bounded",
+    "what": "What is typed into a program that reads nothing grows without end.",
+    "file": "src/apps/fleet.py",
+    "old": "        if len(self.typed) + len(data) > SHELL_IN_MAX:\n            return False\n",
+    "new": "",
+    "tests": [
+      "tests/test_fleet_shell.py::TestPastingIntoABusyTerminal::test_what_nobody_reads_is_bounded_and_said"
+    ]
+  },
+  {
+    "id": "fleet-busy-is-not-gone",
+    "what": "Pasting into a terminal whose program is busy closes it.",
+    "file": "src/apps/fleet.py",
+    "old": "            except BlockingIOError:\n                if self.writing",
+    "new": "            except ConnectionError:\n                if self.writing",
+    "tests": [
+      "tests/test_fleet_shell.py::TestPastingIntoABusyTerminal::test_it_waits_for_the_program_and_stays_whole"
+    ]
+  },
+  {
+    "id": "fleet-remote-session-of-one-browser",
+    "what": "A browser is told it is connected to a machine another browser signed in to.",
+    "file": "src/apps/fleet_web.py",
+    "old": "                        if session is None or owner == session}",
+    "new": "                        }",
+    "tests": [
+      "tests/test_fleet_bridge.py::TestWhatThePageIsTold::test_one_browser_connected_is_not_the_other"
+    ]
+  },
+  {
+    "id": "S19-unconfirmed-host",
+    "what": "A password goes to a machine whose key nobody confirmed.",
+    "file": "src/apps/fleet_ssh.py",
+    "old": "        raise HostKeyUnknown()\n    with",
+    "new": "        pass\n    with",
+    "tests": [
+      "tests/test_fleet_install.py::TestAMachineNobodyConfirmed"
+    ]
+  },
+  {
+    "id": "S19-fails-closed",
+    "what": "ssh accepts whichever key answers when none was pinned.",
+    "file": "src/apps/fleet_ssh.py",
+    "old": "\"-o\", \"StrictHostKeyChecking=yes\",",
+    "new": "\"-o\", \"StrictHostKeyChecking=accept-new\",",
+    "tests": [
+      "tests/test_fleet_install.py::TestAMachineNobodyConfirmed"
+    ]
+  },
+  {
+    "id": "TA2-passphrase-is-local",
+    "what": "The key's passphrase is not typed to ssh-add on this machine, before the connection.",
+    "file": "src/apps/fleet_ssh.py",
+    "old": "        if not self._key or not self._creds._key_passphrase:\n",
+    "new": "        if True:\n",
+    "tests": [
+      "tests/test_fleet_install.py::TestAPassphrase"
+    ]
+  },
+  {
+    "id": "TA2-never-to-ssh",
+    "what": "A key's passphrase is typed to whatever the far machine writes.",
+    "file": "src/apps/fleet_ssh.py",
+    "old": "        self._tail = text[-_PROMPT_TAIL:]\n",
+    "new": "        self._tail = text[-_PROMPT_TAIL:]\n        if _PASSPHRASE_PROMPT.search(self._tail) and self._creds._key_passphrase:\n            return self._creds._key_passphrase.encode() + b\"\\n\"\n",
+    "tests": [
+      "tests/test_fleet_install.py::TestAPassphrase"
+    ]
+  },
+  {
+    "id": "D3-far-side-words",
+    "what": "The far shell takes the command apart, prints its environment and drops set -eu.",
+    "file": "src/apps/fleet_ssh.py",
+    "old": "[shlex.quote(word) for word in command]",
+    "new": "list(command)",
+    "tests": [
+      "tests/test_fleet_install.py::TestTheScriptIsHeldToItsWord"
+    ]
+  },
+  {
+    "id": "D3-announced-prompts-only",
+    "what": "The administrator's password is typed at a prompt nobody announced.",
+    "file": "src/apps/fleet_ssh.py",
+    "old": "        if sudo and self._answer_sudo and creds.elevate_secret:",
+    "new": "        if creds.elevate_secret:",
+    "tests": [
+      "tests/test_fleet_deploy.py::TestPromptOrdering",
+      "tests/test_fleet_install.py::TestTheScriptIsHeldToItsWord"
+    ]
+  },
+  {
+    "id": "D3-after-root",
+    "what": "The administrator's password is typed at a prompt a root process shows.",
+    "file": "src/apps/fleet_ssh.py",
+    "old": "self._asking = mark.group(1) == b\"ask\"",
+    "new": "self._asking = True",
+    "tests": [
+      "tests/test_fleet_deploy.py::TestPromptOrdering"
+    ]
+  },
+  {
+    "id": "D3-refused-is-said",
+    "what": "A refused administrator password leaves the run waiting for half an hour.",
+    "file": "src/apps/fleet_ssh.py",
+    "old": "        if prompts.refused:\n            _kill(proc)\n",
+    "new": "",
+    "tests": [
+      "tests/test_fleet_install.py::TestAPasswordThatIsWrong::test_the_administrators_through_sudo"
+    ]
+  },
+  {
+    "id": "D3-sudo-behind-su",
+    "what": "sudo looks for a terminal that what su starts does not have.",
+    "file": "src/apps/fleet_provision.py",
+    "old": "$(by_sudo -S)",
+    "new": "$(by_sudo)",
+    "tests": [
+      "tests/test_fleet_install.py::TestOneEscalation::test_another_account_that_can_sudo"
+    ]
+  },
+  {
+    "id": "TB5-rename-refused",
+    "what": "An update the daemon refuses half way leaves the old container down.",
+    "file": "src/apps/fleet_stacks.py",
+    "old": "        problem = await asyncio.shield(back)\n",
+    "new": "        back.cancel()\n        problem = \"\"\n",
+    "tests": [
+      "tests/test_fleet_stacks.py::TestAnUpdateThatIsInterrupted"
+    ]
+  },
+  {
+    "id": "TB7-name-in-use",
+    "what": "Deploying under a name in use replaces somebody else's stack.",
+    "file": "src/apps/fleet_stacks.py",
+    "old": "        if (held or os.path.lexists(path)) and not replace:",
+    "new": "        if False:",
+    "tests": [
+      "tests/test_fleet_stacks.py::TestDeployingAStack"
+    ]
+  },
+  {
+    "id": "TB7-file-put-back",
+    "what": "A deployment that fails loses the file that worked.",
+    "file": "src/apps/fleet_stacks.py",
+    "old": "        if not up:\n            await _undo_file(name, directory, path, before)\n",
+    "new": "        pass\n",
+    "tests": [
+      "tests/test_fleet_stacks.py::TestDeployingAStack"
+    ]
+  },
+  {
+    "id": "TB8-link",
+    "what": "A container's label names a link out of the stack's directory, and it is read.",
+    "file": "src/apps/fleet_stacks.py",
+    "old": "    if os.path.dirname(real) != os.path.realpath(os.path.dirname(path)):",
+    "new": "    if False:",
+    "tests": [
+      "tests/test_fleet_stacks.py::TestReadingAStacksFile"
+    ]
+  },
+  {
+    "id": "TB8-any-yml",
+    "what": "A container's label names any .yml on the machine, and it is read.",
+    "file": "src/apps/fleet_stacks.py",
+    "old": "    if not _LISTS_SERVICES.search(raw):",
+    "new": "    if False:",
+    "tests": [
+      "tests/test_fleet_stacks.py::TestReadingAStacksFile"
+    ]
+  },
+  {
+    "id": "D7-single-container",
+    "what": "Fleet stops the container this node runs in.",
+    "file": "src/apps/fleet_docker.py",
+    "old": "    if action not in _SAFE_ON_OWN and any(own_ids()):",
+    "new": "    if False:",
+    "tests": [
+      "tests/test_fleet_stacks.py::TestANodeNeverTouchesItsOwnContainer"
+    ]
+  },
+  {
+    "id": "D7-through-portainer",
+    "what": "Portainer is asked to stop the stack this node runs in.",
+    "file": "src/apps/fleet_portainer.py",
+    "old": "            await fleet_stacks.refuse_own_portainer_stack(_id(stack_id))\n",
+    "new": "            pass\n",
+    "tests": [
+      "tests/test_fleet_stacks.py::TestANodeNeverTouchesItsOwnContainer"
+    ]
+  },
+  {
+    "id": "TE4-sample-width",
+    "what": "A peer's audio header decides that writing the call raises.",
+    "file": "src/apps/call.py",
+    "old": "not 1 <= sampwidth <= MAX_SAMPWIDTH",
+    "new": "sampwidth < 1",
+    "tests": [
+      "tests/test_call.py::TestAHeaderNoSinkCouldPlay"
+    ]
+  },
+  {
+    "id": "D23-homebrew",
+    "what": "Homebrew is run through sudo, which it refuses.",
+    "file": "src/apps/fleet_host.py",
+    "old": "    if facts.package_manager in _NEVER_ROOT:\n        return commands\n",
+    "new": "",
+    "tests": [
+      "tests/test_fleet_deploy.py::TestHomebrew"
+    ]
+  },
+  {
+    "id": "TC3-jump",
+    "what": "A member's edit may carry any counter, and is then the last word for ever.",
+    "file": "src/apps/contacts_state.py",
+    "old": "                elif entry[\"id\"] in rows or entry[\"v\"][0] > MAX_JUMP + (current[\"v\"][0] if current else 0):",
+    "new": "                elif entry[\"id\"] in rows:",
+    "tests": [
+      "tests/test_contacts_state.py::TestMerge::test_a_member_cannot_jump_the_counter"
+    ]
+  },
+  {
+    "id": "TC3-owner",
+    "what": "The owner's later word loses to a counter nobody can pass.",
+    "file": "src/apps/contacts_state.py",
+    "old": "    return newer(candidate, current) or candidate[\"seq\"] > current[\"seq\"]",
+    "new": "    return newer(candidate, current)",
+    "tests": [
+      "tests/test_contacts_state.py::TestMerge::test_the_owners_later_word_wins_over_a_version_nobody_can_pass",
+      "tests/test_contacts_sync.py::TestWhatTheOwnerCouldNotTake::test_a_frozen_contact_is_freed_by_its_owner_for_everyone"
+    ]
+  },
+  {
+    "id": "M21-ack",
+    "what": "An owner acknowledges a contact it refused, so the member believes it was received.",
+    "file": "src/apps/contacts.py",
+    "old": " and e[\"id\"] not in refused]",
+    "new": "]",
+    "tests": [
+      "tests/test_contacts_sync.py::TestWhatTheOwnerCouldNotTake::test_a_contact_refused_is_not_acknowledged_and_goes_in_later"
+    ]
+  },
+  {
+    "id": "B23-node",
+    "what": "An imported file puts a node under a contact already trusted.",
+    "file": "src/apps/contacts_state.py",
+    "old": "                    fill = {k: draft[k] for k in (\"name\", \"note\") if draft[k] and not held[k]}",
+    "new": "                    fill = {k: draft[k] for k in (\"name\", \"note\", \"nodes\") if draft[k] and (k == \"nodes\" or not held[k])}",
+    "tests": [
+      "tests/test_contacts_state.py::TestTakingInAFile::test_a_file_never_puts_a_node_under_a_name_already_trusted"
+    ]
+  },
+  {
+    "id": "M18-detach",
+    "what": "A copy its owner let go keeps the shared id, so the book can never be shared with it again.",
+    "file": "src/apps/contacts_state.py",
+    "old": "            return self._rename_id(book_id)\n\n    def _rename_id",
+    "new": "            return book_id\n\n    def _rename_id",
+    "tests": [
+      "tests/test_contacts_state.py::TestOffers::test_detach_makes_the_copy_mine"
+    ]
+  },
+  {
+    "id": "S70-people",
+    "what": "A stranger wearing a contact's name is not marked in a search.",
+    "file": "src/apps/contacts_web.py",
+    "old": "        return self._saved_memo[2].get(pseudo_mod.fold(pseudo), \"\")",
+    "new": "        return \"\"",
+    "tests": [
+      "tests/test_console_contacts.py::TestNamesThatAreNotProof::test_a_stranger_wearing_a_contacts_name_is_marked_in_a_search"
+    ]
+  },
+  {
+    "id": "chat-group-owner",
+    "what": "Anybody may replace the name and members of a group.",
+    "file": "src/apps/chat_state.py",
+    "old": "                if _owner_of(held) != owner and (held[\"proven\"] or not proven):",
+    "new": "                if False:",
+    "tests": [
+      "tests/test_chat_trust.py::TestWhoMayChangeAGroup::test_nobody_but_its_owner",
+      "tests/test_chat_trust.py::TestTheProofAnInvitationCarries::test_nobody_else_can_prove_it"
+    ]
+  },
+  {
+    "id": "chat-group-proof",
+    "what": "An invitation's proof of who founded the group is taken without checking it.",
+    "file": "src/apps/chat.py",
+    "old": "proven = len(nonce) == GROUP_ID_LEN and group_id_for(src, nonce) == gid",
+    "new": "proven = len(nonce) == GROUP_ID_LEN",
+    "tests": [
+      "tests/test_chat_trust.py::TestTheProofAnInvitationCarries::test_a_nonce_that_proves_nothing_changes_nothing"
+    ]
+  },
+  {
+    "id": "chat-group-members",
+    "what": "Whoever knows a group's id may write in it.",
+    "file": "src/apps/chat_state.py",
+    "old": "            return g is not None and id_hex in g[\"members\"]",
+    "new": "            return g is not None",
+    "tests": [
+      "tests/test_chat_trust.py::TestWhoseWordCountsAboutAMessage::test_a_group_is_spoken_in_only_by_its_members"
+    ]
+  },
+  {
+    "id": "chat-group-share",
+    "what": "One stranger's invitations fill the group table.",
+    "file": "src/apps/chat_state.py",
+    "old": "                and owners.count(owner) < _MAX_GROUPS_PER_OWNER\n",
+    "new": "",
+    "tests": [
+      "tests/test_chat_trust.py::TestInvitationsNeverFillTheTable::test_one_stranger_gets_a_few"
+    ]
+  },
+  {
+    "id": "chat-receipt-sender",
+    "what": "A receipt is believed whoever sent it.",
+    "file": "src/apps/chat_web.py",
+    "old": "                    and self._takes_part(src_hex, rec[\"conv\"])):\n                if",
+    "new": "                    and True):\n                if",
+    "tests": [
+      "tests/test_chat_trust.py::TestWhoseWordCountsAboutAMessage::test_a_receipt_counts_only_from_who_the_message_went_to"
+    ]
+  },
+  {
+    "id": "chat-id-taken-over",
+    "what": "A second message takes over the id of one already held.",
+    "file": "src/apps/chat_web.py",
+    "old": "        if held[\"src\"] != ev.src.raw.hex() or held[\"conv\"] != conv:\n            return False",
+    "new": "        if held[\"src\"] != ev.src.raw.hex() or held[\"conv\"] != conv:\n            return True",
+    "tests": [
+      "tests/test_chat_trust.py::TestWhoseWordCountsAboutAMessage::test_an_id_already_held_is_not_taken_over"
+    ]
+  },
+  {
+    "id": "chat-resend-budget",
+    "what": "A small request makes this node send the same file for ever.",
+    "file": "src/apps/chat.py",
+    "old": "        kept.budget -= len(wanted)\n",
+    "new": "",
+    "tests": [
+      "tests/test_chat_delivery.py::TestMissingPieces::test_answers_are_bounded_over_the_life_of_the_file"
+    ]
+  },
+  {
+    "id": "fleet-forged-silence",
+    "what": "A machine claims, in a refusal, that it never answered.",
+    "file": "src/apps/fleet_report.py",
+    "old": "_OURS = frozenset({\"no_answer\"})",
+    "new": "_OURS = frozenset()",
+    "tests": [
+      "tests/test_fleet_codes.py::TestTheWordTravels"
+    ]
+  },
+  {
+    "id": "fleet-code-any-text",
+    "what": "A refusal's code is whatever text a machine sent.",
+    "file": "src/apps/fleet_report.py",
+    "old": "isinstance(raw, str) and _CODE_RE.match(raw)",
+    "new": "isinstance(raw, str)",
+    "tests": [
+      "tests/test_fleet_codes.py::TestTheWordTravels"
+    ]
+  },
+  {
+    "id": "fleet-replace-anything-truthy",
+    "what": "A stack is replaced for any value that looks like a yes.",
+    "file": "src/apps/fleet.py",
+    "old": "replace=document.get(\"replace\") is True",
+    "new": "replace=bool(document.get(\"replace\"))",
+    "tests": [
+      "tests/test_fleet_codes.py::TestReplacingAStackIsSaid"
+    ]
+  },
+  {
+    "id": "fleet-port-address-dropped",
+    "what": "A port whose address is not one is opened to everybody.",
+    "file": "src/apps/fleet_docker.py",
+    "old": "            if not is_literal_address(address):\n",
+    "new": "            if False:\n",
+    "tests": [
+      "tests/test_fleet_codes.py::TestPorts"
+    ]
+  },
+  {
+    "id": "fleet-port-binding-lost",
+    "what": "A second place for one container port replaces the first.",
+    "file": "src/apps/fleet_docker.py",
+    "old": "        held = bindings.setdefault(key, [])\n",
+    "new": "        held = bindings[key] = []\n",
+    "tests": [
+      "tests/test_fleet_codes.py::TestPorts"
+    ]
+  },
+  {
+    "id": "fleet-results-untyped",
+    "what": "An installation's answer reaches the page as the machine wrote it.",
+    "file": "src/apps/fleet.py",
+    "old": "results = clean_results(document.get(\"results\"))",
+    "new": "results = [r for r in document.get(\"results\") if isinstance(r, dict)]",
+    "tests": [
+      "tests/test_fleet_codes.py::TestWhatIsLetThrough"
+    ]
+  },
+  {
+    "id": "fleet-invite-anything",
+    "what": "A managed machine's answer is shown as an invitation whatever it holds.",
+    "file": "src/apps/fleet.py",
+    "old": "if kind is None or not isinstance(found, kind) or len(text) > MAX_INVITE_TEXT:",
+    "new": "if not isinstance(text, str) or form is None:",
+    "tests": [
+      "tests/test_fleet.py::TestInvite"
+    ]
+  },
+  {
+    "id": "fleet-alone-anything-truthy",
+    "what": "A machine is installed in no network on a word that is not a plain yes.",
+    "file": "src/apps/fleet.py",
+    "old": "alone=document.get(\"alone\") is True))",
+    "new": "alone=bool(document.get(\"alone\"))))",
+    "tests": [
+      "tests/test_fleet.py::TestAMachineWithNoNetworkToJoin"
+    ]
+  },
+  {
+    "id": "app-digest-read",
+    "what": "An app installs itself on a digest its record claims, never compared with the bytes.",
+    "file": "src/node.py",
+    "old": "if (fetched is None or\n                            _pkg_source_digest(fetched[1]) != entry[\"src\"]):",
+    "new": "if fetched is None:",
+    "tests": [
+      "tests/test_app_packages_mesh.py::TestAnAppThatInstallsItself::test_the_digest_agreed_on_is_checked_against_the_bytes"
+    ]
+  },
+  {
+    "id": "app-stranger-newest",
+    "what": "A stranger signing last under a watched name takes the place of the pinned key.",
+    "file": "src/node.py",
+    "old": "return (signer is not None and self._chose_publisher(signer),\n                    entry[\"published\"], entry[\"ts\"])",
+    "new": "return (entry[\"published\"], entry[\"ts\"])",
+    "tests": [
+      "tests/test_app_packages_mesh.py::TestWhoIsBelievedForAName::test_a_stranger_signing_last_does_not_take_the_row"
+    ]
+  },
+  {
+    "id": "app-mirror-hides",
+    "what": "A mirror's record hides the publisher's.",
+    "file": "src/node.py",
+    "old": "self._chose_publisher(signer),\n                    entry[\"published\"], entry[\"ts\"])",
+    "new": "self._chose_publisher(signer),\n                    entry[\"ts\"])",
+    "tests": [
+      "tests/test_app_packages_mesh.py::TestWhoIsBelievedForAName::test_a_holder_does_not_hide_a_publisher"
+    ]
+  },
+  {
+    "id": "app-agreement-name",
+    "what": "A fork under another name counts as agreement.",
+    "file": "src/node.py",
+    "old": "            if row[\"kind\"] != entry[\"kind\"] or row[\"folded\"] != entry[\"folded\"]:\n                continue\n",
+    "new": "",
+    "tests": [
+      "tests/test_app_packages_mesh.py::TestAgreement::test_what_never_adds_to_it"
+    ]
+  },
+  {
+    "id": "app-agreement-endorsed",
+    "what": "A key that was only pinned counts in somebody else's quorum.",
+    "file": "src/app_publishers.py",
+    "old": "if self._entries.get(key_id, {}).get(\"endorsed\")]",
+    "new": "if key_id in self._entries]",
+    "tests": [
+      "tests/test_app_packages_mesh.py::TestAgreement::test_two_endorsed_keys_over_one_source_are_two",
+      "tests/test_app_publishers.py::TestEndorsement::test_only_an_endorsed_key_counts_and_only_once"
+    ]
+  },
+  {
+    "id": "app-agreement-empty",
+    "what": "A record that names no source agrees with itself.",
+    "file": "src/node.py",
+    "old": "if signer in parties and self._chose_publisher(signer):",
+    "new": "if self._chose_publisher(signer):",
+    "tests": [
+      "tests/test_app_packages_mesh.py::TestAgreement::test_a_record_that_read_nothing_agrees_with_nothing"
+    ]
+  },
+  {
+    "id": "app-reinstalled",
+    "what": "A watched app already here is installed again at every pass.",
+    "file": "src/node.py",
+    "old": "for app in self._installed.list()):\n                continue",
+    "new": "for app in self._installed.list()):\n                pass",
+    "tests": [
+      "tests/test_app_packages_mesh.py::TestAnAppThatInstallsItself::test_a_version_already_here_is_not_installed_again"
+    ]
+  },
+  {
+    "id": "app-newest-not-agreed",
+    "what": "The newest release its author signed is installed, not the one agreed on.",
+    "file": "src/node.py",
+    "old": "installed = await self._install_app_release(doc, entry[\"release\"])",
+    "new": "installed = await self.install_app(doc[\"app_id\"].hex())",
+    "tests": [
+      "tests/test_app_packages_mesh.py::TestAnAppThatInstallsItself::test_what_is_installed_is_the_release_agreed_on"
+    ]
+  },
+  {
+    "id": "app-double-tongue",
+    "what": "An app whose publisher signed two different records installs by itself.",
+    "file": "src/node.py",
+    "old": "            if (entry[\"contradicted\"]\n                    or self._package_book.equivocated(entry[\"node_id\"]) is not None):\n                continue ",
+    "new": "            if False:\n                continue ",
+    "tests": [
+      "tests/test_app_packages_mesh.py::TestAnAppThatInstallsItself::test_a_publisher_that_says_two_things_installs_nothing"
+    ]
+  },
+  {
+    "id": "app-pin-a-mirror",
+    "what": "A node that only holds an app can be pinned as its publisher.",
+    "file": "src/node.py",
+    "old": "        if not entry[\"published\"]:\n            raise PackageDirError",
+    "new": "        if False:\n            raise PackageDirError",
+    "tests": [
+      "tests/test_app_packages_mesh.py::TestPinningFromAnAppsPage::test_a_node_that_only_holds_it_cannot_be_pinned"
+    ]
+  },
+  {
+    "id": "descriptor-is-what-was-named",
+    "what": "A holder may hand over another descriptor than the one its record names.",
+    "file": "src/node.py",
+    "old": "            value = await self._dht_find_value_at(node_id, key)\n            if value is not None and _content_key(value) == key:",
+    "new": "            value = await self._dht_find_value_at(node_id, key)\n            if value is not None:",
+    "tests": [
+      "tests/test_app_packages_mesh.py::TestADescriptorIsAskedOfWhoeverHoldsIt::test_a_holder_handing_back_another_release_is_not_believed"
+    ]
+  },
+  {
+    "id": "descriptor-holders-bounded",
+    "what": "One descriptor is asked of every node that claims to hold it.",
+    "file": "src/node.py",
+    "old": "for node_id in holders[:_DESCRIPTOR_HOLDERS_ASKED]:",
+    "new": "for node_id in holders:",
+    "tests": [
+      "tests/test_app_packages_mesh.py::TestADescriptorIsAskedOfWhoeverHoldsIt::test_the_holders_asked_are_bounded"
+    ]
+  },
+  {
+    "id": "core-record-announced",
+    "what": "The record of an older node's own release is kept and passed on.",
+    "file": "src/node.py",
+    "old": "        if record[\"kind\"] != _PKG_APP:\n            return None",
+    "new": "        if False:\n            return None",
+    "tests": [
+      "tests/test_app_packages_mesh.py::TestRecordsFromThePeers::test_an_older_nodes_core_release_is_dropped_and_is_no_offence"
+    ]
+  },
+  {
+    "id": "core-record-answered",
+    "what": "The record of an older node's own release is kept when it answers a question.",
+    "file": "src/node.py",
+    "old": "return record if record is not None and record[\"kind\"] == _PKG_APP else None",
+    "new": "return record",
+    "tests": [
+      "tests/test_app_packages_mesh.py::TestRecordsFromThePeers::test_an_older_nodes_core_release_is_dropped_and_is_no_offence"
+    ]
+  },
+  {
+    "id": "watch-nobody-here",
+    "what": "A phone looks for app updates while nobody uses it.",
+    "file": "src/node.py",
+    "old": "if not woken and self._update_when_active and not self.awake():",
+    "new": "if False:",
+    "tests": [
+      "tests/test_app_packages_mesh.py::TestTheWatchLoop::test_with_nobody_here_only_a_wake_runs_it"
+    ]
+  },
+  {
+    "id": "watch-loop-survives",
+    "what": "One failed pass ends the watch on apps for good.",
+    "file": "src/node.py",
+    "old": "        except Exception as exc:\n            self.log(f\"watched apps",
+    "new": "        except KeyError as exc:\n            self.log(f\"watched apps",
+    "tests": [
+      "tests/test_app_packages_mesh.py::TestTheWatchLoop::test_it_looks_then_installs_and_a_failure_does_not_end_it"
+    ]
+  },
+  {
+    "id": "app-pin-id-derived",
+    "what": "A pin in the file is taken under an id its key does not give.",
+    "file": "src/app_publishers.py",
+    "old": "if not public or identity_id(public).hex() != key:",
+    "new": "if not public:",
+    "tests": [
+      "tests/test_app_publishers.py::TestAFileIsNotATrustedInput::test_a_row_that_does_not_check_out_is_dropped"
+    ]
+  },
+  {
+    "id": "app-pin-flag-strict",
+    "what": "Anything truthy in the file endorses a key.",
+    "file": "src/app_publishers.py",
+    "old": "value.get(\"endorsed\") is True",
+    "new": "bool(value.get(\"endorsed\"))",
+    "tests": [
+      "tests/test_app_publishers.py::TestAFileIsNotATrustedInput::test_a_flag_is_true_or_it_is_not_set"
+    ]
+  },
+  {
+    "id": "app-pins-bounded",
+    "what": "The list of pinned keys has no end.",
+    "file": "src/app_publishers.py",
+    "old": "if key_id not in self._entries and len(self._entries) >= self._max:",
+    "new": "if False:",
+    "tests": [
+      "tests/test_app_publishers.py::TestPinning::test_the_list_and_the_labels_are_bounded"
+    ]
+  },
+  {
+    "id": "app-pins-bounded-on-disk",
+    "what": "A file may pin any number of keys.",
+    "file": "src/app_publishers.py",
+    "old": "if entry is not None and len(out) < self._max:",
+    "new": "if entry is not None:",
+    "tests": [
+      "tests/test_app_publishers.py::TestAFileIsNotATrustedInput::test_it_is_bounded_on_the_way_in"
+    ]
+  },
+  {
+    "id": "subscription-core",
+    "what": "The node's own program can be watched as an app.",
+    "file": "src/subscriptions.py",
+    "old": "        if kind != KIND_APP:\n            raise",
+    "new": "        if False:\n            raise",
+    "tests": [
+      "tests/test_subscriptions.py::TestAddingAndRemoving::test_a_row_that_names_nothing_real_is_refused"
+    ]
+  },
+  {
+    "id": "equivocation-instant",
+    "what": "A new version of a package is called a contradiction.",
+    "file": "src/equivocation.py",
+    "old": "entry_key(one) != entry_key(two)\n            or one[\"ts\"] != two[\"ts\"]):",
+    "new": "entry_key(one) != entry_key(two)):",
+    "tests": [
+      "tests/test_equivocation.py::TestWhatIsNotAContradiction::test_an_honest_node_says_both"
+    ]
+  },
+  {
+    "id": "equivocation-name",
+    "what": "Two apps of one node are called a contradiction.",
+    "file": "src/equivocation.py",
+    "old": "two is None or entry_key(one) != entry_key(two)\n            or one[\"ts\"]",
+    "new": "two is None\n            or one[\"ts\"]",
+    "tests": [
+      "tests/test_equivocation.py::TestWhatIsNotAContradiction::test_an_honest_node_says_both"
+    ]
+  },
+  {
+    "id": "app-contradiction-kept",
+    "what": "A contradiction is only in the table of proofs, which strangers fill.",
+    "file": "src/dht.py",
+    "old": "                current[\"contradicted\"] = True\n",
+    "new": "",
+    "tests": [
+      "tests/test_directory_bounds.py::TestContradictions::test_a_contradiction_stays_with_the_entry_past_a_full_table"
+    ]
+  },
+  {
+    "id": "app-contradiction-inherited",
+    "what": "One more record makes a contradiction forgotten.",
+    "file": "src/dht.py",
+    "old": "            entry[\"contradicted\"] = current[\"contradicted\"]\n",
+    "new": "",
+    "tests": [
+      "tests/test_directory_bounds.py::TestContradictions::test_a_contradiction_stays_with_the_entry_past_a_full_table"
+    ]
+  },
+  {
+    "id": "app-swapped-meanwhile",
+    "what": "What installs is read again after the check: another record may be there.",
+    "file": "src/node.py",
+    "old": "await self._install_record(entry, unasked=True)",
+    "new": "await self._install_record(self._package_record(entry[\"id\"].hex()), unasked=True)",
+    "tests": [
+      "tests/test_app_packages_mesh.py::TestAnAppThatInstallsItself::test_a_record_that_arrives_during_the_check_waits_its_turn"
+    ]
+  },
+  {
+    "id": "app-replayed",
+    "what": "An old record said again puts an old version back.",
+    "file": "src/node.py",
+    "old": "if unasked and held is not None and held.get(\"ts\", 0) >= doc[\"ts\"]:",
+    "new": "if False:",
+    "tests": [
+      "tests/test_app_packages_mesh.py::TestAnAppThatInstallsItself::test_an_old_record_said_again_takes_nobody_back"
+    ]
+  },
+  {
+    "id": "app-shown-release",
+    "what": "A person installs another release than the one they were shown.",
+    "file": "src/node.py",
+    "old": "if release is not None and entry[\"release\"] != release:",
+    "new": "if False:",
+    "tests": [
+      "tests/test_app_packages_mesh.py::TestARecordAndWhatItPointsAt::test_a_person_gets_the_release_they_were_shown"
+    ]
+  },
+  {
+    "id": "app-claimed-release",
+    "what": "A record claims a release another key signed.",
+    "file": "src/node.py",
+    "old": "                    or entry[\"published\"] and doc[\"author\"] != entry[\"signer\"]):",
+    "new": "                    ):",
+    "tests": [
+      "tests/test_app_packages_mesh.py::TestARecordAndWhatItPointsAt::test_one_that_says_something_else_is_not_followed"
+    ]
+  },
+  {
+    "id": "app-other-words",
+    "what": "A record shows a version its release is not.",
+    "file": "src/node.py",
+    "old": "                    or doc[\"version\"] != entry[\"version\"]\n",
+    "new": "",
+    "tests": [
+      "tests/test_app_packages_mesh.py::TestARecordAndWhatItPointsAt::test_one_that_says_something_else_is_not_followed"
+    ]
+  },
+  {
+    "id": "app-same-second",
+    "what": "Two versions published in one second read as a contradiction.",
+    "file": "src/node.py",
+    "old": "ts = max(int(time.time()), before[\"ts\"] + 1)",
+    "new": "ts = int(time.time())",
+    "tests": [
+      "tests/test_app_packages_mesh.py::TestARecordAndWhatItPointsAt::test_two_versions_in_one_second_are_no_contradiction"
+    ]
+  },
+  {
+    "id": "app-own-proof",
+    "what": "Installing one's own app replaces its signed record by a bare copy.",
+    "file": "src/node.py",
+    "old": "return before[\"raw\"] ",
+    "new": "pass ",
+    "tests": [
+      "tests/test_app_packages_mesh.py::TestARecordAndWhatItPointsAt::test_installing_ones_own_app_leaves_it_signed"
     ]
   }
 ]

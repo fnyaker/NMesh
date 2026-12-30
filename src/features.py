@@ -75,22 +75,17 @@ E2E = "e2e"                # routed end-to-end sessions
 DIRECTORY = "dir"          # the pseudo directory (DIR_STORE / FIND / FOUND)
 PSEUDO = "pseudo"          # gossip of signed name claims
 CATALOG = "catalog"        # app-store catalogue gossip
-RELEASE = "release"        # the node's own code: gossip and transfer
+# "release" and "handover" were version 1's releases and shared signing keys: never
+# reused, and a node that still says them is simply never asked.
 # "punch" was the hole punching of version 1: never reused.
 REACH = "reach"            # reachability probes
 RENEW = "certren"          # membership renewal
 REVOKE = "revoke"          # membership revocation gossip
-ABUSE = "abuse"            # signed abuse reports
+# "abuse" carried signed accusations and "stoprelay" asked a relay to stop passing
+# a node on: never reused, and a node that still says them is never sent one.
 KEEPALIVE = "keepalive"    # the negotiated keepalive cadence (KA_PROPOSE/REQUEST)
 MLO = "mlo"                # multi-link operation: two links carrying one flow
 PACKAGES = "pkgdir"        # the package directory (PKG_STORE / FIND / FOUND / ANNOUNCE)
-# Handing a publisher credential to another node (KEY_OFFER / ACCEPT / GRANT).
-# Named for the act rather than for what is handed over: a plane called after a
-# key reads like negotiated key material, and rule 3 says nothing here may be
-# that. It is not — every gate on this plane is unconditional, and the last one
-# is a human pressing accept — but a name a reviewer has to reason about is a
-# name that costs more than it saves.
-HANDOVER = "handover"
 
 # Measuring a link by loading it. Its own name because it is the one plane whose
 # whole purpose is to *spend* the link, and a node must be able to decline that
@@ -107,11 +102,6 @@ SPEEDTEST = "speed"
 # a packet sent in that gap must not be lost (`Packet.replay_key`).
 BLAKE2B_IDS = "msgid_b2b"
 
-# Asking the relays on a path to stop forwarding one node's traffic to us, and
-# passing such a request on (`stop_relay.py`). A node that never announced it is
-# never sent one — and never judged for not honouring one.
-STOP_RELAY = "stoprelay"
-
 # Telling the far end that a link is being closed on purpose, so that it does
 # not take it for a loss and chase it (`MeshNode._prune_idle_links`). A node that
 # never announced it is simply closed on, as before.
@@ -121,17 +111,20 @@ LINK_RELEASE = "linkrelease"
 # sends the rest and not all of them (`mesh/catchup.py`).
 HAVE = "have"
 
-SPOKEN = frozenset({CORE, KADEMLIA, E2E, DIRECTORY, PSEUDO, CATALOG, RELEASE,
-                    REACH, RENEW, REVOKE, ABUSE, KEEPALIVE, MLO, PACKAGES, HANDOVER, SPEEDTEST,
-                    BLAKE2B_IDS, STOP_RELAY, LINK_RELEASE, HAVE})
+# Releases of the node's own program, between linked nodes (`release_transfer.py`).
+RELEASE2 = "release2"
+
+SPOKEN = frozenset({CORE, KADEMLIA, E2E, DIRECTORY, PSEUDO, CATALOG,
+                    REACH, RENEW, REVOKE, KEEPALIVE, MLO, PACKAGES, SPEEDTEST,
+                    BLAKE2B_IDS, LINK_RELEASE, HAVE, RELEASE2})
 
 # Planes added *after* this negotiation existed. Silence about one of these is
 # not a node from before the name — it is a node that has never heard of it,
 # and sending it the new thing is exactly what rule 2 forbids. See
 # ``MeshNode.peer_announces``, which is the predicate these are asked through.
-SINCE_NEGOTIATION = frozenset({KEEPALIVE, MLO, PACKAGES, HANDOVER,
-                               SPEEDTEST, BLAKE2B_IDS, STOP_RELAY, LINK_RELEASE,
-                               HAVE})
+SINCE_NEGOTIATION = frozenset({KEEPALIVE, MLO, PACKAGES,
+                               SPEEDTEST, BLAKE2B_IDS, LINK_RELEASE,
+                               HAVE, RELEASE2})
 
 
 class FeatureError(Exception):

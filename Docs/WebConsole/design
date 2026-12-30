@@ -7,7 +7,8 @@ where, and what is not allowed.
 
 Code: [`src/webassets/`](../../src/webassets/) —
 [`ui.py`](../../src/webassets/ui.py) (the system),
-[`console.py`](../../src/webassets/console.py),
+[`console.py`](../../src/webassets/console.py) and its `console_*.py`, one per
+screen,
 [`chat.py`](../../src/webassets/chat.py),
 [`contacts.py`](../../src/webassets/contacts.py),
 [`fleet.py`](../../src/webassets/fleet.py) (one page each),
@@ -51,7 +52,7 @@ the browser's end of the control plane
 ([`../Architecture/control-plane.md`](../Architecture/control-plane.md)) — but it
 ships everywhere for the same reason the tokens do. A page that reached the node
 its own way would be a page whose refusals, whose staleness rule and whose idea
-of "which machine am I on" drift from the other four.
+of "which machine am I on" drift from the others.
 
 ## Repainting
 
@@ -204,8 +205,10 @@ does not flash the simple view and then grow), remembered per browser as
 listens for all of them and `EXPERT.paint()` keeps them agreeing. Markup opts in
 with a class:
 
-- `.only-expert` — the numbers and settings a decision is made of (link counts,
-  the multi-link and transport cards, the configuration form);
+- `.only-expert` — the numbers a decision is made of (node ids, link counts, what
+  each energy step stands for);
+- `.expert-tab` — a screen the simple view does not list. Its address still opens
+  it;
 - `.only-simple` — what the simple view says instead, usually where to find the
   thing it hides.
 
@@ -239,7 +242,7 @@ where it would have used a tick.
 
 ## Shared runtime (`ui.JS`)
 
-What each of the pages used to solve on its own:
+What every page needs, solved once:
 
 - `$`, `$$`, `esc`, `shortId`, `debounce`;
 - `api` / `apiJson` — the token in `sessionStorage`, a 401 sends you back to the
@@ -254,8 +257,8 @@ What each of the pages used to solve on its own:
   is where `setHTML` stops helping: the **shape** (which rows exist, which
   buttons are drawn) decides whether anything is rebuilt, and the values are
   written into the markup already on screen (`data-v="key"`, `data-base` for a
-  badge whose tone moves with it). A view that rewrote itself every second shut
-  every `<details>` its reader had opened;
+  badge whose tone moves with it). A view that rewrites itself shuts
+  every `<details>` its reader opened;
 - `confirmAction` — destructive actions ask, in the page;
 - `THEME` — light / dark / system, remembered per browser;
 - `EVENTS` — the node's change stream (`/api/events`): what moved, coalesced into
@@ -271,17 +274,17 @@ What each of the pages used to solve on its own:
   `CONTEXT.set`;
 - `CONTEXT` — **which node this page is driving**: the header every call carries,
   the epoch that makes a switch atomic, the subscription every view resets on,
-  and `CTX_BAR`, the strip that says so on all three pages. `CONTEXT.trouble()`
+  and `CTX_BAR`, the strip that says so on every page. `CONTEXT.trouble()`
   marks a node that has gone quiet and `CONTEXT.lost()` hands the context back
   when it is gone for good;
 - `OPEN` / `openLinked` — how a link into another app opens (a window, a tab, or
   by screen size), also per browser;
 - `ROUTER` — `#section/subsection`: linkable, bookmarkable, **Back** works. It
-  looks for `section.panel[data-panel]` and nothing else: when it asked for the
-  attribute alone, the Status / Settings pair inside a transport block (which
-  wore the same one) was taken for the Settings screen, and every settings tab
-  was dead until a reload. A view *inside* a screen has its own attribute
+  looks for `section.panel[data-panel]` and nothing else. `ROUTER.moved` maps an address a page no longer has
+  to the one that replaced it. A view *inside* a screen has its own attribute
   (`data-view-panel` there), never the router's;
+- `RETURNING` — waits for a node that was told to restart or update, and brings
+  the page back;
 - `signIn(password)` — the one way a page signs in: a token, or the sentence
   that says why not. Never through `api()`, which reads a 401 as a session that
   ended. `loginRefusal(status, data)` words the refusal, including how long a
@@ -296,30 +299,42 @@ What each of the pages used to solve on its own:
 > A shared view drops what it holds **itself**. A page resets only what is its
 > own.
 
-This was the bug behind "I had to reload the page". Only the console page ever
-subscribed to a context change, so `/chat`, `/fleet` and `/node` kept painting
-the machine you had just left — and the console's own reset was a hand-written
-list of caches, which is a list somebody has to remember to extend.
+The order is the same everywhere, inside `CONTEXT.set`:
 
-The order is now fixed and the same everywhere, inside `CONTEXT.set`:
-
-1. every subscriber drops what it holds — the page's caches, `CHANNEL`'s
+1. a page other than the console is **loaded again** (`CONTEXT.renew`), so it
+   cannot keep anything; the console carries `data-ctx-stays` and goes on;
+2. every subscriber drops what it holds — the page's caches, `CHANNEL`'s
    catalogue (registered in `channel.JS`), the node view's card and apps
    (registered in `nodeview.JS`);
-2. **then** the stream restarts (`EVENTS.start()` — a socket here, a pull over
+3. **then** the stream restarts (`EVENTS.start()` — a socket here, a pull over
    there) and every registered view repaints at once (`REFRESH.run()`).
 
-Doing the repaint before step 1 would paint from what was about to be thrown
-away; leaving it to each view's next tick is what left the previous machine's
-numbers on screen with auto-refresh off.
+Before step 2, a repaint would show what is about to be thrown away; left to each view's
+next tick, the previous machine's numbers would stay with auto-refresh off.
 
-Two lists on the console page, and they are not the same list.
-`onRoute` is what a section reads **when you arrive on it** — a configuration
-file that can be edited by hand, a form that must not move under the pointer.
-`refreshLive` is what it re-reads **when the node says something moved**:
-everything whose truth is the node's rather than the operator's draft. The name
-changed from `/chat` used to sit unnoticed on the page that edits it until a
-reload.
+## The console's screens (`SCREENS`)
+
+`console.py` holds the shell, the router's hooks and what every screen shares;
+each screen is a file of its own exporting `HTML` and `JS`. It registers under
+its address:
+
+```
+SCREENS["advanced/network"] = {paint, enter, live, leave, forget}
+```
+
+- `paint(state)` — from the state already read, and only while it is on show;
+- `enter()` — what is read **on arrival**: a file that can be edited by hand, a
+  form that must not move under the pointer;
+- `live()` — what is read again **when the node says something moved**:
+  everything whose truth is the node's rather than the operator's draft;
+- `leave()` — stops what only this screen needed;
+- `forget()` — what it holds about the node just left.
+
+Anything typed, opened or shown that belongs to one machine and is not redrawn by
+a screen is marked `data-forget` in the markup, so a switch empties it. The
+network, its invitations and joining are one file (`network.py`), mounted in three
+places; the rest reads `NET` and the few functions above its *the page* line, never its
+fields.
 
 ## The channel (`channel.JS`)
 
@@ -336,18 +351,16 @@ reload.
   driving another node, the relay carries one bounded call and its answer, so
   the topics arrive on a cadence (3 s) and land in the same handlers `EVENTS`
   feeds. Each loop carries a **run number**: `stop()` cannot recall a question
-  already on the relay, and that question used to come back and re-arm its own
-  loop, so every switch left one more poll running against a node that counts
-  every frame. A counter that comes back **lower** than the one asked from is a
+  already on the relay, and its answer must not arm the loop again. A counter that comes back **lower** than the one asked from is a
   node that restarted, and is asked again from zero;
 - `CHANNEL.judge` — what a refusal from *over there* means for being there at
-  all. A session that node dropped (`unauthorized`), or no session left to it
-  (`conflict`), ends the context immediately; silence (`unavailable`) is said in
+  all. A session that node dropped (`unauthorized`) ends the context immediately.
+  A `conflict` is either no session left to it or that node refusing this one
+  request, so `CONTEXT.recheck` asks this console which before leaving;
+  silence (`unavailable`) is said in
   the strip and ends it once nothing has answered for `LOST_AFTER` (90 s) — a
   run in time, not a count, because a page asks several things at once and one
-  link being rebuilt fails them together. A page driving a node that has gone
-  answers nothing and looks alive, which is the other half of "I had to
-  reload". `tests/channel_test.js` drives both loops under Node.
+  link being rebuilt fails them together. `tests/channel_test.js` drives both loops under Node.
 
 Three rules a caller can rely on, and should not re-implement: a refusal carries
 a **code** from a closed set (so "that node will not do this" and "that node did
@@ -370,8 +383,7 @@ English inside the element beside `data-i18n`, and a test holds the two equal. S
   works on a machine with no internet.
 - **No `style=` attribute.** The CSP is `default-src 'self'` without
   `unsafe-inline`: a `style="width:42%"` is ignored **silently** by the browser.
-  A bar written that way never fills and nobody sees an error — which is exactly
-  what used to happen. Variable values go through a
+  A bar written that way never fills and nobody sees an error. Variable values go through a
   `<progress class="meter" value max>` or a CSSOM assignment
   (`element.style.width = …`, which the CSP does not cover). Test:
   `test_no_inline_style_attribute_anywhere`.
@@ -389,8 +401,7 @@ English inside the element beside `data-i18n`, and a test holds the two equal. S
   written `minmax(0,1fr)`, never a bare `1fr`. A bare `1fr` is
   `minmax(auto,1fr)`, and that `auto` minimum is the content's *min-content*
   width — so one pasted URL, which is one very long word, makes the track wider
-  than the screen and the whole page scrolls sideways. That is not theoretical:
-  it is what a long chat message did on a phone. Test:
+  than the screen and the whole page scrolls sideways. Test:
   `test_no_grid_track_takes_its_minimum_from_its_content`.
 - **A percentage `max-width` needs a parent with a width.** Capping a bubble at
   `88%` of a row that was itself shrink-to-fit is circular, and a browser

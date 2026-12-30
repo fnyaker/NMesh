@@ -1,0 +1,275 @@
+[
+  {
+    "id": "boot-switch-written-first",
+    "what": "The links move before the decision is on the disk.",
+    "file": "src/boot.py",
+    "old": "\"previous\": previous}\n        self._save(state)\n",
+    "new": "\"previous\": previous}\n",
+    "tests": [
+      "tests/test_boot_interrupted.py::TestAPowerCut::test_on_the_way_back",
+      "tests/test_boot_interrupted.py::TestAPowerCut::test_during_an_installation"
+    ]
+  },
+  {
+    "id": "boot-switch-finished",
+    "what": "A switch that was cut is left half done.",
+    "file": "src/boot.py",
+    "old": "        state = self._load()\n        self._finish_switch(state)\n        trial = state[\"trial\"]\n",
+    "new": "        state = self._load()\n        trial = state[\"trial\"]\n",
+    "tests": [
+      "tests/test_boot_interrupted.py::TestAPowerCut::test_during_an_installation"
+    ]
+  },
+  {
+    "id": "boot-ready-goes-first",
+    "what": "A half-removed version is taken for a whole one.",
+    "file": "src/boot.py",
+    "old": "    if os.path.lexists(ready):",
+    "new": "    if False:",
+    "tests": [
+      "tests/test_boot_interrupted.py::TestAPowerCut::test_a_half_removed_version_is_not_taken_for_one"
+    ]
+  },
+  {
+    "id": "boot-request-consumed",
+    "what": "A request that kills the step is served again at every start.",
+    "file": "src/boot.py",
+    "old": "        if not self._drop(\"request.json\"):",
+    "new": "        if False:",
+    "tests": [
+      "tests/test_boot_interrupted.py::TestAPowerCut::test_during_an_installation",
+      "tests/test_boot_step.py::TestAHostileDataDirectory::test_a_request_that_cannot_be_removed_is_not_served"
+    ]
+  },
+  {
+    "id": "boot-goes-back",
+    "what": "A version that never stays up is started for ever.",
+    "file": "src/boot.py",
+    "old": "elif trial[\"boots\"] >= MAX_TRIAL_BOOTS:",
+    "new": "elif False:",
+    "tests": [
+      "tests/test_boot_step.py::TestProving::test_three_starts_that_fail_go_back_and_refuse"
+    ]
+  },
+  {
+    "id": "boot-clean-stop",
+    "what": "A stop that was asked for counts as a failed start.",
+    "file": "src/boot.py",
+    "old": "                    trial[\"boots\"] -= 1",
+    "new": "                    pass",
+    "tests": [
+      "tests/test_boot_step.py::TestProving::test_a_stop_on_purpose_is_not_a_failed_start"
+    ]
+  },
+  {
+    "id": "boot-note-names-version",
+    "what": "One version can confirm another.",
+    "file": "src/boot.py",
+    "old": "                note if note and note[\"id\"] == trial[\"id\"] else None",
+    "new": "                note",
+    "tests": [
+      "tests/test_boot_step.py::TestProving::test_another_version_cannot_speak_for_this_one"
+    ]
+  },
+  {
+    "id": "boot-refused",
+    "what": "A version that failed is installed again without a person.",
+    "file": "src/boot.py",
+    "old": "            if self.is_refused(version_id, info[\"version\"]):",
+    "new": "            if False:",
+    "tests": [
+      "tests/test_boot_step.py::TestInstalling::test_what_fails_changes_nothing_and_says_why"
+    ]
+  },
+  {
+    "id": "boot-two-signers",
+    "what": "One key is enough for a node to install on its own.",
+    "file": "src/boot.py",
+    "old": "            if accepted < 2:",
+    "new": "            if accepted < 1:",
+    "tests": [
+      "tests/test_boot_step.py::TestInstalling::test_the_step_decides_again"
+    ]
+  },
+  {
+    "id": "boot-unsigned-with-keys",
+    "what": "An unsigned package passes although keys are accepted here.",
+    "file": "src/boot.py",
+    "old": "(keys or not unsigned or self.system)",
+    "new": "(not unsigned or self.system)",
+    "tests": [
+      "tests/test_boot_step.py::TestInstalling::test_what_a_person_or_a_node_may_install"
+    ]
+  },
+  {
+    "id": "boot-unsigned-as-root",
+    "what": "The node has root install a package nobody signed.",
+    "file": "src/boot.py",
+    "old": "(keys or not unsigned or self.system)",
+    "new": "(keys or not unsigned)",
+    "tests": [
+      "tests/test_boot_step.py::TestWhereRootOwnsTheProgram::test_unsigned_is_refused_whatever_the_request_says"
+    ]
+  },
+  {
+    "id": "boot-proven-way-back",
+    "what": "An installation during a trial makes the unproven version the way back.",
+    "file": "src/boot.py",
+    "old": "            back = self.previous()\n",
+    "new": "            pass\n",
+    "tests": [
+      "tests/test_boot_step.py::TestInstalling::test_during_a_trial_the_way_back_stays_the_proven_one"
+    ]
+  },
+  {
+    "id": "boot-abandoned-refused",
+    "what": "A version replaced during its trial could come back on its own.",
+    "file": "src/boot.py",
+    "old": "            self._refuse(state, trial[\"id\"], \"replaced before it had proved itself\")\n",
+    "new": "",
+    "tests": [
+      "tests/test_boot_step.py::TestInstalling::test_during_a_trial_the_way_back_stays_the_proven_one"
+    ]
+  },
+  {
+    "id": "boot-no-links-followed",
+    "what": "Root follows a link the node left it.",
+    "file": "src/boot.py",
+    "old": "_READ = (os.O_RDONLY | getattr(os, \"O_NOFOLLOW\", 0) |",
+    "new": "_READ = (os.O_RDONLY |",
+    "tests": [
+      "tests/test_boot_step.py::TestAHostileDataDirectory::test_links_and_pipes_are_not_followed",
+      "tests/test_boot_step.py::TestAHostileDataDirectory::test_a_tree_with_links_in_it_brings_none"
+    ]
+  },
+  {
+    "id": "boot-legacy-not-run",
+    "what": "Root copies and runs what the node's account wrote.",
+    "file": "src/boot.py",
+    "old": "return bool(version_id) and not (self.system and version_id.endswith(\"-legacy\"))",
+    "new": "return bool(version_id)",
+    "tests": [
+      "tests/test_boot_step.py::TestWhereRootOwnsTheProgram::test_root_runs_nothing_of_a_tree_the_node_wrote"
+    ]
+  },
+  {
+    "id": "boot-legacy-keys",
+    "what": "A key planted in the node's directory says what root installs.",
+    "file": "src/boot.py",
+    "old": "        if self.system:\n            for entry in keys:",
+    "new": "        if False:\n            for entry in keys:",
+    "tests": [
+      "tests/test_boot_step.py::TestWhereRootOwnsTheProgram::test_root_runs_nothing_of_a_tree_the_node_wrote"
+    ]
+  },
+  {
+    "id": "boot-tried-as-node",
+    "what": "A version is tried as root.",
+    "file": "src/boot.py",
+    "old": "        account = self._account if as_node else {}",
+    "new": "        account: dict = {}",
+    "tests": [
+      "tests/test_boot_step.py::TestWhereRootOwnsTheProgram::test_a_version_is_tried_as_the_node"
+    ]
+  },
+  {
+    "id": "boot-entry-after-proof",
+    "what": "The stable entry points follow a version still on trial.",
+    "file": "src/boot.py",
+    "old": "        if state[\"trial\"] is None:\n            self._place_entry()",
+    "new": "        if True:\n            self._place_entry()",
+    "tests": [
+      "tests/test_boot_step.py::TestProving::test_confirmed_is_proven_at_once_and_for_good"
+    ]
+  },
+  {
+    "id": "boot-stage-alone",
+    "what": "One stage that breaks takes the others, and the start, with it.",
+    "file": "src/boot.py",
+    "old": "                    except Exception as exc:\n                        self.log(f\"{stage",
+    "new": "                    except ZeroDivisionError as exc:\n                        self.log(f\"{stage",
+    "tests": [
+      "tests/test_boot_step.py::TestNothingPreventsAStart::test_a_stage_that_breaks_does_not_take_the_others_with_it"
+    ]
+  },
+  {
+    "id": "boot-environment-kept",
+    "what": "A rebuild that fails leaves no environment at all.",
+    "file": "src/boot.py",
+    "old": "                    if os.path.isdir(aside):\n                        os.rename(aside, env_dir)",
+    "new": "                    pass",
+    "tests": [
+      "tests/test_boot_step.py::TestNothingPreventsAStart::test_or_kept_when_it_cannot_be"
+    ]
+  },
+  {
+    "id": "boot-one-at-a-time",
+    "what": "Two processes move the same links together.",
+    "file": "src/boot.py",
+    "old": "                    fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)",
+    "new": "                    pass",
+    "tests": [
+      "tests/test_boot_step.py::TestNothingPreventsAStart::test_while_somebody_installs"
+    ]
+  },
+  {
+    "id": "boot-checkout-kept",
+    "what": "The files of somebody's checkout are deleted as leftovers.",
+    "file": "src/boot.py",
+    "old": "if name == \"legacy\" and not os.path.lexists(self._path(\".git\")):",
+    "new": "if name == \"legacy\":",
+    "tests": [
+      "tests/test_boot_step.py::TestTheLayoutBefore::test_a_checkout_that_became_one_keeps_its_files"
+    ]
+  },
+  {
+    "id": "boot-entry-forwards",
+    "what": "A stop sent to start.sh leaves the node running.",
+    "file": "scripts/entry.sh",
+    "old": "|| kill -TERM \"$child\" 2>/dev/null' TERM",
+    "new": "|| :' TERM",
+    "tests": [
+      "tests/test_boot_step.py::TestTheEntryScript::test_a_signal_reaches_the_node_and_ends_both"
+    ]
+  },
+  {
+    "id": "boot-entry-stays",
+    "what": "In a terminal nothing starts a version on trial again.",
+    "file": "scripts/entry.sh",
+    "old": "if [ \"$state\" -ne 10 ] || [",
+    "new": "if true || [",
+    "tests": [
+      "tests/test_boot_step.py::TestTheEntryScript::test_three_failures_in_a_terminal_go_back"
+    ]
+  },
+  {
+    "id": "boot-room",
+    "what": "On a full disk a version that fails is started for ever.",
+    "file": "src/boot.py",
+    "old": "            os.unlink(self._path(\".room\"))\n            _write",
+    "new": "            _write",
+    "tests": [
+      "tests/test_boot_step.py::TestInstalling::test_a_full_disk_does_not_keep_a_version_that_fails"
+    ]
+  },
+  {
+    "id": "boot-cut-rebuild",
+    "what": "An environment whose rebuild was cut is taken for a whole one.",
+    "file": "src/boot.py",
+    "old": "            self._set_environment(tree)     # made again, and cut half-way\n",
+    "new": "            pass\n",
+    "tests": [
+      "tests/test_boot_step.py::TestNothingPreventsAStart::test_an_environment_whose_rebuild_was_cut"
+    ]
+  },
+  {
+    "id": "entry-step-once",
+    "what": "A start prepared by the service is counted twice.",
+    "file": "scripts/entry.sh",
+    "old": "[ -n \"${NMESH_STEP_DONE:-}\" ] &&",
+    "new": "[ -n \"\" ] &&",
+    "tests": [
+      "tests/test_boot_step.py::TestTheEntryScript::test_a_start_the_service_prepared_is_counted_once"
+    ]
+  }
+]

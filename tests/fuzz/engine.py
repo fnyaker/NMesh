@@ -10,15 +10,19 @@ something new" is simply "the callback ran".
 
 A target is a function of ``bytes`` and the exceptions its contract allows.
 Anything else it raises is a finding, and so is a run slower than
-``slow_seconds``: in a receive loop, a slow parse is an amplification.
+``slow_seconds``: in a receive loop, a slow parse is an amplification. One that
+does not end is stopped after ``stuck_seconds`` of processor time and is a
+finding too, with the line it was on.
 """
 from __future__ import annotations
 
 import hashlib
 import os
 import random
+import signal
 import struct
 import sys
+import threading
 import time
 import traceback
 from dataclasses import dataclass, field
@@ -39,12 +43,13 @@ class Target:
     seeds: object = None             # callable() -> list[bytes]
     max_len: int = 4096
     slow_seconds: float = 0.5
+    stuck_seconds: float = 20.0
 
 
 @dataclass
 class Finding:
     target: str
-    kind: str                        # "exception" or "slow"
+    kind: str                        # "exception", "slow" or "stuck"
     data: bytes
     summary: str
     detail: str
@@ -109,6 +114,45 @@ class _Coverage:
         return sys.monitoring.DISABLE
 
 
+class _Stuck(BaseException):
+    """Raised into a run that does not end. Not an ``Exception``: a parser may
+    catch those, and the loop would go on."""
+
+
+class _Watchdog:
+    """Ends a run that has used too much processor time. Processor time, so
+    that a busy machine is never taken for a loop; and a clock pytest does not
+    use. Only the main thread can be interrupted this way: elsewhere, and where
+    the system has no such clock, there is no watchdog."""
+
+    def __init__(self, seconds: float) -> None:
+        self._seconds = seconds
+        self._usable = (hasattr(signal, "setitimer")
+                        and threading.current_thread() is threading.main_thread())
+        self._before = None
+
+    def _ring(self, _signum, _frame):
+        raise _Stuck
+
+    def __enter__(self):
+        if self._usable:
+            self._before = signal.signal(signal.SIGVTALRM, self._ring)
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.disarm()
+        if self._usable:
+            signal.signal(signal.SIGVTALRM, self._before)
+
+    def arm(self) -> None:
+        if self._usable:
+            signal.setitimer(signal.ITIMER_VIRTUAL, self._seconds)
+
+    def disarm(self) -> None:
+        if self._usable:
+            signal.setitimer(signal.ITIMER_VIRTUAL, 0)
+
+
 def _summary(exc: BaseException) -> str:
     """Type and the innermost frame in ``src/`` — what makes two crashes one."""
     where = "?"
@@ -170,12 +214,24 @@ class Fuzzer:
 
     # -- execution ------------------------------------------------------
 
-    def _execute(self, data: bytes, coverage: _Coverage) -> bool:
+    def _execute(self, data: bytes, coverage: _Coverage,
+                 watchdog: _Watchdog) -> bool:
         """Run once; ``True`` when the run reached something new."""
         before = coverage.seen
         started = time.perf_counter()
         try:
-            self.target.run(data)
+            watchdog.arm()
+            try:
+                self.target.run(data)
+            finally:
+                watchdog.disarm()
+        except _Stuck as exc:
+            finding = Finding(self.target.name, "stuck", data,
+                              _summary(exc).replace("_Stuck", "no end"),
+                              "".join(traceback.format_exception(exc)))
+            self.findings.setdefault(finding.key, finding)
+            self.runs += 1
+            return False
         except self.target.allowed:
             pass
         except Exception as exc:          # noqa: BLE001 — every escape is a finding
@@ -200,9 +256,9 @@ class Fuzzer:
         # A seed is a valid input by construction: the cap must never cut one.
         self.target.max_len = max([self.target.max_len, *map(len, seeds)])
         deadline = time.monotonic() + seconds if seconds else None
-        with _Coverage() as coverage:
+        with _Coverage() as coverage, _Watchdog(self.target.stuck_seconds) as watchdog:
             for data in seeds:
-                if self._execute(data, coverage) or not self.corpus:
+                if self._execute(data, coverage, watchdog) or not self.corpus:
                     self.corpus.append(data)
             while True:
                 if iterations is not None and self.runs >= iterations:
@@ -210,7 +266,7 @@ class Fuzzer:
                 if deadline is not None and time.monotonic() >= deadline:
                     break
                 data = self._mutate(self.rng.choice(self.corpus))
-                if self._execute(data, coverage):
+                if self._execute(data, coverage, watchdog):
                     self.corpus.append(data)
             seen = coverage.seen
         return Report(self.target.name, self.runs, len(self.corpus), seen,

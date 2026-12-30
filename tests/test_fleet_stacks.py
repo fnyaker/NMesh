@@ -26,15 +26,16 @@ import os
 import pytest
 
 from src.apps import fleet_docker as docker
+from src.apps import fleet_portainer
 from src.apps import fleet_stacks as stacks
 
 
 @pytest.fixture(autouse=True)
 def on_a_plain_machine(monkeypatch):
     """The suite may itself run in a container; the tests say when they do."""
-    monkeypatch.setattr(stacks, "_MOUNTINFO", "/nonexistent")
-    monkeypatch.setattr(stacks, "_CGROUP", "/nonexistent")
-    monkeypatch.setattr(stacks, "_CONTAINER_MARKS", ())
+    monkeypatch.setattr(docker, "_MOUNTINFO", "/nonexistent")
+    monkeypatch.setattr(docker, "_CGROUP", "/nonexistent")
+    monkeypatch.setattr(docker, "_CONTAINER_MARKS", ())
 
 
 def _entry(ident, project="", service="", *, state="running", image="img:1",
@@ -567,6 +568,37 @@ class TestAnUpdateThatIsInterrupted:
         assert daemon.names() == {"demo-web-1": "running"}
         assert stacks._changing == set()
 
+    @pytest.mark.parametrize("where", ["stop", "rename", "create", "connect", "start"])
+    async def test_so_does_a_step_the_daemon_refuses(self, monkeypatch, where):
+        daemon = _Daemon().install(monkeypatch)
+        real, failed = daemon.call, []
+
+        async def call(method, path, body=None, **options):
+            verb = path.partition("?")[0].split("/")[-1]
+            if verb == where and not failed:
+                failed.append(verb)
+                raise docker.DockerError("the daemon said no")
+            return await real(method, path, body, **options)
+        monkeypatch.setattr(docker, "call", call)
+        with pytest.raises(docker.DockerError) as failure:
+            await stacks.recreate(OLD_ID, pull=False)
+        assert "put back" in str(failure.value) and failed == [where]
+        assert daemon.names() == {"demo-web-1": "running"}
+        assert list(daemon.boxes) == [OLD_ID]
+
+    async def test_an_old_one_that_will_not_go_is_not_a_failed_update(self, monkeypatch):
+        daemon = _Daemon().install(monkeypatch)
+        real = daemon.call
+
+        async def call(method, path, body=None, **options):
+            if method == "DELETE":
+                raise docker.DockerError("removal in progress")
+            return await real(method, path, body, **options)
+        monkeypatch.setattr(docker, "call", call)
+        done = await stacks.recreate(OLD_ID, pull=False)
+        assert done["result"] == "updated" and stacks._changing == set()
+        assert daemon.names() == {"demo-web-1": "running", done["leftover"]: "exited"}
+
     async def test_a_node_killed_half_way_puts_it_back_at_the_next_start(self,
                                                                           monkeypatch):
         daemon = _Daemon().install(monkeypatch)
@@ -630,10 +662,10 @@ def _inside(monkeypatch, tmp_path, *, mounts="", cgroup="0::/\n", hostname=""):
     (tmp_path / "mountinfo").write_text(mounts)
     (tmp_path / "cgroup").write_text(cgroup)
     (tmp_path / "mark").write_text("")
-    monkeypatch.setattr(stacks, "_MOUNTINFO", str(tmp_path / "mountinfo"))
-    monkeypatch.setattr(stacks, "_CGROUP", str(tmp_path / "cgroup"))
-    monkeypatch.setattr(stacks, "_CONTAINER_MARKS", (str(tmp_path / "mark"),))
-    monkeypatch.setattr(stacks.socket, "gethostname", lambda: hostname)
+    monkeypatch.setattr(docker, "_MOUNTINFO", str(tmp_path / "mountinfo"))
+    monkeypatch.setattr(docker, "_CGROUP", str(tmp_path / "cgroup"))
+    monkeypatch.setattr(docker, "_CONTAINER_MARKS", (str(tmp_path / "mark"),))
+    monkeypatch.setattr(docker.socket, "gethostname", lambda: hostname)
 
 
 def _mount(ident, point="/etc/hostname"):
@@ -711,25 +743,87 @@ class TestANodeNeverTouchesItsOwnContainer:
                 await road
             assert "itself runs in" in str(failure.value)
         assert ran == [] and engine.calls == [] and not (tmp_path / "stacks").exists()
+        assert failure.value.code == "own_container"
         # Another project on the same machine is nobody's business but its own.
         await stacks.compose_update(dict(mesh, name="site"))
         assert len(ran) == 2
+
+
+    @pytest.mark.parametrize("action", ["stop", "restart", "kill", "pause", "remove"])
+    async def test_nor_the_container_alone(self, monkeypatch, tmp_path, action):
+        """Pressing Stop on it took the machine off the mesh, with nobody there
+        to start it again."""
+        engine = _Engine(_raw()).install(monkeypatch)
+        _inside(monkeypatch, tmp_path, mounts=_mount(OLD_ID))
+        with pytest.raises(docker.DockerError) as refused:
+            await docker.act(OLD_ID[:12], action)
+        assert refused.value.code == "own_container"
+        assert "demo-web-1" in str(refused.value) and engine.calls == []
+
+    async def test_what_cannot_stop_it_is_left_alone(self, monkeypatch, tmp_path):
+        engine = _Engine(_raw()).install(monkeypatch)
+        _inside(monkeypatch, tmp_path, mounts=_mount(OLD_ID))
+        await docker.act(OLD_ID, "start")
+        _inside(monkeypatch, tmp_path, mounts=_mount(OTHER_ID))
+        await docker.act(OLD_ID, "stop")
+        assert len(engine.calls) == 2
+
+    async def test_nor_through_portainer(self, monkeypatch, tmp_path):
+        """Portainer outlives a stop, and the node does not outlive it to ask
+        for the start. A redeploy is Portainer's to finish, and stays."""
+        raw = _raw()
+        _Engine(raw).install(monkeypatch)
+
+        async def entries(_all=True):
+            return [_entry(OLD_ID, "mesh", "node", workdir="/data/compose/12"),
+                    _entry(OTHER_ID, "site", "web", workdir="/data/compose/13")]
+        monkeypatch.setattr(docker, "raw_containers", entries)
+        monkeypatch.setattr(docker, "container_raw", self._by_id)
+        asked = []
+
+        async def call(method, path, body=None, timeout=0):
+            asked.append(path)
+        manager = fleet_portainer.Portainer("https://192.0.2.9:9443", "token")
+        monkeypatch.setattr(manager, "call", call)
+        _inside(monkeypatch, tmp_path, mounts=_mount(OLD_ID))
+        with pytest.raises(docker.DockerError) as refused:
+            await manager.act(12, 1, "stop")
+        assert refused.value.code == "own_container" and asked == []
+        await manager.act(12, 1, "start")
+        await manager.act(13, 1, "stop")
+        assert len(asked) == 2
+
+    @staticmethod
+    async def _by_id(ident):
+        return dict(_raw(), Id=ident)
+
+    async def test_a_page_is_told_which_one_it_is(self, monkeypatch, tmp_path):
+        async def entries(_all=True):
+            return [_entry(OLD_ID, "mesh", "node"), _entry(OTHER_ID, "site", "web")]
+        monkeypatch.setattr(docker, "raw_containers", entries)
+        for inside, own in ((False, [False, False]), (True, [True, False])):
+            if inside:
+                _inside(monkeypatch, tmp_path, mounts=_mount(OLD_ID))
+            assert [row["own"] for row in await docker.containers()] == own
+            assert [stack["own"] for stack in stacks.discover(await entries())] == own
 
 
 class TestUpdatingAStackThroughTheEngine:
     def _stack(self):
         return {"name": "demo", "services": [
             {"service": "web", "container": "w", "name": "demo-web-1"},
+            {"service": "web2", "container": "w2", "name": "demo-web2-1"},
             {"service": "db", "container": "d", "name": "demo-db-1"},
             {"service": "worker", "container": "k", "name": "demo-worker-1"}]}
 
     async def test_each_image_is_pulled_once_and_a_failure_costs_only_its_service(
             self, monkeypatch):
-        web, db, worker = _raw(), _raw(), _raw()
-        web["Name"], db["Name"], worker["Name"] = "/demo-web-1", "/demo-db-1", "/demo-worker-1"
+        web, again, db, worker = _raw(), _raw(), _raw(), _raw()
+        web["Name"], again["Name"] = "/demo-web-1", "/demo-web2-1"
+        db["Name"], worker["Name"] = "/demo-db-1", "/demo-worker-1"
         db["Config"] = dict(db["Config"], Image="postgres:16")
         worker["Config"] = dict(worker["Config"], Image="registry.example/broken:1")
-        engine = _Engine({"w": web, "d": db, "k": worker}).install(monkeypatch)
+        engine = _Engine({"w": web, "w2": again, "d": db, "k": worker}).install(monkeypatch)
 
         async def pull(reference):
             if "broken" in reference:
@@ -739,9 +833,10 @@ class TestUpdatingAStackThroughTheEngine:
         monkeypatch.setattr(docker, "pull", pull)
         done = await stacks.engine_update(self._stack())
         results = {step["service"]: step["result"] for step in done["steps"]}
-        assert results == {"web": "updated", "db": "updated", "worker": "failed"}
+        assert results == {"web": "updated", "web2": "updated", "db": "updated",
+                           "worker": "failed"}
         assert sorted(engine.pulled) == ["postgres:16", "registry.example/app:latest"]
-        assert done["updated"] == 2 and done["failed"] == 1
+        assert done["updated"] == 3 and done["failed"] == 1
 
     def test_dependencies_come_first(self):
         services = [{"service": "web"}, {"service": "db"}, {"service": "cache"}]
@@ -977,7 +1072,7 @@ class TestReadingAStacksFile:
 
     async def test_a_file_on_disk_is_read_bounded(self, tmp_path):
         path = tmp_path / "docker-compose.yml"
-        path.write_text("x" * (docker.MAX_COMPOSE + 500))
+        path.write_text("services:\n" + "x" * (docker.MAX_COMPOSE + 500))
         done = await stacks.read_file({"owner": "compose", "files": [str(path)]})
         assert done["source"] == "disk"
         assert len(done["text"]) < docker.MAX_COMPOSE + 100
@@ -991,6 +1086,32 @@ class TestReadingAStacksFile:
         for files in ([str(secret)], [str(tmp_path / "gone.yml")], []):
             with pytest.raises(docker.DockerError):
                 await stacks.read_file({"owner": "compose", "files": files})
+
+    async def test_nor_a_file_that_only_has_the_ending(self, tmp_path):
+        """A label can name any `.yml` on the machine: somebody's vault, a link
+        to it, or something that is not a file."""
+        (tmp_path / "srv").mkdir()
+        vault = tmp_path / "vault.yml"
+        vault.write_text("password: hunter2\n")
+        elsewhere = tmp_path / "other.yml"
+        elsewhere.write_text("services:\n  db: {environment: [PASSWORD=x]}\n")
+        link = tmp_path / "srv" / "docker-compose.yml"
+        link.symlink_to(elsewhere)
+        fifo = tmp_path / "fifo.yml"
+        os.mkfifo(fifo)
+        for path in (vault, link, fifo, tmp_path / "srv" / "gone.yaml"):
+            with pytest.raises(docker.DockerError) as refused:
+                await stacks.read_file({"owner": "compose", "files": [str(path)]})
+            assert refused.value.code == "compose_file_unreadable"
+
+    async def test_a_link_beside_it_and_an_odd_name_are_still_read(self, tmp_path):
+        real = tmp_path / "prod.yml"
+        real.write_text("version: '3'\nservices:\n  web: {}\n")
+        link = tmp_path / "docker-compose.yml"
+        link.symlink_to("prod.yml")
+        for path in (real, link):
+            done = await stacks.read_file({"owner": "compose", "files": [str(path)]})
+            assert "web" in done["text"]
 
 
 class TestDeployingAStack:
@@ -1020,6 +1141,7 @@ class TestDeployingAStack:
         runner = _Runner([(0, "2.29.1"), (0, "started")])
         monkeypatch.setattr(stacks, "run", runner)
         monkeypatch.setitem(stacks._compose, "at", None)
+        self._machine(monkeypatch)
         done = await stacks.deploy("site", "services: {}\n", root=str(tmp_path))
         path = os.path.join(stacks.stack_dir(str(tmp_path)), "site", "docker-compose.yml")
         assert open(path).read() == "services: {}\n"
@@ -1027,6 +1149,64 @@ class TestDeployingAStack:
         assert done["stack"] == "site"
         assert runner.argvs[1][-2:] == ["up", "-d"]
         assert ["-f", path] == runner.argvs[1][runner.argvs[1].index("-f"):][:2]
+
+
+    @staticmethod
+    def _machine(monkeypatch, *entries):
+        async def raw_containers(_all=True):
+            return list(entries)
+        monkeypatch.setattr(docker, "raw_containers", raw_containers)
+
+    def _compose(self, monkeypatch, *answers):
+        runner = _Runner([(0, "2.29.1"), *answers])
+        monkeypatch.setattr(stacks, "run", runner)
+        monkeypatch.setitem(stacks._compose, "at", None)
+        return runner
+
+    async def test_a_name_somebody_else_uses_is_refused(self, monkeypatch, tmp_path):
+        """compose would have turned their stack into this file."""
+        runner = self._compose(monkeypatch, (0, ""))
+        self._machine(monkeypatch, _entry("a" * 64, "site", "web", state="exited",
+                                          workdir="/srv/site",
+                                          files="/srv/site/docker-compose.yml"))
+        with pytest.raises(docker.DockerError) as refused:
+            await stacks.deploy("site", "services: {}\n", root=str(tmp_path))
+        assert refused.value.code == "stack_exists" and "site" in str(refused.value)
+        assert len(runner.argvs) == 1 and not (tmp_path / "stacks").exists()
+        await stacks.deploy("site", "services: {}\n", root=str(tmp_path), replace=True)
+        assert runner.argvs[-1][-2:] == ["up", "-d"]
+
+    async def test_portainers_is_refused_even_when_asked(self, monkeypatch, tmp_path):
+        self._compose(monkeypatch)
+        self._machine(monkeypatch, _entry("a" * 64, "site", "web",
+                                          workdir="/data/compose/12"))
+        with pytest.raises(docker.DockerError) as refused:
+            await stacks.deploy("site", "services: {}\n", root=str(tmp_path), replace=True)
+        assert refused.value.code == "stack_portainer"
+
+    async def test_the_file_of_one_taken_down_is_not_written_over(self, monkeypatch,
+                                                                   tmp_path):
+        self._compose(monkeypatch, (0, ""), (1, "no such image"))
+        self._machine(monkeypatch)
+        path = tmp_path / "stacks" / "site" / "docker-compose.yml"
+        await stacks.deploy("site", "services: {a: {}}\n", root=str(tmp_path))
+        with pytest.raises(docker.DockerError) as refused:
+            await stacks.deploy("site", "services: {b: {}}\n", root=str(tmp_path))
+        assert refused.value.code == "stack_exists"
+        assert path.read_text() == "services: {a: {}}\n"
+        # Asked for, and it does not come up: the file that worked is back.
+        with pytest.raises(docker.DockerError):
+            await stacks.deploy("site", "services: {b: {}}\n", root=str(tmp_path),
+                                replace=True)
+        assert path.read_text() == "services: {a: {}}\n"
+        assert path.stat().st_mode & 0o077 == 0
+
+    async def test_a_first_one_that_failed_can_be_tried_again(self, monkeypatch, tmp_path):
+        self._compose(monkeypatch, (1, "bad file"), (0, ""))
+        self._machine(monkeypatch)
+        with pytest.raises(docker.DockerError):
+            await stacks.deploy("site", "services: {}\n", root=str(tmp_path))
+        await stacks.deploy("site", "services: {}\n", root=str(tmp_path))
 
 
 def test_nothing_here_runs_through_a_shell():

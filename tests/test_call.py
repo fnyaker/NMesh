@@ -62,6 +62,33 @@ class TestHeaderCodec:
             decode_header(bytes(rng.getrandbits(8) for _ in range(rng.randint(0, 32))))
 
 
+class TestAHeaderNoSinkCouldPlay:
+    """The width, the channels and the rate come from the peer and reach the
+    `wave` module, which raises on a width outside 1 to 4."""
+
+    @pytest.mark.parametrize("fmt", [
+        AudioFormat(8000, 1, 0), AudioFormat(8000, 1, 5), AudioFormat(8000, 1, 255),
+        AudioFormat(8000, 0, 2), AudioFormat(8000, 9, 2), AudioFormat(0, 1, 2),
+        AudioFormat(384_001, 1, 2), AudioFormat(2 ** 32 - 1, 1, 2)])
+    def test_it_is_refused(self, fmt):
+        assert decode_header(encode_header(fmt, 160)) is None
+
+    def test_whatever_is_accepted_can_be_written(self, tmp_path):
+        chat = ChatApp(StubClient())
+        call = AudioCall(chat)
+        accepted = 0
+        for width in range(256):
+            for channels in (0, 1, 2, 8, 255):
+                key = width * 256 + channels
+                call._streams.clear()
+                call._on_event(Frame(SRC, key, 0, 0.0, encode_header(
+                    AudioFormat(8000, channels, width), 160)))
+                call._on_event(Frame(SRC, key, 1, 0.0, b"\x01" * 7))
+                fmt = call.render(SRC, key, WavSink(str(tmp_path / "out.wav")))
+                accepted += fmt is not None
+        assert accepted == 4 * 3
+
+
 class TestWavBackend:
     def test_wav_roundtrip(self):
         with tempfile.TemporaryDirectory() as d:

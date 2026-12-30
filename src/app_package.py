@@ -155,10 +155,10 @@ def parse_root(data: bytes) -> dict:
     return doc
 
 
-def reassemble_bytes(size: int, sha256_hex: str, chunk_key_hexes: list[str],
-                     get_chunk) -> bytes:
-    """Rebuild a blob from content-addressed chunks, verifying each chunk and
-    the whole. Raises AppPackageError on any mismatch or missing piece."""
+def _join_chunks(chunk_key_hexes: list[str], get_chunk, room: int,
+                 what: str) -> bytes:
+    """The chunks named, each checked against its own hash, joined. ``room`` is
+    how many bytes ``what`` may still take."""
     parts = []
     total = 0
     for h in chunk_key_hexes:
@@ -169,10 +169,17 @@ def reassemble_bytes(size: int, sha256_hex: str, chunk_key_hexes: list[str],
         if content_key(chunk) != key:
             raise AppPackageError(f"chunk {h} fails its hash")
         total += len(chunk)
-        if total > _MAX_TOTAL_BYTES:
-            raise AppPackageError("blob exceeds size ceiling")
+        if total > room:
+            raise AppPackageError(f"{what} exceeds size ceiling")
         parts.append(chunk)
-    data = b"".join(parts)
+    return b"".join(parts)
+
+
+def reassemble_bytes(size: int, sha256_hex: str, chunk_key_hexes: list[str],
+                     get_chunk) -> bytes:
+    """Rebuild a blob from content-addressed chunks, verifying each chunk and
+    the whole. Raises AppPackageError on any mismatch or missing piece."""
+    data = _join_chunks(chunk_key_hexes, get_chunk, _MAX_TOTAL_BYTES, "blob")
     if len(data) != size or hashlib.sha256(data).hexdigest() != sha256_hex:
         raise AppPackageError("reassembled blob fails its hash")
     return data
@@ -270,19 +277,9 @@ def reassemble(manifest: dict, get_chunk) -> dict[str, bytes]:
     out: dict[str, bytes] = {}
     total = 0
     for fe in manifest["files"]:
-        parts = []
-        for h in fe["chunks"]:
-            key = bytes.fromhex(h)
-            chunk = get_chunk(key)
-            if chunk is None:
-                raise AppPackageError(f"missing chunk {h}")
-            if content_key(chunk) != key:
-                raise AppPackageError(f"chunk {h} fails its hash")
-            total += len(chunk)
-            if total > _MAX_TOTAL_BYTES:
-                raise AppPackageError("package exceeds size ceiling")
-            parts.append(chunk)
-        data = b"".join(parts)
+        data = _join_chunks(fe["chunks"], get_chunk,
+                            _MAX_TOTAL_BYTES - total, "package")
+        total += len(data)
         if len(data) != fe["size"]:
             raise AppPackageError(f"file {fe['path']} wrong size")
         if hashlib.sha256(data).hexdigest() != fe["sha256"]:

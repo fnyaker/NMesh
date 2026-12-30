@@ -1,4 +1,4 @@
-// The Network section, driven the way a person drives it, on two real nodes.
+// Making a network, inviting into it and joining it, driven the way a person drives it, on two real nodes.
 // Run by test_console_network.py, which gives it
 //   node console_network_test.js <scenario> <password> <host url> <guest url>
 // NMESH_SHOTS, a directory, keeps a picture of each step.
@@ -41,6 +41,12 @@ async function look(page, name){
                                      + '.png', fullPage: true});
   }
 }
+const VIEWS = {home: '#home', members: '#machines/network', invite: '#machines/add/invite',
+               join: '#machines/add/use'};
+async function goTo(page, view){
+  await page.evaluate((hash) => { location.hash = hash; }, VIEWS[view]);
+  await page.waitForFunction((hash) => location.hash === hash, VIEWS[view]);
+}
 // Every field, button and box somebody can reach says what it is.
 async function named(page, name){
   const bare = await page.evaluate(() => [...document.querySelectorAll(
@@ -53,7 +59,9 @@ async function named(page, name){
 }
 
 async function create(page, look_too){
-  await page.click('#first-run [data-go="members"]');
+  // From the first screen, by its own button.
+  await goTo(page, 'home');
+  await page.click('#home-other');
   await seen(page, 'net-create-card');
   await page.click('#net-create button[type=submit]');
   check('a network needs a name', (await text(page, 'net-create-msg')).includes('name'));
@@ -66,7 +74,6 @@ async function create(page, look_too){
   await seen(page, 'net-card');
   check('it is made', await text(page, 'net-title') === 'Home');
 }
-const goTo = (page, sub) => page.click(`section[data-panel="network"] [data-subtab="${sub}"]`);
 
 const SCENARIOS = {
   async by_code(host, guest){
@@ -96,7 +103,8 @@ const SCENARIOS = {
     check('but it is in the list', await host.locator('[data-withdraw]').count() === 1);
 
     // On the new machine, with one letter wrong.
-    await guest.click('#go-join');
+    await goTo(guest, 'home');
+    await guest.click('#home-go');
     await seen(guest, 'join-text');
     await guest.fill('#join-text', code.slice(0, 9));
     await guest.waitForFunction(() => /missing/.test(document.getElementById('join-read').textContent));
@@ -118,8 +126,8 @@ const SCENARIOS = {
                                null, {timeout: 20000});
     await look(host, 'network'); await named(host, 'network');
     // Two members and no link would still not be a network of one.
-    check('not alone in it', await host.evaluate(() => {
-      paintFirstRun({...STATE, node_count: 0}); return document.getElementById('first-run').hidden; }));
+    check('not alone in it', await host.evaluate(() =>
+      homeState({...STATE, node_count: 0, network: {internet: true}}).act) === 'add');
     // Banned, then let back.
     await host.click('[data-net-act="ban"]');
     await host.click('#confirm-ok');
@@ -145,7 +153,8 @@ const SCENARIOS = {
     check('a note is only a note', await host.evaluate(() => !window.PWNED &&
       !document.querySelector('#invite-list img')));
 
-    await guest.click('#go-join');
+    await goTo(guest, 'home');
+    await guest.click('#home-go');
     await guest.setInputFiles('#join-file', await download.path());
     await guest.waitForFunction(() => /complete/.test(document.getElementById('join-read').textContent));
     // Taken back before it was used: the new machine is told so.

@@ -43,6 +43,19 @@ class TestTheSimulator:
         assert "built 4 nodes" in result.stdout and "0 links failed" in result.stdout
         assert "first contacts 1/1" in result.stdout, result.stdout
 
+    def test_a_mesh_that_delivers_nothing_is_not_a_success(self):
+        result = _python(TOOLS / "mesh_sim.py", "--fast", "--procs", "1",
+                         "--nodes", "4", "--degree", "2", "--pairs", "1",
+                         "--settle", "0.5", "--wait", "0")
+        assert "first contacts 0/1" in result.stdout, result.stdout + result.stderr
+        assert result.returncode == 1
+
+    def test_a_worker_that_dies_is_shown_with_its_reason(self, tmp_path):
+        result = _python(TOOLS / "mesh_sim.py", "--procs", "2", "--nodes", "2",
+                         "--src", tmp_path)
+        assert result.returncode == 1
+        assert "No module named 'src'" in result.stderr, result.stderr
+
 
 class TestTheConsoleFuzzer:
     async def test_a_run_against_a_real_console(self, tmp_path):
@@ -139,7 +152,7 @@ class TestThePageWalk:
     def test_the_scripts_it_runs_in_the_page_parse(self, tmp_path):
         source = (TOOLS / "ui_walk.py").read_text()
         scripts = re.findall(r'page\.evaluate\("""(.*?)"""', source, re.S)
-        assert len(scripts) == 2
+        assert len(scripts) == 3
         for number, script in enumerate(scripts):
             page = tmp_path / f"{number}.js"
             page.write_text("(" + script.encode().decode("unicode_escape")

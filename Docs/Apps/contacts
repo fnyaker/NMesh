@@ -20,12 +20,15 @@ What a node is called by *itself* is a signed claim the node holds
 ([`../Pseudos/guide`](../Pseudos/guide)). What a **contact** is called is what the
 person who owns the book wrote. The two are kept apart: the page shows the node's
 own name beside the one the person chose, never in place of it, and a nickname
-cannot make a stranger look like somebody else (a name always travels with the
-node id).
+cannot make a stranger look like somebody else: a name is always drawn with the
+node id under it, and a node that calls itself what one of the contacts is called,
+without being that contact, is marked ("same name as your contact…"). Names are
+compared the way the directory compares them, without case or accents; letters of
+another alphabet that look alike are not recognised.
 
 ## The permission
 
-Android's model: a person decides, per app, whether it may touch the contacts.
+A person decides, per app, whether it may touch the contacts.
 
 | Permission | Level | Allows |
 |---|---|---|
@@ -55,6 +58,10 @@ made, not left to the app being asked:
 | `add` | `contacts.write` | yes | save a node (named from the directory when no name is given) |
 | `remove` | `contacts.write` | yes | take a node out of one book or all of them |
 
+> An app that holds `control.appweb` calls the page's own routes, so it reads and
+> writes the books **without either permission**
+> ([`../AppPermissions/guide`](../AppPermissions/guide#apps-that-declare-nothing-their-pages-routes)).
+
 None of them is `remote`: a console managing this node reaches the books only
 with its `apps` grant, and `/api/contacts/` is on the same list as
 `/api/chat/` (`_NEEDS_APPS`). The note a person wrote beside a contact never
@@ -75,14 +82,12 @@ stopped a second ago is not reachable through a reference the link kept. A refus
 app gets a **refusal** (`Denied` naming the permission), never a thinner answer —
 so it can ask the person instead of showing an empty list that looks true.
 
-## Finding somebody on a network of thousands
+## Finding somebody
 
-Search is two questions asked in order: the books first (instant, nothing leaves
-the node), then the directory (`wide`), which is the node's own ranked name
-search and asks the network for an exact name. Saved contacts come first in
-chat's search (`match = -1`), found by the name their owner gave them as well as
-the one the node signs. Ranking is `pseudo.fold` + `rank_folded` — the same
-rules as the directory, so a name found here and one found there sort alike.
+The books are searched first, and nothing leaves the node; then, if asked, the
+directory of the network ([`../Pseudos/guide`](../Pseudos/guide#finding-somebody)).
+Saved contacts come first, found by the name you gave them as well as the one the
+node signs.
 
 ## The data
 
@@ -100,9 +105,28 @@ bounded:
 
 A book is one value of the node's drawer (240 KiB at most, kept clear of the
 drawer's 256 KiB edge); a book that no
-longer fits is refused with `full` rather than truncated. Deleted contacts leave
-a tombstone for 90 days so the deletion reaches nodes that were offline; they
-are the first thing to go when room is needed.
+longer fits is refused with `full` rather than truncated. A deleted contact leaves
+a tombstone so the deletion reaches nodes that were offline. When a book has no
+room left, the oldest tombstones go first, but only those everybody has heard of
+(the owner notes how far each member has read; a copy goes by what it has synced)
+or older than 90 days. A deletion not yet sent is never dropped.
+
+## Reading a file in
+
+`take_in()` puts a whole vCard file in a book with one write. Reading the same
+file twice adds nothing: a contact is recognised by, in order, its `UID` when this
+node wrote it (`nmesh-<contact id>`), the id derived from the book and the card, a
+node it shares with a contact of the book, and, for a card with no node, the same
+name and note. An empty name or note is filled in.
+
+**A file never changes which nodes a contact answers to.** A card that would add
+one to a contact already here is counted and left out: a file carrying "your
+bank" and somebody else's node would otherwise turn a trusted name into theirs.
+
+The answer says everything: `added`, `same`, `differ` (here with other nodes),
+`full` (no room), `skipped`, `details_dropped` (telephone, e-mail… which a contact
+here does not hold) and `more` (the file went past 1000). A file with no contact in
+it is refused with `no_cards`. The page draws all of it in a dialog.
 
 ## Sharing a book with another node
 
@@ -117,8 +141,19 @@ and passes them on. Each entry carries a version `[counter, writer]`, ordered by
 counter and then by writer id (last write wins), so every replica settles on the
 same entry without a clock anyone has to believe. If the owner is gone for good
 the copies stay readable and, where writable, editable — they stop following each
-other, nothing more. The owner can also let a member go (`revoke` detaches its
-copy, which becomes the member's own book).
+other, nothing more. The owner can also let a member go: `revoke` detaches its
+copy, which becomes the member's own book **under a new id**, so the same book can
+be offered to it again. A copy detached by 0.4.124 or earlier kept the shared id;
+it steps aside, whole, when the new invitation is accepted.
+
+**No counter is the last word.** An edit adds one to the counter it saw. An owner
+refuses a member's edit more than `MAX_JUMP` (1000) past the version it holds, and
+a copy takes whatever its owner numbered later, even under a lower version, unless
+it holds an edit of its own not yet acknowledged. So a contact pushed to the
+highest counter by a member of an older owner is freed by one edit of the owner.
+Every mix of 0.4.124 and later nodes settles on the same contacts, with one
+exception: a copy on 0.4.124 goes by the version alone, so on that node a contact
+already frozen stays frozen until it is updated.
 
 Wire format inside each E2E `DATA` payload: one type byte, then a JSON object.
 
@@ -129,7 +164,7 @@ Wire format inside each E2E `DATA` payload: one type byte, then a JSON object.
 | `LEAVE` (4) | member → owner | "I no longer follow this book" |
 | `PULL` (5) | member → owner | "what changed since this sequence?" |
 | `PUSH` (6) | either way | contacts, newest wins (20 per page) |
-| `ACK` (7) | owner → member | "I have these of yours" |
+| `ACK` (7) | owner → member | "I have these of yours": taken, or lost to a later edit. One it refused is left out, so the member keeps it, says "not sent yet", and sends it again |
 | `REVOKE` (8) | owner → member | "this book is no longer shared with you" |
 
 Everything is validated before it is looked at: a message over 40 000 bytes, one
@@ -146,29 +181,34 @@ failed, invitations not yet answered, at most 12 times).
 Three panes on one grid — the **books**, the **contacts** of the open book, one
 **contact** — and a single attribute, `data-view="books|list|detail"`, says which
 is on screen. Wide enough (over 1000 px) shows all three; narrower shows one at a
-time with a back button. The page never asks which device it is on.
+time with a back button.
 
 - books: colour, "private / shared by you / shared with you", pending
   **invitations** with Accept / Decline;
 - contacts: search within the book, favourites first, add by **name from the
   network** or by pasting a node id;
 - editor: name, up to eight nodes (each with a label), note, favourite, move to
-  another book, **Message** (opens `/chat#c/<node id>`);
-- share dialog: invite by name or id, role, who follows, take back;
+  another book, **Message** (opens `/chat#c/<node id>`). Leaving it with something
+  unsaved asks first, and a read never paints over what is being typed. A move is
+  announced once both halves are done; if the first book keeps the contact, the copy
+  is taken back and the reason shown;
+- a change the owner of a shared book has not received is marked "not sent yet";
+- share dialog: invite by name or id (saved people first), role, who follows,
+  remove access;
 - import / export as **vCard** (`X-NMESH-NODE` carries the node ids; any other
   address book reads the rest). An import is capped at 600 000 bytes of vCard
   text and 1000 entries (the request carrying it at 2 MiB).
 
 Every sentence is read from the catalogue (`t()`), and a refusal from the node
 travels as a stable code (`why`: `no_book`, `read_only`, `no_contact`, `empty`,
-`full`, `bad_node`, `not_owner`, `self`, `gone`) that the page turns into its own
+`full`, `bad_node`, `not_owner`, `self`, `gone`, `no_cards`) that the page turns into its own
 words.
 
 ## Console routes
 
 | Method | Path | |
 |---|---|---|
-| GET | `/api/contacts/state` | `?book=…` → books, invitations, the book's contacts, names (sectioned like chat's feed) |
+| GET | `/api/contacts/state` | `?book=…` → books, invitations, the book's contacts, names, `unsent` ids (sectioned like chat's feed) |
 | GET | `/api/contacts/people` | `?q=…&wide=0|1` → saved contacts first, then the directory |
 | GET | `/api/contacts/export` | `?book=…` → a `.vcf` download |
 | POST | `/api/contacts/<op>` | `save` `delete` `move` `book` `share` `unshare` `answer` `people` `import` |

@@ -11,8 +11,10 @@ import re
 
 import pytest
 
+from src.apps import fleet_host
 from src.apps import fleet_provision as fp
 from src.apps import fleet_ssh
+from src.apps.fleet_host import HostFacts
 from src.apps.fleet_ssh import SshCredentials, SshError
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -65,13 +67,15 @@ class TestTheTwoPhases:
 
     def test_both_phases_are_valid_posix_shell(self):
         stage = fp.staging_name()
-        assert sh_check(fp.build_bootstrap(b"payload", {"a": 1}, stage=stage)) == 0
+        assert sh_check(fp.build_bootstrap(b"payload", {"a": 1}, stage=stage,
+                                           install="true")) == 0
         assert sh_check(fp.build_install_phase(stage=stage)) == 0
 
     def test_the_delivery_phase_needs_no_privilege(self):
         """It is piped on stdin: it must never want a terminal, and therefore
         never escalate nor start the installation."""
-        script = fp.build_bootstrap(b"payload", {}, stage=fp.staging_name())
+        script = fp.build_bootstrap(b"payload", {}, stage=fp.staging_name(),
+                                    install="true")
         code = [line for line in script.splitlines()
                 if line.strip() and not line.strip().startswith("#")]
         for forbidden in ("sudo ", "su - ", "./install.sh"):
@@ -82,7 +86,7 @@ class TestTheTwoPhases:
         stage = fp.staging_name()
         creds = SshCredentials("bob", password="LOGINSECRET",
                                sudo_password="SUDOSECRET")
-        scripts = (fp.build_bootstrap(b"x", {}, stage=stage)
+        scripts = (fp.build_bootstrap(b"x", {}, stage=stage, install="")
                    + fp.build_install_phase(stage=stage,
                                             can_sudo=creds.can_sudo,
                                             sudo_user=creds.sudo_user))
@@ -116,7 +120,7 @@ class TestTheTwoPhases:
     def test_a_user_install_runs_as_the_login_account(self):
         script = fp.build_install_phase(stage=fp.staging_name(), mode="user")
         assert "$HOME/.nmesh" in script
-        assert "--run-as '$(id -un)'" in script
+        assert '--run-as "$(id -un)"' in script
 
     def test_an_unknown_mode_is_refused(self):
         with pytest.raises(fp.ProvisionError):
@@ -174,52 +178,61 @@ class TestPromptOrdering:
     wording: `sudo` asks "password for" and `su` a bare "password:", both
     indistinguishable from OpenSSH's own."""
 
-    def fresh(self, may_elevate=1):
-        return {"password": 0, "passphrase": 0, "elevate": 0,
-                "may_elevate": may_elevate}
+    ASK = b"\r\n::elevate::ask\r\n"
+    DONE = b"\r\n::elevate::done\r\n"
 
-    def test_the_first_prompt_is_the_login(self):
-        creds = SshCredentials("bob", password="LOGIN", sudo_password="SUDO")
-        answered = self.fresh()
-        assert fleet_ssh._prompt_answer(b"bob@host's password:", creds,
-                                        answered) == b"LOGIN\n"
+    def prompts(self, creds=None, **options):
+        return fleet_ssh._Prompts(
+            creds or SshCredentials("bob", password="LOGIN", sudo_password="SUDO"),
+            **{"escalates": True, **options})
 
-    def test_the_next_one_is_the_escalation(self):
-        creds = SshCredentials("bob", password="LOGIN", sudo_password="SUDO")
-        answered = self.fresh()
-        fleet_ssh._prompt_answer(b"bob@host's password:", creds, answered)
-        assert fleet_ssh._prompt_answer(b"password: ", creds,
-                                        answered) == b"SUDO\n"
+    def test_the_first_prompt_is_the_login_and_the_next_the_escalation(self):
+        prompts = self.prompts()
+        assert prompts.feed(b"bob@host's password: ") == b"LOGIN\n"
+        assert prompts.feed(self.ASK + b"Password: ") == b"SUDO\n"
 
-    def test_a_re_prompt_outside_an_escalating_run_is_ignored(self):
-        """With no remote terminal there is no sudo on the other side: a second
-        prompt is OpenSSH asking again, and replaying burns an attempt."""
-        creds = SshCredentials("bob", password="LOGIN")
-        answered = self.fresh(may_elevate=0)
-        assert fleet_ssh._prompt_answer(b"bob@host's password:", creds,
-                                        answered) == b"LOGIN\n"
-        assert fleet_ssh._prompt_answer(b"bob@host's password:", creds,
-                                        answered) is None
+    def test_the_escalation_is_known_with_a_key_and_a_password_never_asked(self):
+        """Signed in with the key: the login password was never typed, and it is
+        not what `su` wants."""
+        prompts = self.prompts()
+        assert prompts.feed(self.ASK) is None
+        assert prompts.feed(b"Password: ") == b"SUDO\n"
 
-    def test_a_third_prompt_is_left_unanswered(self):
-        """A re-prompt means the secret was wrong; replaying it only burns
-        attempts against a lockout."""
-        creds = SshCredentials("bob", password="LOGIN", sudo_password="SUDO")
-        answered = self.fresh()
-        fleet_ssh._prompt_answer(b"bob@host's password:", creds, answered)
-        fleet_ssh._prompt_answer(b"password: ", creds, answered)
-        assert fleet_ssh._prompt_answer(b"password: ", creds, answered) is None
+    def test_a_prompt_nobody_announced_gets_nothing(self):
+        prompts = self.prompts(SshCredentials("bob", key_path="/k",
+                                              sudo_password="SUDO"))
+        assert prompts.feed(b"::step::x\r\nPassword: ") is None
+        assert prompts.feed(b"[sudo] password for bob: ") is None
+        assert prompts.refused is None
 
-    def test_with_key_auth_a_sudo_prompt_is_an_escalation(self):
-        creds = SshCredentials("bob", key_path="/k", sudo_password="SUDO")
-        assert fleet_ssh._prompt_answer(b"[sudo] password for bob:", creds,
-                                        self.fresh()) == b"SUDO\n"
+    def test_nothing_is_typed_once_root_is_reached(self):
+        prompts = self.prompts()
+        assert prompts.feed(self.ASK + b"Password: ") == b"SUDO\n"
+        for line in (b"New password: ", b"[sudo] password for bob: "):
+            assert prompts.feed(self.DONE + line) is None
+        assert prompts.refused is None
 
-    def test_a_passphrase_prompt_is_neither(self):
-        creds = SshCredentials("bob", key_path="/k", key_passphrase="PASS",
-                               sudo_password="SUDO")
-        assert fleet_ssh._prompt_answer(b"enter passphrase for key", creds,
-                                        self.fresh()) == b"PASS\n"
+    def test_an_answer_that_was_wrong_is_not_typed_again(self):
+        prompts = self.prompts()
+        prompts.feed(self.ASK + b"Password: ")
+        assert prompts.feed(b"Sorry, try again.\r\nPassword: ") is None
+        assert prompts.refused[1] == "elevation_refused"
+
+    def test_the_far_side_cannot_ask_for_it_for_ever(self):
+        prompts = self.prompts()
+        answers = [prompts.feed(self.ASK + b"Password: ") for _ in range(5)]
+        assert answers == [b"SUDO\n", b"SUDO\n", None, None, None]
+
+    def test_a_run_with_no_far_terminal_escalates_nothing(self):
+        prompts = self.prompts(escalates=False)
+        assert prompts.feed(b"bob@host's password: ") == b"LOGIN\n"
+        assert prompts.feed(self.ASK + b"Password: ") is None
+
+    def test_the_sudo_a_command_calls_itself_is_answered_when_asked_for(self):
+        line = b"::step::x\r\n[sudo] password for bob: "
+        assert self.prompts(answer_sudo=True).feed(line) == b"SUDO\n"
+        cannot = SshCredentials("bob", password="LOGIN", can_sudo=False)
+        assert self.prompts(cannot, answer_sudo=True).feed(line) is None
 
 
 class TestTtyContract:
@@ -344,6 +357,30 @@ class TestUpdateGrant:
             plan = fleet_host.update_plan(facts)
             assert plan and plan[0][0] == "sudo"
             assert facts.update_granted is False
+
+
+class TestHomebrew:
+    """It refuses to run as root, and `sudo -n brew` was all a node tried."""
+
+    def _facts(self, escalation):
+        return HostFacts(package_manager="brew", escalation=escalation, plan=dict(
+            next(plan for name, _binary, plan in fleet_host._PACKAGE_MANAGERS
+                 if name == "brew")))
+
+    @pytest.mark.parametrize("escalation", ["sudo", "doas", "none"])
+    def test_it_runs_as_the_nodes_own_account(self, monkeypatch, tmp_path, escalation):
+        # A grant left on the machine by another package manager changes nothing.
+        wrapper = tmp_path / "nmesh-update"
+        wrapper.write_text("")
+        monkeypatch.setattr(fleet_host, "UPDATE_WRAPPER", str(wrapper))
+        facts = self._facts(escalation)
+        assert facts.can_update and facts.update_blocked == ""
+        assert fleet_host.update_plan(facts) == [["brew", "update"], ["brew", "upgrade"]]
+
+    def test_a_node_that_is_root_says_why_it_cannot(self):
+        facts = self._facts(None)
+        assert not facts.can_update and fleet_host.update_plan(facts) is None
+        assert "root" in facts.update_blocked
 
 
 class TestNoNewPrivileges:

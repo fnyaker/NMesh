@@ -36,7 +36,7 @@ nothing on its own; the margin is what does.
 What this module is not
 -----------------------
 It holds no link objects, no sockets and no node state — the same shape as
-`behaviour.py` and `seen.py`. Callers hand it *keys* (whatever identifies a
+`conduct.py` and `seen.py`. Callers hand it *keys* (whatever identifies a
 link to them) with the two numbers a bundle decides on, and it hands back which
 keys carry traffic, in what order, and what that costs in reordering. That is
 what makes it testable without a mesh.

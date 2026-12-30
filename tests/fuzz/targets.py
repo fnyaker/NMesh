@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import gzip
 import hmac
 import ipaddress
 import json
@@ -21,9 +22,10 @@ import socket
 import struct
 import zlib
 
-from src import (accusation, app_auth, app_package, app_perms, console_feed,
-                 core_release, features, key_share,
-                 own_addresses, pkg_dir, pseudo_dir, revocation, stop_relay, stun)
+from src import (app_auth, app_package, app_perms, boot, console_feed,
+                 dht, features, own_addresses, pkg_dir, pseudo_dir,
+                 release_package, release_transfer, revocation, stun,
+                 update_service)
 from src.apps import (call, chat, fleet, fleet_host, fleet_provision,
                       fleet_report)
 from src.cert import Certificate
@@ -288,16 +290,8 @@ def _parse_claim(data: bytes):
         pseudo_dir.parse_claim(claim, _trust_all)
 
 
-def _accusation_seeds():
-    return [lambda: accusation.build(NodeID(b"\x05" * 20), _pub(), _sign)]
-
-
 def _revocation_seeds():
     return [lambda: revocation.build(NodeID(b"\x05" * 20), _pub(), _sign)]
-
-
-def _stop_relay_seeds():
-    return [lambda: stop_relay.build(NodeID(b"\x05" * 20), _pub(), _sign, ttl=600)]
 
 
 def _assertion_seeds():
@@ -305,31 +299,41 @@ def _assertion_seeds():
                                             purpose="fleet.enrol").serialize()]
 
 
-def _key_share_seeds():
-    return [lambda: key_share.build_offer(b"o" * 16, b"\x01" * 20, b"\x02" * 20, _pub(),
-                                          _sign, label="ops")]
-
-
 def _pkg_record_seeds():
     return [lambda: pkg_dir.build_record(1, "demo", "1.0.0", b"r" * pkg_dir.RELEASE_KEY_LEN, b"s" * pkg_dir.SRC_LEN,
                                          _pub(), _sign)]
 
 
-def _core_release_seeds():
-    return [lambda: core_release.build_release(
-        core_release.build_package({"src/version.py": b'__version__ = "9.9.9"\n'}),
-        "9.9.9", _pub(), _sign)]
+def _boot_state_seeds():
+    one, two = "0.5.0-" + "a" * 12, "0.4.120-legacy"
+    trial = {"id": one, "from": two, "boots": 1, "needs_link": True, "at": 5}
+    last = {"action": "install", "version": "0.5.0", "outcome": "trial",
+            "reason": "", "at": 5}
+    return [lambda doc=doc: json.dumps({"format": 1, "refused": [], **doc}).encode()
+            for doc in ({}, {"trial": trial, "last": last,
+                             "refused": [{"id": one, "reason": "x", "at": 5}],
+                             "switch": {"current": one, "previous": two}})]
+
+
+def _boot_request(data: bytes):
+    """What a node's account leaves for the step, which may be root."""
+    for parse in (boot.parse_request, boot.parse_note):
+        try:
+            parse(data)
+        except boot.StateError:
+            pass
+
+
+def _boot_request_seeds():
+    return [lambda doc=doc: json.dumps({"format": 1, **doc}).encode() for doc in (
+        {"action": "install", "version": "0.5.0", "person": True, "unsigned": False,
+         "needs_link": True}, {"action": "rollback"},
+        {"id": "0.5.0-" + "a" * 12, "reason": "it never got back on the mesh"})]
 
 
 def _app_release_seeds():
     return [lambda: app_package.build_release(b"k" * 32, "a" * 64, "demo", "1.0.0",
                                               _pub(), _sign)[0]]
-
-
-def _key_share(data: bytes):
-    key_share.parse_offer(data, b"\x01" * 20, b"\x02" * 20, _trust_all)
-    key_share.parse_accept(data, b"\x01" * 20, b"\x02" * 20, _trust_all,
-                           lambda _pub: b"\x01" * 20)
 
 
 def _pkg_record(data: bytes):
@@ -338,8 +342,28 @@ def _pkg_record(data: bytes):
         pkg_dir.parse_record(record, _trust_all)
 
 
-def _core_release(data: bytes):
-    core_release.parse_release(data, _trust_all)
+def _directory_answer_seeds():
+    return [lambda: pseudo_dir.encode_claims([
+                pseudo_dir.build_claim("bob", _pub(), _sign, ts) for ts in (1, 2)]),
+            lambda: pkg_dir.encode_records([
+                pkg_dir.build_record(1, "bob", version, b"r" * 20, b"s" * 32,
+                                     _pub(), _sign, ts=1) for version in "12"])]
+
+
+def _directory_answer(data: bytes):
+    """A whole reply to a lookup, from the wire to the book and back out."""
+    for key, decode, parse, ident, book in (
+            (pseudo_dir.dir_key("bob"), pseudo_dir.decode_claims,
+             pseudo_dir.parse_claim, lambda claim: claim["node_id"],
+             pseudo_dir.PseudoBook()),
+            (pkg_dir.name_key("bob"), pkg_dir.decode_records,
+             pkg_dir.parse_record, pkg_dir.entry_key, pkg_dir.PackageBook())):
+        merged = dht.Merge(key, decode, lambda raw: parse(raw, _trust_all), ident,
+                           lambda record, raw, source: book.offer(
+                               record, raw, source, asked=True))
+        merged.add(b"a" * 20, data)
+        merged.add(b"b" * 20, data)
+        assert len(merged.results()) == len(book.get(key))
 
 
 def _app_release(data: bytes):
@@ -348,11 +372,19 @@ def _app_release(data: bytes):
 
 def _app_manifest(data: bytes):
     app_package.parse_manifest(data)
-    app_package.parse_root(data)
 
 
 def _app_package_seeds():
     return [lambda: app_package.build("demo", "1.0.0", {"main.py": b"print(1)\n"})[1]]
+
+
+def _app_root(data: bytes):
+    app_package.parse_root(data)
+
+
+def _app_root_seeds():
+    return [lambda: app_package.pack_root(_app_package_seeds()[0]())[0],
+            lambda: app_package.pack_root(b"")[0]]
 
 
 # -- the control plane and the edges ----------------------------------------
@@ -395,7 +427,9 @@ def _fleet_report(data: bytes):
         return
     kept = [fleet_report.clean_status(document.get("status")),
             fleet_report.clean_scan_hosts(document.get("hosts")),
-            fleet_report.clean_networks(document.get("networks"))]
+            fleet_report.clean_networks(document.get("networks")),
+            fleet_report.clean_results(document.get("results")),
+            fleet_report.clean_code(document.get("code"))]
     kept += [fleet_report.clean_docker(op, document) for op in fleet._DOCKER_OPS]
     json.dumps(kept, allow_nan=False)
 
@@ -406,6 +440,10 @@ def _fleet_report_seeds():
                 "hosts": [{"ip": "192.0.2.5", "port": 22, "banner": "SSH-2.0",
                            "keys": [{"type": "ed25519", "line": "x", "fingerprint": "y"}]}],
                 "networks": [{"cidr": "192.0.2.0/24", "scan": "192.0.2.0/24", "hosts": 254}],
+                "code": "host_key_changed",
+                "results": [{"host": "192.0.2.5", "ok": False, "output": ["x"],
+                             "code": "host_key_changed", "steps": ["staged"],
+                             "keys": [{"type": "ed25519", "line": "x"}]}],
                 "items": [{"name": "bridge", "attached": 2, "tags": ["a:1"], "size": 1.5,
                            "services": [{"service": "web"}], "ports": ["80/tcp"]}],
                 "info": {"engine": True, "containers": {"ab": "current"},
@@ -453,8 +491,11 @@ class _NoClient:
 
 def _chat_message(data: bytes):
     """One payload from a peer, whatever its type, on an app that already has a
-    transfer open — with the chunk and the notice that would end it."""
+    transfer open and a file sent — with the chunk and the notice that would
+    end it."""
     app = chat.ChatApp(_NoClient())
+    app._keep_sent((b"\x01" * 20, b"m" * chat.MSG_ID_LEN), chat._Sent(b"data", 1, 1))
+    app.state.add_group((b"m" * chat.GROUP_ID_LEN).hex(), "g", ["01" * 20])
     for payload in (_chat_seeds()[0](), data):
         app._dispatch(NodeID(b"\x01" * 20), payload)
     app._sweep_transfers(float("inf"))
@@ -469,6 +510,9 @@ def _chat_seeds():
         lambda: (bytes([chat._FILE_OFFER]) + mid + scope
                  + chat._OFFER.pack(1, 1, 4, b"\x00" * 32, len(name)) + name),
         lambda: bytes([chat._FILE_CHUNK]) + chat._CHUNK.pack(1, 0) + b"data",
+        lambda: (bytes([chat._FILE_OFFER]) + mid + scope
+                 + chat._OFFER.pack(1, 1, 4, b"\x00" * 32, len(name)) + name + mid),
+        lambda: bytes([chat._FILE_WANT]) + mid + chat._WANT.pack(1, 1) + chat._RUN.pack(0, 1),
         lambda: bytes([chat._FILE_FAILED, 1]) + mid,
         lambda: bytes([chat._TEXT]) + mid + scope + b"hello",
         lambda: bytes([chat._RECEIPT, 1]) + scope + struct.pack("!H", 1) + mid,
@@ -532,6 +576,75 @@ def _catch_up_seeds() -> list[bytes]:
             bytes]
 
 
+# -- a release ---------------------------------------------------------------
+
+def _release_tar(tar: bytes):
+    """Past the compression, whose own checksum would stop every mutant."""
+    for _entry in release_package._entries(gzip.compress(tar, 1)):
+        pass
+
+
+def _release_tar_seeds():
+    def tar(*files):
+        return b"".join(release_package._header(path, len(body), False) + body
+                        + bytes(-len(body) % 512) for path, body in files) + bytes(1024)
+    return [lambda: tar(("src/version.py", b'__version__ = "1.2.3"\n')),
+            lambda: tar(("a/b", b""), ("a/c", b"x"))]
+
+
+def _github_release(data: bytes):
+    try:
+        document = json.loads(data)
+    except (ValueError, RecursionError):
+        return None
+    return update_service.github_release(document)
+
+
+def _github_release_seeds():
+    return [lambda: json.dumps({"tag_name": "v1.2.3", "body": "notes", "assets": [
+        {"name": "nmesh-1.2.3.json"}]}).encode()]
+
+
+def _release_envelope_seeds():
+    def manifest():
+        return release_package.build_manifest(
+            "1.2.3", "notes", {"any": gzip.compress(_release_tar_seeds()[0]())}, 1)
+    return [lambda: release_package._envelope(manifest(), []),
+            lambda: release_package.sign(manifest(), _pub(), _sign)]
+
+
+def _transfer_seeds(kind):
+    number, sha = bytes(range(16)), bytes(range(32))
+    seeds = {
+        release_transfer.ANNOUNCE: [
+            release_transfer.pack_announce("1.2.3", sha, sha),
+            release_transfer.pack_announce("1.2.3-rc1", sha, None)],
+        release_transfer.ENVELOPE_ASK: [number + sha],
+        release_transfer.SLICE_ASK: [release_transfer._SLICE_ASK.pack(number, sha, 0, 32768)],
+        release_transfer.ANSWER: [number + b"\0data", number + b"\1\0\0\1\0",
+                                  number + b"\2"]}
+    return lambda: seeds[kind]
+
+
+async def _nothing(*_args):
+    pass
+
+
+def _transfer_message(kind):
+    """Past the shape too: whatever it is, the source takes it without a word."""
+    parse = {release_transfer.ANNOUNCE: release_transfer.parse_announce,
+             release_transfer.ENVELOPE_ASK: release_transfer.parse_envelope_ask,
+             release_transfer.SLICE_ASK: release_transfer.parse_slice_ask,
+             release_transfer.ANSWER: release_transfer.parse_answer}[kind]
+
+    def run(data):
+        source = release_transfer.MeshSource(_nothing, lambda: [b"a"], dict, _trust_all)
+        source._spawn = lambda coro: coro.close()
+        source.on_message(b"a", kind, data)
+        parse(data)
+    return run
+
+
 TARGETS = [
     # The core: what any peer, authenticated or not, can put on a link.
     Target("packet", lambda d: Packet.unpack(d), (PacketError,), _seeds(_packet_seeds)),
@@ -555,25 +668,41 @@ TARGETS = [
     Target("udp_frame", _udp_frame, (), _seeds(_udp_seeds)),
     # The signed planes, past their signature: what a peer that signs can send.
     Target("pseudo_claim", _parse_claim, (), _seeds(_claim_seeds)),
-    Target("accusation", lambda d: accusation.parse(d, _trust_all), (),
-           _seeds(_accusation_seeds)),
     Target("revocation", lambda d: revocation.parse(d, _trust_all), (),
            _seeds(_revocation_seeds)),
-    Target("stop_relay", lambda d: stop_relay.parse(d, _trust_all), (),
-           _seeds(_stop_relay_seeds)),
+    Target("revocation_later", revocation.is_later, (), _seeds(_revocation_seeds)),
+    Target("claim_later", pseudo_dir.is_later, (), _seeds(_claim_seeds)),
+    Target("pkg_later", pkg_dir.is_later, (), _seeds(_pkg_record_seeds)),
     Target("assertion", app_auth.parse_assertion, (), _seeds(_assertion_seeds)),
-    Target("key_share", _key_share, (), _seeds(_key_share_seeds)),
     Target("pkg_record", _pkg_record, (), _seeds(_pkg_record_seeds)),
-    Target("core_release", _core_release, (core_release.ReleaseError,),
-           _seeds(_core_release_seeds), max_len=16384),
+    Target("directory_answer", _directory_answer, (), _seeds(_directory_answer_seeds)),
+    Target("boot_state", boot.parse_state, (boot.StateError,), _seeds(_boot_state_seeds)),
+    Target("boot_request", _boot_request, (), _seeds(_boot_request_seeds)),
     Target("app_release", _app_release, (app_package.AppPackageError,),
            _seeds(_app_release_seeds), max_len=16384),
     Target("app_manifest", _app_manifest, (app_package.AppPackageError,),
            _seeds(_app_package_seeds)),
+    Target("app_root", _app_root, (app_package.AppPackageError,),
+           _seeds(_app_root_seeds)),
+    Target("release_envelope", lambda d: release_package.parse(d, _trust_all),
+           (release_package.PackageError,), _seeds(_release_envelope_seeds),
+           max_len=16384),
+    Target("github_release", _github_release, (update_service.UpdateProblem,),
+           _seeds(_github_release_seeds)),
+    Target("release_artifact", _release_tar, (release_package.PackageError,),
+           _seeds(_release_tar_seeds)),
+    *(Target("release_" + name, _transfer_message(kind),
+             (release_transfer.MessageError,), _transfer_seeds(kind))
+      for name, kind in (
+          ("announce", release_transfer.ANNOUNCE),
+          ("envelope_ask", release_transfer.ENVELOPE_ASK),
+          ("slice_ask", release_transfer.SLICE_ASK),
+          ("answer", release_transfer.ANSWER))),
     # The edges: the control plane, a file a provisioner left, a STUN
     # server's answer, a call.
     Target("control_frame", _frame_decode, (), _seeds(_frame_seeds)),
-    Target("preauth", _preauth, (), _seeds(_preauth_seeds)),
+    # `OldPreauth` is what a file of version 1 is answered, and its reader says it.
+    Target("preauth", _preauth, (fleet_provision.OldPreauth,), _seeds(_preauth_seeds)),
     Target("fleet_report", _fleet_report, (), _seeds(_fleet_report_seeds),
            max_len=8192),
     Target("app_permissions", _app_perms, (app_perms.ManifestError,),

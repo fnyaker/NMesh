@@ -46,6 +46,7 @@ import secrets
 import threading
 import time
 
+from . import said
 from .errors import ControlError
 from .plane import Origin
 
@@ -232,8 +233,10 @@ class JobBook:
         if job["state"] == FAILED:
             out["code"] = job["code"]
             out["error"] = job["error"]
-            if full and job.get("detail"):
-                out["detail"] = job["detail"]
+            if full:
+                detail = said.refusal(job["error"], job.get("detail"))
+                if detail:
+                    out["detail"] = detail
         elif full:
             out["result"] = job["result"]
         return out

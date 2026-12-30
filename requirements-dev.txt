@@ -1,0 +1,7 @@
+# What the tests need on top of what a node runs on. Never installed by
+# start.sh, install.sh or an image a node runs in.
+-r requirements.txt
+pytest
+pytest-asyncio
+pytest-xdist
+pytest-timeout

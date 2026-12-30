@@ -101,7 +101,7 @@ class TestOnALink:
                 CAPABILITIES, NodeID.generate().raw, b"\xff" * 20,
                 features.encode({features.CORE, features.PSEUDO})))
             assert node.peer_speaks(peer, features.PSEUDO) is True
-            assert node.peer_speaks(peer, features.RELEASE) is False
+            assert node.peer_speaks(peer, features.CATALOG) is False
         finally:
             await node.stop()
 

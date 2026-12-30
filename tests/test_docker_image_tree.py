@@ -25,7 +25,7 @@ def copied_entries() -> set:
         if len(parts) < 2:
             continue
         sources, destination = parts[:-1], parts[-1]
-        # Seules les copies vers le WORKDIR comptent ; /entrypoint.sh n'est pas
+        # Only what is copied to the WORKDIR counts; /entrypoint.sh is not
         # in the pushed tree.
         if not destination.startswith(("./", "/app")):
             continue

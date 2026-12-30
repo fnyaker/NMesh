@@ -16,9 +16,9 @@ area, keep the fix — and if you add one, document it here.
 - An update installed and did not come back → [Self-update: installing is not updating](#self-update-installing-is-not-updating)
 - Too many open files → [Running out of descriptors](#running-out-of-descriptors)
 
-> Section numbers written as `§N` in code comments are historical: they name
-> entries in the numbered lists below. Where the same rule appears in more
-> than one place, its title is the authority, not the number.
+> `§N` in a code comment names the entry headed `### N.` below. A number belongs to
+> one entry for good: it is never given to another, and an entry that goes takes its
+> number with it. A new entry needs a title, not a number.
 
 ## Contents
 
@@ -43,8 +43,8 @@ area, keep the fix — and if you add one, document it here.
 - [A timeout named for one caller, spent by every caller](#a-timeout-named-for-one-caller-spent-by-every-caller)
 - [A lifetime average cannot notice what it is being asked about](#a-lifetime-average-cannot-notice-what-it-is-being-asked-about)
 - [A publish path that only the test suite ever called](#a-publish-path-that-only-the-test-suite-ever-called)
-- [Two signers, and the record signed by the wrong one](#two-signers-and-the-record-signed-by-the-wrong-one)
 - [A bounded bucket that evicts the record instead of the pointer](#a-bounded-bucket-that-evicts-the-record-instead-of-the-pointer)
+- [A gather is as slow as its slowest, and loses the rest with it](#a-gather-is-as-slow-as-its-slowest-and-loses-the-rest-with-it)
 - [A round trip with no timeout is a lock held for ever](#a-round-trip-with-no-timeout-is-a-lock-held-for-ever)
 - [A lockout everybody shares is a switch anybody can press](#a-lockout-everybody-shares-is-a-switch-anybody-can-press)
 - [A browser's idea of "the same site" has no port in it](#a-browsers-idea-of-the-same-site-has-no-port-in-it)
@@ -80,7 +80,6 @@ area, keep the fix — and if you add one, document it here.
 - [Console layout: four rules that undid another](#console-layout-four-rules-that-undid-another)
 - [Routes that changed with every packet, and dials to nodes that had gone](#routes-that-changed-with-every-packet-and-dials-to-nodes-that-had-gone)
 - [A machine that slept, and links that did not know](#a-machine-that-slept-and-links-that-did-not-know)
-- [A page following another node, and the things that cannot carry a header](#a-page-following-another-node-and-the-things-that-cannot-carry-a-header)
 - [A grant read in more places than it is checked](#a-grant-read-in-more-places-than-it-is-checked)
 - [A SACK one bit off: the lost frame retired as delivered](#a-sack-one-bit-off-the-lost-frame-retired-as-delivered)
 - [Links that came and went under load, and a log that could not say why](#links-that-came-and-went-under-load-and-a-log-that-could-not-say-why)
@@ -89,14 +88,21 @@ area, keep the fix — and if you add one, document it here.
 - [The internal API: a call that waits on the socket it came in on](#the-internal-api-a-call-that-waits-on-the-socket-it-came-in-on)
 - [A package seen on a node's page that could not be fetched](#a-package-seen-on-a-nodes-page-that-could-not-be-fetched)
 - [Self-update: installing is not updating](#self-update-installing-is-not-updating)
+- [Packages: records, keys and subscriptions](#packages-records-keys-and-subscriptions)
 - [Running out of descriptors](#running-out-of-descriptors)
+- [Losing data without an error](#losing-data-without-an-error)
+- [A document cut to fit is a document lost](#a-document-cut-to-fit-is-a-document-lost)
+- ["Off the receive loop" was still on the event loop](#off-the-receive-loop-was-still-on-the-event-loop)
 - [Miscellaneous](#miscellaneous)
 - [Eight addresses, all TCP](#eight-addresses-all-tcp)
-- [Integration tests that shared a port](#integration-tests-that-shared-a-port)
+- [A slot whose release depends on the other side finishing](#a-slot-whose-release-depends-on-the-other-side-finishing)
+- [The launcher: what is not the mesh must not stop it](#the-launcher-what-is-not-the-mesh-must-not-stop-it)
 - [Joining and moving: what kept a laptop out](#joining-and-moving-what-kept-a-laptop-out)
 - [Version 2: links, sessions and documents](#version-2-links-sessions-and-documents)
 - [Neighbourhood maintenance](#neighbourhood-maintenance)
+- [Fleet: a bounded task table is not a queue](#fleet-a-bounded-task-table-is-not-a-queue)
 - [Docker: who owns a stack, and what an update must keep](#docker-who-owns-a-stack-and-what-an-update-must-keep)
+- [Console, HTTP and pages: small traps](#console-http-and-pages-small-traps)
 
 ## Handshakes that never complete ("nothing connects any more")
 
@@ -173,7 +179,7 @@ Every rejection in `_handle_handshake` and `_handle_handshake_ack` was a bare
 made a mesh that would not connect unreadable. Both handlers now call
 `_refuse_handshake(packet, reason)`, which counts the reason (never the peer —
 the vocabulary is ours, so nothing a peer sends can grow the store) and shows it
-in the console under **Network → Reachability → Refused handshakes**.
+in the console under **Advanced → Trust → Refused connections**.
 
 Start there. "The certificate chain reaches no root we trust" and "no
 certificate chain was presented" are the two that mean the two nodes are not in
@@ -303,7 +309,7 @@ drops the certificate the chain is using.
 
 ### A link about to close is owed nothing
 Both handshake handlers ended with the same five lines: announce capabilities,
-then schedule the catalog, release, pseudo and revocation syncs. Unconditional,
+then schedule the catalog, pseudo and revocation syncs. Unconditional,
 and **per link** rather than per node.
 
 `_collapse_redundant_links` runs three lines above them and already knows the
@@ -638,60 +644,30 @@ afternoon costs, and it does not grow with the network.
 
 ## An accusation needs somebody to accuse
 
-`RELEASE_DATA` carries one slice of a release, and an unmatched one was charged
-as a protocol violation against the link it arrived on. The comment above it
-explained a real attack — any peer racing the real answer with rubbish can make
-every download of a release fail for ever, one packet per slice — so the charge
-looked like the defence against it.
-
-It was not, twice over.
-
-- The message is **routable**. The link it arrives on is usually a relay, and
-  `src_id` on a routed packet is not authenticated, so the charge landed on
-  whoever *carried* it. The attacker it describes sets `src_id` to the real
-  source anyway, so the charge never reached them.
-- The common unmatched answer is not an attack at all. It is a slice that
-  arrives after `_pull_slice` timed out and popped its key — which over a slow
-  multi-hop path, exactly the path a mesh update takes, happens once per slice.
-  A hundred-slice download handed an honest relay a hundred violations, past
-  the *suspect* threshold, whereupon its traffic is dropped, its link is cut,
-  and the reconnect book refuses to chase it. **Two nodes could take each other
-  off the mesh by updating from each other.**
+Version 1 fetched a release in slices over **routable** packets, and charged an
+unmatched one as a violation against the link it arrived on. That link is usually a
+relay, and `src_id` on a routed packet is not authenticated, so the charge landed on
+whoever *carried* it. And the common unmatched answer is not an attack: it is one that
+arrives after the wait for it ended, once per slice on a slow path. **Two nodes could
+take each other off the mesh by updating from each other.**
 
 > **Before charging abuse, ask who the counter names.** On a routed plane the
 > link and the sender are different parties, and a rule that cannot tell them
 > apart punishes the one doing the work.
 
-It is charged only where the attribution holds — a direct link from the node
-claiming to be the source — and dropped in silence everywhere else, which is
-what every other "an answer to a question we did not ask" handler in the node
-already did. The neighbouring key-share handlers had the right version the
-whole time, three hundred lines away.
+An answer to a question we did not ask is dropped in silence. Releases now cross one
+authenticated link at a time, where the sender is known
+([`updates.md`](updates.md#between-nodes)).
 
 ## The address that works for us is not the address to hand out
 
-(The mechanism is gone with version 1's invitations; the mistake is not.) A
-relay-invite block carried "relays the joiner can reach us through", and it was
-filled with the `remote_addr` of the links *this* node had
-dialled — commented "we reached them, so a joiner likely can too". On a mesh
-whose peers are mostly on the same LAN, that is a list of `192.168.x.y`, posted
-to somebody on a different network. The joiner tried each one, could not
-connect to any, and reported "no relay found"; the operator went and joined
-directly against a node with a public IP, and relayed join was written off as
-broken.
-
-The design document for the feature had already said what to do — *candidates =
-nodes with a `confirmed`, scope `world` descriptor* — two sections above where
-it describes the block. The code did something else, and nothing compared them.
+An invitation of version 1 listed "relays the joiner can reach us through" and filled
+it with the addresses *this* node had dialled: on a mesh mostly in one house, a list of
+private addresses posted to somebody on another network.
 
 > **An address is relative to who is holding it.** Before putting one in
 > something that travels, ask which network the reader will be on. "It worked
 > from here" is evidence about here.
-
-Same reading as the public-IP entry below: the rule existed, one caller applied
-it and another did not. When a feature has a design note, diff it against the
-function that implements it — that is a cheaper review than reading the
-function twice.
 
 ## A send that returns is not a delivery
 
@@ -735,8 +711,8 @@ The two reports were "dropped an address of 2df868… — it answers as somebody
 else", constantly, and "handshake refused: the challenge presents our own
 identity". They read as routing bugs. They are one line of arithmetic.
 
-`_extra_addrs` holds IPs somebody reported seeing us at. `advertised_uris()`
-paired each with the **local listener port**. `93.184.216.33` + `:9000` is not an
+The node keeps the IPs somebody reported seeing it at. `advertised_uris()`
+paired each with the **local listener port**. `203.0.113.33` + `:9000` is not an
 address — it is a claim that this machine's NAT forwards 9000, made from no
 evidence — and every node behind that router makes the *same* claim. The router
 forwards to one of them. So:
@@ -847,6 +823,10 @@ supplying the feature.
 > callers are under `tests/` is a feature that has not been wired up, however
 > green it is. `grep -rn "publish_pseudo" src/` was the whole diagnosis.
 
+It happened again with app subscriptions: the sweep and the install each had tests, and
+the loop called neither. Only a test that runs the *loop* proves the feature
+(`test_it_looks_then_installs_and_a_failure_does_not_end_it`).
+
 And the sibling trap: **a hash of a whole name cannot answer half of one.** The
 same search offered a partial match locally (rank the book) and an exact one over
 the network (hash the query), and the difference lived in one word of a
@@ -854,34 +834,6 @@ docstring. Somebody typing three letters got nothing from the network and no
 indication why. The fix is on the publishing side — file a claim under the whole
 name *and* each word's prefixes — because the query side has no room to
 manoeuvre: it has a hash, and a hash is all or nothing.
-
-## Two signers, and the record signed by the wrong one
-
-`publish_release(key_path=…)` signs the release with a detached publisher key —
-the whole point of `publisher_key.py`, since that key decides what every node
-pinning it will run. The directory record was signed with the node identity
-anyway, because that is what `sign_package_record` had to hand.
-
-Nothing failed. The card said `Publisher: <this node>` while the descriptor it
-pointed at carried a different key; pinning from the card pinned the node; and
-the install then refused with *"that publisher is not trusted here"* — naming a
-key the operator had never seen, one action after they had pinned something.
-
-> **When one operation has two signers, every artefact it produces has to say
-> which one.** A record names its signer, and that name is what a reader acts
-> on: sign it with the convenient key and the label is a lie that only shows up
-> two clicks later, as a refusal about a third party.
-
-The fix also moved *where* the record is signed — inside the block that holds
-the unlocked key, because it cannot be signed after the key is closed. A
-lifetime is part of an interface.
-
-And the honest half: a record can only name its own signer, so while records
-were signed by the *publisher key*, the detached key was genuinely not the node
-and no amount of care made `packages_of(node_id)` find it. That took a second
-artefact — a pairing — until the record's subject changed to the node itself
-(see "An index by publisher is not a directory of packages" below). Then the
-same signature answers both questions and nothing is left to pair.
 
 ## A bounded bucket that evicts the record instead of the pointer
 
@@ -896,6 +848,25 @@ somebody who was still the only answer to their own exact name.
 > hit on one crowded term. Dropping the record costs the whole entry, and the
 > memory bound that actually matters (`_enforce_bounds`, in bytes) was never the
 > one doing the evicting.
+
+The next one down the same road was `del bucket[:-8]`: a bucket cut **when it is
+written** is cut by whoever writes last. Eight identities made for the purpose
+took a real package out of every search for its name, and each identity costs
+nothing. A bucket now holds every record filed under the term and is judged when
+somebody asks (`SignedBook.get`).
+
+> **A least-recently-used list is an attacker's list.** Whoever sends most is
+> most recent. Before bounding anything a stranger fills, ask whose entry goes
+> when the stranger's comes in; the answer has to be "the stranger's".
+
+## A gather is as slow as its slowest, and loses the rest with it
+
+`asyncio.gather` under a deadline looks like "whatever came back in six
+seconds". It is all or nothing: one mute node and the deadline discarded every
+answer that had already arrived, after making everybody wait for it. The same
+deadline also covered the lookup that finds whom to ask, so one mute node there
+was enough for nobody to be asked at all. `dht.ask_all` takes each answer as it
+comes. `tests/test_directory_bounds.py::TestAsking` holds it.
 
 ## A round trip with no timeout is a lock held for ever
 
@@ -1074,7 +1045,7 @@ problem — asyncio **joins the default executor at shutdown**, so a thread stuc
 in `getaddrinfo` freezes `asyncio.run()` on the way out.
 → Fix: the probe runs in a **daemon thread abandoned on timeout** (never
 joined), bounded (`_PUBLIC_IP_TIMEOUT`). Same for STUN DNS
-(`_bounded_getaddrinfo`).
+(`bounded_getaddrinfo`).
 **Any potentially slow blocking network I/O must be bounded AND off the loop AND
 not joined at shutdown.**
 
@@ -1157,7 +1128,7 @@ Three stacked causes, all three fixed:
    resets the backoff.
 
 Before/after on two joined nodes at rest: **3036 kbit/s → 2.1 kbit/s**. Found
-with `src/trace.py` (Settings → Protocol trace), locked down by
+with `src/trace.py` (Advanced → Diagnostics), locked down by
 `tests/integration/test_idle_chatter.py` — which includes a "discovery still
 works" test, because a bound must not switch off what it protects.
 
@@ -1205,7 +1176,7 @@ reaching the parser at all, not in the size cap.
 > `sys.getrecursionlimit()`, neither owned here, and the interpreter is free
 > to change how generous it is between minor versions without breaking its
 > own contract. The same trap as `asyncio.Server.wait_closed()` widening its
-> own promise under §Hangs 1 above: a version bump changed behaviour nothing
+> own promise (§1): a version bump changed behaviour nothing
 > in this codebase asked it to keep.
 
 The fix is `frame._shallow_enough`: an explicit, iterative bracket-depth scan
@@ -1256,16 +1227,12 @@ Measured: a single unroutable packet froze the link for 4.95 s.
 acquisition in a bounded background task (`_MAX_DEFERRED_ROUTES`, cancelled by
 `stop()`). **Never await `_ensure_route_to` from a packet handler.**
 
-### 10b. Four more handlers were still doing the slow thing inline
+### 10b. More handlers were still doing the slow thing inline
 
 §10 named the rule — **never await `_ensure_route_to` from a packet handler** —
-and four places still broke it, each in its own way, long after the rule was
+and several places still broke it, each in its own way, long after the rule was
 written:
 
-- `_handle_release_fetch` called `_route_outbound` **without `blocking=False`**,
-  the one sibling handler that did not pass it. `src_id` is not authenticated,
-  so a stranger's unroutable id was exactly the packet that cost most: up to
-  `_ON_DEMAND_TIMEOUT` of frozen link, `_RELEASE_SERVE_MAX` times per window.
 - `_handle_reach_probe` awaited the AutoNAT dial-back: two bounded waits of
   `_REACH_DIAL_TIMEOUT` each, five allowed per window — so the peer's link was
   held busy for longer than its own rate window lasts, and never caught up.
@@ -1307,7 +1274,7 @@ seeker sees only a timeout.
 silence), consulted by `_route_candidates`. Detail and the accepted attack
 surface in `routing.md`. **A direct link to the target always keeps priority.**
 
-### 12. A rate limit set at normal traffic breaks normal traffic
+### 13. A rate limit set at normal traffic breaks normal traffic
 The anti-reflection guard on `FIND_NODE`/`FIND_VALUE` was first set at
 64 requests / 10 s per link. The measured **legitimate** peak is ~66 (α × a
 lookup's rounds, plus a few concurrent lookups): the limit therefore refused
@@ -1394,7 +1361,7 @@ already "seen").
 cursor: in order → deliver; ahead → a bounded buffer (`_MAX_REORDER`); behind →
 a duplicate, re-ACK. No set, bounded state by construction.
 
-### 9. A probe that reads packet *position* makes ordering an invariant
+### 14. A probe that reads packet *position* makes ordering an invariant
 `_dial_back` (AutoNAT) opened a connection, read **exactly one** packet and
 asserted it was a `CHALLENGE`. That quietly turned "nothing may ever precede the
 challenge on the wire" into a protocol invariant nobody had written down — and
@@ -1408,20 +1375,7 @@ asserting on `sent[0]`. Anything that reads position rather than type is an
 ordering constraint in disguise, and it will be violated by whatever gets added
 to the opening exchange next.
 
-### 10. "Find a free port, close it, then bind it" is a race, not a helper
-A test helper bound port 0, read the number back, **closed the socket** and
-returned the number for the node to bind a moment later. Between the close and
-the bind, anything on the machine can take that port — and under `pytest-xdist`
-the thing that takes it is another worker running the same helper. CI went red
-on `test_join_with_no_shared_relay` with `OSError: [Errno 98] Address already in
-use`, in a commit that touched neither UDP nor ports: the worst kind of red,
-because it points at the innocent and invites the reviewer to call it a flake.
-→ Ask for port **0** and read back what was actually bound (`node.udp_port()`).
-The port is never released, so there is no window at all. The general rule: a
-helper that hands out a *number* for somebody else to bind later is handing out
-a promise the kernel never made.
-
-### 11. A retry that invalidated the answer to the attempt it retried
+### 15. A retry that invalidated the answer to the attempt it retried
 The E2E retry re-sends a handshake every 5 s while data is queued, with a fresh
 nonce and a fresh ML-KEM keypair — it has to, an identical packet is dropped by
 the receiver's `msg_id` dedup. It wrote both straight over
@@ -1452,7 +1406,7 @@ it is the poisoning of §5 seen from the other side. Test:
 `tests/test_nat_relay_fixes.py::TestE2ERetriedAttempts`.
 **A retry must never invalidate the answer to what it is retrying.**
 
-### 12. A first handshake that goes round in a circle is lost with its only copy
+### 16. A first handshake that goes round in a circle is lost with its only copy
 Seen on real nodes in one process, then on 120 spread over eight: the first
 message between two nodes that share no link is sometimes late by one or two
 retry intervals (5, 10, 15 s), or is not delivered at all. The trace shows why.
@@ -1475,7 +1429,6 @@ Two things that did not work, kept because each looked right:
   processes and prints the loop's lateness beside the result; trust a figure
   only where that lateness is small.
 
-
 ## Hole punching (see also `transports.md`)
 
 - **A relay cannot say where to look.** It sees one TCP connection of ours, whose
@@ -1489,8 +1442,6 @@ Two things that did not work, kept because each looked right:
 - **One side opens.** Both opening gives two transports to one address, and neither
   authenticates.
 - **Knock more than once**: one lost datagram must not be a lost link.
-- **A task cancelled before its first step runs no `finally`.** Clean up in a done
-  callback (`_meeting_over`).
 
 ## A test that corrupts something must corrupt it whatever was there
 
@@ -1522,10 +1473,21 @@ happened to be in flight. Three tests in `test_chat.py` and three in
 `test_pseudo_dir.py` had been sharing 19170-19172 that way for a while.
 
 > **A convention nobody can check is a convention that has already been
-> broken.** `tests/test_integration_ports.py` maps every literal
-> `127.0.0.1:<port>` to the test function that encloses it and refuses a port
-> claimed twice — and it lives in the **fast** suite, because a guard you only
+> broken.** `tests/test_integration_ports.py` refuses any port written as a
+> number in an integration test, and it lives in the **fast** suite, because a guard you only
 > run alongside the thing it guards is one CI tells you about.
+
+Two more ways to the same collision:
+
+- **"Find a free port, close it, then bind it" is a race.** Between the close and the
+  bind, another worker running the same helper takes the port. Ask for port **0** and
+  read back what was bound (`node.udp_port()`): it is never released, so there is no
+  window. Where a number is needed before the bind, `free_port(n)`
+  (`tests/integration/__init__.py`) reserves the whole block the test uses; a test that
+  listens on `base + 1` after reserving only `base` collides.
+- **A random port is inside the kernel's own range.** `random.randint(20000, 40000)`
+  failed about one run in twelve with "connection refused". The same guard refuses one
+  anywhere under `tests/`.
 
 ## Tests: parallelism & not blocking
 
@@ -1534,8 +1496,8 @@ The suite runs in parallel (`pytest-xdist`, `-n auto`, configured in
 
 - **Fixed ports = a collision between workers.** A *fixture* shared by several
   tests must bind an **ephemeral** port (`:0`) and then read the port back (see
-  the TCP/UDP fixtures in `tests/test_*_transport.py`). One fixed port for one
-  unique test is fine; a shared fixed port is not.
+  the TCP/UDP fixtures in `tests/test_*_transport.py`). An integration test takes
+  its port from `tests.integration.free_port()`, which checks TCP and UDP.
 - **A broadcast, or any well-known port, is shared with the host.** Workers hear each
   other, and a developer machine that runs a real NMesh node answers too: the test
   then fails for the host, not for the code. Patch the port to a free one per test;
@@ -1725,7 +1687,8 @@ So a window opened from a console driving another machine came up knowing
 nothing, described the *local* node, and had no strip to say which — three
 pages, one truth, and the satellite ones quietly told a different one.
 
-The context travels in the address now (`?node=<hex>`), and three things make
+The context travels in the address now (`?node=<hex>`; on `/term`, where that names the
+shell's target, `ctx`), and three things make
 that safe and legible rather than merely working:
 
 - **A node id in a URL is a claim, never a grant.** `CONTEXT.confirm()` checks
@@ -1758,6 +1721,12 @@ The rule that generalises: **anything that leaves the page by a route the
 channel did not open is outside the context.** A navigation, an `<img src>`, a
 form post, an `EventSource` — none of them can carry what `fetch` carries. If it
 has to follow the node being driven, it goes through `CHANNEL`.
+
+Pictures were next: `/chat` following another node showed **this** node's avatars beside
+its conversation. `MEDIA.attr(path, "src")` is the one way a page writes such an
+attribute: here it *is* the attribute, there it is `data-media`, fetched through `api()`
+and shown from memory (bounded, dropped on a context switch). One observer for the
+document, so a view added later cannot be the one that forgot.
 
 ## A request is stale when it *fails*, not only when it succeeds
 
@@ -1816,9 +1785,8 @@ one chain, and every link in it was a reasonable decision on its own.
   spent window as a flood. A console page, a node card and the change poll at
   two seconds were most of that; a second window, the duplicated polls above, or
   a file of a few megabytes in 24 kB slices were the rest. Four reports and the
-  managed node held its own operator *suspect*: their traffic dropped in
-  silence and their links let go at a random moment — by design, against an
-  adversary. A node a human here granted anything now has a ceiling of its own
+  managed node stopped serving its own operator, by design, against an
+  adversary. (Reports of apps can no longer do that alone, `conduct.FROM_APPS`.) A node a human here granted anything now has a ceiling of its own
   (`MAX_OPERATOR_REQUESTS`), read from the ledger and never from the frame, and
   a remote page asks less (5 s floor, 3 s change poll). **Before a limit reports
   abuse, compute what the product's own heaviest legitimate user sends.**
@@ -1866,7 +1834,7 @@ Every one of these showed an empty log or a log that stopped, and none raised.
   grows.
 
 And the one that was not a bug but a gap: the node's own log had a control plane
-and **no page**. Settings → Logs is that page; it was verified in Chromium against
+and **no page**. Advanced → Diagnostics is that page; it was verified in Chromium against
 a node writing lines, not only in the suite.
 
 ## The console's pages: what a repaint quietly destroys
@@ -2173,23 +2141,6 @@ The network monitor already noticed the same wake ("clock-jump", wall clock
 against monotonic) — and only re-checked the addresses. A detector that tells
 one consumer is a detector the next consumer does not know exists.
 
-## A page following another node, and the things that cannot carry a header
-
-When `/chat` follows a node that granted `apps`, every call goes through `api()`,
-which adds `X-NMesh-Node` — except the ones the browser makes on its own. An
-`<img src="/api/chat/avatar…">`, an image in a message, a download link: none
-can carry a header, so each asked the console serving the page, and a chat
-showing another node's conversation showed **this** node's pictures beside it.
-`MEDIA.attr(path, "src")` is the one way a page writes such an attribute: here
-it *is* the attribute, there it is `data-media`, fetched through `api()` and
-shown from memory (bounded, dropped on a context switch). One observer for the
-document, so a view added later cannot be the one that forgot.
-
-The same family, already met: a window opened with `noopener` starts with an
-empty `sessionStorage`, which is why the context travels in the address — and
-`/term` already used `?node=` for the shell's target, so the driven node rides
-beside it as `ctx`, a claim `CONTEXT.confirm()` checks before believing.
-
 ## A grant read in more places than it is checked
 
 `full` means every capability. The ledger had two gates (`allows`, `may_use`)
@@ -2259,7 +2210,7 @@ a fresh transport adopted our cursor, acknowledged our frames, kept us alive
 with its keepalives, and the node above it dropped every packet as
 unauthenticated. Both ends held a link that carried nothing, for as long as our
 probes took to give up (`_DEAD_LINK_SILENCE`, 80 s). Every close of a UDP link —
-a rescue's loser, a redundant twin, a tarpit let go — could leave one.
+a rescue's loser, a redundant twin — could leave one.
 
 A FIN now ends the link at once, believed only inside the peer's sequence
 window (the same 32-bit guess a data frame costs a spoofer), sent twice, and a
@@ -2326,6 +2277,13 @@ heterogeneous blocks, ask the block, not the snapshot.**
 
 ## The terminal in a browser
 
+- **A count in an escape sequence is the program's.** `CSI 999999999 b` is a dozen
+  bytes and asked for a billion characters; scroll, insert and tab counts looped
+  the same way, and the tab froze for a minute. Bound the work by the screen, in
+  the one function that moves rows, and let the page through while drawing.
+- **Stripping a marker can make one.** Pasted text had `ESC[201~` removed, and
+  `ESC[20` `ESC[201~` `1~` came out as `ESC[201~`. Take out every control character
+  instead: without an escape no marker can exist.
 - **One request per keystroke delivers them out of order.** Every key fired its
   own `POST /api/fleet/input`, and two of those in flight reach a threaded
   server in whichever order they finish: typing quickly produced `panle` instead
@@ -2445,38 +2403,24 @@ running X.
 
 ## Self-update: installing is not updating
 
-- **A tree written and never started is an update that did not happen.**
-  Replacing the files changes nothing in a process that already loaded its code,
-  so the automatic installer has to end in a restart. It did not, and the symptom
-  was "auto-update does not work": the release installed, the log said
-  `installed`, and the node went on serving the old version until somebody
-  restarted it by hand — which on an unattended machine is never.
-- **Install-then-restart needs a record that outlives the exit.** The dangerous
-  release is not a broken one; it is one that installs cleanly and never becomes
-  the running version, because the pair then repeats for ever. `_release_tried`
-  cannot see it — it lives in the process that exits. The attempt is written to
-  `<data>/autoinstall.json` **before** leaving and read back on the way in
-  (`core_release.AutoInstallJournal`), and a release that never takes is
-  abandoned after `MAX_AUTO_ATTEMPTS`.
-- **A fixed tick is a delay, not a schedule.** The pass ran every 300 s and
-  nothing else woke it, so an update published on the mesh sat for up to five
-  minutes before a node even looked at it. An announce from a publisher pinned
-  `auto` now wakes the loop (after a short settle, so one peer catching us up
-  costs one pass), and the first pass runs 20 s after start. The sweep stays as
-  the net under a missed wake-up.
-- **A test that shortens the sweep must shorten `_RELEASE_FIRST_TICK` and
-  `_RELEASE_SETTLE` too**, or it waits 20 s for the first pass and fails on the
-  timeout net rather than on what it was testing. The sweep itself is no longer
-  a module constant: it comes from `update_check_minutes` through
-  `MeshNode._release_sweep_delay`, so a test overrides that method.
+- **Installing is not updating.** A process that already loaded its code goes on running
+  it: only a restart ends an update, and only having stayed up proves it. The record of
+  the attempt is written before leaving, or a version that never takes is installed again
+  for ever ([`updates.md`](updates.md#the-step-bootpy-step---prefix-p---data-d)).
+- **A test of the app watch must shorten `_APP_WATCH_FIRST` and `_APP_WATCH_SETTLE`**
+  (`src/mesh/constants.py`), or it waits 20 s for the first pass and fails on the timeout
+  net rather than on what it was testing.
 - **The environment variable that says "something will restart me" has to be in
   *every* unit.** `install.sh` wrote `NMESH_SERVICE_MANAGED=1` into the systemd
   unit, the OpenRC script and the launchd plist — and not into the runit `run`
   script it writes for Termux. `runsv` would have restarted the node perfectly
-  well; the node could not tell, so it applied the update and refused to leave.
+  well; the node could not tell, so it installed the update and refused to leave.
   There was a test per unit and none for that one. Android is where this hurt
   most and where it was least likely to be noticed, because the answer looked
-  like "phones are awkward".
+  like "phones are awkward". And it has to be true: OpenRC's unit exported it over
+  `command_background=true`, which starts a process and forgets it, so the node left to
+  be restarted by nothing. Every unit written has a supervisor behind that variable,
+  and a test per unit says which.
 - **"A process cannot restart itself" is not true.** It cannot *exit* and come
   back, which is a different sentence, and the code had generalised the wrong
   one into a refusal. `os.execv` replaces the process image in place — same pid,
@@ -2486,21 +2430,31 @@ running X.
   preferred when there is one (the whole image goes, C library state included);
   re-exec is what makes an update land on a machine with no init a package can
   reach.
-- **Publishing must not spend a Kademlia lookup.** Filing a release in the
-  package directory needs its descriptor on the DHT, and `dht_put` is a lookup —
-  which is exactly the cost `publish_release` was written to avoid, and a test
-  pins it at zero. The descriptor is kept locally when it is signed, and the
-  directory sweep replicates it: work that needs the network belongs on the loop
-  that already runs on the network's timing, not on a button somebody pressed.
-- **A scratch script that calls `install_package` installs into the tree you are
-  working in.** The integration tests all monkeypatch `updater.apply_files` for
-  exactly this reason; a reproduction script written in a hurry did not, and a
-  three-file test package replaced the checkout — `src/node.py` became the string
-  `# code`. Everything came back from `.nmesh-previous` (the updater's rollback
-  copy, which even held the uncommitted edits), and that is the point: the
-  installer is *working correctly* here. It is not a test helper. Anything that
-  drives an install outside the suite stubs the swap first, or runs somewhere
-  the swap is allowed to land.
+- **"Installed cleanly" is not "starts", and running is not having worked.** A version
+  is run with `--help` before the switch and stays on trial after it. What puts the old one
+  back runs from `start.sh` **before** dependencies are installed or imports verified:
+  after them, a broken tree exits through `fail` and the guard is never reached. And what
+  went back is remembered, or the same version is installed again: a loop with a restart
+  in the middle.
+- **The backup has to be the last version that *proved* itself.** Two installations
+  before one restart used to leave a never-started tree as the only way back. `previous`
+  only ever names a proven version.
+- **The thing that repairs must not be inside what is being moved.** The first guard
+  lived in `src/`, and a power cut between `src/` leaving and its replacement arriving
+  left a machine with neither node nor guard. `boot.py` and `start.sh` sit outside every
+  version, and are replaced only once that version is proven.
+- **An exact answer is part of a download's bound.** A slice shorter than asked
+  was accepted, and each one renewed the timeout: a source answering a byte at a
+  time held the update for months. A slice is the size asked for or the source is
+  dropped, and the whole download has an end.
+- **An orderly stop is not a stop on purpose.** A version that dies on an
+  exception goes through the same `Shutdown` as `systemctl stop`, and that stop
+  took its start off the trial's count: a release that raised at every start was
+  started for ever and never undone. Only a signal or a restart says "clean"
+  (`Shutdown.asked`). The tests had only ever killed the process.
+
+## Packages: records, keys and subscriptions
+
 - **A handler that raises does not answer 500 — it answers nothing.** An
   exception unwinds through `BaseHTTPRequestHandler.handle_one_request`, which
   sends no status and closes the socket. The page that asked sees a dropped
@@ -2508,15 +2462,14 @@ running X.
   how "the package page loads for ever" was reported, and the word "loads" is
   the whole problem: it points at the page, and the fault was a `TypeError` in
   the console two layers away. `_answering` now wraps both `do_GET` and
-  `do_POST` so every route ends in *something*, and `PACKAGES.ask` returns a
-  failure instead of throwing so a fetch that dies draws an error card. A
+  `do_POST` so every route ends in *something*. A
   spinner with no timeout is a bug report that cannot be read.
 - **A value that is not JSON is a crash, not a wrong field.** `package_descriptor`
   answers a page, and it had grown a second job: carrying the installer's entry,
   which is raw bytes. `json.dumps` refused it, and the route died mid-response
   (above). The two readers wanted two different things — text for a body, bytes
   for code in this process — so they are two methods now (`package_descriptor`
-  and `package_release`) over one resolver. When one function serves a page and
+  and `_package_release`). When one function serves a page and
   a subsystem, the page is the one that finds out, in the worst way.
 - **An index by publisher is not a directory of packages.** Records were filed
   under a *publisher key*, which reads as fine because a node signing with its
@@ -2547,26 +2500,13 @@ running X.
   is the thing a swarm exists to stop. The bytes are content-addressed and the
   hash is signed, so **who serves them is not a question the code is allowed to
   ask**. Sources are holders that said so, then the peers we have.
-- **A catalogue indexed by publisher is not a way to name a release.** Installs
-  resolved a publisher id through `ReleaseCatalog`, which keeps one entry per
-  key — its newest. So clicking a release installed whatever that key had signed
-  since, and a release the catalogue had never been gossiped (found by name in
-  the directory) was "no such release" while its signed descriptor sat in the
-  caller's hand. An index answers "what does this key offer now?"; it must never
-  be how "install this" is spelled.
-- **One list, two permissions, and only one of them on screen.** The pinned
-  keys are what may replace this node's program, and "pin the key that signed
-  this" was about to be offered on an **app's** page — where the operator is
-  thinking about a text editor, not about who gets to hand their machine a new
-  operating program. Being in the list would have been one permission for two
-  very different decisions, and the weaker-looking press would have granted the
-  stronger one. The entry therefore carries what it is accepted *for* (`code`),
-  set by the kind of record the pin was made from and never by a box on the
-  page; `pinned()` and `may_install_code()` are two methods because they are two
-  questions, and the release path only ever asks the second. **Before putting an
-  existing permission behind a new button, say out loud what the button grants
-  where it now sits.** If that sentence is not the one the old button made, the
-  permission needs splitting first.
+- **An index by publisher is not a way to name a release.** It answers "what does this
+  key offer now?"; clicking one release installed whatever the key had signed since.
+- **Before putting an existing permission behind a new button, say out loud what the
+  button grants where it now sits.** One list of pinned keys used to decide both whose
+  apps and whose *program* this node takes, and "pin the key that signed this" was about
+  to appear on an app's page. They are two lists in two files now (`app_publishers.py`,
+  `release_keys.py`), read for each other only once: when the layout of 0.4.x is adopted.
 - **Two ids of one shape, and the button handed the wrong one.** A subscription
   is named by the **package** it watches; a directory record is named by the
   **node holding** one. Both are twenty bytes, both render as forty hex
@@ -2587,77 +2527,12 @@ running X.
   labelled "install what it finds" — therefore held every unattended install
   back for ever, and the row read `0 of 1` beside a card reading `2`. It counts
   the key the release in front of the operator is **pinned** under as well,
-  which is the decision they were actually asked for, and it still only ever
-  withholds: `may_auto_install` decides what may run. **Read a default out loud
+  which is the decision they were actually asked for. **Read a default out loud
   against the gate it has to pass** — "one" has to be reachable by somebody who
   did only what the interface asked of them.
-- **An offset copied from a neighbouring handler is a message that answers
-  nobody.** `_handle_key_accept` read the offer id as `payload[:16]`, which is
-  what the *grant* header puts there — the acceptance header is
-  `!BQ16sHHH`, so version and timestamp come first. Every acceptance looked like
-  an answer to a question nobody had asked, and the handover silently never
-  completed. Two headers that carry the same field at different offsets need two
-  named readers (`key_share.accept_offer_id` / `grant_offer_id`) and no literal
-  slice in the handler: the parser owns its layout, or the layout gets
-  re-derived by hand at each call site and one of them is wrong.
-
-- **A pass written, tested, and called by nothing but its tests.** The
-  subscription sweep, the install a subscription allows and the record that
-  says which version a node runs each had their own tests, and the release loop
-  called none of them — so "install them without asking" on a watched package
-  had never run outside the suite. A test that calls a method directly proves
-  the method; only a test that runs the *loop* proves the feature
-  (`test_the_loop_runs_every_pass`). Same family as "a publish path that only
-  the test suite ever called", higher up this file.
-- **One failure was "never again" for the life of the process.** The pass
-  remembered every release it had *tried*, success or not, and skipped it from
-  then on. On a mesh that flaps, the first download often fails — a holder
-  unreachable for that minute, a link rebuilt under the transfer — and the
-  update then waited for somebody to restart the node by hand. A failure is a
-  back-off now (60 s doubling to an hour), and only a success or the persisted
-  journal's verdict ends the retries.
-- **"Installed cleanly" is not "starts".** The journal catches a tree that
-  never becomes the running version; nothing caught one that becomes it and
-  dies — a missing dependency, a module raising at import. The service manager
-  restarts it for ever and the machine is gone. The swap now runs the new
-  launcher with `--help` before any restart and backs out on failure, and puts
-  the tree on trial so three starts that do not last two minutes put the old
-  tree back (`src/boot_guard.py`). The guard runs from `start.sh` **before**
-  dependencies are installed or imports verified — after them, a broken tree
-  exits through `fail` and the guard is never reached.
-- **Running is not having worked.** The journal dropped its entry as soon as a
-  start found the new version running. If that version then crashed, the guard
-  put the old one back, the journal had nothing about it, and the same release
-  was installed again: a loop with a restart in the middle. The entry now goes
-  when the trial ends, and a rollback writes one even when there was none.
-- **The backup has to be the last version that *proved* itself.** Every swap
-  emptied `.nmesh-previous` first, so two installations before one restart left a
-  never-started tree as the only way back. A tree on trial is what gets thrown
-  away now.
-- **The thing that repairs must not be inside what is being moved.** The guard
-  lives in `src/`, and a power cut between `src/` leaving and its replacement
-  arriving left a machine with neither node nor guard. The swap is announced on
-  disk before it starts, and a copy of the guard stays outside `src/`.
-- **An exact answer is part of a download's bound.** A slice shorter than asked
-  was accepted, and each one renewed the timeout: a source answering a byte at a
-  time held the update for months. A slice is the size asked for or the source is
-  dropped, and the whole download has an end.
-- **A veto anybody can cast is a switch anybody can press.** Any key that signed
-  other bytes under the same version number blocked the unattended install, and
-  keys are free. Only a key this operator pinned can dispute one now.
 - **A record *says* what a package holds.** An agreement counted over source
   digests taken from directory records is an agreement over claims. The digest is
   recomputed from the bytes that arrived, just before they are installed.
-- **An orderly stop is not a stop on purpose.** A version that dies on an
-  exception goes through the same `Shutdown` as `systemctl stop`, and that stop
-  took its start off the trial's count: a release that raised at every start was
-  started for ever and never undone. Only a signal or a restart says "clean"
-  (`Shutdown.asked`). The tests had only ever killed the process.
-- **A unit that says "something will restart you" has to mean it.** OpenRC's
-  service used `command_background=true`: start-stop-daemon starts a process and
-  forgets it. The unit exported `NMESH_SERVICE_MANAGED=1`, so the node exited
-  after an update to be restarted — by nothing. Every unit written now has a
-  supervisor behind that variable, and a test per unit says which.
 
 ## Running out of descriptors
 
@@ -2744,19 +2619,21 @@ a mount, goes through `fleet_host.HostWorker`. Two traps in doing so:
 
 ## Miscellaneous
 
-- **A per-link ceiling that closed what the tarpit had muted.** The receive loop
-  (undecodable frames) and `_charge_abuse` (lies a handler caught) both closed
-  the link at `_MAX_MALFORMED`, so an authenticated peer sending 33 bad frames
-  saw "the peer closed the connection" within 0.1 s — the one signal the tarpit
-  exists to withhold, sent whether or not the identity had already been muted.
-  Past the ceiling an authenticated link is now handed to `_tarpit`; only an
-  unauthenticated one is closed. `tests/integration/test_hostile_peer.py`
-  watches the flooder's own side of the socket, which is the only place this
-  shows: from the victim's side a close and a tarpit both stop the traffic.
-  The close was also what bounded a medium that fails without awaiting: a muted
-  link's loop keeps reading, and on such a medium it spun the event loop until
-  the node stopped answering. It now waits `_MUTED_READ_PAUSE` after each bad
-  frame (`tests/test_charter.py`).
+- **A count anybody on the path could fill.** A frame the medium could not decode
+  was charged to the *identity* at the far end. Whoever can write on the wire could
+  then have an honest node refused for half an hour, one bad frame at a time. Only
+  what opens under the link's own key, or passed a check that names its author, is
+  charged to an identity; the rest closes the link (`tests/test_charter.py`).
+- **"I cannot read it" was held against whoever sent it.** A parser that answers `None`
+  for a false signature and for an unknown version makes the first release that changes
+  a record format cut the network in two: updated nodes get refused by the others, for
+  records they had verified. A gate that charges asks which of the two it was
+  (`is_later`, `wire.Later`), and a new record format adds its case to
+  `tests/test_conduct.py::test_what_a_newer_version_says_is_not_held_against_it`.
+- **A penalty that cuts silently looks like a broken network.** Links used to be
+  muted for one to three minutes and nothing said so at the far end, so a false alarm
+  could not be told from a bad connection, by either person. A refusal is now said to
+  the machine it concerns, with its reason, and shown with a way to clear it.
 
 - `console.stop()` blocked for 0.5 s: `ThreadingHTTPServer.serve_forever()` polls
   its shutdown flag every 0.5 s by default. We pass a tight `poll_interval`
@@ -2765,10 +2642,11 @@ a mount, goes through `fleet_host.HostWorker`. Two traps in doing so:
   published only on dependency updates; the application image builds FROM it),
   by `scripts/build_liboqs.sh` into `OQS_INSTALL_PATH=/opt/liboqs`, **before**
   anything imports the wrapper: `import oqs` with no library fetches and builds
-  one itself, unchecked. The packages come from `docker/requirements.lock`
+  one itself, unchecked. The packages come from `scripts/requirements.lock`
   under `--require-hashes`; regenerate it with
-  `uv pip compile requirements.txt --universal --generate-hashes --python-version 3.10 --no-header -o docker/requirements.lock`
-  — from the oldest Python `start.sh` accepts, so the markers cover every
+  `uv pip compile requirements.txt --universal --generate-hashes --python-version 3.10 --no-header -o scripts/requirements.lock`
+  — then `docker/requirements-test.lock`, whose command is in
+  `docker/requirements-test.in` — from the oldest Python `start.sh` accepts, so the markers cover every
   interpreter that may read it, the audit runner's included.
   The base build needs `make` → `build-essential`, not `gcc` alone (otherwise
   CMake: "CMAKE_MAKE_PROGRAM is not set").
@@ -2836,10 +2714,10 @@ a mount, goes through `fleet_host.HostWorker`. Two traps in doing so:
   variable without a fallback.**
 - liboqs is compiled once per machine: the result is cached under
   `/var/cache/nmesh/liboqs-<wrapper version>` and reused by any later install (a
-  different prefix, a second node). Reuse is decided **functionally** — the
-  wrapper loads the candidate library and ML-KEM-768 / ML-DSA-65 answer — never
-  on a filename or a version number, and the check is redone at the destination
-  after the copy.
+  different prefix, a second node). Reuse takes two proofs, and neither is a filename or
+  a version number: the stamp beside the build names the same source as
+  `scripts/liboqs.lock`, and the wrapper loads the candidate and ML-KEM-768 / ML-DSA-65
+  answer. The check is redone at the destination after the copy.
 - `install.sh` writes `nmesh.conf` **before** locking permissions down, not
   after. The file is created 0600 by whoever runs the installer: written after
   the `chown -R` to the node's account it stayed `root:root` and the node could
@@ -2867,11 +2745,23 @@ a mount, goes through `fleet_host.HostWorker`. Two traps in doing so:
   output, which goes into the operator's log), and no piped data — with a remote
   terminal, stdin *is* the terminal.
 - A password prompt cannot be told apart by its wording: `sudo` writes "password
-  for", `su` a bare "password:", OpenSSH both. What separates them is the
-  **moment**: the first is the login, the following ones an escalation — and only
-  runs that asked for a remote terminal can face one. Elsewhere, a second prompt
-  is OpenSSH asking again, and answering it burns an attempt against the target's
-  lockout.
+  for", `su` a bare "password:", OpenSSH both, and all of them in the machine's
+  own language. What separates them is the **moment**. The first one, before the
+  far command has said anything, is the login. An escalation is announced by the
+  install script (`::elevate::ask`, then `::elevate::done` once root); between the
+  two its password is typed, once. A second prompt is a wrong password: answering
+  burns an attempt against the target's lockout, and *not* answering waits for
+  ever, so the run is stopped.
+- `ssh host sh -c "set -eu; …"` does not do that. `ssh` joins the words with
+  spaces and the far login shell splits them again: `sh -c set` ran alone, which
+  prints the machine's whole environment into the operator's log, and the rest ran
+  in the login shell without `-eu`. Quote each word (`shlex.quote`), or deliver the
+  script as a file.
+- `su` asks **every** time it is called, where `sudo` remembers. Escalate once,
+  around the whole job. And what util-linux's `su -c` starts is a new session with
+  no controlling terminal: a `sudo` in there finds no `/dev/tty` and needs `-S`.
+- In batch mode OpenSSH does not ask for a key's passphrase at all, so a protected
+  key without a login password never worked. An agent of the run's own does it.
 - `install.sh` never fails an installation because a service manager refused the
   service: under `set -euo pipefail`, a `systemctl` exiting with an error killed
   the whole script after the tree had been copied. It is a warning now, and the
@@ -2904,26 +2794,12 @@ chunks past the count and never completed.
 > sender has to pace itself under. Chat's answer is in
 > [`Docs/Apps/chat`](../Apps/chat), *A file that does not arrive*.
 
-## Integration tests that shared a port
-
-Two integration failures read as load for months and were not: `test_fleet` and
-`test_idle_chatter` both listened on TCP 19341, and a third test listened on
-`base + 1` after reserving only `base`. Under xdist the loser of the bind times out
-waiting for a session, most runs, and never serially. `tests/test_integration_ports.py` read only the
-`127.0.0.1:NNNN` form and the fleet port went to `_linked_pair` as a bare
-number; it now claims a bare 19xxx call argument as well. `free_port(n)`
-reserves the block a test actually uses. Two unit tests
-(one was `test_ipv6_autonat`) still picked a port with
-`random.randint(20000, 40000)`, inside the kernel's ephemeral range, and failed
-about one run in twelve with "connection refused"; they use `free_port()` now,
-and the same guard file refuses a random port pick anywhere under `tests/`.
-
 ## The launcher: what is not the mesh must not stop it
 
 - **An `OSError` from the console's bind ended the process**, mesh included, and
   a service manager then restarted it into the same error for ever: a
   `console_port` somebody else held, saved from the console with "Saved", lost a
-  remote node. `ConsoleKeeper` and `_open_or_retry` (`scripts/nmesh_node.py`) open
+  remote node. `ConsoleKeeper` and `_keep_trying` (`scripts/nmesh_node.py`) open
   what may fail, raise an alert and retry behind the node. → Anything added to
   `_run` that can fail for a reason outside the node goes through one of them.
 - **`WebConsole.attach` and `bind` are two things.** The control plane, the
@@ -2980,7 +2856,7 @@ something else from outside.
 - **Assign after success.** An attribute set before `start()` that raises leaves
   a listener the node believes it has, and nothing retries.
 - **A task cancelled before its first step never runs its `finally`.** Undo
-  bookkeeping in `add_done_callback`.
+  bookkeeping in `add_done_callback` (`_meeting_over`).
 - **asyncio closes a datagram socket on an address it cannot encode**, for every
   link sharing it. Check before `sendto`.
 - **A connected UDP socket refuses its own name**: resolve before `connect`, and
@@ -3051,26 +2927,21 @@ something else from outside.
   `(node, address)`; since then the loops are one, with one owner per node
   (`mesh/links.py`). **A new reason to dial in the background is a `Reason` in
   that book, never another loop.**
-- The distant-bucket scan uses `routing.get_closest(target, k)` sorted by XOR: if
-  the current bucket is saturated, the oldest candidate rises and is tried first
-  — which may target a node that is already connected. `_connect_routing`
-  therefore de-duplicates existing sessions before dialling.
-- Failing identities accumulate an independent back-off; without a bound
-  (`_NEIGHBOR_RETRY_TRACKED`), an enormous routing table could grow that tracking
-  endlessly.
-- **Above `_NEIGHBOR_FLOOR = 3` live links, a maintenance cycle does nothing**
-  (no `kad_lookup`, no dial) — that is intended (see `routing.md`). A test
-  expecting a dial must therefore either stay below the floor or call
-  `_maintain_neighbors(force=True)`; otherwise it observes a perfectly normal
-  silence and wrongly concludes a regression.
+- **A maintenance cycle may do nothing, and may dial above the floor.** With
+  `_NEIGHBOR_FLOOR = 3` live links it is silent only when the leaf set is linked and
+  unchanged, no promotion waits and no finger is missing (see `routing.md`). A test
+  expecting a dial calls `_maintain_neighbors(force=True)`, or it may observe a perfectly
+  normal silence and conclude a regression; a test expecting **no** dial cannot count on
+  having three links.
 - **Promotion** (a node seen in transit, nearer than our worst slot) dials *even
-  in the quiet regime*: it is a second path, on top of the bucket scan, which can
+  in the quiet regime*, which can
   create a shortcut in a chain-topology test. The same guard applies:
   `_stop_neighbor_maintenance()` after the join.
 - Observing a candidate **never wakes** the maintenance loop. This is
   deliberate: the `src_id` of a routed packet is not authenticated, and waking on
   receipt would let anyone pick an id near ours to set our dial cadence
-  (amplification). The candidate is handled on the next cycle, at most 30 s later.
+  (amplification). The candidate is handled on the next cycle, which on a node at rest
+  may be `_NEIGHBOR_IDLE_MAX` (5 min) away.
 - The multi-peer dial shares a common deadline: we avoid "waiting for the
   slowest" when the target is simply unreachable. A collective failure is
   distinguished from a partial one (some peers answer, others do not) so that the
@@ -3107,28 +2978,19 @@ something else from outside.
   (every authenticated sender is reinserted into the table — see above) and the
   answers of others put it back in the table. What keeps a node out for good is a
   ban from the network.
-- **Maintenance is not reconnection, and used to be mistaken for it.** Above the
-  floor a cycle does nothing, and the node a person was actually talking to is
-  rarely one of the three XOR-nearest — so when its link died, *nothing dialled
-  it back*. The address-retry loop only runs on media that declared a
-  `retry_interval` (`0`, off, by default) and on-demand routing only wakes when
-  an app sends again, so a conversation stayed dead until somebody typed into
-  it. The fix is a reason of its own (`LOST`, see
-  [`routing.md`](routing.md)): an established link lost involuntarily is chased
-  from `0.5 s`, doubling, for two minutes — and then **patiently**, at
-  `_RECONNECT_PATIENT_MAX = 300 s`, for as long as we want that node, because
-  the two-minute version handed the work to a loop no stock node runs (see
-  "A recovery phase that ends hands the work on — to nobody" above). When you
+- **Maintenance is not reconnection, and used to be mistaken for it.** The node a
+  person was actually talking to is rarely one of the XOR-nearest, so maintenance does
+  not dial it back. That is a reason of its own (`LOST`, see
+  [`routing.md`](routing.md) and "A recovery phase that ends hands the work on — to
+  nobody" above). When you
   are looking at "it takes ages to come back", look there and not at
   `_maintain_neighbors`. When you are looking at "it came back and it is
   terrible", look at `RESCUE` instead: a link that is *up* and losing a
   fifth of its probes is neither dead nor lost.
 - **A link *we* cut must never enter that book.** `_reap_peer` is the teardown
-  path for a dead socket **and** for a tarpitted peer whose hold expired
-  (`_reap_expired_tarpits`) — so `_note_node_lost` checks `peer.tarpit_until`
-  and `_malformed > _MAX_MALFORMED` before enrolling anything. Dialling back a
-  peer we just cut undoes the cut and tells it what we noticed, which is
-  precisely what the tarpit exists to withhold. **Revocation is the same trap
+  path for a dead socket **and** for a peer cut for its faults
+  — so `_note_node_lost` checks `peer.cut` before enrolling anything.
+  Dialling back a peer we just cut undoes the cut. **Revocation is the same trap
   one layer up**: `_enforce_revocation` tears down every link to the node it
   names through that same reaper, so a node whose membership was just taken
   back would have gone straight into the book. It is refused there
@@ -3161,7 +3023,7 @@ something else from outside.
 ## Docker: who owns a stack, and what an update must keep
 
 The fleet app's Docker panel (`src/apps/fleet_stacks.py`, `fleet_portainer.py`;
-the whole mechanism is in `Docs/Apps/fleet`, "Docker"). Each trap below was in
+the whole mechanism is in `Docs/Apps/fleet-internals`, "Docker"). Each trap below was in
 the code, and each looked right from reading it.
 
 - **Portainer labels nothing of its own.** The first version recognised a
@@ -3226,6 +3088,9 @@ the code, and each looked right from reading it.
   `/etc/hosts` and `/etc/resolv.conf` in `/proc/self/mountinfo` name the container
   a process is in — only those three: on a Docker *host*, other mounts carry other
   containers' ids, and with `network_mode: host` the hostname is the machine's.
+  Ask in the call that does the harm (`fleet_docker.act`), not in each caller:
+  stacks were checked and the Stop button of a single container was not, nor was a
+  stop asked of Portainer.
 - **`docker` on the PATH is not compose.** The CLI is very often installed
   without the compose plugin; `compose_available()` answered from
   `shutil.which("docker")` and offered updates that then failed. Compose is
@@ -3234,6 +3099,9 @@ the code, and each looked right from reading it.
   raises its minimum over the years (29.x accepts 1.40; later ones will not), so
   the version is raised once, from the daemon's own refusal ("Minimum supported
   API version is …"), rather than asked before every call.
+
+## Console, HTTP and pages: small traps
+
 - **The page's router handler was replaced by its own start.** `enter()` called
   `ROUTER.start(() => {})`, and `start` keeps the handler it is given — so the
   `ROUTER.onChange` set beside the panels, which loads the Docker panel when it
@@ -3248,3 +3116,22 @@ the code, and each looked right from reading it.
 - **A coroutine handed to a loop that is not there.** `ChatBridge._run` closes
   the coroutine when the loop is `None`; left unawaited it warned at exit and
   hid the real refusal.
+- **A socket timeout is not a deadline.** It starts again at every byte, so a
+  byte every twenty seconds held a console connection for ever.
+  `src/http_server.py` keeps a deadline beside it, and every handler gets it
+  from the server rather than by remembering to.
+- **Answering and closing resets the connection.** Closed with unread bytes in
+  its buffer, a socket sends a reset, and the client, still writing, never sees
+  the 413 it was sent. Read what is left first, for a bounded time
+  (`discard_body`).
+- **`SSLSocket.shutdown` from another thread** takes the TLS state away from the
+  one that is reading. To cut a connection somebody else is serving, call
+  `socket.socket.shutdown(connection, SHUT_RDWR)`.
+- **`str(TimeoutError())` is empty**, and `type(exc).__name__` is not a sentence.
+  What a person reads about a failure comes from `src/control/causes.py`.
+- **Comparing a save with the file does not say what waits for a restart.** It
+  answers for that save alone: reload the page and it is forgotten. The question
+  is about this process, so `src/control/in_force.py` keeps what it runs with.
+- **A dialog's `close` event comes in a later task.** Late, it answered the next
+  question, which stayed on screen with a button that did nothing. A listener
+  asks `dialog.open` before it believes the event (`confirmAction`).

@@ -20,15 +20,21 @@ channel nobody can vouch for.
 2. **What it says about itself.** The few signed lines a publisher wrote: the
    only description available before anything is fetched, so it is shown before
    any button.
-3. **What else agrees.** How many publishers have signed a package carrying the
-   same *code* — documentation excluded, so different release notes do not
-   break agreement. Every publisher of it, which is **not** the quorum's
-   number: that one counts only the keys this operator chose, and it is printed
-   beside the box that spends it. One word over both quantities is how the card
-   came to read "2" above a row reading "0 of 1".
+3. **Who else signed it.** How many publishers have signed a package carrying
+   the same *code* — documentation excluded, so different release notes do not
+   hide it.
 4. **What you can do.** Download it to open by hand, install it, watch it. In
    that order, because reading before running is the whole argument for showing
    a download button at all.
+
+NMesh itself is found and read here like any package, and never installed from
+here: what replaces the program is a signed version, in Settings, Updates
+(``Docs/Architecture/updates.md``).
+
+The numbers behind all that — who signed it, who holds it, when it was said, how
+many publishers signed the same code — are for expert mode (``.only-expert``).
+What stays on the simple card is what it is, what its author says, whether its
+key is trusted here, and what can be done.
 
 Mounted by the console (Updates and Apps), by the node view, and served at
 ``/package#<id>`` for the window or tab an operator may prefer — the same rule
@@ -43,8 +49,6 @@ from . import ui
 # ---------------------------------------------------------------------------
 
 CSS = """
-.pkg-search{display:flex;flex-direction:column;gap:var(--s-3)}
-.pkg-search .search{max-width:none;width:100%}
 .pkg-hits{display:flex;flex-direction:column;gap:var(--s-2)}
 .pkg-hit{display:flex;align-items:center;gap:var(--s-3);width:100%;text-align:left;
   padding:var(--s-3);border:1px solid var(--line);border-radius:var(--r-2);
@@ -82,9 +86,6 @@ CSS = """
   background:var(--surface-2)}
 /* One line, label then box: the label is four words, and as a `.field` it
    wrapped to three lines and pulled the checkboxes out of alignment. */
-.pkg-quorum{display:flex;align-items:center;gap:var(--s-2);
-  font-size:var(--fs-sm);white-space:nowrap}
-.pkg-quorum input{width:5em}
 /* Every line under the controls takes the whole row. "1 of 2" is short enough
    to sit in the gap beside the last checkbox, where it reads as that
    checkbox's label rather than as the count it is. */
@@ -119,7 +120,7 @@ const PACKAGES = {
     try{
       return await apiJson(path, method, body);
     }catch(_){
-      return {ok:false, data:{error:"The console did not answer."}};
+      return {ok:false, data:{error:t("pkg.console_did_not_answer")}};
     }
   },
 
@@ -128,11 +129,15 @@ const PACKAGES = {
     try{
       const answer = await CHANNEL.ask(name, params);
       return {ok:answer.ok, data:answer.data,
-              error:answer.error || (answer.ok ? "" : "Refused.")};
+              error:answer.error || (answer.ok ? "" : t("pkg.refused"))};
     }catch(_){
-      return {ok:false, data:{}, error:"The console did not answer."};
+      return {ok:false, data:{}, error:t("pkg.console_did_not_answer")};
     }
   },
+
+  // A machine from before 0.5.0 also files its own program here. That is a
+  // version, installed from Settings and never from a package.
+  apps: (ok, data) => ok ? (data.results || []).filter((row) => row.kind !== "core") : [],
 
   // Asking what this node already knows and asking the *network* are two
   // operations, not one flag: the second costs a Kademlia round plus a query
@@ -140,13 +145,13 @@ const PACKAGES = {
   async search(query, wide){
     const {ok, data} = await this.op(wide ? "packages.lookup" : "packages.search",
                                      {query});
-    return ok ? (data.results || []) : [];
+    return this.apps(ok, data);
   },
 
   async forNode(id, wide){
     const {ok, data} = await this.op(wide ? "packages.lookup" : "packages.held",
                                      {node:id});
-    return ok ? (data.results || []) : [];
+    return this.apps(ok, data);
   },
 
   // The record, as the node holds it — never the descriptor it points at. The
@@ -160,18 +165,15 @@ const PACKAGES = {
   // could say, whatever had actually gone wrong.
   async read(id){
     const {ok, data, error} = await this.op("packages.entry", {record:id});
+    if(ok && data.kind === "core") return {error: t("pkg.program_elsewhere")};
     return ok ? {row:data} : {error};
-  },
-
-  kindLabel(row){
-    return row.kind === "core" ? "node software" : "app";
   },
 
   // The one sentence a record makes. "Serves" is not a lesser version of
   // "publishes": both mean the bytes are here and can be had from here, and
   // only one of them also carries the key they were signed with.
   roleLabel(row){
-    return row.published ? "publishes" : "serves";
+    return t(row.published ? "pkg.published_here" : "pkg.passed_on");
   },
 
   // A hit is a button: the whole row opens the card, because a row with one
@@ -179,20 +181,19 @@ const PACKAGES = {
   hitHTML(row){
     return '<button class="pkg-hit" data-pkg-open="' + esc(row.id) + '">' +
       '<span class="pkg-mark" aria-hidden="true">' +
-        icon(row.kind === "core" ? "server" : "window") + "</span>" +
+        icon("window") + "</span>" +
       '<span class="grow"><b>' + esc(row.name) + "</b>" +
-      '<span class="tiny">' + esc(row.version) + " · " +
-        esc(this.kindLabel(row)) + " · " + esc(this.roleLabel(row)) +
-      "</span></span>" +
-      (row.trusted ? badge("pinned", "ok") : "") +
-      (row.attesters > 1 ? badge(row.attesters + " agree", "ok") : "") +
+      '<span class="tiny">' + esc(row.version) + '<span class="only-expert"> · ' +
+        esc(this.roleLabel(row)) + "</span></span></span>" +
+      (row.equivocated ? badge(t("pkg.two_contents_one_version"), "danger") : "") +
+      (row.trusted ? badge(t("pkg.trusted_key"), "ok") : "") +
       "</button>";
   },
 
   hitsHTML(rows, emptyHint){
     if(!rows.length)
-      return emptyHTML("Nothing under that name",
-                       emptyHint || "Try fewer letters, or ask the network.");
+      return emptyHTML(t("pkg.nothing_under_that_name"),
+                       emptyHint || t("pkg.try_fewer_letters"));
     return '<div class="pkg-hits">' +
       rows.map((row) => this.hitHTML(row)).join("") + "</div>";
   },
@@ -201,36 +202,32 @@ const PACKAGES = {
 
   cardHTML(row, options){
     const opts = options || {};
-    const badges = [badge(this.kindLabel(row)),
-                    badge(this.roleLabel(row), row.published ? null : "warn")];
-    if(row.trusted) badges.push(badge("signing key pinned", "ok"));
-    if(row.mine) badges.push(badge("this node"));
-    if(row.equivocated)
-      badges.push(badge("offered two different releases as one version", "bad"));
+    const badges = [];
+    if(row.trusted) badges.push(badge(t("pkg.trusted_key"), "ok"));
+    if(row.mine) badges.push(badge(t("pkg.this_machine")));
+    if(row.equivocated) badges.push(badge(t("pkg.two_contents_one_version"), "danger"));
     const facts = [
-      ["Version", esc(row.version)],
-      ["Signed by", row.signer_id
+      [t("pkg.how_it_is_here"), esc(this.roleLabel(row))],
+      [t("pkg.signed_by"), row.signer_id
         ? '<code class="inline">' + esc(shortId(row.signer_id)) + "</code>"
-        : '<span class="muted" data-i18n="pkg.not_stated_here">not stated here</span>'],
-      ["Held by", '<code class="inline">' + esc(shortId(row.node_id)) + "</code>"],
-      ["Said", esc(fmtAgo(Date.now() / 1000 - row.ts))],
+        : '<span class="muted">' + esc(t("pkg.not_stated_here")) + "</span>"],
+      [t("pkg.held_by"), '<code class="inline">' + esc(shortId(row.node_id)) + "</code>"],
+      [t("pkg.announced"), esc(Number.isFinite(row.ts) ? fmtAgo(Date.now() / 1000 - row.ts) : "—")],
       // Every publisher of this same code, forks under another name excluded.
-      // Not the quorum's number: that one counts only the keys this operator
-      // chose, it lives beside the box that spends it, and calling both of them
-      // "agreeing" is how this card came to read 2 above a row reading 0 of 1.
-      ["Publishers of this code", String(row.attesters)],
+      [t("pkg.publishers_of_this_code"), esc(row.attesters)],
     ];
     return '<div class="pkg-card" data-pkg-id="' + esc(row.id) + '">' +
       '<div class="pkg-head">' +
         '<span class="pkg-mark" aria-hidden="true">' +
-          icon(row.kind === "core" ? "server" : "window") + "</span>" +
-        '<span class="grow"><div class="pkg-title">' + esc(row.name) + "</div>" +
+          icon("window") + "</span>" +
+        '<span class="grow"><div class="pkg-title">' + esc(row.name) +
+          ' <span class="muted">' + esc(row.version) + "</span></div>" +
         '<div class="pkg-sub">' + badges.join("") + "</div></span>" +
       "</div>" +
-      '<div><p class="eyebrow" data-i18n="pkg.what_it_says_about_itself">What it says about itself</p>' +
+      '<div><p class="eyebrow">' + esc(t("pkg.what_it_says_about_itself")) + "</p>" +
         '<pre class="pkg-notes' + (row.notes ? "" : " empty") + '">' +
-          esc(row.notes || "The publisher wrote no description.") + "</pre></div>" +
-      '<div class="pkg-facts">' + facts.map(([k, v]) =>
+          esc(row.notes || t("pkg.no_description")) + "</pre></div>" +
+      '<div class="pkg-facts only-expert">' + facts.map(([k, v]) =>
         '<div class="pkg-fact"><div class="k">' + esc(k) + '</div>' +
         '<div class="v">' + v + "</div></div>").join("") + "</div>" +
       this.explainHTML(row) +
@@ -243,33 +240,17 @@ const PACKAGES = {
   // Why the buttons are what they are. A refusal that does not say what would
   // change it is a refusal somebody works around rather than understands.
   explainHTML(row){
-    if(!row.published)
-      return '<p class="muted small">This node holds these bytes and will ' +
-        "serve them — it did not sign them, and it is not saying who did. The " +
-        "release itself carries that signature, and it is checked before " +
-        "anything is installed either way. Open a copy that was published to " +
-        "pin the key.</p>";
-    if(row.kind === "core" && !row.trusted)
-      return '<p class="muted small">This signing key is not pinned here, so ' +
-        "nothing signed with it can replace this node's code. Pinning it is one " +
-        "press and a confirmation — the key came with the record and was " +
-        "checked against a signature it made, so there is nothing to copy " +
-        "across.</p>";
-    if(!row.trusted)
-      return '<p class="muted small">Installing this yourself asks for no ' +
-        "pin: you pressed the button. Pinning the key that signed it is for " +
-        "the other half — a new version landing on its own, which waits until " +
-        "enough keys you chose have signed the same code. It is accepted for " +
-        "this app, never for the node's own program.</p>";
-    return "";
+    const said = [];
+    if(row.equivocated) said.push('<p class="msg error">' + esc(t("pkg.conflict_explained")) + "</p>");
+    const why = !row.published ? "pkg.passed_on_explained"
+      : row.trusted ? "" : "pkg.app_needs_no_key";
+    if(why) said.push('<p class="muted small">' + esc(t(why)) + "</p>");
+    return said.join("");
   },
 
-  // Which of the two acts is the primary one is the whole design here. Nothing
-  // signed by an unpinned key may replace this node's program, so for node
-  // software the pin *is* the button and Install comes after it. An app needs
-  // no pin to be installed by hand — a person pressed it — so Install stays
-  // primary and the pin sits beside it, for the operator who wants a version
-  // of it to land without being asked.
+  // An app needs no trusted key to be installed by hand — a person pressed it —
+  // so Install is primary and the key sits beside it, for whoever wants its next
+  // versions to land without being asked.
   actionsHTML(row, opts){
     const buttons = [];
     // Downloading works off any copy: the bytes are content-addressed and the
@@ -280,50 +261,27 @@ const PACKAGES = {
     // machine serving the page, whichever machine the operator was looking at.
     // It is a button on the channel now, like everything else here.
     buttons.push('<button data-pkg-act="download">' + icon("arrowDown") +
-      " Download</button>");
-    const core = row.kind === "core";
-    if(core && !row.trusted)
-      buttons.push('<button class="primary" data-pkg-act="trust"' +
-        (row.published ? "" : " disabled") + ">Pin the signing key</button>");
-    else
-      buttons.push('<button class="primary" data-pkg-act="install">' +
-        "Install</button>");
-    if(!core && row.published && !row.trusted)
-      buttons.push('<button data-pkg-act="trust" data-i18n="pkg.pin_the_signing_key">Pin the signing key</button>');
+      esc(t("pkg.download")) + "</button>");
+    buttons.push('<button class="primary" data-pkg-act="install">' +
+      esc(t("pkg.install")) + "</button>");
+    if(row.published && !row.trusted)
+      buttons.push('<button data-pkg-act="trust">' + esc(t("pkg.trust_its_key")) + "</button>");
     if(!opts.hideOpen)
-      buttons.push('<button data-pkg-act="page" data-i18n="pkg.open_on_its_own">Open on its own</button>');
+      buttons.push('<button data-pkg-act="page">' + esc(t("pkg.open_on_its_own")) + "</button>");
     return '<div class="pkg-actions">' + buttons.join("") + "</div>";
   },
 
-  // The toggle, the two settings it governs, and how far this code already
-  // agrees with itself. The state is the node's: `row.subscription` is what it
-  // holds for this *package*, so the box is ticked on whichever copy of it an
-  // operator opens.
+  // The state is the node's: `row.subscription` is what it holds for this
+  // *package*, so the box is ticked on whichever copy of it an operator opens.
   watchHTML(row, opts){
-    if(opts.hideWatch) return "";
     const sub = row.subscription || null;
-    const quorum = sub ? sub.quorum : 1;
-    const enough = row.agreeing >= row.needed;
+    if(opts.hideWatch) return "";
     return '<div class="pkg-watch">' +
       '<label class="check"><input type="checkbox" data-pkg-act="watch"' +
-        (sub ? " checked" : "") + "><span>Watch for new versions</span></label>" +
+        (sub ? " checked" : "") + "><span>" + esc(t("pkg.follow_new_versions")) + "</span></label>" +
       '<label class="check"><input type="checkbox" data-pkg-act="auto"' +
         (sub && sub.auto ? " checked" : "") + (sub ? "" : " disabled") +
-        "><span>Install them without asking</span></label>" +
-      '<label class="pkg-quorum"><span data-i18n="pkg.signing_keys_that_must_agree">Signing keys that must agree</span>' +
-        '<input type="number" min="1" max="8" data-pkg-act="quorum" value="' +
-        esc(quorum) + '"' + (sub ? "" : " disabled") + "></label>" +
-      (sub ? '<p class="small' + (enough ? " muted" : "") + '">Keys you chose ' +
-        "that have signed this code: " +
-        esc(row.agreeing + " of " + row.needed) +
-        (enough ? "." : " — an install without asking waits for the rest.") +
-        "</p>" : "") +
-      '<p class="muted small">Agreement is over the package’s code with its ' +
-      "documentation left out, so two publishers whose release notes differ " +
-      "still agree, and it counts keys you chose one at a time: the key you " +
-      "pinned this release under, and any other you endorsed. One is that key " +
-      "on its own; more holds an install without asking back until that many " +
-      "have signed the same code.</p></div>";
+        "><span>" + esc(t("pkg.install_them_without_asking")) + "</span></label></div>";
   },
 
   // -- acting on a card ----------------------------------------------------
@@ -338,8 +296,7 @@ const PACKAGES = {
     setHTML(element, skeletonHTML(3));
     const {row, error} = await this.read(id);
     if(!row){
-      setHTML(element, errorHTML("Package not found", error ||
-        "Nothing here holds a record with that id any more."));
+      setHTML(element, errorHTML(t("pkg.not_found"), error || t("pkg.no_longer_here")));
       return;
     }
     this.current = row;
@@ -351,6 +308,13 @@ const PACKAGES = {
       element.addEventListener("click", (event) => this.onClick(event, element));
       element.addEventListener("change", (event) => this.onChange(event, element));
     }
+  },
+
+  // A press the node refused: the boxes say what it holds, not what was ticked.
+  // Written rather than compared — a ticked box is not in the markup, so
+  // `setHTML` would find nothing to change.
+  takeBack(element){
+    element.innerHTML = this.cardHTML(this.current, this.opts);
   },
 
   async repaint(element){
@@ -385,8 +349,8 @@ const PACKAGES = {
       try{
         const got = await CHANNEL.download("package", row.id, (have, all) => {
           setMessage("pkg-status", all
-            ? "Fetching… " + Math.round(have * 100 / all) + "%"
-            : "Fetching…");
+            ? t("pkg.fetching_percent", {percent: Math.round(have * 100 / all)})
+            : t("pkg.fetching_the_package"));
         });
         const file = (got.files || [])[0];
         if(!file){ setMessage("pkg-status", t("pkg.that_package_is_empty"), true); return; }
@@ -395,7 +359,7 @@ const PACKAGES = {
       }catch(error){
         if(isStale(error)) return;
         setMessage("pkg-status",
-                   isRefused(error) ? error.message : "The download failed", true);
+                   isRefused(error) ? error.message : t("pkg.download_failed"), true);
       }
     });
   },
@@ -411,8 +375,13 @@ const PACKAGES = {
       // package, and the record this card sits on may not be the copy the row
       // was filed from. The node takes either name.
       const sub = row.subscription || null;
-      await this.op("packages.subscribe",
-                    {record:sub ? sub.id : row.id, on:false});
+      const {ok, error} = await this.op("packages.subscribe",
+                                        {record:sub ? sub.id : row.id, on:false});
+      if(!ok){
+        this.takeBack(element);
+        setMessage("pkg-status", error || t("pkg.could_not_save"), true);
+        return;
+      }
       toast(t("pkg.no_longer_watching", {name: row.name}));
       await this.repaint(element);
       return;
@@ -421,96 +390,63 @@ const PACKAGES = {
     // these, and reading `.checked` off nothing throws inside a handler.
     const card = element.querySelector(".pkg-card");
     const box = card && card.querySelector('[data-pkg-act="auto"]');
-    const field = card && card.querySelector('[data-pkg-act="quorum"]');
     const auto = !!(box && box.checked);
-    const quorum = parseInt((field && field.value) || "1", 10) || 1;
     const {ok, error} = await this.op("packages.subscribe",
-                                      {record:row.id, on:true, auto, quorum});
-    if(!ok){ setMessage("pkg-status", error || "Could not save", true); return; }
+                                      {record:row.id, on:true, auto,
+      // Asked for elsewhere (`nmeshctl`, an older page), and not to be lowered here.
+      ...(row.subscription && row.subscription.quorum > 1
+        ? {quorum: row.subscription.quorum} : {})});
+    if(!ok){
+      this.takeBack(element);
+      setMessage("pkg-status", error || t("pkg.could_not_save"), true);
+      return;
+    }
     toast(t("pkg.watching", {name: row.name}));
     await this.repaint(element);
   },
 
-  // What a pin *means* follows the record it is made from, and the node decides
-  // that — the page only has to say it. Pinning from an app is a party to that
-  // app; pinning from node software is somebody who may replace this program.
-  // One dialog that said the second sentence over both would have been asking
-  // for the machine on an app's page.
+  // A key taken from an app is accepted for that app alone, never for the program.
   async trust(row, element){
-    const core = row.kind === "core";
     const agreed = await confirmAction({
-      title:"Pin the key that signed " + row.name + "?",
-      confirmLabel:"Pin this key",
-      danger:core,
-      body:'<p class="muted small">' + (core
-        ? "Whoever holds this key can offer code that replaces this node’s " +
-          "own. "
-        : "This key signs " + esc(row.name) + ". Pinning it counts its " +
-          "signature as one you chose, which is what a version of this app " +
-          "installing itself waits for — it is not accepted for this node’s " +
-          "own code, and nothing here can make it so. ") +
-        "The key below came inside the record and was checked against a " +
-        "signature it made — so it is the key that signed what you are " +
-        "looking at, and nothing else. It is the only thing pinned: not the " +
-        "node that handed it over, not a name.</p>" +
-        '<div class="kv"><div data-i18n="pkg.signing_key">Signing key</div><div><code class="inline">' +
-        esc(row.signer_id || "") + "</code></div>" +
-        "<div>Accepted for</div><div>" +
-        esc(core ? "this node’s own code" : "apps signed by it") +
-        "</div></div>" +
-        // Ticked: pinning a key for this node's code is deciding to run what
-        // it signs, and a node is meant to keep itself current once that is
-        // decided — every release still has to be newer, verify byte for
-        // byte, import before the restart, and stay up after it or be put
-        // back. Unticking keeps installs a press each.
-        (core ? '<label class="check"><input id="pkg-pin-auto" type="checkbox" checked>' +
-          "<span>Install its releases on its own (recommended)</span></label>" +
-          '<p class="muted small">A new version installs, restarts this node, ' +
-          "and is put back automatically if it does not stay up.</p>"
-          : ""),
+      title:t("pkg.trust_the_key_that_signed", {name: row.name}),
+      confirmLabel:t("pkg.trust_this_key"),
+      body:'<p class="muted small">' + esc(t("pkg.trust_app_explained")) + "</p>" +
+        '<div class="kv"><div>' + esc(t("pkg.signing_key")) + '</div><div><code class="inline">' +
+        esc(row.signer_id || "") + "</code></div></div>",
     });
     if(!agreed) return;
-    const auto = !!($("pkg-pin-auto") || {}).checked;
-    const {ok, error} = await this.op("packages.trust",
-                                      {record:row.id, confirm:true, auto});
-    if(!ok){ setMessage("pkg-status", error || "Could not pin", true); return; }
+    const {ok, error} = await this.op("packages.trust", {record:row.id, confirm:true});
+    if(!ok){ setMessage("pkg-status", error || t("pkg.could_not_save"), true); return; }
     toast(t("pkg.pinned", {signer_id: shortId(row.signer_id)}), "ok");
     await this.repaint(element);
   },
 
   async install(row, element){
-    const core = row.kind === "core";
+    const others = Number(row.attesters) || 0;
     const agreed = await confirmAction({
-      title:"Install " + row.name + " " + row.version + "?",
-      danger:core,
-      confirmLabel:"Install",
-      body:'<p class="muted small">' + (core
-        ? "This replaces the node’s files and restarts it. Every byte is " +
-          "checked against the hash its publisher signed before anything " +
-          "touches disk, and the previous tree is kept so a bad release can be " +
-          "rolled back on the machine itself."
-        : "The app is fetched, every byte checked against the hash its author " +
-          "signed, and written into a directory of its own.") + "</p>" +
-      (row.attesters > 1
-        ? '<p class="muted small">' + row.attesters + " publishers have signed " +
-          "a package carrying this same code.</p>"
-        : '<p class="muted small">No other publisher has signed this code. That ' +
-          "is normal for something only one person builds — it is not, on its " +
-          "own, a reason to worry or a reason not to.</p>"),
+      title:t("pkg.install_name", {name: row.name, version: row.version}),
+      confirmLabel:t("pkg.install"),
+      body:(row.equivocated ? '<p class="msg error">' + esc(t("pkg.conflict_explained")) + "</p>" : "") +
+        '<p class="muted small">' +
+        esc(t("pkg.install_app_explained")) + "</p>" +
+        '<p class="muted small">' + esc(others > 1
+          ? t("pkg.signed_by_several", {count: others}) : t("pkg.signed_by_one")) + "</p>",
     });
     if(!agreed) return;
     setMessage("pkg-status", t("pkg.fetching_and_verifying"));
-    const {ok, error, data} = await this.op("packages.install",
-                                            {record:row.id, confirm:true});
+    // The version the person was shown, and no other. A machine at 0.5.0 does not
+    // know that argument and refuses it by name: it is asked its own way.
+    let {ok, error} = await this.op("packages.install", {record:row.id, release:row.release, confirm:true});
+    if(!ok && /unknown argument 'release'/.test(error))
+      ({ok, error} = await this.op("packages.install", {record:row.id, confirm:true}));
     if(!ok){
-      setMessage("pkg-status", error || "Install failed", true);
+      setMessage("pkg-status", error || t("pkg.install_failed"), true);
       return;
     }
-    setMessage("pkg-status", data.restarting
-      ? "Installed " + row.version + " — the node is restarting onto it."
-      : "Installed " + row.version + ".");
     toast(t("pkg.installed", {name: row.name, version: row.version}), "ok");
+    // Said last: a repaint draws the card with an empty status line.
     await this.repaint(element);
+    setMessage("pkg-status", t("pkg.installed", {name: row.name, version: row.version}));
   },
 };
 
@@ -571,11 +507,10 @@ PAGE_HTML = """<!doctype html>
   <form id="login-form">
     <div class="mark" aria-hidden="true" data-i18n="console.nm">NM</div>
     <div><p class="eyebrow" data-i18n="pkg.package">Package</p><h1 data-i18n="fleet.sign_in">Sign in</h1></div>
-    <p class="muted small" data-i18n="node.this_page_reads_the_console_of_this">This page reads the console of this node, so it needs
-      the console password.</p>
+    <p class="muted small" data-i18n="node.this_page_reads_the_console_of_this">This page uses the console of this machine, so it needs the console password.</p>
     <label class="field"><span data-i18n="console.console_password">Console password</span>
       <input id="password" type="password" autocomplete="current-password" autofocus></label>
-    <button type="submit" class="primary wide" data-i18n="fleet.enter">Enter</button>
+    <button type="submit" class="primary wide" data-i18n="fleet.enter">Sign in</button>
     <p id="login-error" class="msg error" role="alert"></p>
   </form>
 </div>
@@ -585,6 +520,8 @@ PAGE_HTML = """<!doctype html>
     <a class="brand" href="/"><span class="mark" aria-hidden="true" data-i18n="console.nm">NM</span>
       <span><b>NMesh</b><span data-i18n="pkg.package">Package</span></span></a>
     <span class="grow"></span>
+    <label class="check small"><input type="checkbox" role="switch" data-expert-toggle>
+      <span data-i18n="console.expert_mode">Expert mode</span></label>
     <button id="theme-toggle" class="icon" aria-label="Switch theme" data-i18n-attr="aria-label:console.switch_theme"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 14.8A8.6 8.6 0 0 1 9.2 3.5a8.6 8.6 0 1 0 11.3 11.3Z"/></svg></button>
   </header>
   <div id="view"></div>
@@ -622,8 +559,7 @@ function packageId(){
 async function draw(){
   const id = packageId();
   if(!id){
-    setHTML("view", errorHTML("No package named",
-      "This page needs a package id in its address."));
+    setHTML("view", errorHTML(t("pkg.no_package_named"), t("pkg.address_needs_an_id")));
     return;
   }
   await PACKAGES.mount("view", id, {hideOpen:true});
@@ -642,6 +578,9 @@ async function boot(){
   THEME.paint();
   const toggle = $("theme-toggle");
   if(toggle) toggle.addEventListener("click", () => THEME.toggle());
+  EXPERT.paint();
+  const expert = document.querySelector("[data-expert-toggle]");
+  if(expert) expert.addEventListener("change", () => EXPERT.set(expert.checked));
   const close = $("confirm-cancel");
   if(close) close.addEventListener("click", () => $("confirm-dialog").close());
   $$("dialog").forEach((element) => element.addEventListener("click", (event) => {

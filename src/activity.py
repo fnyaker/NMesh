@@ -143,11 +143,5 @@ class Activity:
         rows.sort(key=lambda row: row["runs"], reverse=True)
         return rows
 
-    def wake_sources(self) -> list[str]:
-        """The distinct things jobs wait on — the "who is subscribed to what"
-        view, read off the declarations rather than kept as a second list that
-        would have to be maintained in step."""
-        return sorted({job.wakes_on for job in self._jobs.values()})
-
     def __len__(self) -> int:
         return len(self._jobs)

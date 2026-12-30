@@ -33,14 +33,18 @@ an unreadable file, move it aside and restart.
 | `node.certs`, `node.certs.bak` | `CertStore` | See below. |
 | the session file | `SessionStore` | Version-1 sessions, peers and queued data; version-2 session keys are never written. Over 16 MiB, the oldest goes first: queued data, then peers, then handshakes, then sessions. |
 | `node.network` | `NetworkStore` | The signed documents of the network, the invitations this node made and those it answers for. Encrypted under a key of the identity. Written before anything that depends on it leaves the node: an invitation is on disk before its text is shown, a reservation before the newcomer is told. See [`network.md`](network.md#on-disk). |
-| the names file | `PseudoStore` | |
+| the names file | `PseudoStore` | The 256 worth most: whom the node knows, then the latest heard. |
+| `node.packages` | `PackageStore` | Signed package records, this node's own among them; one of its own is taken up again only for an app whose descriptor is still held. |
+| `node.content/<key>` | `ContentStore` | What this node published or installed, one file per value, checked against its name when read; 64 MiB, oldest first. An altered file is removed: it is no longer that value. |
 | `<app_id>.drawer` | `AppStorage` | See below. |
 | `apps.json`, the permission book | `AppRegistry`, `PermissionBook` | Over its ceiling, the permission book drops what apps say about themselves, never a grant. |
-| subscriptions, installed apps, publisher key index | `Subscriptions`, `InstalledApps`, `KeyStore` | A key whose label could not be written is still kept. |
+| `publishers.json`, `subscriptions.json`, `appstore/installed.json` | `AppPublishers`, `Subscriptions`, `InstalledApps` | The app signers pinned here, the apps watched, the apps installed. An entry whose id does not follow from its key is dropped. |
+| `update/` | `UpdateService`, read by `boot.py` | Requests, notes and the package this node serves; the program and `state.json` are elsewhere. See [`updates.md`](updates.md#on-disk). |
 | `nmesh.conf` | `config` | See below. |
 
 The formats are unchanged: a node on an older version reads what this one
-writes, and ignores the backup.
+writes, and ignores the backup. `autoinstall.json` and
+`publisher-keys/`, which 0.4.x kept there, are neither read nor deleted.
 
 ## The certificate store
 

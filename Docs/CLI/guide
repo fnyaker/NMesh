@@ -3,26 +3,20 @@
 For an operator who reached the machine over SSH. `nmeshctl` talks to the node's
 own console on this machine, and through it to every node that granted it
 `manage` — the same session, the same operations, the same refusals as the web
-console. It is not a second implementation of anything: the commands are read
-from the node's control-plane catalogue
-([`../Architecture/control-plane.md`](../Architecture/control-plane.md)), so an
-operation the node gains is a command the moment it does.
+console. Most commands are read from the node's own catalogue
+([`../Architecture/control-plane.md`](../Architecture/control-plane.md)), so what a node
+can do, `nmeshctl` can ask.
 
 Source: [`scripts/nmeshctl.py`](../../scripts/nmeshctl.py). Standard library
-only, and no import of the node's code: a management tool that needed liboqs to
-start would not start on the day it is needed most.
+only, and no import of the node's code: it starts even when the node does not.
 
 ## Installing
 
-`install.sh` copies it to `/usr/local/bin/nmeshctl` (a root install),
-`~/.local/bin/nmeshctl` (a user install) or `$PREFIX/bin/nmeshctl` (Termux). The
-file itself, not a wrapper: the install directory is mode 700 to the node's
-own account, so an administrator signed in over SSH could not read a script
-left there. `--uninstall` removes it.
-
-A node that updates itself replaces its own tree, not this copy — re-run
-`install.sh` (or copy `scripts/nmeshctl.py`) to bring the command line up to the
-node's version. Nothing breaks in between: the commands come from the node.
+`install.sh` puts it at `/usr/local/bin/nmeshctl` (a root install),
+`~/.local/bin/nmeshctl` (a user install) or `$PREFIX/bin/nmeshctl` (Termux);
+`--uninstall` removes it. What it puts there is a few lines that run the
+`scripts/nmeshctl.py` of the version in place, so the command is never older or newer
+than the node. From a checkout: `python3 scripts/nmeshctl.py`.
 
 ## Signing in
 
@@ -143,8 +137,17 @@ The text goes to standard output and the remarks to standard error, so
 `nmeshctl invite --long > file` keeps the invitation alone. An invitation lets anybody
 in who holds it: do not leave one in a log.
 
+**A machine alone in its network** has nobody to try its address from outside: a short code
+is refused there, except with `--lan`, for a machine on the same local network, or with
+`--address`. `--long` works, marked unverified, when this machine has a public address.
+
 The refusals are those of the console, explained in
 [`FAQ.md`](../../FAQ.md#i-cannot-get-a-machine-into-the-network).
+
+## Versions and keys
+
+`nmeshctl update`, `nmeshctl rollback` and `nmeshctl keys list|add|remove`:
+[`../Updates/guide`](../Updates/guide).
 
 ## Rights: who may manage what
 

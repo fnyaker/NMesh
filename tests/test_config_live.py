@@ -73,7 +73,7 @@ class TestSavingAppliesWhatItCan:
                 reply = await _call(channel, "config.save", {"settings": {
                     "mlo_always": True, "entry_points": "192.0.2.1:9000, udp://192.0.2.2:9001",
                     "transport_balance": 70, "update_check_minutes": 60,
-                    "update_when_active": True, "no_abuse_gossip": True,
+                    "update_when_active": True,
                     "no_punch": True, "route_hold_minutes": 3}})
                 assert reply.ok, reply.error
                 assert reply.result["restart_required"] is False
@@ -84,7 +84,6 @@ class TestSavingAppliesWhatItCan:
                 assert node.transport_balance == 70
                 assert node._update_check_seconds == 3600
                 assert node._update_when_active is True
-                assert node._gossip_abuse is False
                 assert node._punch_enabled is False
                 assert node._route_hold == 180
                 stored, problems = node_config.load(path)
@@ -191,7 +190,7 @@ class TestTheProfiles:
         """Read as the operator reads it: each step to the right probes at
         least as often at rest, and never looks for updates less often."""
         previous = None
-        for step in range(power.LOWEST, power.HIGHEST + 1):
+        for step in sorted(power.PROFILES):
             values = power.values_for(step)
             if previous is not None:
                 assert values["keepalive_slow_min_ms"] <= previous["keepalive_slow_min_ms"]
@@ -321,7 +320,9 @@ class TestAnAddressIsTriedBeforeItIsSaved:
     @pytest.fixture
     async def saving(self, tmp_path):
         from src.webconsole import WebConsole
-        node = MeshNode(transport_manager=make_manager())
+        from src.transports.manager import TransportManager
+        from src.transports.registry import register_all
+        node = MeshNode(transport_manager=register_all(TransportManager()))
         path = str(tmp_path / "nmesh.conf")
         console = WebConsole(node, port=0, use_tls=False, config_path=path)
         console.start(asyncio.get_running_loop())
@@ -353,7 +354,7 @@ class TestAnAddressIsTriedBeforeItIsSaved:
 
     async def test_a_busy_udp_port_is_refused_unless_udp_is_off(self, saving):
         with socket.socket(type=socket.SOCK_DGRAM) as busy:
-            busy.bind(("0.0.0.0", 0))
+            busy.bind(("127.0.0.1", 0))
             port = busy.getsockname()[1]
             (why,) = await saving(udp=port)
             assert why.startswith(f"udp: {port}")
@@ -371,13 +372,41 @@ class TestAnAddressIsTriedBeforeItIsSaved:
         assert "the node listens on" in why
 
     async def test_a_listener_turned_off_leaves_its_port(self, saving):
-        with socket.socket() as own:        # still held until the restart
-            own.bind(("0.0.0.0", 0)); own.listen()
-            port = own.getsockname()[1]
-            assert await saving(listen=f"0.0.0.0:{port}") == []
-            assert await saving(no_listen=True, console_port=port) == []
-            (why,) = await saving(no_listen=False)
-            assert "the node listens on" in why
+        with socket.socket() as free:
+            free.bind(("127.0.0.1", 0))
+            port = free.getsockname()[1]
+        # Held by this node until the restart, and let go of then.
+        await saving.node.start([f"tcp://0.0.0.0:{port}"])
+        assert await saving(listen=f"0.0.0.0:{port}") == []
+        assert await saving(no_listen=True, console_port=port) == []
+        (why,) = await saving(no_listen=False)
+        assert "the node listens on" in why
+
+    async def test_a_busy_or_foreign_listening_address_is_refused(self, saving):
+        with socket.socket() as busy:
+            busy.bind(("127.0.0.1", 0)); busy.listen()
+            port = busy.getsockname()[1]
+            (why,) = await saving(listen=f"0.0.0.0:{port}")
+            assert why.startswith(f"listen: {port}") and "another program" in why
+            (why,) = await saving(also_listen=f"tcp://127.0.0.1:{port}")
+            assert why.startswith(f"also_listen: {port}")
+        (why,) = await saving(listen="192.0.2.77:9000")
+        assert why.startswith("listen: 192.0.2.77")
+
+    async def test_a_port_kept_for_another_listener_is_not_free(self, saving):
+        """This node holds it, and will still hold it after the restart."""
+        with socket.socket() as free:
+            free.bind(("127.0.0.1", 0))
+            port = free.getsockname()[1]
+        await saving.node.start([f"tcp://127.0.0.1:{port}"])
+        assert await saving(also_listen=f"tcp://127.0.0.1:{port}") == []
+        (why,) = await saving(console_port=port)
+        assert why.startswith(f"console_port: {port}")
+
+    async def test_a_console_without_tls_stays_on_this_machine(self, saving):
+        (why,) = await saving(no_tls=True, console_host="0.0.0.0")
+        assert why.startswith("no_tls:")
+        assert await saving(no_tls=True, console_host="127.0.0.1") == []
 
     async def test_a_setting_nobody_moved_is_not_tried(self, saving):
         """A node whose configured port is taken today can still save the rest."""

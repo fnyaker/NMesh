@@ -27,11 +27,12 @@ already reachable.
 from __future__ import annotations
 
 from ... import config as node_config
+from .. import said
 from ..context import on_loop
 from ..errors import ControlError
 from ..params import param
 from ..plane import operation
-from .settings import load_merged, write_settings
+from .settings import load_merged, remember
 
 _SET = 10.0
 # A probe to every peer, or opening a listener: real work on the loop, still
@@ -96,25 +97,17 @@ class NetworkModule:
     def _remember(self, **updates) -> dict:
         """Write what was just applied. Best effort, and never the reason a
         change fails — but the answer carries what came of it."""
-        saved, note = write_settings(self._context.config_path, updates)
-        return {"persisted": saved, "note": note}
+        saved, note = remember(self._context, updates)
+        return said.beside({"persisted": saved, "note": note}, "note")
 
-    def _apply(self, call, *args):
-        try:
-            return self._context.ask(on_loop(call, *args), _SET)
-        except ControlError:
-            raise
-        except (TypeError, ValueError) as exc:
-            # The node's own sentence about the value it was given. It is the
-            # caller's mistake, and it is the one thing they need to read.
-            raise ControlError("bad_request", str(exc)[:200]) from None
-        except Exception as exc:
-            raise ControlError("failed", f"{type(exc).__name__}") from None
+    def _apply(self, call, *args, timeout: float = _SET):
+        return self._context.run(on_loop(call, *args), timeout, "network")
 
     # -- reachability ------------------------------------------------------
 
     def op_probe(self) -> dict:
-        sent = self._context.ask(self._node.probe_reachability(), _PROBE)
+        sent = self._context.run(self._node.probe_reachability(), _PROBE,
+                                 "network")
         return {"ok": True, "sent": sent}
 
     def op_recheck(self) -> dict:
@@ -220,22 +213,17 @@ class NetworkModule:
         others = str(merged["also_listen"] or "").split()
         if not wanted and uri not in others:
             # Nothing to take out: whoever asked for it was the command line.
-            return {"persisted": False, "note": "not in the configuration file "
-                    "— a restart may listen on it again"}
+            return said.beside({
+                "persisted": False, "note": "not in the configuration file "
+                "— a restart may listen on it again"}, "note")
         others = [entry for entry in others if entry != uri]
         try:
             return self._remember(also_listen=node_config.validate(
                 "also_listen", " ".join(others + [uri] if wanted else others)))
         except node_config.ConfigError as exc:
-            return {"persisted": False, "note": f"not stored — {exc}"}
+            return said.beside({"persisted": False,
+                                "note": f"not stored — {exc}"}, "note")
 
     def _run(self, coro):
         """A coroutine of the node's, with its refusals phrased for a caller."""
-        try:
-            return self._context.ask(coro, _SET)
-        except ControlError:
-            raise
-        except (TypeError, ValueError) as exc:
-            raise ControlError("bad_request", str(exc)[:200]) from None
-        except Exception as exc:
-            raise ControlError("failed", f"{type(exc).__name__}") from None
+        return self._context.run(coro, _SET, "network")

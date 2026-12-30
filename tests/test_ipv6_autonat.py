@@ -127,7 +127,7 @@ class TestAutoNAT:
         async with asyncio.timeout(2):          # let the deferred dials run
             while len(node._detached):
                 await asyncio.sleep(0)
-        assert calls["n"] <= _REACH_PROBE_RATE_MAX
+        assert calls["n"] == _REACH_PROBE_RATE_MAX
 
     async def test_ack_confirms_scheme(self):
         node, _ = await make_node()

@@ -15,14 +15,13 @@ from collections import OrderedDict
 
 from .. import logbook
 from ..node_id import NodeID
-from ..reputation import OK
 from ..uri import _validate_uri
 from .constants import (_DIRECT_PING_TIMEOUT, _FORGOTTEN_MAX,
                         _LINK_MEASURE_PINGS, _LINK_MIN_GAIN, _LINKS_IDLE_MAX,
                         _LINKS_MAX_IN_FLIGHT, _LOSS_BURST_COOLDOWN,
                         _LOSS_BURST_NODES, _LOSS_BURST_TRACKED,
                         _LOSS_BURST_WINDOW, _LOSS_RESCUE_PROBES,
-                        _LOSS_RESCUE_SHARE, _MAX_MALFORMED, _RECONNECT_MIN_TICK,
+                        _LOSS_RESCUE_SHARE, _RECONNECT_MIN_TICK,
                         _RECOVERY_TIMEOUT, _RESCUE_ADDRESSES,
                         _RETRY_DIAL_TIMEOUT, _RETRY_NODES_SCANNED, _RETRY_TICK)
 from .links import LOST, MEDIUM, NEAR, RESCUE, SECOND, LinkBook, Reason
@@ -52,12 +51,11 @@ class LinksMixin:
     # -- who is wanted ------------------------------------------------------
 
     def _never_dialled(self, node_id: NodeID) -> bool:
-        """Whatever the reason. Our own evidence decides, never the crowd's: if
-        accusations could stop a dial, anybody could keep two nodes apart."""
+        """Whatever the reason."""
         return (node_id == self._id or node_id in self._forgotten
                 or self._cert_store.is_disowned(node_id)
                 or node_id.raw in self._registry.banned_ids()
-                or self._reputation.direct_standing(node_id) != OK)
+                or self._conduct.refused(node_id))
 
     def _no_longer_wanted(self, node_id: NodeID, reason: Reason) -> bool:
         """Read again when it falls due: a link may have come, gone, recovered,
@@ -249,7 +247,7 @@ class LinksMixin:
             return                      # not this node's link to that node
         if peer.released:
             return                      # it told us it was closing this on purpose
-        if peer.tarpit_until or peer._malformed > _MAX_MALFORMED:
+        if peer.cut:
             return                      # we cut this one; getting it back is not a goal
         if self._link_to(node_id, exclude=peer) is not None:
             return                      # still reached — the node is not lost
@@ -343,7 +341,7 @@ class LinksMixin:
             target = peer.authenticated_id
             if target is None or peer.session is None:
                 continue
-            if peer.probation or peer.tarpit_until:
+            if peer.probation or peer.cut:
                 continue
             live.setdefault(target, []).append(peer)
             failing = self._link_is_failing(peer)
@@ -385,8 +383,8 @@ class LinksMixin:
         chooses which link carries traffic and which address gets dialled —
         because "this medium is preferred", "this address is faster" and "this
         link works" are one question, and a second rule here would contradict
-        the first the day either changes. One verdict differs from steering's:
-        an incumbent that answers **nothing** loses outright, since that
+        the first the day either changes. An
+        incumbent that answers **nothing** loses outright, since that
         silence is the entire reason we dialled."""
         peer = self._link_to(target)
         if peer is None:

@@ -25,6 +25,7 @@ import json
 import os
 import threading
 import time
+import zlib
 from collections import OrderedDict
 
 _STATE_KEY = "state"    # drawer key holding the serialised state doc
@@ -61,6 +62,12 @@ _MAX_AVATARS = 128         # peers whose avatar we cache (LRU bounded)
 _MAX_CONTACTS = 1000
 _MAX_KNOWN = 5000          # learned pseudos (not confirmed contacts) — LRU bounded
 _MAX_GROUPS = 256
+# Being invited costs nothing to whoever invites, so invitations never take the
+# whole table: some for each inviter, some for all the people who are in nobody's
+# contacts here, and the rest left for the groups this node founds.
+_MAX_GROUPS_PER_OWNER = 16
+_MAX_STRANGER_GROUPS = 64
+_MAX_INVITED_GROUPS = 192
 _MAX_GROUP_MEMBERS = 256
 _MAX_GROUP_NAME = 64
 _AVATAR_PREFIX = "avatar:"   # drawer key prefix; avatars live outside the state blob
@@ -87,10 +94,12 @@ class ChatState:
         self.avatar = b""                     # my own avatar thumbnail bytes
         self.contacts: dict[str, dict] = {}   # id_hex -> {pseudo, added, bio}
         self.known: dict[str, dict] = {}      # id_hex -> {pseudo, seen, bio}
-        self.groups: dict[str, dict] = {}     # gid_hex -> {name, members:[id_hex]}
+        # gid_hex -> {name, members:[id_hex], owner:id_hex, proven:bool}
+        self.groups: dict[str, dict] = {}
         # Avatars live in their own drawer keys (they'd bloat the state blob).
         # In-memory LRU cache; ids present here also have a store key.
         self._avatars: "OrderedDict[str, bytes]" = OrderedDict()  # id_hex|'self' -> bytes
+        self._avatar_revs: dict[str, str] = {}    # same ids -> checksum of the picture
         self._load()
 
     # -- persistence ------------------------------------------------------
@@ -132,13 +141,20 @@ class ChatState:
                 if _is_gid(k) and isinstance(v, dict):
                     members = [m for m in v.get("members", [])
                                if _is_id(m)][:_MAX_GROUP_MEMBERS]
+                    owner = v.get("owner")
                     self.groups[k] = {"name": str(v.get("name", ""))[:_MAX_GROUP_NAME],
-                                      "members": members}
+                                      "members": members,
+                                      "owner": owner if _is_id(owner) else "",
+                                      "proven": v.get("proven") is True}
         # Track which peers have a cached avatar (ids only; bytes loaded lazily).
         if isinstance(doc.get("avatar_ids"), list):
             for aid in doc["avatar_ids"][:_MAX_AVATARS]:
                 if isinstance(aid, str):
                     self._avatars[aid] = b""     # placeholder → lazy-loaded on get
+        revs = doc.get("avatar_revs")
+        for aid in self._avatars:
+            rev = revs.get(aid) if isinstance(revs, dict) else None
+            self._avatar_revs[aid] = rev[:8] if isinstance(rev, str) else "0"
         # Load my own avatar eagerly (send_profile needs the bytes).
         if self._store is not None:
             mine = self._store.get(_AVATAR_PREFIX + "self")
@@ -150,7 +166,8 @@ class ChatState:
         # signs it. Persisting a copy here would only let the two disagree.
         doc = {"bio": self.bio, "migrated": self.migrated,
                "contacts": self.contacts, "known": self.known,
-               "groups": self.groups, "avatar_ids": list(self._avatars.keys())}
+               "groups": self.groups, "avatar_ids": list(self._avatars.keys()),
+               "avatar_revs": self._avatar_revs}
         if self._store is not None:
             try:
                 self._store.put(_STATE_KEY, json.dumps(doc).encode("utf-8"))
@@ -243,25 +260,35 @@ class ChatState:
             self._save_locked()
             return True
 
-    def learn_pseudo(self, id_hex: str, pseudo: str) -> None:
-        """Record a pseudo the node verified for ``id_hex``. Confirmed contacts
-        are updated in place; others go to the bounded 'known' directory (LRU by
-        last seen). Only :meth:`ChatApp.refresh_pseudos` calls this — a name
-        never arrives straight from a peer."""
-        pseudo = normalize_pseudo(pseudo)
-        if not _is_id(id_hex) or not pseudo:
-            return
+    def learn_pseudos(self, names: dict) -> None:
+        """Record the pseudos the node verified. Confirmed contacts are updated
+        in place; others go to the bounded 'known' directory (LRU by last seen).
+        Only :class:`ChatApp` calls this, with the node's answers — a name never
+        arrives straight from a peer.
+
+        Written once for all of them, and only when a name changed: this runs
+        every thirty seconds, and each write is the whole drawer."""
+        changed = False
+        now = time.time()
         with self._lock:
-            if id_hex in self.contacts:
-                self.contacts[id_hex]["pseudo"] = pseudo
-            else:
-                if id_hex not in self.known and len(self.known) >= _MAX_KNOWN:
-                    oldest = min(self.known, key=lambda k: self.known[k]["seen"])
-                    self.known.pop(oldest, None)
-                prev = self.known.get(id_hex, {})
-                self.known[id_hex] = {"pseudo": pseudo, "seen": time.time(),
-                                      "bio": prev.get("bio", "")}
-            self._save_locked()
+            for id_hex, pseudo in names.items():
+                pseudo = normalize_pseudo(pseudo) if isinstance(pseudo, str) else ""
+                if not _is_id(id_hex) or not pseudo:
+                    continue
+                held = self.contacts.get(id_hex)
+                if held is None:
+                    held = self.known.get(id_hex)
+                    if held is None:
+                        if len(self.known) >= _MAX_KNOWN:
+                            oldest = min(self.known, key=lambda k: self.known[k]["seen"])
+                            self.known.pop(oldest, None)
+                        held = self.known[id_hex] = {"pseudo": "", "bio": ""}
+                    held["seen"] = now
+                if held["pseudo"] != pseudo:
+                    held["pseudo"] = pseudo
+                    changed = True
+            if changed:
+                self._save_locked()
 
     def learn_profile(self, id_hex: str, *, bio: str = "", avatar: bytes = b"") -> None:
         """Record a peer's bio/avatar from their PROFILE announce. Bounded: the
@@ -270,11 +297,17 @@ class ChatState:
             return
         with self._lock:
             rec = self.contacts.get(id_hex) or self.known.get(id_hex)
-            if rec is not None and bio:
-                rec["bio"] = str(bio)[:_MAX_BIO]
-            if avatar:
-                self._store_avatar_locked(id_hex, bytes(avatar)[:_MAX_AVATAR])
-            self._save_locked()
+            changed = False
+            bio = str(bio)[:_MAX_BIO]
+            if rec is not None and bio and rec.get("bio") != bio:
+                rec["bio"] = bio
+                changed = True
+            avatar = bytes(avatar)[:_MAX_AVATAR]
+            if avatar and self._avatar_revs.get(id_hex) != _checksum(avatar):
+                self._store_avatar_locked(id_hex, avatar)
+                changed = True
+            if changed:
+                self._save_locked()
 
     # -- avatars (LRU cache; each in its own drawer key) ------------------
 
@@ -282,13 +315,17 @@ class ChatState:
         if key_id in self._avatars:
             self._avatars.move_to_end(key_id)
         elif len(self._avatars) >= _MAX_AVATARS:
-            old, _ = self._avatars.popitem(last=False)   # evict least-recent
-            if old != "self" and self._store is not None:
+            # The least recent, and never our own: nobody could give it back.
+            old = next(held for held in self._avatars if held != "self")
+            del self._avatars[old]
+            self._avatar_revs.pop(old, None)
+            if self._store is not None:
                 try:
                     self._store.delete(_AVATAR_PREFIX + old)
                 except Exception:
                     pass
         self._avatars[key_id] = data
+        self._avatar_revs[key_id] = _checksum(data)
         if self._store is not None:
             try:
                 self._store.put(_AVATAR_PREFIX + key_id, data)
@@ -310,16 +347,57 @@ class ChatState:
                     return loaded
             return None
 
-    def add_group(self, gid_hex: str, name: str, members: list[str]) -> bool:
+    def add_group(self, gid_hex: str, name: str, members: list[str], *,
+                  owner: str = "", proven: bool = False) -> bool:
+        """Hold a group this node founded."""
         if not _is_gid(gid_hex):
             return False
-        members = [m for m in dict.fromkeys(members) if _is_id(m)][:_MAX_GROUP_MEMBERS]
         with self._lock:
             if gid_hex not in self.groups and len(self.groups) >= _MAX_GROUPS:
                 return False
-            self.groups[gid_hex] = {"name": str(name)[:_MAX_GROUP_NAME], "members": members}
-            self._save_locked()
+            self._put_group_locked(gid_hex, name, members, owner, proven)
             return True
+
+    def join_group(self, gid_hex: str, name: str, members: list[str], owner: str,
+                   *, proven: bool = False, me: str = "") -> bool:
+        """An invitation from ``owner``, which the node authenticated, to
+        ``me``. False when it is refused.
+
+        The first to invite us into a group owns it here, and only they change
+        it afterwards. ``proven`` says the group's id is made from this owner's
+        (`chat.group_id_for`): that settles it, against somebody who learned the
+        id and invited us first. A group recorded before owners were has its
+        founder at the head of the list, which is where every version puts it."""
+        if not _is_gid(gid_hex) or not _is_id(owner):
+            return False
+        with self._lock:
+            held = self.groups.get(gid_hex)
+            if held is None:
+                if not self._room_for_invitation_locked(owner, me):
+                    return False
+            else:
+                proven = proven or (held["proven"] and _owner_of(held) == owner)
+                if _owner_of(held) != owner and (held["proven"] or not proven):
+                    return False
+            self._put_group_locked(gid_hex, name, members, owner, proven)
+            return True
+
+    def _room_for_invitation_locked(self, owner: str, me: str) -> bool:
+        owners = [held for held in map(_owner_of, self.groups.values()) if held != me]
+        strangers = sum(1 for held in owners if held not in self.contacts)
+        return (len(self.groups) < _MAX_GROUPS
+                and len(owners) < _MAX_INVITED_GROUPS
+                and owners.count(owner) < _MAX_GROUPS_PER_OWNER
+                and (owner in self.contacts or strangers < _MAX_STRANGER_GROUPS))
+
+    def _put_group_locked(self, gid_hex: str, name: str, members: list[str],
+                          owner: str, proven: bool) -> None:
+        members = [m for m in dict.fromkeys(members) if _is_id(m)][:_MAX_GROUP_MEMBERS]
+        group = {"name": str(name)[:_MAX_GROUP_NAME], "members": members,
+                 "owner": owner, "proven": proven}
+        if self.groups.get(gid_hex) != group:
+            self.groups[gid_hex] = group
+            self._save_locked()
 
     def remove_group(self, gid_hex: str) -> bool:
         with self._lock:
@@ -334,6 +412,11 @@ class ChatState:
         with self._lock:
             g = self.groups.get(gid_hex)
             return list(g["members"]) if g else []
+
+    def in_group(self, gid_hex: str, id_hex: str) -> bool:
+        with self._lock:
+            g = self.groups.get(gid_hex)
+            return g is not None and id_hex in g["members"]
 
     def find_by_pseudo(self, pseudo: str) -> list[dict]:
         """Local directory search: contacts + learned pseudos matching (case-
@@ -353,15 +436,28 @@ class ChatState:
     def snapshot(self) -> dict:
         with self._lock:
             def entry(k, v):
-                return {"id": k, **v, "has_avatar": k in self._avatars}
+                return {"id": k, **{n: x for n, x in v.items() if n != "seen"},
+                        "has_avatar": k in self._avatars,
+                        "avatar_rev": self._avatar_revs.get(k, "")}
             return {
                 "pseudo": self.pseudo,
                 "bio": self.bio,
-                "has_avatar": "self" in self._avatars,
+                "has_avatar": bool(self.avatar),
+                "avatar_rev": self._avatar_revs.get("self", ""),
                 "contacts": [entry(k, v) for k, v in self.contacts.items()],
                 "known": [entry(k, v) for k, v in self.known.items()],
-                "groups": [{"id": k, **v} for k, v in self.groups.items()],
+                "groups": [{"id": k, "name": v["name"], "members": list(v["members"]),
+                            "owner": _owner_of(v)} for k, v in self.groups.items()],
             }
+
+
+def _owner_of(group: dict) -> str:
+    return group["owner"] or (group["members"][0] if group["members"] else "")
+
+
+def _checksum(data: bytes) -> str:
+    """Which picture this is, for a page deciding whether to fetch it again."""
+    return format(zlib.crc32(data) & 0xFFFFFFFF, "08x")
 
 
 def _is_id(x) -> bool:

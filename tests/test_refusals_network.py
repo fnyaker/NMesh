@@ -9,10 +9,11 @@ import struct
 
 import pytest
 
-from src import node as node_module
+from src import features, node as node_module, release_transfer
 from src.node import (
     CERT_REVOKE, KA_PROPOSE, LINK_RELEASE, OBSERVED_ADDR, PING, PONG,
-    REACH_PROBE_ACK, _BROADCAST_ID, _DIRECT_TYPES, _KA_BOUNDS,
+    REACH_PROBE_ACK, RELEASE2_ANNOUNCE, RELEASE2_ANSWER, RELEASE2_ASK,
+    RELEASE2_SLICE, _BROADCAST_ID, _DIRECT_TYPES, _KA_BOUNDS,
     _NO_ADDRESSES,
 )
 from src.packet import Packet
@@ -29,6 +30,25 @@ def world():
 # Speaking for somebody else on a direct link
 # ---------------------------------------------------------------------------
 
+#: The number of what a node asked ``world.member``.
+_QUESTION = b"q" * release_transfer.ID_LEN
+
+
+def _asked(node, _peer, world) -> bool:
+    """The envelope the announcement told of is being fetched from its sender."""
+    return [world.member.id.raw] in node.releases._wanted.values()
+
+
+def _answered(node, peer, _world) -> bool:
+    """The answer reached the question put to the member."""
+    return not node.releases._waiting
+
+
+def _served(node, peer, _world) -> bool:
+    return len(node.releases._answering) > 0 or any(
+        p.type == RELEASE2_ANSWER for p in peer.transport.sent)
+
+
 #: Direct messages whose effect is visible: payload, then what it did.
 EFFECTS = {
     PING: (lambda w: _NO_ADDRESSES,
@@ -44,6 +64,11 @@ EFFECTS = {
     KA_PROPOSE: (lambda w: _KA_BOUNDS.pack(500, 1000, 5000, 60000),
                  lambda node, peer, w: peer.ka_window is not None),
     LINK_RELEASE: (lambda w: b"", lambda node, peer, w: peer.released),
+    RELEASE2_ANNOUNCE: (
+        lambda w: release_transfer.pack_announce("9.0.0", b"envelope", None), _asked),
+    RELEASE2_ASK: (lambda w: bytes(48), _served),
+    RELEASE2_SLICE: (lambda w: bytes(52) + b"\x00\x00\x00\x01", _served),
+    RELEASE2_ANSWER: (lambda w: _QUESTION + b"\x02", _answered),
 }
 
 
@@ -55,6 +80,9 @@ class TestADirectMessageInAnotherName:
         if authenticated:
             link_as(peer, world.member)
             node._note_reach_probe(world.member.id, "fake")
+            peer.agreed = frozenset({features.RELEASE2})
+            node.releases._waiting[_QUESTION] = (world.member.id.raw,
+                                                 lambda status, data: None)
         node._udp_server = FakeUDPServer()
         await node._handle_packet(peer, Packet.create(
             kind, src.raw, _BROADCAST_ID, payload))
@@ -88,6 +116,43 @@ class TestADirectMessageInAnotherName:
                                        src=world.third.id)
         assert not effect(node, peer, world)
         await node.stop()
+
+
+async def _linked(world):
+    node, _fake = await world.node()
+    peer = node._peers[0]
+    link_as(peer, world.member)
+    peer.agreed = frozenset({features.RELEASE2})
+    charged = []
+    node._charge_abuse = lambda link, *_reason: charged.append(link)
+    return node, peer, charged
+
+
+@pytest.mark.parametrize("kind", [RELEASE2_ANNOUNCE, RELEASE2_ASK, RELEASE2_SLICE,
+                                  RELEASE2_ANSWER], ids=hex)
+async def test_a_malformed_release_message_is_charged(world, kind):
+    node, peer, charged = await _linked(world)
+    await node._handle_packet(peer, Packet.create(
+        kind, world.member.id.raw, _BROADCAST_ID, b"\xff"))
+    await node.stop()
+    assert charged == [peer]
+
+
+async def test_an_answer_that_comes_too_late_costs_nothing(world):
+    """Its question was given up on: a slow link, never a fault."""
+    node, peer, charged = await _linked(world)
+    await node._handle_packet(peer, Packet.create(
+        RELEASE2_ANSWER, world.member.id.raw, _BROADCAST_ID, _QUESTION + b"\x02"))
+    await node.stop()
+    assert charged == []
+
+
+async def test_a_node_that_lied_about_a_release_is_charged(world):
+    node, peer, charged = await _linked(world)
+    node.releases.report(world.member.id.raw, "not what was signed")
+    node.releases.report(world.third.id.raw, "gone meanwhile")
+    await node.stop()
+    assert charged == [peer]
 
 
 # ---------------------------------------------------------------------------

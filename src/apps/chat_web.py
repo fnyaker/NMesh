@@ -1,41 +1,30 @@
 """
-Web UI for the chat application.
+The chat page's side of the chat application.
 
-This is an *option of the chat app*, not of the node: when enabled, it subscribes
-to the ChatApp's event stream and surfaces messages to a browser, and sends
-outgoing messages back through the ChatApp. Everything still flows through the
-chat app — the node and the management console are untouched.
-
-Stdlib-only, same pattern as the management console: a threaded HTTP server that
-marshals sends onto the event loop. Loopback + bearer token by default; strict
-CSP, same-origin assets, request-size cap.
+:class:`ChatBridge` subscribes to the :class:`~src.apps.chat.ChatApp`'s events,
+keeps the conversations a page shows, and sends what a page asks to send. The
+console serves the page and its routes (:mod:`src.webconsole`); nothing here
+listens on anything.
 """
 from __future__ import annotations
 
 import asyncio
-import hmac
 import json
 import re
-import secrets
 import threading
 import time
 from collections import OrderedDict
-from http.server import BaseHTTPRequestHandler
-from urllib.parse import urlparse, parse_qs
 
 from .. import app_api
-from ..http_server import CONNECTION_TIMEOUT, HardenedServer
 from .. import console_feed
-from ..http_headers import SECURITY_HEADERS
 from ..node_id import NodeID
 from . import contacts_link
 from .chat import (
     TextMessage, FileReceived, FileFailed, FileNotReceived, GroupMessage,
     Receipt, Typing, Edited, Deleted, Reaction,
-    _DELIVERED, _MAX_FILE, _READ, new_mid,
+    _DELIVERED, _MAX_FILE, _MAX_RECEIPT_IDS, _MAX_TEXT, _READ, new_mid,
 )
 
-_MAX_BODY = 64 * 1024
 _CALL_TIMEOUT = 10.0
 # A search that asks the network is the one call here that deliberately waits on
 # other nodes. The node bounds that round and the connector bounds the question;
@@ -74,6 +63,9 @@ ALL_MESSAGES = "*"
 # Conversations deleted lately, so a page that read a message just before the
 # deletion drops it instead of showing it until it is reloaded.
 _DROPPED_MAX = 64
+# Receipts to one peer leave together, at most this often: one receipt a message
+# would spend the allowance every version of the receiver counts.
+_ACK_EVERY = 0.5
 _IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp")
 
 
@@ -100,8 +92,6 @@ def voice_length(name, size) -> int | None:
     return length if 0 < length <= VOICE_MAX_MS else None
 
 
-
-
 def _stored(record: dict) -> str:
     """One message as it goes to disk. Text is written as itself: escaping an
     accent takes six bytes for two, and history is what paid for it."""
@@ -118,7 +108,9 @@ class ChatBridge:
     front-end. It subscribes to the app's event stream and keeps a rich, bounded
     message model — replies, edits, deletes, reactions, delivered/read receipts,
     typing, and file/media blobs — persisted (text metadata) in the encrypted
-    drawer. File/media bytes stay in a bounded in-memory cache served on demand.
+    drawer. File/media bytes stay in a bounded in-memory cache served on demand:
+    a record says ``available: false`` from the moment they are gone, whether a
+    restart or the bound took them.
 
     A conversation is keyed by ``conv``: a peer id (hex) for 1:1, or
     ``"g:"+group_id`` for a group. Change tracking uses a monotonic ``version``:
@@ -159,6 +151,13 @@ class ChatBridge:
         # mid -> (parked_at, [operations]). See `_ORPHANS_MAX`.
         self._orphans: "OrderedDict[str, tuple]" = OrderedDict()
         self._sending: set = set()               # futures of files on their way
+        # Texts being handed over -> receipts that came back first. The answer
+        # to a message can be here before its record is.
+        self._leaving: dict[str, list] = {}
+        # peer -> {group id or None: [message ids]} still to acknowledge, and
+        # the job doing it. Touched by the event loop alone.
+        self._acks: dict[bytes, dict] = {}
+        self._acking: dict[bytes, asyncio.Future] = {}
         self._dropped: "OrderedDict[str, int]" = OrderedDict()  # conv -> version
         self._msg_id = 0                          # stable per-message local id
         self._version = 0                         # change counter (drives polling)
@@ -170,11 +169,12 @@ class ChatBridge:
     def start(self, loop: asyncio.AbstractEventLoop) -> None:
         self._loop = loop
         self._chat.add_listener(self._on_event)
+        self._chat.listeners_only()
 
     def stop(self) -> None:
         self._chat.remove_listener(self._on_event)
-        for sending in list(self._sending):
-            sending.cancel()
+        for job in [*self._sending, *self._acking.values()]:
+            job.cancel()
 
     @property
     def me(self) -> str | None:
@@ -209,6 +209,12 @@ class ChatBridge:
         self._settle_unread_locked()
         self._msg_id = max([m["id"] for m in self._messages], default=0)
         self._version = max([m.get("seq", 0) for m in self._messages], default=0)
+        # The bytes were in memory. Stamped as a change, for a page that was
+        # open across the restart.
+        for m in self._messages:
+            if "size" in m and m.get("available") is not False:
+                m["available"] = False
+                self._touch(m)
 
     def _persist_locked(self) -> None:
         rows = self._trim_locked()
@@ -300,16 +306,23 @@ class ChatBridge:
         self._version += 1
         record["seq"] = self._version
 
+    def _drop_file(self, mid_hex: str | None) -> None:
+        held = self._files.pop(mid_hex, None)
+        if held is not None:
+            self._files_bytes -= len(held[1])
+
     def _cache_file(self, mid_hex: str, name: str, data: bytes) -> None:
-        if mid_hex in self._files:
-            self._files_bytes -= len(self._files[mid_hex][1])
-            self._files.pop(mid_hex)
+        self._drop_file(mid_hex)
         self._files[mid_hex] = (name, data)
         self._files_bytes += len(data)
         while self._files and (len(self._files) > _FILES_MAX
                                or self._files_bytes > _FILES_BYTES):
-            _, (_, old) = self._files.popitem(last=False)
-            self._files_bytes -= len(old)
+            oldest = next(iter(self._files))
+            self._drop_file(oldest)
+            record = self._by_mid.get(oldest)
+            if record is not None and oldest != mid_hex:
+                record["available"] = False
+                self._touch(record)
 
     # -- ChatApp listener (runs on the event loop thread) -----------------
 
@@ -318,29 +331,32 @@ class ChatBridge:
             self._dispatch_event(ev)
 
     def _dispatch_event(self, ev) -> None:
-        if isinstance(ev, TextMessage):
-            conv = ("g:" + ev.group_id.hex()) if ev.group_id else ev.src.raw.hex()
-            self._add(conv, ev.src.raw.hex(), self._text_rec(ev.mid, ev.text, ev.reply_to))
-            self._auto_deliver(ev.src, ev.mid, ev.group_id)
-        elif isinstance(ev, GroupMessage):
-            gid = ev.group_id.hex()
-            if any(g["id"] == gid for g in self._chat.state.snapshot()["groups"]):
-                self._add("g:" + gid, ev.src.raw.hex(),
+        if isinstance(ev, (TextMessage, GroupMessage)):
+            conv = self._conv_of(ev)
+            if conv is not None and self._is_new(ev, conv):
+                self._add(conv, ev.src.raw.hex(),
                           self._text_rec(ev.mid, ev.text, ev.reply_to))
+                self._acknowledge(ev.src, ev.mid, ev.group_id)
         elif isinstance(ev, FileReceived):
-            conv = ("g:" + ev.group_id.hex()) if ev.group_id else ev.src.raw.hex()
-            self._cache_file(ev.mid.hex(), ev.name, ev.data)
-            self._add(conv, ev.src.raw.hex(), self._file_rec(ev.mid, ev.name, len(ev.data), ev.reply_to))
-            self._auto_deliver(ev.src, ev.mid, ev.group_id)
+            conv = self._conv_of(ev)
+            if conv is not None and self._is_new(ev, conv):
+                self._cache_file(ev.mid.hex(), ev.name, ev.data)
+                rec = self._file_rec(ev.mid, ev.name, len(ev.data), ev.reply_to)
+                rec["available"] = ev.mid.hex() in self._files
+                self._add(conv, ev.src.raw.hex(), rec)
+                self._acknowledge(ev.src, ev.mid, ev.group_id)
         elif isinstance(ev, FileFailed):
             if ev.outgoing:
                 self._apply_file_failed(ev.src.raw.hex(), ev.mid.hex(), ev.reason)
-            else:
-                rec = self._file_rec(ev.mid, ev.name, ev.size, ev.reply_to)
-                # Nothing to preview or to play: whatever it was, it is not here.
-                rec.update(kind="file", available=False, failed=ev.reason)
-                rec.pop("duration_ms", None)
-                self._add(ev.src.raw.hex(), ev.src.raw.hex(), rec)
+                return
+            conv = self._conv_of(ev)
+            if conv is None or ev.mid.hex() in self._by_mid:
+                return              # it did arrive, or it was already said
+            rec = self._file_rec(ev.mid, ev.name, ev.size, ev.reply_to)
+            # Nothing to preview or to play: whatever it was, it is not here.
+            rec.update(kind="file", available=False, failed=ev.reason)
+            rec.pop("duration_ms", None)
+            self._add(conv, ev.src.raw.hex(), rec)
         elif isinstance(ev, Edited):
             self._apply_edit(ev.src.raw.hex(), ev.mid.hex(), ev.text)
         elif isinstance(ev, Deleted):
@@ -348,13 +364,56 @@ class ChatBridge:
         elif isinstance(ev, Reaction):
             self._apply_reaction(ev.src.raw.hex(), ev.mid.hex(), ev.emoji)
         elif isinstance(ev, Receipt):
-            self._apply_receipt(ev.kind, ev.mids)
+            self._apply_receipt(ev.src.raw.hex(), ev.kind, ev.mids)
         elif isinstance(ev, Typing):
-            conv = ("g:" + ev.group_id.hex()) if ev.group_id else ev.src.raw.hex()
+            conv = self._conv_of(ev)
+            if conv is None:
+                return
+            now = time.time()
+            for quiet in [c for c, (_, until) in self._typing.items() if until <= now]:
+                del self._typing[quiet]
             if ev.active:
-                self._typing[conv] = (ev.src.raw.hex(), time.time() + _TYPING_TTL)
+                self._typing[conv] = (ev.src.raw.hex(), now + _TYPING_TTL)
             else:
                 self._typing.pop(conv, None)
+
+    def _conv_of(self, ev) -> str | None:
+        """The conversation an event belongs to; ``None`` when it names a group
+        its sender is not in."""
+        if not ev.group_id:
+            return ev.src.raw.hex()
+        conv = "g:" + ev.group_id.hex()
+        return conv if self._takes_part(ev.src.raw.hex(), conv) else None
+
+    def _takes_part(self, src_hex: str, conv: str) -> bool:
+        """Is this peer one of the people ``conv`` is with?"""
+        if conv.startswith("g:"):
+            return self._chat.state.in_group(conv[2:], src_hex)
+        return conv == src_hex
+
+    def _is_new(self, ev, conv: str) -> bool:
+        """Whether a message may be added under the id it brought.
+
+        An id already held keeps its message: a second one under it would take
+        over the edits, receipts and file of the first. The same person sending
+        the same message again did not hear that it arrived, so they are told;
+        and a file that failed the first time is taken the second."""
+        held = self._by_mid.get(ev.mid.hex())
+        if held is None:
+            return True
+        if held["src"] != ev.src.raw.hex() or held["conv"] != conv:
+            return False
+        if (isinstance(ev, FileReceived) and held.get("failed")
+                and not held.get("deleted")):
+            self._cache_file(ev.mid.hex(), ev.name, ev.data)
+            again = self._file_rec(ev.mid, ev.name, len(ev.data), ev.reply_to)
+            again.pop("reactions")
+            held.update(again, available=ev.mid.hex() in self._files)
+            held.pop("failed")
+            self._touch(held)
+            self._persist_locked()
+        self._acknowledge(ev.src, ev.mid, ev.group_id)
+        return False
 
     def _text_rec(self, mid: bytes, text: str, reply: bytes | None) -> dict:
         return {"mid": mid.hex(), "kind": "text", "text": text,
@@ -370,12 +429,26 @@ class ChatBridge:
             rec["duration_ms"] = length
         return rec
 
-    def _auto_deliver(self, src: NodeID, mid: bytes, group_id) -> None:
-        # Acknowledge receipt of a 1:1 message so the sender sees a delivered tick.
-        if group_id is not None or self._loop is None:
+    def _acknowledge(self, src: NodeID, mid: bytes, group_id: bytes | None) -> None:
+        """Let the sender's side say "delivered"."""
+        if self._loop is None or not mid:
             return
-        asyncio.ensure_future(self._safe(self._chat.send_receipt(src, _DELIVERED, [mid])),
-                              loop=self._loop)
+        self._acks.setdefault(src.raw, {}).setdefault(group_id, []).append(mid)
+        if src.raw not in self._acking:
+            self._acking[src.raw] = asyncio.ensure_future(
+                self._send_acks(src), loop=self._loop)
+
+    async def _send_acks(self, src: NodeID) -> None:
+        try:
+            while src.raw in self._acks:
+                for group_id, mids in self._acks.pop(src.raw).items():
+                    for i in range(0, len(mids), _MAX_RECEIPT_IDS):
+                        await self._safe(self._chat.send_receipt(
+                            src, _DELIVERED, mids[i:i + _MAX_RECEIPT_IDS],
+                            group_id=group_id))
+                await asyncio.sleep(_ACK_EVERY)
+        finally:
+            self._acking.pop(src.raw, None)
 
     # -- operations that outran the message they name ---------------------
     #
@@ -428,6 +501,9 @@ class ChatBridge:
             rec["deleted"] = True
             rec["text"] = ""
             rec["reactions"] = {}
+            self._drop_file(mid_hex)
+            if "size" in rec:
+                rec["available"] = False
             self._touch(rec)
             self._persist_locked()
 
@@ -436,6 +512,9 @@ class ChatBridge:
         if rec is None:
             return self._park(
                 mid_hex, lambda: self._apply_reaction(reactor_hex, mid_hex, emoji))
+        if (reactor_hex not in ("me", self.me)
+                and not self._takes_part(reactor_hex, rec["conv"])) or rec.get("deleted"):
+            return
         reactions = rec.setdefault("reactions", {})
         for e in list(reactions):                        # one reaction per person
             reactions[e] = [r for r in reactions[e] if r != reactor_hex]
@@ -456,20 +535,25 @@ class ChatBridge:
             return
         if rec.get("status") not in ("sending", "sent"):
             return
-        if all(n.raw.hex() != src_hex for n in self._targets(rec["conv"])):
+        if not self._takes_part(src_hex, rec["conv"]):
             return
         rec["status"] = "failed"
         rec["failed"] = reason
         self._touch(rec)
         self._persist_locked()
 
-    def _apply_receipt(self, kind: int, mids: list) -> None:
+    def _apply_receipt(self, src_hex: str, kind: int, mids: list) -> None:
+        """Somebody says they have, or read, messages of ours. Believed only
+        from somebody they were sent to; in a group, one member is enough."""
         rank = {"sent": 0, "delivered": 1, "read": 2}
         new = "read" if kind == _READ else "delivered"
         changed = False
         for m in mids:
             rec = self._by_mid.get(m.hex())
-            if rec is not None and rec["src"] == "me":
+            if rec is None and len(self._leaving.get(m.hex(), "x" * 8)) < 8:
+                self._leaving[m.hex()].append((src_hex, kind))
+            if (rec is not None and rec["src"] == "me"
+                    and self._takes_part(src_hex, rec["conv"])):
                 if rank.get(rec.get("status", "sent"), 0) < rank[new]:
                     rec["status"] = new
                     rec.pop("failed", None)
@@ -492,6 +576,19 @@ class ChatBridge:
         except Exception:
             pass
 
+    async def _to_each(self, targets: list, send) -> None:
+        """Send to everybody a message is for. One that fails does not keep it
+        from the others; when none was taken, the failure is the caller's."""
+        failure, taken = None, 0
+        for target in targets:
+            try:
+                await send(target)
+                taken += 1
+            except Exception as exc:
+                failure = exc
+        if failure is not None and not taken:
+            raise failure
+
     def _resolve_peer(self, peer_hex: str | None) -> NodeID:
         if peer_hex:
             return NodeID(bytes.fromhex(peer_hex))
@@ -510,24 +607,33 @@ class ChatBridge:
         return [NodeID(bytes.fromhex(conv))]
 
     def send_text(self, peer_hex: str | None, text: str, reply: str | None = None) -> None:
+        if len(text.encode("utf-8", "surrogatepass")) > _MAX_TEXT:
+            # It would travel cut short, and be shown whole here.
+            raise ValueError("message too long")
         conv = ("g:" + peer_hex[2:]) if (peer_hex or "").startswith("g:") else \
                (peer_hex or (self._peer.raw.hex() if self._peer else ""))
         reply_b = bytes.fromhex(reply) if reply else None
         gid = self._group_id(conv)
-        if gid is not None:
-            mid = self._run(self._chat.send_group_text(gid, text, reply_to=reply_b))
-        else:
+        if gid is None:
             peer = self._resolve_peer(peer_hex)
             conv = peer.raw.hex()
-            mid = self._run(self._chat.send_text(peer, text, reply_to=reply_b))
+        mid = new_mid()
         with self._lock:
-            rec = self._text_rec(mid, text, reply_b)
-            rec["status"] = "sent"
-            self._add(conv, "me", rec)
-
-    # kept for API compatibility; groups now go through send_text with "g:" conv
-    def send_group(self, group_id_hex: str, text: str) -> None:
-        self.send_text("g:" + group_id_hex, text)
+            early = self._leaving[mid.hex()] = []
+        try:
+            if gid is not None:
+                self._run(self._chat.send_group_text(gid, text, reply_to=reply_b, mid=mid))
+            else:
+                self._run(self._chat.send_text(peer, text, reply_to=reply_b, mid=mid))
+            with self._lock:
+                rec = self._text_rec(mid, text, reply_b)
+                rec["status"] = "sent"
+                self._add(conv, "me", rec)
+                for src_hex, kind in early:
+                    self._apply_receipt(src_hex, kind, [mid])
+        finally:
+            with self._lock:
+                self._leaving.pop(mid.hex(), None)
 
     def send_file(self, peer_hex: str | None, name: str, data: bytes,
                   reply: str | None = None) -> None:
@@ -551,19 +657,26 @@ class ChatBridge:
             self._cache_file(mid.hex(), name, data)
             rec = self._file_rec(mid, name, len(data), reply_b)
             rec["status"] = "sending"
+            rec["available"] = mid.hex() in self._files
             self._add(conv, "me", rec)
-            sending = asyncio.run_coroutine_threadsafe(
-                self._deliver_file(targets, mid, name, data, reply_b), self._loop)
-            self._sending.add(sending)
+            self._start_file(targets, mid, name, data, reply_b, self._group_id(conv))
+
+    def _start_file(self, targets: list, mid: bytes, name: str, data: bytes,
+                    reply: bytes | None, group_id: bytes | None) -> None:
+        sending = asyncio.run_coroutine_threadsafe(
+            self._deliver_file(targets, mid, name, data, reply, group_id), self._loop)
+        self._sending.add(sending)
         sending.add_done_callback(self._sending.discard)
 
     async def _deliver_file(self, targets: list, mid: bytes, name: str,
-                            data: bytes, reply: bytes | None) -> None:
+                            data: bytes, reply: bytes | None,
+                            group_id: bytes | None) -> None:
         """Send one file to everybody it is for, and write down how it went."""
         reason, taken = None, 0
         for target in targets:
             try:
-                await self._chat.send_file(target, name, data, reply_to=reply, mid=mid)
+                await self._chat.send_file(target, name, data, reply_to=reply, mid=mid,
+                                           group_id=group_id)
                 taken += 1
             except FileNotReceived as exc:
                 reason = exc.reason
@@ -586,14 +699,31 @@ class ChatBridge:
             self._persist_locked()
 
     def edit_message(self, conv: str, mid: str, text: str) -> bool:
+        """Change a message of ours. Given back the text it already has, one
+        that nobody confirmed, or that failed, is sent again instead — under
+        the same id, so whoever has it already keeps one."""
+        if not isinstance(text, str):
+            return False
         with self._lock:
             rec = self._by_mid.get(mid)
-            if rec is None or rec["src"] != "me" or rec.get("kind") != "text":
+            if rec is None or rec["src"] != "me" or rec.get("deleted"):
                 return False
+            if text == (rec.get("text") or ""):
+                if rec.get("status") not in ("sent", "failed"):
+                    return False
+                again = dict(rec)
+            elif (rec.get("kind") != "text" or not text
+                  or len(text.encode("utf-8", "surrogatepass")) > _MAX_TEXT):
+                return False
+            else:
+                again = None
+            conv = rec["conv"]
+        if again is not None:
+            return self._send_again(again)
         mid_b = bytes.fromhex(mid)
         gid = self._group_id(conv)
-        for t in self._targets(conv):
-            self._run(self._chat.send_edit(t, mid_b, text, group_id=gid))
+        self._run(self._to_each(self._targets(conv), lambda target:
+                  self._chat.send_edit(target, mid_b, text, group_id=gid)))
         with self._lock:
             rec = self._by_mid.get(mid)
             if rec is not None:
@@ -601,6 +731,43 @@ class ChatBridge:
                 rec["edited"] = True
                 self._touch(rec)
                 self._persist_locked()
+        return True
+
+    def _send_again(self, rec: dict) -> bool:
+        conv, mid = rec["conv"], bytes.fromhex(rec["mid"])
+        reply = bytes.fromhex(rec["reply"]) if rec.get("reply") else None
+        gid = self._group_id(conv)
+        targets = self._targets(conv)
+        is_file = "size" in rec
+        with self._lock:
+            held = self._by_mid.get(rec["mid"])
+            kept = self._files.get(rec["mid"]) if is_file else None
+            if held is None or self._loop is None or (is_file and (
+                    kept is None or len(self._sending) >= _SENDING_MAX)):
+                return False
+            held["status"] = "sending" if is_file else "sent"
+            # When it was last tried: a page counts the silence from here.
+            held["tried"] = time.time()
+            held.pop("failed", None)
+            self._touch(held)
+            self._persist_locked()
+            if is_file:
+                self._start_file(targets, mid, kept[0], kept[1], reply, gid)
+                return True
+        try:
+            if gid is not None:
+                self._run(self._chat.send_group_text(gid, rec["text"], reply_to=reply,
+                                                     mid=mid))
+            else:
+                self._run(self._chat.send_text(NodeID(bytes.fromhex(conv)), rec["text"],
+                                               reply_to=reply, mid=mid))
+        except Exception:
+            with self._lock:
+                if held.get("status") == "sent":
+                    held.update(status="failed", failed=FAILED_UNSENT)
+                    self._touch(held)
+                    self._persist_locked()
+            return False
         return True
 
     def delete_conversation(self, conv: str) -> bool:
@@ -623,9 +790,7 @@ class ChatBridge:
                 self._messages, self._by_mid, self._unread = before
                 return False
             for m in gone:
-                blob = self._files.pop(m.get("mid"), None)
-                if blob is not None:
-                    self._files_bytes -= len(blob[1])
+                self._drop_file(m.get("mid"))
             self._typing.pop(conv, None)
             self._version += 1
             self._dropped[conv] = self._version
@@ -656,10 +821,12 @@ class ChatBridge:
             rec = self._by_mid.get(mid)
             if rec is None or rec["src"] != "me":
                 return False
+            conv = rec["conv"]
         mid_b = bytes.fromhex(mid)
         gid = self._group_id(conv)
-        for t in self._targets(conv):
-            self._run(self._chat.send_delete(t, mid_b, group_id=gid))
+        self._chat.forget_sent(mid_b)
+        self._run(self._to_each(self._targets(conv), lambda target:
+                  self._chat.send_delete(target, mid_b, group_id=gid)))
         with self._lock:
             self._apply_delete("me", mid)
         return True
@@ -668,41 +835,48 @@ class ChatBridge:
         me = self.me or "me"
         with self._lock:
             rec = self._by_mid.get(mid)
-            if rec is None:
+            if rec is None or rec.get("deleted"):
                 return False
+            conv = rec["conv"]
             # Toggle: clicking my current reaction clears it.
             mine = next((e for e, rs in rec.get("reactions", {}).items() if me in rs), None)
             send_emoji = "" if mine == emoji else emoji
         mid_b = bytes.fromhex(mid)
         gid = self._group_id(conv)
-        for t in self._targets(conv):
-            self._run(self._chat.send_reaction(t, mid_b, send_emoji, group_id=gid))
+        self._run(self._to_each(self._targets(conv), lambda target:
+                  self._chat.send_reaction(target, mid_b, send_emoji, group_id=gid)))
         with self._lock:
             self._apply_reaction(me, mid, send_emoji)
         return True
 
     def mark_read(self, conv: str) -> None:
+        """What this conversation holds has been read: say so to whoever wrote
+        it, once for each message (``acked``)."""
+        by_author: dict[str, list] = {}
         with self._lock:
-            self._unread[conv] = 0
-            mids = [bytes.fromhex(m["mid"]) for m in self._messages
-                    if m["conv"] == conv and m["src"] != "me" and m.get("mid")]
+            for m in self._messages:
+                if (m["conv"] == conv and m["src"] != "me" and m.get("mid")
+                        and not m.get("acked")):
+                    m["acked"] = True
+                    by_author.setdefault(m["src"], []).append(bytes.fromhex(m["mid"]))
+            if not by_author and not self._unread.get(conv):
+                return
+            self._unread.pop(conv, None)
             self._persist_locked()
-        if not mids:
-            return
         gid = self._group_id(conv)
-        for t in self._targets(conv):
-            try:
-                self._run(self._chat.send_receipt(t, _READ, mids, group_id=gid))
-            except Exception:
-                pass
+
+        async def tell():
+            for author, mids in by_author.items():
+                # The newest, when a history from before `acked` has more.
+                await self._safe(self._chat.send_receipt(
+                    NodeID(bytes.fromhex(author)), _READ, mids[-_MAX_RECEIPT_IDS:],
+                    group_id=gid))
+        self._run(tell())
 
     def set_typing(self, conv: str, active: bool) -> None:
         gid = self._group_id(conv)
-        for t in self._targets(conv):
-            try:
-                self._run(self._chat.send_typing(t, active, group_id=gid))
-            except Exception:
-                pass
+        self._run(self._safe(self._to_each(self._targets(conv), lambda target:
+                  self._chat.send_typing(target, active, group_id=gid))))
 
     def get_file(self, mid: str) -> tuple | None:
         with self._lock:
@@ -874,7 +1048,11 @@ class ChatBridge:
         state = self._chat.state.snapshot()
         now = time.time()
         with self._lock:
-            msgs = [m for m in self._messages if m.get("seq", 0) > since]
+            # Copies: this is written out on another thread, while the loop goes
+            # on changing the records.
+            msgs = [{**m, "reactions": {e: list(who) for e, who in
+                                        (m.get("reactions") or {}).items()}}
+                    for m in self._messages if m.get("seq", 0) > since]
             typing = {c: s for c, (s, exp) in self._typing.items() if exp > now}
             sections = {
                 "peer": self._peer.raw.hex() if self._peer else None,
@@ -882,6 +1060,7 @@ class ChatBridge:
                 "pseudo": state["pseudo"],
                 "bio": state.get("bio", ""),
                 "has_avatar": state.get("has_avatar", False),
+                "avatar_rev": state.get("avatar_rev", ""),
                 "contacts": state["contacts"],
                 "contacts_access": access,
                 "known": state["known"],
@@ -897,229 +1076,3 @@ class ChatBridge:
                 "messages": msgs,
                 "dropped": {c: v for c, v in self._dropped.items() if v > since},
             })
-
-
-class ChatWebServer:
-    """Standalone chat web UI: its own threaded HTTP server on its own port and
-    bearer token, wrapping a :class:`ChatBridge`. The node console hosts the same
-    bridge in-process instead (see :mod:`src.webconsole`)."""
-
-    def __init__(self, chat_app, *, host: str = "127.0.0.1", port: int = 0,
-                 token: str | None = None, peer: NodeID | None = None) -> None:
-        self.host = host
-        self.port = port
-        self.token = token or secrets.token_urlsafe(18)
-        self._token_bytes = self.token.encode("utf-8")
-        self.bridge = ChatBridge(chat_app, peer=peer)
-        self._server: HardenedServer | None = None
-        self._thread: threading.Thread | None = None
-
-    # -- lifecycle --------------------------------------------------------
-
-    def start(self, loop: asyncio.AbstractEventLoop | None = None) -> None:
-        self.bridge.start(loop or asyncio.get_event_loop())
-        self._server = HardenedServer((self.host, self.port), _make_handler(self))
-        self.port = self._server.server_address[1]
-        # Poll the shutdown flag tightly (stdlib default is 0.5s) so stop()
-        # returns near-instantly instead of blocking up to half a second.
-        self._thread = threading.Thread(
-            target=lambda: self._server.serve_forever(poll_interval=0.02),
-            name="nmesh-chat-web", daemon=True)
-        self._thread.start()
-
-    def stop(self) -> None:
-        self.bridge.stop()
-        if self._server is not None:
-            self._server.shutdown()
-            self._server.server_close()
-            self._server = None
-        if self._thread is not None:
-            self._thread.join(timeout=5.0)
-            self._thread = None
-
-    @property
-    def url(self) -> str:
-        return f"http://{self.host}:{self.port}/"
-
-    # -- thin delegates the request handler drives ------------------------
-
-    def send_text(self, peer_hex: str | None, text: str) -> None:
-        self.bridge.send_text(peer_hex, text)
-
-    def snapshot(self, since: int, *, have=None, proto: int = 1) -> dict:
-        return self.bridge.snapshot(since, have=have, proto=proto)
-
-
-def _make_handler(server: "ChatWebServer"):
-    class Handler(BaseHTTPRequestHandler):
-        protocol_version = "HTTP/1.1"
-        timeout = CONNECTION_TIMEOUT
-        server_version = "nmesh-chat"
-        sys_version = ""
-
-        def log_message(self, *a):
-            pass
-
-        def _send(self, code, ctype, body: bytes):
-            self.send_response(code)
-            self.send_header("Content-Type", ctype)
-            self.send_header("Content-Length", str(len(body)))
-            for k, v in SECURITY_HEADERS.items():
-                self.send_header(k, v)
-            self.end_headers()
-            if self.command != "HEAD":
-                self.wfile.write(body)
-
-        def _json(self, code, obj):
-            self._send(code, "application/json; charset=utf-8",
-                       json.dumps(obj).encode("utf-8"))
-
-        def _authed(self) -> bool:
-            auth = self.headers.get("Authorization", "")
-            return (auth.startswith("Bearer ")
-                    and hmac.compare_digest(auth[7:].encode("utf-8"), server._token_bytes))
-
-        def _read_body(self) -> bytes | None:
-            try:
-                length = int(self.headers.get("Content-Length", 0))
-            except ValueError:
-                self.close_connection = True
-                return None
-            if length < 0 or length > _MAX_BODY:
-                self.close_connection = True
-                return None
-            return self.rfile.read(length) if length else b""
-
-        def do_GET(self):
-            path = urlparse(self.path).path
-            if path in _ASSETS:
-                ctype, text = _ASSETS[path]
-                self._send(200, ctype, text.encode("utf-8"))
-                return
-            if path == "/api/messages":
-                if not self._authed():
-                    self._json(401, {"error": "unauthorized"})
-                    return
-                query = parse_qs(urlparse(self.path).query)
-                try:
-                    since = int(query.get("since", ["0"])[0])
-                except ValueError:
-                    since = 0
-                self._json(200, server.snapshot(
-                    since, have=(query.get("have") or [""])[0],
-                    proto=console_feed.clean_proto((query.get("proto") or [0])[0])))
-                return
-            self._json(404, {"error": "not found"})
-
-        def do_HEAD(self):
-            self.do_GET()
-
-        def do_POST(self):
-            path = urlparse(self.path).path
-            body = self._read_body()
-            if body is None:
-                self._json(413, {"error": "body too large"})
-                return
-            if path == "/api/send":
-                if not self._authed():
-                    self._json(401, {"error": "unauthorized"})
-                    return
-                try:
-                    data = json.loads(body.decode("utf-8"))
-                    text = data.get("text", "")
-                    if not isinstance(text, str) or not text:
-                        raise ValueError("text required")
-                    server.send_text(data.get("peer"), text)
-                    self._json(200, {"ok": True})
-                except Exception as exc:
-                    self._json(400, {"ok": False, "error": str(exc)[:200]})
-                return
-            self._json(404, {"error": "not found"})
-
-    return Handler
-
-
-# ---------------------------------------------------------------------------
-# Embedded UI (self-contained, same-origin, strict CSP)
-# ---------------------------------------------------------------------------
-
-_HTML = """<!doctype html><html lang="en"><head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>NMesh Chat</title><link rel="stylesheet" href="/chat.css"></head><body>
-<div id="login" class="center"><form id="login-form" class="card">
-<h1>NMesh<span>chat</span></h1>
-<input id="token" type="password" placeholder="Chat token" autofocus>
-<button type="submit">Enter</button><div id="err" class="err"></div></form></div>
-<div id="app" class="hidden">
-<header><b>NMesh<span>chat</span></b><span id="peer" class="muted mono"></span></header>
-<div id="log"></div>
-<form id="send-form"><input id="peer-in" class="mono" placeholder="peer id (hex, optional if preset)">
-<input id="msg" placeholder="type a message…" autocomplete="off"><button>Send</button></form>
-</div><script src="/chat.js"></script></body></html>"""
-
-_CSS = """
-:root{--bg:#0e1116;--card:#171b22;--line:#242a33;--fg:#e6e9ef;--muted:#8b93a1;--accent:#4da3ff;--bad:#f85149}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);
-font:14px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
-.hidden{display:none!important}.mono{font-family:ui-monospace,Menlo,monospace}.muted{color:var(--muted)}
-.err{color:var(--bad);min-height:1.2em;margin-top:8px}
-.center{display:flex;min-height:100vh;align-items:center;justify-content:center}
-.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px;width:320px;text-align:center}
-h1{margin:0 0 12px}h1 span,header span{color:var(--accent);margin-left:5px}
-input,button{font:inherit}input{width:100%;background:#0e1116;border:1px solid var(--line);
-color:var(--fg);border-radius:8px;padding:9px 11px;margin-top:8px}
-button{background:var(--accent);color:#04122a;border:0;border-radius:8px;padding:9px 14px;font-weight:600;cursor:pointer}
-#app{max-width:760px;margin:0 auto;height:100vh;display:flex;flex-direction:column;padding:12px}
-header{display:flex;gap:10px;align-items:center;padding:8px 4px;border-bottom:1px solid var(--line)}
-#log{flex:1;overflow-y:auto;padding:12px 4px;display:flex;flex-direction:column;gap:8px}
-.bubble{max-width:75%;padding:8px 12px;border-radius:12px;background:var(--card);border:1px solid var(--line)}
-.me{align-self:flex-end;background:#123;border-color:#245}
-.who{font-size:11px;color:var(--muted);margin-bottom:2px}
-#send-form{display:flex;gap:8px;padding-top:8px}#send-form #msg{flex:1;margin:0}
-#peer-in{width:auto;flex:0 0 200px;margin:0}
-"""
-
-_JS = r"""
-let TOKEN=null, cursor=0;
-const $=(id)=>document.getElementById(id);
-async function api(path, method="GET", body){
-  const h={Authorization:"Bearer "+TOKEN}; if(body)h["Content-Type"]="application/json";
-  const r=await fetch(path,{method,headers:h,body:body?JSON.stringify(body):undefined});
-  if(r.status===401){logout();throw new Error("unauth");} return r;
-}
-function logout(){TOKEN=null;$("app").classList.add("hidden");$("login").classList.remove("hidden");}
-$("login-form").addEventListener("submit",async(e)=>{
-  e.preventDefault(); TOKEN=$("token").value; $("err").textContent="";
-  try{ const r=await fetch("/api/messages?since=0",{headers:{Authorization:"Bearer "+TOKEN}});
-    if(!r.ok){$("err").textContent="invalid token";return;}
-    $("token").value=""; $("login").classList.add("hidden"); $("app").classList.remove("hidden");
-    const s=await r.json(); if(s.peer)$("peer").textContent="peer "+s.peer.slice(0,12)+"…";
-    render(s.messages); cursor=s.cursor; setInterval(poll,1000);
-  }catch(_){$("err").textContent="error";}
-});
-async function poll(){ try{ const s=await(await api("/api/messages?since="+cursor)).json();
-  render(s.messages); if(s.cursor)cursor=s.cursor; }catch(_){}}
-function render(msgs){ const log=$("log");
-  for(const m of msgs){ const d=document.createElement("div");
-    d.className="bubble"+(m.src==="me"?" me":"");
-    const who=m.src==="me"?"you":m.src.slice(0,12)+"…";
-    let txt = m.type==="file" ? (m.name+" — "+m.size+" B") : m.text;
-    d.innerHTML='<div class="who"></div><div class="body"></div>';
-    d.querySelector(".who").textContent=who; d.querySelector(".body").textContent=txt;
-    log.appendChild(d);
-  } if(msgs.length)log.scrollTop=log.scrollHeight;
-}
-$("send-form").addEventListener("submit",async(e)=>{
-  e.preventDefault(); const text=$("msg").value; if(!text)return;
-  const peer=$("peer-in").value.trim()||undefined;
-  try{ const r=await api("/api/send","POST",{text,peer});
-    if(r.ok){$("msg").value="";} else {const j=await r.json();alert("send failed: "+(j.error||""));}
-  }catch(_){}
-});
-"""
-
-_ASSETS = {
-    "/": ("text/html; charset=utf-8", _HTML),
-    "/chat.css": ("text/css; charset=utf-8", _CSS),
-    "/chat.js": ("application/javascript; charset=utf-8", _JS),
-}

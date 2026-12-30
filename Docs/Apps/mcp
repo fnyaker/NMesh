@@ -4,12 +4,14 @@
 
 [Model Context Protocol](https://modelcontextprotocol.io) is how a model is given
 tools: a server lists them with a name, a description and a JSON schema, and answers
-calls to them. The MCP app is such a server for one NMesh node, and the point of it
-is what it does **not** contain: **there is no list of tools in it.**
+calls to them. The MCP app is such a server for one NMesh node. It holds no list of
+tools: they come from what the node can do and from what you allow.
 
-> **Off by default**, like fleet: it can drive the node. Enable it on *Apps →
-> Installed*, then grant it what it may read and do — its tools are generated from
-> that, and from nothing else.
+> **Off by default: it lets a program drive the node.** Enable it on the console's
+> **Apps** page, then **Permissions**: grant it what it may read and do, and nothing
+> more. Whoever holds its token can do all of that. `control.appweb` goes furthest —
+> conversations, and the machines Fleet manages, terminal included
+> ([`../AppPermissions/guide`](../AppPermissions/guide#apps-that-declare-nothing-their-pages-routes)).
 
 ## Where the tools come from
 
@@ -17,7 +19,7 @@ From **what the console's front end is sent**:
 
 | Source | Tool | What it is |
 |---|---|---|
-| `control.catalogue` | `node_state`, `trace_set`, `releases_install`… | every operation of the control plane — the console's own buttons |
+| `control.catalogue` | `node_state`, `trace_set`, `updates_install`… | every operation of the control plane — the console's own buttons |
 | `apps.catalogue` | `app_chat_peer`, `app_fleet_relation`… | the operations apps declare (an app's `api`) |
 | `web.routes` | `web_chat_post_send`, `web_fleet_post_shell`… | the routes an app's own page calls, for apps that declare nothing — read off the page's script bundle (`src/app_web.py`) |
 
@@ -25,7 +27,9 @@ A button the console grows is a tool the next time a client lists them. And the
 catalogue the server reads is **filtered by what the MCP app was granted**: an
 operation it may not call is not listed at all. Grant `readstate` and a model can
 look at everything and change nothing; add `control.diagnostics` and it can start
-the trace; add `control.appweb` and the chat and fleet page routes appear.
+the trace; add `control.appweb` and the routes of the chat, contacts and fleet pages appear —
+except the three that stay a person's: accepting an access request, changing what
+another node may do here, and installing on new machines.
 A `web_*` tool takes a `query` string, and a POST one a `body` object too; the
 server forwards `body` to `web.request` only when it is an object, because the
 declared argument is an optional mapping and a `null` there is refused.
@@ -33,7 +37,9 @@ declared argument is an optional mapping and a `null` there is refused.
 Two things are machinery rather than tools: listing (`control.*`) and jobs
 (`jobs.*`). An operation that runs as a job — an install, a lookup across the
 network — is one tool: the server starts the job and polls it to its end
-(`CALL_CEILING`, ten minutes), so the model sees one call and one answer.
+(`CALL_CEILING`, ten minutes), so the model sees one call and one answer. A job
+that outlasts that is not lost: the answer names it, and `jobs_poll` — the one
+operation of the two groups that is offered as a tool — says how it ended.
 
 Each tool carries its declaration as a JSON schema (a `choice` is an `enum`, a
 `count` has its `maximum`, a node id its pattern), whether it changes state
@@ -45,9 +51,10 @@ still checks every argument, exactly as it checks a page's.
 Like any app: through the data connector, under its **own app id and its own
 token**, with `CONTROL` frames — the internal API
 ([`../AppPermissions/guide`](../AppPermissions/guide)). Every call is answered, or
-refused, by the code a page meets. A refusal is a **tool result** the model reads
-(`isError: true`, "node.restart needs the control.node permission") rather than a
-protocol error: it can ask for the permission, or pick another tool.
+refused, by the code a page meets. A tool that is not granted is not listed, and
+calling it anyway is the protocol error `-32602`. A permission taken back while a
+client still has the tool gives a **tool result** the model reads (`isError: true`,
+"node.restart needs the control.node permission").
 
 Calls are logged by the node as the MCP app (`log`), one line per tool call with
 whether it was answered.
@@ -85,7 +92,8 @@ ask. Anything else is `-32601`.
 
 ## Connecting a client
 
-*Apps → Internal API → Show the client configuration* prints it, token included:
+*Advanced → Developer → Show the client configuration* prints it, token included.
+Keep it as you would a password:
 
 ```json
 {
@@ -109,7 +117,9 @@ NMESH_MCP_URL=http://127.0.0.1:8790/mcp NMESH_MCP_TOKEN=mcp-… \
 
 `NMESH_MCP_URL` must be an `http://` or `https://` address with a host; the
 bridge refuses anything else before reading a line, since the token goes
-wherever it points.
+wherever it points. For the same reason it uses no proxy, whatever
+`http_proxy` says — a proxy is handed the whole request, token included, even
+for this machine's own address — and follows no redirection.
 
 ## App API
 

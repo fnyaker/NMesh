@@ -10,6 +10,26 @@
     ]
   },
   {
+    "id": "held-reads-ceiling",
+    "what": "Every browser together may hold any number of the console's threads.",
+    "file": "src/webconsole.py",
+    "old": "            if (self._shell_holds >= _MAX_SHELL_HOLDS\n                    or mine",
+    "new": "            if (False\n                    or mine",
+    "tests": [
+      "tests/test_console_fleet.py::TestFleetRoutes::test_every_browser_together_has_a_ceiling_of_held_reads"
+    ]
+  },
+  {
+    "id": "session-token-constant-time",
+    "what": "A session token is compared with `!=`, which stops at the first wrong byte.",
+    "file": "src/webconsole.py",
+    "old": "if not hmac.compare_digest(stored, token.encode(\"utf-8\", \"replace\")):",
+    "new": "if stored != token.encode(\"utf-8\", \"replace\"):",
+    "tests": [
+      "tests/test_charter.py::TestASessionTokenIsASecret::test_the_constant_time_comparison_is_what_decides"
+    ]
+  },
+  {
     "id": "T9-sliding",
     "what": "Using a browser session no longer moves its end.",
     "file": "src/webconsole.py",
@@ -77,17 +97,6 @@
     "new": "    true \\\n",
     "tests": [
       "tests/test_liboqs_lock.py::TestTheBuildRefuses::test_an_archive_that_does_not_hash_to_the_lock"
-    ]
-  },
-  {
-    "id": "TA3",
-    "what": "An update installs whatever the release ships, data/ and .venv/ included.",
-    "file": "src/updater.py",
-    "old": "    incoming = [entry for entry in REPLACE_ENTRIES\n",
-    "new": "    incoming = [entry for entry in os.listdir(source)\n",
-    "tests": [
-      "tests/test_updater.py::TestApply::test_never_touches_state_or_the_virtualenv",
-      "tests/test_updater.py::TestApplyingVerifiedFiles::test_state_and_the_virtualenv_are_untouched"
     ]
   },
   {
@@ -271,16 +280,6 @@
     ]
   },
   {
-    "id": "S12-old-routes",
-    "what": "`manage` alone reaches the older routes that need `govern`.",
-    "file": "src/webconsole.py",
-    "old": "if path in _GOVERN_ROUTES and not control.reaches(",
-    "new": "if False and not control.reaches(",
-    "tests": [
-      "tests/test_console_origin.py"
-    ]
-  },
-  {
     "id": "S10-separator",
     "what": "A value holding a line separator is written to the configuration.",
     "file": "src/config.py",
@@ -288,6 +287,660 @@
     "new": "    if False:",
     "tests": [
       "tests/test_settings_rights.py"
+    ]
+  },
+  {
+    "id": "C13-streams",
+    "what": "One browser's tabs may hold every change stream again.",
+    "file": "src/webconsole.py",
+    "old": "                other.given_up = True\n",
+    "new": "                pass\n",
+    "tests": [
+      "tests/test_webconsole.py::TestTheChangeStream::test_one_browser_too_many_tabs_gives_up_its_oldest"
+    ]
+  },
+  {
+    "id": "C13-terminals",
+    "what": "One browser's terminals may hold every waiting read again.",
+    "file": "src/webconsole.py",
+    "old": "                    or mine >= _MAX_SHELL_HOLDS_PER_SESSION):",
+    "new": "                    ):",
+    "tests": [
+      "tests/test_webconsole.py::TestTheChangeStream::test_terminals_of_one_browser_leave_room_for_another"
+    ]
+  },
+  {
+    "id": "S24-head",
+    "what": "A request head may arrive one byte at a time for ever.",
+    "file": "src/http_server.py",
+    "old": "            if left <= 0:\n                raise TimeoutError(\"the request took too long to arrive\")\n            patience = left if patience is None else min(patience, left)\n",
+    "new": "",
+    "tests": [
+      "tests/test_http_server.py::TestAClientThatSpeaksSlowly::test_a_head_that_never_ends_is_let_go",
+      "tests/test_http_server.py::TestAClientThatSpeaksSlowly::test_a_body_under_the_slowest_link_is_let_go"
+    ]
+  },
+  {
+    "id": "S24-room",
+    "what": "A silent connection keeps its place against a new one.",
+    "file": "src/http_server.py",
+    "old": "            if now - since < IDLE_BEFORE_YIELD:\n                return None ",
+    "new": "            if True:\n                return None ",
+    "tests": [
+      "tests/test_http_server.py::TestRoomForTheNextOne::test_the_longest_silent_gives_its_place"
+    ]
+  },
+  {
+    "id": "S24-downloads",
+    "what": "Any number of apps may be brought into memory at once.",
+    "file": "src/webconsole.py",
+    "old": "_MAX_FETCHES = 2 ",
+    "new": "_MAX_FETCHES = 99 ",
+    "tests": [
+      "tests/test_webconsole.py::TestApps::test_downloads_at_once_are_few"
+    ]
+  },
+  {
+    "id": "S24-download-size",
+    "what": "An app of any size is encoded whole into one answer.",
+    "file": "src/webconsole.py",
+    "old": "            if sum(map(len, files.values())) > _MAX_DOWNLOAD:",
+    "new": "            if False:",
+    "tests": [
+      "tests/test_webconsole.py::TestApps::test_one_too_big_for_a_page_is_said_to_be"
+    ]
+  },
+  {
+    "id": "C10-discard",
+    "what": "A refused upload is cut off instead of answered.",
+    "file": "src/webconsole.py",
+    "old": "            self.wfile.flush()\n            self.discard_body()\n",
+    "new": "            self.wfile.flush()\n",
+    "tests": [
+      "tests/test_webconsole.py::TestHardening::test_a_whole_file_too_big_still_hears_why"
+    ]
+  },
+  {
+    "id": "C10-noted",
+    "what": "A failure is answered and written down nowhere.",
+    "file": "src/control/causes.py",
+    "old": "    cause = cause_of(exc)\n    faults.note(where, exc)\n",
+    "new": "    cause = cause_of(exc)\n",
+    "tests": [
+      "tests/test_causes.py::TestTheControlPlane::test_a_modules_failure_is_explained_and_noted",
+      "tests/test_causes.py::TestTheConsole::test_a_500_says_why_and_is_written_down"
+    ]
+  },
+  {
+    "id": "stale-tab",
+    "what": "A page may put back a setting that changed since it read it.",
+    "file": "src/control/modules/settings.py",
+    "old": "                moved = revisions.moved_since(revision, before, asked)\n",
+    "new": "                moved = []\n",
+    "tests": [
+      "tests/test_settings_in_force.py::TestTwoTabs::test_the_setting_that_moved_is_refused",
+      "tests/test_settings_in_force.py::TestTwoTabs::test_two_saves_at_once_cannot_both_be_current"
+    ]
+  },
+  {
+    "id": "stale-tab-old",
+    "what": "A page from before revisions may put every old value back.",
+    "file": "src/control/modules/settings.py",
+    "old": "            moved = self._replaced.put_back(sent, before, merged)\n",
+    "new": "            moved = []\n",
+    "tests": [
+      "tests/test_settings_in_force.py::TestAPageFromBeforeRevisions::test_its_whole_form_cannot_put_the_old_values_back",
+      "tests/test_settings_in_force.py::TestAPageFromBeforeRevisions::test_nor_after_a_change_made_outside_the_console"
+    ]
+  },
+  {
+    "id": "C14-fixed",
+    "what": "A setting the command line gives is accepted and changes nothing.",
+    "file": "src/control/modules/settings.py",
+    "old": "                asked.append(name)\n",
+    "new": "                pass\n",
+    "tests": [
+      "tests/test_settings_in_force.py::TestWhatTheCommandLineFixes::test_a_change_is_refused_with_the_reason"
+    ]
+  },
+  {
+    "id": "C14-clear-password",
+    "what": "The console may be opened to the network without TLS from its own form.",
+    "file": "src/control/modules/settings.py",
+    "old": "            and host not in _LOOPBACK):",
+    "new": "            and False):",
+    "tests": [
+      "tests/test_config_live.py"
+    ]
+  },
+  {
+    "id": "S24-serving",
+    "what": "A connection being served is closed for a new one, as if idle.",
+    "file": "src/http_server.py",
+    "old": "        with self._held_lock:\n            self._waiting.pop(connection, None)\n\n    def _yielding",
+    "new": "        pass\n\n    def _yielding",
+    "tests": [
+      "tests/test_http_server.py::TestRoomForTheNextOne::test_one_being_served_is_never_the_one_to_go"
+    ]
+  },
+  {
+    "id": "S24-slow-reader",
+    "what": "A client that sips at an answer holds its connection for ever.",
+    "file": "src/http_server.py",
+    "old": "                raise TimeoutError(\"the client reads too slowly\")\n",
+    "new": "                pass\n",
+    "tests": [
+      "tests/test_http_server.py::TestRoomForTheNextOne::test_an_answer_nobody_reads_is_given_up"
+    ]
+  },
+  {
+    "id": "C14-refused-live",
+    "what": "A setting the node refused is written down as if it ran.",
+    "file": "src/control/modules/settings.py",
+    "old": "                remember.pop(name, None)\n",
+    "new": "                pass\n",
+    "tests": [
+      "tests/test_settings_in_force.py::TestWhatTheNodeWillNotTake::test_it_is_not_remembered_as_if_it_ran"
+    ]
+  },
+  {
+    "id": "S67-plain",
+    "what": "A value another node's console answers with is drawn as markup on the machine sheet.",
+    "file": "src/webassets/nodeview.py",
+    "old": "value == null || typeof value === \"object\" ? \"—\" : String(value)",
+    "new": "value == null ? \"—\" : value",
+    "tests": [
+      "tests/test_people_pages.py::test_the_page[nothing_a_node_says_becomes_markup]"
+    ]
+  },
+  {
+    "id": "S70-sheet",
+    "what": "The machine sheet does not say that a stranger wears a contact's name.",
+    "file": "src/webassets/nodeview.py",
+    "old": "    if(extras.lookalike)\n",
+    "new": "    if(false)\n",
+    "tests": [
+      "tests/test_people_pages.py::test_the_page[a_stranger_wearing_a_contacts_name_is_marked]"
+    ]
+  },
+  {
+    "id": "S70-level",
+    "what": "Docker over a machine reads as less than full control of it.",
+    "file": "src/webassets/nodeview.py",
+    "old": "held.some((cap) => heavy.includes(cap) || !known(RIGHTS, cap)) ? \"full\"",
+    "new": "held.some((cap) => !known(RIGHTS, cap)) ? \"full\"",
+    "tests": [
+      "tests/test_people_pages.py::test_the_page[rights_read_as_the_level_they_amount_to]"
+    ]
+  },
+  {
+    "id": "B25-search",
+    "what": "A slow answer to an earlier word replaces the people found since.",
+    "file": "src/webassets/contacts.py",
+    "old": "  if($(\"people-q\").value.trim() !== q || !$(\"people\").open) return;\n",
+    "new": "",
+    "tests": [
+      "tests/test_people_pages.py::test_the_page[a_late_search_does_not_replace_the_later_one]"
+    ]
+  },
+  {
+    "id": "B32-conflict",
+    "what": "Two contents signed under one version are not drawn as a danger.",
+    "file": "src/webassets/packages.py",
+    "old": "    if(row.equivocated) said.push(",
+    "new": "    if(false) said.push(",
+    "tests": [
+      "tests/test_people_pages.py::test_the_page[two_contents_under_one_version_is_a_danger]"
+    ]
+  },
+  {
+    "id": "S68-repeat",
+    "what": "A program in the terminal repeats a character as many times as it says.",
+    "file": "src/webassets/terminal.py",
+    "old": "n < Math.min(first, this.cols); n++) this.put",
+    "new": "n < first; n++) this.put",
+    "tests": [
+      "tests/test_webassets.py"
+    ]
+  },
+  {
+    "id": "S68-paste-control",
+    "what": "Pasted text carries escapes, and the mark that ends its own bracket.",
+    "file": "src/webassets/terminal.py",
+    "old": "\n    .replace(/[\\x00-\\x08\\x0b\\x0c\\x0e-\\x1f\\x7f-\\x9f]/g, \"\")",
+    "new": "",
+    "tests": [
+      "tests/test_fleet_page.py"
+    ]
+  },
+  {
+    "id": "S68-paste-lines",
+    "what": "Several pasted lines run as commands with no question.",
+    "file": "src/webassets/terminal.py",
+    "old": "if(!bracketed() && text.includes(\"\\r\")){",
+    "new": "if(false){",
+    "tests": [
+      "tests/test_fleet_page.py"
+    ]
+  },
+  {
+    "id": "B11-port-address",
+    "what": "A port asked for on 127.0.0.1 is published on every address.",
+    "file": "src/webassets/fleet.py",
+    "old": "ports.push(address ? {host, container, proto, address} : {host, container, proto});",
+    "new": "ports.push({host, container, proto});",
+    "tests": [
+      "tests/test_fleet_page.py"
+    ]
+  },
+  {
+    "id": "B11-port-strict",
+    "what": "A port line that is not understood is left out, and the container started.",
+    "file": "src/webassets/fleet.py",
+    "old": "const wrong = bad.concat(read.bad, vars.bad);",
+    "new": "const wrong = read.bad.concat(vars.bad);",
+    "tests": [
+      "tests/test_fleet_page.py"
+    ]
+  },
+  {
+    "id": "SSH-key-agreed",
+    "what": "A password is sent to a machine whose key nobody recognised.",
+    "file": "src/webassets/fleet.py",
+    "old": "  if(!await agreeOnKeys(hosts)) return;\n",
+    "new": "",
+    "tests": [
+      "tests/test_fleet_page.py"
+    ]
+  },
+  {
+    "id": "stop-asks",
+    "what": "A container or a stack is stopped with no question.",
+    "file": "src/webassets/fleet.py",
+    "old": "  if(!await dockerAgreed(node, action, name, stack)) return;\n",
+    "new": "",
+    "tests": [
+      "tests/test_fleet_page.py"
+    ]
+  },
+  {
+    "id": "S67-count",
+    "what": "A count a driven node answers is written into the page as markup.",
+    "file": "src/webassets/console_diagnostics.py",
+    "old": "esc(row.packets)",
+    "new": "row.packets",
+    "tests": [
+      "tests/test_console_browser.py::test_driving_another_machine[hostile]"
+    ]
+  },
+  {
+    "id": "S67-value",
+    "what": "A value repainted in place is written as markup.",
+    "file": "src/webassets/ui.py",
+    "old": "if(slot.textContent !== shown) slot.textContent = shown;",
+    "new": "if(slot.textContent !== shown) slot.innerHTML = shown;",
+    "tests": [
+      "tests/test_console_browser.py::test_driving_another_machine[hostile]"
+    ]
+  },
+  {
+    "id": "S70-build",
+    "what": "The build of a driven node is taken for the build of this page.",
+    "file": "src/webassets/ui.py",
+    "old": "if((!CONTEXT.node || local(path)) && !this.agrees(data)) return null;",
+    "new": "if(!this.agrees(data)) return null;",
+    "tests": [
+      "tests/test_console_browser.py::test_driving_another_machine[build]"
+    ]
+  },
+  {
+    "id": "B8-renew",
+    "what": "A page that is not the console stays as it was when the driven node changes.",
+    "file": "src/webassets/ui.py",
+    "old": "    if(this.renew()) return;\n",
+    "new": "",
+    "tests": [
+      "tests/test_console_browser.py::test_driving_another_machine[build]"
+    ]
+  },
+  {
+    "id": "A14-typed",
+    "what": "What was typed for one node stays in the fields under the next one.",
+    "file": "src/webassets/console.py",
+    "old": "  forgetTyped();\n",
+    "new": "",
+    "tests": [
+      "tests/test_console_browser.py::test_driving_another_machine[left]"
+    ]
+  },
+  {
+    "id": "A14-question",
+    "what": "A yes given for one node is taken as a yes for the next.",
+    "file": "src/webassets/ui.py",
+    "old": "resolve(answer && CONTEXT.epoch === at);",
+    "new": "resolve(answer);",
+    "tests": [
+      "tests/test_console_browser.py::test_driving_another_machine[left]"
+    ]
+  },
+  {
+    "id": "A7-session",
+    "what": "This console's own session ending goes unsaid while another node is driven.",
+    "file": "src/webassets/channel.py",
+    "old": "if(response.status === 401){",
+    "new": "if(response.status === 401 && !CONTEXT.node){",
+    "tests": [
+      "tests/test_console_browser.py::test_driving_another_machine[small]"
+    ]
+  },
+  {
+    "id": "A7-conflict",
+    "what": "Any conflict a driven node answers ends the context.",
+    "file": "src/webassets/channel.py",
+    "old": "(reply.code === \"conflict\" && (reply.detail || {}).no_session)",
+    "new": "reply.code === \"conflict\"",
+    "tests": [
+      "tests/test_console_browser.py::test_driving_another_machine[refused]"
+    ]
+  },
+  {
+    "id": "C13-hidden",
+    "what": "A tab nobody looks at keeps its stream open.",
+    "file": "src/webassets/ui.py",
+    "old": "if(document.hidden){ this.close(); this.dropped = true; return; }",
+    "new": "if(document.hidden) return;",
+    "tests": [
+      "tests/test_console_browser.py::test_driving_another_machine[hidden]"
+    ]
+  },
+  {
+    "id": "A13-token",
+    "what": "The token of an app stays in the page after its window closed.",
+    "file": "src/webassets/console_apps.py",
+    "old": "addEventListener(\"close\"",
+    "new": "addEventListener(\"closed\"",
+    "tests": [
+      "tests/test_console_browser.py::test_driving_another_machine[small]"
+    ]
+  },
+  {
+    "id": "fleet-upload-overwrites-unasked",
+    "what": "A file on a machine is replaced though nobody agreed to it.",
+    "file": "src/webconsole.py",
+    "old": "overwrite=data.get(\"overwrite\") is True",
+    "new": "overwrite=True",
+    "tests": [
+      "tests/test_fleet_codes.py::TestTheRoutes"
+    ]
+  },
+  {
+    "id": "remote-session-of-another",
+    "what": "A browser is told it holds a session another one opened.",
+    "file": "src/webconsole.py",
+    "old": "fleet.remote_targets(self._session_token() or \"\")",
+    "new": "fleet.remote_targets()",
+    "tests": [
+      "tests/test_fleet_codes.py::TestTheRoutes"
+    ]
+  },
+  {
+    "id": "group-create-empties",
+    "what": "Naming a new group like an old one empties the old one.",
+    "file": "src/webconsole.py",
+    "old": "create=data.get(\"create\") is True",
+    "new": "create=False",
+    "tests": [
+      "tests/test_fleet_codes.py::TestTheRoutes"
+    ]
+  },
+  {
+    "id": "relay-loses-far-refusal",
+    "what": "What a driven node's plane refused with loses its details.",
+    "file": "src/webconsole.py",
+    "old": "if (note.get(\"v\") == control.frame.VERSION and note.get(\"ok\") is False",
+    "new": "if (False and note.get(\"ok\") is False",
+    "tests": [
+      "tests/test_fleet_codes.py::TestTheRelayIsAPipe"
+    ]
+  },
+  {
+    "id": "fleet-new-key-pinned-unasked",
+    "what": "A machine's changed key is taken without anybody having compared it.",
+    "file": "src/webassets/fleet.py",
+    "old": "  if(!agreed || HOSTS[index].ip !== shown.ip) return;",
+    "new": "  if(HOSTS[index].ip !== shown.ip) return;",
+    "tests": [
+      "tests/test_fleet_page.py"
+    ]
+  },
+  {
+    "id": "fleet-own-container-offered",
+    "what": "The page offers to stop the container the node itself runs in.",
+    "file": "src/webassets/fleet.py",
+    "old": "(entry.own === true ? row(\"logs\", \"\", \"fleet.logs\", \"ghost\")",
+    "new": "(false ? row(\"logs\", \"\", \"fleet.logs\", \"ghost\")",
+    "tests": [
+      "tests/test_fleet_page.py"
+    ]
+  },
+  {
+    "id": "fleet-stack-replaced-unasked",
+    "what": "A stack of the same name is replaced without a question.",
+    "file": "src/webassets/fleet.py",
+    "old": "    const problem = await send(false);",
+    "new": "    const problem = await send(true);",
+    "tests": [
+      "tests/test_fleet_page.py"
+    ]
+  },
+  {
+    "id": "rights-weight-unread",
+    "what": "A right that is worth the machine is shown as a small one.",
+    "file": "src/webassets/nodeview.py",
+    "old": "weighed.filter((entry) => entry.level === \"full\")",
+    "new": "weighed.filter((entry) => entry.level === \"whole\")",
+    "tests": [
+      "tests/test_fleet_page.py"
+    ]
+  },
+  {
+    "id": "said-foreign-app",
+    "what": "Somebody else's app called `chat` is presented in the words of the one that ships here.",
+    "file": "src/webassets/console_apps.py",
+    "old": "const ours = (view) => view.source === \"builtin\";",
+    "new": "const ours = (view) => true;",
+    "tests": [
+      "tests/test_console_browser.py::test_driving_another_machine"
+    ]
+  },
+  {
+    "id": "said-no-length",
+    "what": "A text of any length, written by a peer or an app, is matched against every sentence.",
+    "file": "src/control/said.py",
+    "old": " or len(text) > MAX_TEXT",
+    "new": "",
+    "tests": [
+      "tests/test_said.py"
+    ]
+  },
+  {
+    "id": "said-over-a-cause",
+    "what": "The cause a refusal was given by whoever refused is replaced by a guess from its words.",
+    "file": "src/control/said.py",
+    "old": "    if \"cause\" not in detail:",
+    "new": "    if True:",
+    "tests": [
+      "tests/test_said.py"
+    ]
+  },
+  {
+    "id": "said-half",
+    "what": "A refusal is half translated: the sentence it holds is left out without a word.",
+    "file": "src/webassets/ui.py",
+    "old": "      if(!values[name]) return \"\";",
+    "new": "",
+    "tests": [
+      "tests/test_console_browser.py::test_driving_another_machine"
+    ]
+  },
+  {
+    "id": "update-unnamed",
+    "what": "The question before an update names neither the version nor the machine.",
+    "file": "src/webassets/console_settings.py",
+    "old": "t(\"console.install_on_q\", {version, name: actingOn()}),\n      lines: [this.signers",
+    "new": "t(\"console.install_this_version\"),\n      lines: [this.signers",
+    "tests": [
+      "tests/test_console_browser.py::test_driving_another_machine"
+    ]
+  },
+  {
+    "id": "update-refused-as-done",
+    "what": "An update the machine refused is shown as one that is restarting it.",
+    "file": "src/webassets/console_settings.py",
+    "old": "    if(await runQuietly(\"updates.install\",",
+    "new": "    waitForReturn({});\n    if(await runQuietly(\"updates.install\",",
+    "tests": [
+      "tests/test_console_browser.py::test_driving_another_machine"
+    ]
+  },
+  {
+    "id": "update-back-unasked",
+    "what": "Going back to the previous version is one press, with no question.",
+    "file": "src/webassets/console_settings.py",
+    "old": "if(!doc || !doc.previous) return;\n    if(!await",
+    "new": "if(!doc || !doc.previous) return;\n    if(false && !await",
+    "tests": [
+      "tests/test_console_browser.py::test_driving_another_machine"
+    ]
+  },
+  {
+    "id": "update-unsigned-quiet",
+    "what": "A version nobody signed is installed without saying so in the question.",
+    "file": "src/webassets/console_settings.py",
+    "old": "              unsigned && t(\"console.update_install_unsigned\"),\n",
+    "new": "",
+    "tests": [
+      "tests/test_console_browser.py::test_driving_another_machine"
+    ]
+  },
+  {
+    "id": "update-old-machine",
+    "what": "A machine from before `updates` is asked what it cannot answer, and cannot be updated.",
+    "file": "src/webassets/console_settings.py",
+    "old": "    if(!CHANNEL.has(\"updates.status\")){ this.paintOld(); return; }\n",
+    "new": "",
+    "tests": [
+      "tests/test_console_browser.py::test_driving_another_machine"
+    ]
+  },
+  {
+    "id": "update-key-unasked",
+    "what": "A key that may replace the program is accepted with no question.",
+    "file": "src/webassets/console_publishing.py",
+    "old": "if(!await confirmHere({title: t(\"console.program_key_accept_q\"",
+    "new": "if(false && !await confirmHere({title: t(\"console.program_key_accept_q\"",
+    "tests": [
+      "tests/test_console_browser.py::test_driving_another_machine"
+    ]
+  },
+  {
+    "id": "package-replaces-program",
+    "what": "The program an older machine files as a package can be opened and installed like an app.",
+    "file": "src/webassets/packages.py",
+    "old": "    if(ok && data.kind === \"core\") return {error: t(\"pkg.program_elsewhere\")};\n",
+    "new": "",
+    "tests": [
+      "tests/test_people_pages.py"
+    ]
+  },
+  {
+    "id": "package-quorum-lowered",
+    "what": "Ticking a box lowers the number of keys that must agree to one.",
+    "file": "src/webassets/packages.py",
+    "old": "      ...(row.subscription && row.subscription.quorum > 1\n        ? {quorum: row.subscription.quorum} : {})",
+    "new": "",
+    "tests": [
+      "tests/test_people_pages.py"
+    ]
+  },
+  {
+    "id": "NET-member",
+    "what": "A member's name, chosen by its machine, is written into the network's page as markup.",
+    "file": "src/webassets/network.py",
+    "old": "  return '<div><span class=\"who\">' + esc(netWho(row)) +\n    (row.expires_at",
+    "new": "  return '<div><span class=\"who\">' + netWho(row) +\n    (row.expires_at",
+    "tests": [
+      "tests/test_console_browser.py::test_driving_another_machine[hostile]"
+    ]
+  },
+  {
+    "id": "NET-old",
+    "what": "A machine from before networks is offered commands it does not have, over the network of the one read before it.",
+    "file": "src/webassets/network.py",
+    "old": "    if(NET_OLD) NET = null;\n",
+    "new": "",
+    "tests": [
+      "tests/test_console_browser.py::test_driving_another_machine[standing]"
+    ]
+  },
+  {
+    "id": "pinned-key-is-found",
+    "what": "Taking back a key that is not pinned is answered as done.",
+    "file": "src/control/modules/packages.py",
+    "old": "        if not self._ask(on_loop(change, *args), _READ):",
+    "new": "        if self._ask(on_loop(change, *args), _READ) is None:",
+    "tests": [
+      "tests/test_control_plane.py::TestPackages::test_the_pinned_keys_are_read_from_afar_and_decided_with_govern"
+    ]
+  },
+  {
+    "id": "app-key-old-way",
+    "what": "A key of an older machine is taken back with an operation it does not have, and stays accepted.",
+    "file": "src/webassets/console_publishing.py",
+    "old": "oldPackages() ? \"releases.untrust\" : \"packages.untrust\"",
+    "new": "\"packages.untrust\"",
+    "tests": [
+      "tests/test_console_browser.py::test_driving_another_machine"
+    ]
+  },
+  {
+    "id": "restart-asks-with-no-word",
+    "what": "After an update the page asks for the password as if the session had just been lost, and says nothing of the restart.",
+    "file": "src/webassets/console_settings.py",
+    "old": "  AWAITED.set(!CONTEXT.node);\n",
+    "new": "",
+    "tests": [
+      "tests/test_console_browser.py::test_driving_another_machine"
+    ]
+  },
+  {
+    "id": "trial-shown-for-ever",
+    "what": "A version that has proved itself is still said to be on trial, until the page is loaded again.",
+    "file": "src/webassets/console_settings.py",
+    "old": "(!!doc.busy || doc.state === \"trial\")",
+    "new": "!!doc.busy",
+    "tests": [
+      "tests/test_console_browser.py::test_driving_another_machine"
+    ]
+  },
+  {
+    "id": "part-pushed-down",
+    "what": "An address naming a part of a screen ends above it once the page has filled in.",
+    "file": "src/webassets/ui.py",
+    "old": "    watch.observe(panel);\n",
+    "new": "",
+    "tests": [
+      "tests/test_console_browser.py::test_driving_another_machine[landing]"
+    ]
+  },
+  {
+    "id": "part-held-for-good",
+    "what": "A page landed on one of its parts takes the person back to it when they scroll.",
+    "file": "src/webassets/ui.py",
+    "old": "    moved.forEach((name) => addEventListener(name, release, true));\n",
+    "new": "",
+    "tests": [
+      "tests/test_console_browser.py::test_driving_another_machine[landing]"
     ]
   }
 ]

@@ -35,12 +35,14 @@ async function openTab(page, section, sub){
   if(sub) await page.click(`section[data-panel="${section}"] [data-subtab="${sub}"]`);
 }
 const openReach = async (page) => {
-  await openTab(page, 'network', 'reach');
+  await openTab(page, 'advanced', 'network');
   await page.waitForSelector('#transport-blocks [data-scheme="udp"]');
   await page.evaluate(() => document.querySelectorAll('#transport-blocks details')
     .forEach((block) => { block.open = true; }));
 };
 const lastToast = async (page) => page.locator('#toasts .toast .t').last().textContent();
+const at = (page, hash) => page.evaluate((wanted) => { location.hash = wanted; }, hash)
+  .then(() => page.waitForTimeout(50));
 
 const SCENARIOS = {
   async tabs(page){
@@ -48,33 +50,36 @@ const SCENARIOS = {
       [...document.querySelectorAll('section.panel[data-panel]')].map((panel) =>
         [panel.dataset.panel, [...panel.querySelectorAll('[data-subtab]')]
           .map((button) => button.dataset.subtab)]));
-    const settings = tabs.find(([name]) => name === 'settings')[1];
-    check('there are settings tabs to walk', settings.length > 5, settings);
-    await openReach(page);
+    check('four screens and one more', JSON.stringify(tabs.map(([name]) => name)) ===
+      '["home","machines","apps","settings","advanced"]', tabs);
+    const advanced = tabs.find(([name]) => name === 'advanced')[1];
+    check('there are advanced tabs to walk', advanced.length > 5, advanced);
+    // Machines has two views and no tabs between them: the list comes first.
+    const first = {machines: 'machines/list'};
     const every = tabs.flatMap(([name, subs]) =>
       subs.length ? subs.map((sub) => [name, sub]) : [[name, '']]);
-    const only = settings.map((sub) => ['settings', sub]);
     // A stride coprime with the list visits all of it, never two neighbours.
     const strided = every.map((_, i) => every[(i * 7) % every.length]);
     check('the strided order visits every tab',
           new Set(strided.map(String)).size === every.length);
+    const only = advanced.map((sub) => ['advanced', sub]);
     const orders = {forwards: only, backwards: [...only].reverse(),
                     everything: every, strided};
     for(const [order, list] of Object.entries(orders)){
       await openReach(page);
       for(const [section, sub] of list){
         await openTab(page, section, sub);
-        const wanted = section + (sub ? '/' + sub : '');
+        const wanted = first[section] || section + (sub ? '/' + sub : '');
         const seen = await shown(page);
         check(order + ': ' + wanted, seen.length === 1 && seen[0] === wanted, seen);
       }
     }
     // Back is a route like any other.
-    await openTab(page, 'settings', 'security');
-    await page.click('section[data-panel="settings"] [data-subtab="logs"]');
+    await openTab(page, 'advanced', 'trust');
+    await page.click('section[data-panel="advanced"] [data-subtab="config"]');
     await page.goBack();
-    await page.waitForFunction(() => ROUTER.sub === 'security');
-    check('back', String(await shown(page)) === 'settings/security');
+    await page.waitForFunction(() => ROUTER.sub === 'trust');
+    check('back', String(await shown(page)) === 'advanced/trust');
     // The pair inside a transport block still chooses between its own two views.
     await openReach(page);
     const block = page.locator('#transport-blocks [data-scheme="udp"]');
@@ -82,21 +87,92 @@ const SCENARIOS = {
       await block.locator(`[data-view="${view}"]`).click();
       check('transport view ' + view,
         await block.locator('[data-listeners]').isVisible() === (view === 'status'));
-      check('still on reachability',
-            String(await shown(page)) === 'network/reach');
+      check('still on the network', String(await shown(page)) === 'advanced/network');
     }
+  },
+
+  // Bookmarks, guides and the messages of older nodes carry these addresses.
+  async moved(page){
+    const where = {
+      'overview': 'home', 'network': 'machines/list', 'network/peers': 'machines/list',
+      'network/join': 'machines/add', 'network/invite': 'machines/add',
+      'network/members': 'machines/network', 'network/reach': 'advanced/network',
+      'apps/installed': 'apps', 'apps/store': 'apps', 'apps/api': 'advanced/developer',
+      'settings/identity': 'settings', 'settings/updates': 'settings',
+      'settings/security': 'settings', 'settings/appearance': 'settings',
+      'settings/config': 'advanced/config', 'settings/diagnostics': 'advanced/diagnostics',
+      'settings/logs': 'advanced/diagnostics', 'settings/advanced': 'advanced/developer',
+      'nothing/here': 'home',
+    };
+    for(const [old, wanted] of Object.entries(where)){
+      await at(page, '#machines');
+      await at(page, '#' + old);
+      const seen = await shown(page);
+      check('#' + old, String(seen) === wanted, seen);
+    }
+    for(const [old, half] of [['network/join', 'add-use'], ['network/invite', 'add-invite']]){
+      await at(page, '#home');
+      await at(page, '#' + old);
+      check('#' + old + ' is the right half', await page.locator('#' + half).isVisible());
+    }
+    // One long page: the part that was asked for is brought into view.
+    for(const [old, part] of [['settings/updates', 'update'], ['settings/security', 'password']]){
+      await at(page, '#home');
+      await at(page, '#' + old);
+      const inView = (name) => {
+        const box = document.querySelector('[data-panel="settings"] [data-part="' + name + '"]')
+          .getBoundingClientRect();
+        return box.top >= 0 && box.top < innerHeight;
+      };
+      // The page glides there: a fixed wait looks at it on its way.
+      await page.waitForFunction(inView, part, {timeout: 5000}).catch(() => {});
+      await page.waitForTimeout(400);
+      check('#' + old + ' shows its part', await page.evaluate(inView, part));
+    }
+    // The simple view does not list Advanced, and an address to it still works.
+    await page.evaluate(() => EXPERT.set(false));
+    await at(page, '#home');
+    check('not listed', !(await page.locator('#nav [data-tab="advanced"]').isVisible()));
+    await at(page, '#settings/config');
+    check('and reachable', String(await shown(page)) === 'advanced/config');
+    check('with its own tab to say where one is',
+          await page.locator('#nav [data-tab="advanced"]').isVisible());
+  },
+
+  // One block, two halves: the one asked for is the one on show.
+  async adding(page){
+    await page.evaluate(() => EXPERT.set(false));
+    await openTab(page, 'machines');
+    await page.click('section[data-panel="machines"] [data-sub="list"] a[href="#machines/add"]');
+    const seen = () => page.evaluate(() => ['add-invite', 'add-use', 'join-text']
+      .filter((id) => document.getElementById(id).getClientRects().length));
+    check('nothing before the choice', (await seen()).length === 0, await seen());
+    await page.click('[data-add="invite"]');
+    check('inviting', String(await seen()) === 'add-invite', await seen());
+    await page.click('[data-add="use"]');
+    check('using one', String(await seen()) === 'add-use,join-text', await seen());
+    await page.goBack();
+    await page.waitForTimeout(100);
+    check('back is the other choice', String(await seen()) === 'add-invite', await seen());
+    // A machine in no network has nobody to let in: it says what comes first.
+    check('a network first', await page.locator('#invite-none').isVisible() &&
+          !(await page.locator('#invite-panel').isVisible()));
+    await page.click('#invite-create');
+    await page.waitForSelector('#net-create-card', {state: 'visible'});
+    check('and leads there', String(await shown(page)) === 'machines/network', await shown(page));
   },
 
   async udp(page){
     await openReach(page);
     const toggle = page.locator('[data-udp-toggle]');
     const field = page.locator('[data-udp-port]');
-    const says = (text) => page.waitForFunction((wanted) =>
-      document.querySelector('[data-udp-toggle]').textContent === wanted, text,
-      {timeout: 8000}).then(() => true, () => false);
+    const says = (on) => page.waitForFunction((wanted) => {
+      const box = document.querySelector('[data-udp-toggle]');
+      return box.checked === wanted && !box.disabled;
+    }, on, {timeout: 8000}).then(() => true, () => false);
     const bound = () => page.evaluate(async () => (await CHANNEL.call('node.state'))
       .transport_details.find((item) => item.scheme === 'udp').hole_punch.udp_port);
-    check('off: offers to start', await says('Start UDP'), await toggle.textContent());
+    check('off to begin with', await says(false));
     check('off: the port can be typed', await field.isEnabled());
     check('off: not said to be punching', !(await page.locator(
       '[data-scheme="udp"] [data-summary]').textContent()).includes('hole punching'));
@@ -104,24 +180,73 @@ const SCENARIOS = {
     for(let round = 0; round < 2; round++){
       await field.fill(port);
       await toggle.click();
-      check('started: offers to stop', await says('Stop UDP'));
+      check('started: on', await says(true));
       check('started: really bound', await bound() === Number(port), await bound());
       check('started: the port is fixed', await field.isDisabled());
       await toggle.click();
-      check('stopped: offers to start again', await says('Start UDP'));
+      check('stopped: off', await says(false));
       check('stopped: really closed', await bound() === null, await bound());
       check('stopped: the port can be typed', await field.isEnabled());
     }
+    // A refusal puts the switch back where the node has it.
+    let refused = false;
+    await page.route('**/api/control', (route) => {
+      const sent = route.request().postDataJSON() || {};
+      if(refused || sent.op !== 'network.udp') return route.fallback();
+      refused = true;
+      return route.fulfill({status: 409, contentType: 'application/json',
+        body: JSON.stringify({v: 1, id: sent.id, ok: false, code: 'conflict',
+                              error: 'the port is taken'})});
+    });
+    await field.fill(port);
+    await toggle.click();
+    const last = page.locator('#toasts .toast').last();
+    await page.waitForSelector('#toasts .toast.danger');
+    check('refused: off again', refused && await says(false));
+    check('refused: the reason is said', (await last.textContent()).includes('the port is taken'),
+          await last.textContent());
+    await page.unroute('**/api/control');
     // Bound by something else than this page: the real port, not the default.
     await page.evaluate((wanted) =>
       CHANNEL.call('network.udp', {action:'start', port:Number(wanted)}), port);
     await page.evaluate(() => loadTransportOptions());
-    check('shows the port that is really bound', await says('Stop UDP') &&
+    check('shows the port that is really bound', await says(true) &&
           await field.inputValue() === port, await field.inputValue());
     // Its cross stops it: this listener is not one of the transport manager's.
     await page.click('[data-scheme="udp"] [data-remove-listener]');
     await page.click('#confirm-ok');
-    check('the cross stops it', await says('Start UDP') && await bound() === null);
+    check('the cross stops it', await says(false) && await bound() === null);
+  },
+
+  // The node may take its time to list the transports: a block opened
+  // meanwhile, and the half of it that was chosen, stay as the person left them.
+  async slow(page){
+    await openReach(page);
+    let release;
+    const held = new Promise((done) => { release = done; });
+    let asked = false;
+    await page.route('**/api/control', async (route) => {
+      const sent = route.request().postDataJSON() || {};
+      if(sent.op === 'transports.options'){ asked = true; await held; }
+      return route.fallback();
+    });
+    const udp = page.locator('#transport-blocks [data-scheme="udp"]');
+    // In one step: the reading that opening the screen began may still draw the
+    // blocks again, and a block found just before that is no longer on the page.
+    const loading = page.evaluate(() => {
+      const block = document.querySelector('#transport-blocks [data-scheme="udp"]');
+      block.open = false; block.dataset.before = '1';
+      return loadTransportOptions();
+    });
+    while(!asked) await page.waitForTimeout(20);
+    await udp.locator('summary').click();
+    await udp.locator('[data-view="settings"]').click();
+    release();
+    await loading;
+    check('it was drawn again', await udp.getAttribute('data-before') === null);
+    check('a block opened meanwhile stays open', await udp.evaluate((block) => block.open));
+    check('and on the half that was chosen',
+          await udp.locator('[data-view="settings"]').getAttribute('aria-selected') === 'true');
   },
 
   async listeners(page){
@@ -169,7 +294,7 @@ const SCENARIOS = {
         ? request.postDataJSON() : null;
       if(body && body.op === 'config.save') saves.push(body.params.settings);
     });
-    await openTab(page, 'settings', 'config');
+    await openTab(page, 'advanced', 'config');
     await page.waitForSelector('#cfg-pseudo');
     await page.fill('#cfg-pseudo', 'bench');
     await page.click('#config-save');

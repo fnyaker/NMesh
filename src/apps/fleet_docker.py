@@ -30,8 +30,11 @@ import io
 import json
 import os
 import re
+import socket
 import tarfile
 from urllib.parse import quote
+
+from .fleet_report import is_literal_address
 
 # -- bounds -----------------------------------------------------------------
 # Every one of these bounds something an operator, or the daemon, can grow.
@@ -72,7 +75,16 @@ _RESTART = ("no", "on-failure", "always", "unless-stopped")
 
 
 class DockerError(Exception):
-    """Something a caller can be told. Never carries a traceback outward."""
+    """Something a caller can be told. Never carries a traceback outward.
+
+    ``code`` names a refusal a page can act on; empty for a plain failure."""
+
+    code = ""
+
+    def __init__(self, message: str = "", code: str | None = None) -> None:
+        super().__init__(message)
+        if code is not None:
+            self.code = code
 
 
 # ---------------------------------------------------------------------------
@@ -127,32 +139,55 @@ def _clean_ports(raw) -> tuple[dict, dict]:
     """`[{host, container, proto}]` → the two shapes the Engine API wants."""
     exposed: dict = {}
     bindings: dict = {}
-    if not isinstance(raw, list):
+    if raw is None:
         return exposed, bindings
-    for entry in raw[:MAX_PORTS]:
+    if not isinstance(raw, list):
+        raise _bad_port("the list of ports is not readable")
+    if len(raw) > MAX_PORTS:
+        raise _bad_port(f"a container is given {MAX_PORTS} ports at most here")
+    for entry in raw:
         if not isinstance(entry, dict):
-            continue
-        try:
-            container = int(entry.get("container"))
-            host = int(entry.get("host"))
-        except (TypeError, ValueError):
-            continue
-        if not (1 <= container <= 65535 and 0 <= host <= 65535):
-            continue
-        proto = entry.get("proto") if entry.get("proto") in ("tcp", "udp") else "tcp"
+            raise _bad_port("a port is written host:container")
+        container = _port(entry.get("container"), 1)
+        host = _port(entry.get("host"), 0)
+        if container is None or host is None:
+            raise _bad_port("a port is a number from 1 to 65535: "
+                            f"{_said(entry.get('host'))}:"
+                            f"{_said(entry.get('container'))}")
+        proto = entry.get("proto") or "tcp"
+        if proto not in ("tcp", "udp"):
+            raise _bad_port(f"a port is tcp or udp, not {_said(proto)}")
+        bind = {"HostPort": str(host)}
+        address = entry.get("address")
+        # Left out, a bad address would open the port on *every* one of them.
+        if address not in (None, ""):
+            if not is_literal_address(address):
+                raise _bad_port(f"{_said(address)} is not an address a port "
+                                f"can be opened on")
+            bind["HostIp"] = address
         key = f"{container}/{proto}"
         exposed[key] = {}
-        address = entry.get("address")
-        bind = {"HostPort": str(host)}
-        if isinstance(address, str) and _is_plain_host(address):
-            bind["HostIp"] = address
-        bindings[key] = [bind]
+        held = bindings.setdefault(key, [])
+        if bind not in held:
+            held.append(bind)
     return exposed, bindings
 
 
-def _is_plain_host(value: str) -> bool:
-    return bool(value) and len(value) <= 45 and all(
-        ch.isalnum() or ch in ".:-" for ch in value)
+def _bad_port(message: str) -> DockerError:
+    return DockerError(message, "bad_port")
+
+
+def _said(value) -> str:
+    return str("" if value is None else value)[:64]
+
+
+def _port(value, lowest: int) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, (int, str)):
+        return None
+    text = str(value).strip()
+    if not re.fullmatch(r"[0-9]{1,5}", text):
+        return None
+    return int(text) if lowest <= int(text) <= 65535 else None
 
 
 def _clean_mounts(raw) -> list[str]:
@@ -426,6 +461,75 @@ def _message(data: bytes, status: int) -> str:
 
 
 # ---------------------------------------------------------------------------
+# The container this node runs in
+# ---------------------------------------------------------------------------
+
+_MOUNTINFO = "/proc/self/mountinfo"
+_CGROUP = "/proc/self/cgroup"
+_CONTAINER_MARKS = ("/.dockerenv", "/run/.containerenv")
+# Files the runtime mounts into every container from that container's own
+# directory. Only these are read: on a machine that *hosts* containers, other
+# mounts carry the ids of others.
+_RUNTIME_FILES = ("/etc/hostname", "/etc/hosts", "/etc/resolv.conf")
+_ID_IN_PATH = re.compile(r"/(?:containers|overlay-containers)/([0-9a-f]{64})(?:/|\Z)")
+_ID_IN_CGROUP = re.compile(r"(?:/|docker-|libpod-|crio-|containerd-)([0-9a-f]{64})"
+                           r"(?:\.scope)?(?:/|\Z)")
+
+
+def _proc_lines(path: str) -> list[str]:
+    try:
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            return handle.read(256 * 1024).splitlines()
+    except OSError:
+        return []
+
+
+def own_ids() -> tuple[set[str], str]:
+    """The ids that may be this program's own container, and, when nothing
+    names one, the hostname to look for instead. ``(set(), "")`` outside a
+    container."""
+    ids: set[str] = set()
+    for line in _proc_lines(_MOUNTINFO):
+        fields = line.split()
+        if len(fields) > 4 and fields[4] in _RUNTIME_FILES:
+            ids.update(_ID_IN_PATH.findall(fields[3]))
+    for line in _proc_lines(_CGROUP):
+        # The last one: a container inside a container names both.
+        ids.update(_ID_IN_CGROUP.findall(line.partition(":")[2])[-1:])
+    if ids or not any(os.path.exists(mark) for mark in _CONTAINER_MARKS):
+        return ids, ""
+    try:
+        return ids, socket.gethostname()
+    except OSError:
+        return ids, ""
+
+
+def is_own(raw: dict, who: tuple[set[str], str] | None = None) -> bool:
+    """Whether this container is the one this program runs in. ``raw`` is its
+    inspection, or its row in the daemon's list, which says less: a hostname
+    somebody chose is only in the first.
+
+    One sharing the network of ours counts too: the runtime's files are then
+    the *other* container's, so which of the two we are cannot be told, and
+    the wrong guess stops the node."""
+    ids, hostname = own_ids() if who is None else who
+    ident = _short(raw.get("Id"), 64)
+    if ids:
+        mode = _short(_labels(raw.get("HostConfig")).get("NetworkMode"), 256)
+        return ident in ids or mode.partition("container:")[2] in ids
+    return bool(hostname) and (
+        _labels(raw.get("Config")).get("Hostname") == hostname
+        or (len(hostname) >= 12 and ident.startswith(hostname)))
+
+
+def own_refusal(what: str) -> DockerError:
+    return DockerError(
+        f"this node itself runs in {what}, and changing it from here would cut "
+        "this machine off: do it on the machine itself, with docker compose pull "
+        "&& docker compose up -d to update it", "own_container")
+
+
+# ---------------------------------------------------------------------------
 # What a console is shown
 # ---------------------------------------------------------------------------
 #
@@ -441,7 +545,7 @@ def _labels(raw) -> dict:
     return raw if isinstance(raw, dict) else {}
 
 
-def _container_row(entry: dict) -> dict:
+def _container_row(entry: dict, who: tuple = (set(), "")) -> dict:
     labels = _labels(entry.get("Labels"))
     names = entry.get("Names") if isinstance(entry.get("Names"), list) else []
     name = _short(names[0].lstrip("/")) if names and isinstance(names[0], str) else ""
@@ -465,6 +569,8 @@ def _container_row(entry: dict) -> dict:
         "image_id": _short(entry.get("ImageID"), 80),
         "project": _short(labels.get(LABEL_PROJECT), 64),
         "service": _short(labels.get(LABEL_SERVICE), 64),
+        # The container answering this: a page offers no Stop on it.
+        "own": any(who) and is_own(entry, who),
     }
 
 
@@ -476,7 +582,8 @@ async def raw_containers(all_of_them: bool = True) -> list[dict]:
 
 
 async def containers(all_of_them: bool = True) -> list[dict]:
-    return [_container_row(entry) for entry in await raw_containers(all_of_them)]
+    who = own_ids()
+    return [_container_row(entry, who) for entry in await raw_containers(all_of_them)]
 
 
 async def images() -> list[dict]:
@@ -670,6 +777,13 @@ _ACTIONS = {
 }
 
 
+# What the container this node runs in can be asked for from here: it runs, so
+# neither changes anything. The rest ends or freezes the program that would have
+# to finish the job, and `restart: unless-stopped` does not bring back a
+# container stopped on purpose.
+_SAFE_ON_OWN = ("start", "unpause")
+
+
 async def act(container: str, action: str) -> dict:
     ident = clean_id(container)
     if not ident:
@@ -677,6 +791,10 @@ async def act(container: str, action: str) -> dict:
     route = _ACTIONS.get(action)
     if route is None:
         raise DockerError("that is not something to do to a container")
+    if action not in _SAFE_ON_OWN and any(own_ids()):
+        raw = await container_raw(ident)
+        if is_own(raw):
+            raise own_refusal(f"the container {_short(raw.get('Name'), 128).lstrip('/')}")
     method, path = route
     await call(method, path % ident, timeout=90.0)
     return {"container": ident, "action": action}

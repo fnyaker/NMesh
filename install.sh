@@ -3,10 +3,10 @@
 # NMesh — installer.
 #
 # Puts NMesh somewhere durable, makes it start with the machine, and launches
-# it. The *recommended* way to run NMesh is still `start.sh`: this script does
-# not reimplement any of its work, it installs a copy of the tree and points a
-# service at `start.sh` inside it. Dependencies, distro quirks, liboqs — all of
-# that stays in one place, and a node that boots re-verifies its own install.
+# it. Versions sit side by side in `<prefix>/versions` and `src/boot.py` places
+# and switches them (Docs/Architecture/updates.md); the packages and liboqs are
+# `start.sh`'s work. This script does what only an installer can: the account,
+# the directories, the service, the grants.
 #
 #   ./install.sh                        # install, enable at boot, start
 #   ./install.sh --fleet                # …and enable the fleet app
@@ -16,26 +16,30 @@
 #   ./install.sh --docker               # let the node manage this machine's docker
 #   ./install.sh --no-docker            # …or not (a root install does by default)
 #   ./install.sh --reset-password       # set a new console password, print it
-#   ./install.sh --uninstall            # remove the service and the program;
-#                                       # identity, state and nmesh.conf stay
+#   ./install.sh --uninstall            # remove everything but the state
+#                                       # (identity, settings)
 #   ./install.sh --uninstall --purge    # …and the node's identity + state
 #
 # Any other argument is passed to the node, exactly like `start.sh`.
 #
 # Where things go, unless overridden:
 #
-#   as root          /opt/nmesh          state in /var/lib/nmesh
-#   as a user        ~/.local/share/nmesh  state in ~/.local/share/nmesh/data
+#   as root          /opt/nmesh            state in /var/lib/nmesh
+#   as a user        ~/.local/share/nmesh  state in ~/.local/state/nmesh
 #
-# As root the node gets its own locked-down system account (`nmesh`, no login,
-# no password): it owns the install and the state, both mode 700, so nothing on
-# the machine but that account and root can read the node's identity keys.
-# `--run-as root` opts out; `--run-as somebody` uses an existing account.
+# The settings (nmesh.conf) are with the state.
 #
-# Re-running it upgrades in place: the tree is replaced, **state is never
-# touched**, and the service is restarted. Where this service was installed
-# (--prefix, --data, --run-as) is read back from its last install, also after an
-# uninstall that kept the state; a flag given now wins.
+# As root, the program belongs to root and the node cannot write it. The node
+# runs as a system account of its own (`nmesh`, no login, no password), which
+# owns the state alone, mode 700. Before each start root runs the one step that
+# may change the version. `--run-as root` opts out of the account; `--run-as
+# somebody` uses an existing one.
+#
+# Re-running it upgrades: the state stays, and the service is restarted. Where
+# this service was installed (--prefix, --data, --run-as) is read back from its
+# last install, also after an uninstall that kept the state; a flag given now
+# wins. State an older install kept inside the program directory is moved out of
+# it by a rename, or left where it is.
 #
 # Environment switches:
 #   NMESH_PREFIX=path    install directory
@@ -114,7 +118,9 @@ default_data() {
     if is_root; then
         echo "/var/lib/nmesh"
     else
-        echo "$1/data"
+        local state="${XDG_STATE_HOME:-$(caller_home)/.local/state}/nmesh"
+        [ "${SERVICE:-nmesh}" = nmesh ] || state="$state-$SERVICE"
+        echo "$state"
     fi
 }
 
@@ -163,38 +169,25 @@ ensure_termux_services() {
     command -v sv-enable >/dev/null 2>&1
 }
 
-# ── copying the tree ─────────────────────────────────────────────────────────
-# What a running node needs, and nothing else: no .git, no virtualenv, no state
-# directory, no test suite. `tar` is used rather than `cp -r` so modes and
-# symlinks survive and the exclusion list is honoured on every platform.
-TREE_INCLUDE=(src scripts start.sh install.sh requirements.txt pyproject.toml
-              README.md AGENTS.md CLAUDE.md LICENSE Docs docker)
-TREE_EXCLUDE=(--exclude=__pycache__ --exclude=.git --exclude=.venv
-              --exclude=data --exclude='*.pyc')
-
-copy_tree() {
-    local src="$1" dst="$2" entry present=()
-    for entry in "${TREE_INCLUDE[@]}"; do
-        [ -e "$src/$entry" ] && present+=("$entry")
-    done
-    [ "${#present[@]}" -gt 0 ] || return 1
-    as_account mkdir -p "$dst" || return 1
-    # Read as whoever runs this, written as the node's account: a symlink it
-    # planted in its own tree then leads nowhere that account cannot already go.
-    ( cd "$src" && tar -cf - "${TREE_EXCLUDE[@]}" "${present[@]}" ) \
-        | as_account tar -C "$dst" -xf -
-}
-
-# What an uninstall removes from the install directory: the program, what was
-# built for it, and nothing else. A list of what may go rather than of what must
-# stay — the state of a user install lives in this very directory, and so may
-# files nobody thought of. `src` is last: it is what says "NMesh was here", so an
+# ── what the install directory holds ─────────────────────────────────────────
+# Lists of what is NMesh's, not of what must stay: somebody's files, or the
+# state, may be in there too. `OLD_ENTRIES` is the layout before versions/, and
+# what was built for it. Whatever says "NMesh was here" is last in each, so an
 # uninstall cut short can be run again.
+CONFIG_NAME=nmesh.conf
+OLD_ENTRIES=(start.sh install.sh scripts requirements.txt pyproject.toml
+             README.md AGENTS.md CLAUDE.md LICENSE Docs docker src)
 BUILT_ENTRIES=(.venv .venv.old _oqs _oqs.next _oqs.unproven _oqs_build .cache
                __pycache__ .nmesh-previous .nmesh-failed .nmesh-trial.json
-               .nmesh-rolledback.json)
-PROGRAM_ENTRIES=(start.sh install.sh scripts requirements.txt pyproject.toml
-                 README.md AGENTS.md CLAUDE.md LICENSE Docs docker src)
+               .nmesh-rolledback.json .nmesh-boot-guard.py)
+VERSION_ENTRIES=(.room service state.json lock keys.json previous envs boot.py
+                 current versions)
+
+there() { [ -e "$1" ] || [ -L "$1" ]; }
+
+old_layout() {
+    [ ! -L "$1/current" ] && { [ -f "$1/src/node.py" ] || [ -f "$1/src/version.py" ]; }
+}
 
 # Is there a node's identity anywhere in there?
 holds_identity() {
@@ -205,41 +198,71 @@ holds_identity() {
 looks_like_state() {
     local found
     [ -z "$(ls -A "$1" 2>/dev/null)" ] && return 0
-    for found in "$1"/node.* "$1"/console.*; do [ -e "$found" ] && return 0; done
+    for found in "$1"/node.key* "$1"/console.cred "$1/$CONFIG_NAME"; do [ -e "$found" ] && return 0; done
     return 1
+}
+
+# A directory with something in it, none of it ours: root would take it over.
+somebody_elses() {
+    local entry
+    [ -n "$(ls -A "$1" 2>/dev/null | grep -vx 'lost+found')" ] || return 1
+    for entry in versions envs boot.py src/version.py .venv _oqs data "$CONFIG_NAME" .git; do
+        ! there "$1/$entry" || return 1
+    done
 }
 
 # Directories that hold other people's files. Handing one to the node's account,
 # or deleting it, is never what a mistyped option meant.
 shared_dir() {
+    local real
+    real="$(cd "$1" 2>/dev/null && pwd -P)" || real="$1"
+    [ "$real" = "$1" ] || ! shared_dir "$real" || return 0
     case "$1" in
         /|/bin|/boot|/dev|/etc|/home|/lib|/lib64|/mnt|/media|/opt|/proc|/root|/run|\
         /sbin|/srv|/sys|/tmp|/usr|/usr/local|/usr/bin|/usr/lib|/var|/var/lib|\
-        /var/cache|/var/tmp|/Users|/Applications|/Library|/System) return 0;;
+        /var/cache|/var/tmp|/var/log|/var/spool|/var/run|/Users|/Applications|/Library|/System) return 0;;
     esac
     [ "$1" = "$(caller_home)" ]
 }
 
 remove_path() {
+    there "$1" || return 0
     if [ -w "$(dirname "$1")" ]; then rm -rf "$1"; else run_priv rm -rf "$1"; fi
 }
 
 remove_program() {
-    local entry path entries=("${BUILT_ENTRIES[@]}")
+    local entry path entries=("${BUILT_ENTRIES[@]}" "${VERSION_ENTRIES[@]}")
     if [ -e "$INSTALL_DIR/.git" ]; then
         info "$INSTALL_DIR is a git checkout — its sources are left alone"
     else
-        entries+=("${PROGRAM_ENTRIES[@]}")
+        entries=("${BUILT_ENTRIES[@]}" "${OLD_ENTRIES[@]}" "${VERSION_ENTRIES[@]}")
     fi
+    # Links to the state, left for whoever looks where it used to be.
+    for path in "$INSTALL_DIR/data" "$INSTALL_DIR/$CONFIG_NAME"; do
+        [ ! -L "$path" ] || [ "$path" = "$DATA" ] || remove_path "$path"
+    done
     for entry in "${entries[@]}"; do
         path="$INSTALL_DIR/$entry"
-        [ -e "$path" ] || [ -L "$path" ] || continue
+        there "$path" || continue
         if [ -d "$path" ] && [ ! -L "$path" ] && holds_identity "$path"; then
             warn "Kept $path: a node's identity is in it"
             continue
         fi
         remove_path "$path"
     done
+}
+
+# What was built or logged outside the install directory.
+remove_traces() {
+    local cache
+    cache="$(liboqs_cache_root)"
+    ! is_root || remove_path "$cache/${RUN_USER:-nmesh}"    # an account's, before versions/
+    for cache in "$cache"/liboqs-*; do [ ! -e "$cache" ] || remove_path "$cache"; done
+    rmdir "$(liboqs_cache_root)" 2>/dev/null || true
+    case "$INIT" in
+        openrc) run_priv rm -f "/var/log/$SERVICE.log";;
+        runit)  rm -rf "${PREFIX}/var/log/sv/$SERVICE";;
+    esac
 }
 
 # Follows a link to the state somebody keeps elsewhere — with the rights of the
@@ -257,11 +280,8 @@ purge_state() {
 }
 
 # ── the command line ─────────────────────────────────────────────────────────
-# `nmeshctl`, put where an operator's shell finds it. The file itself, not a
-# wrapper pointing into the install: that directory is mode 700 to the node's
-# own account, so an administrator signed in over SSH could not read a script
-# left there. It needs nothing but python3's standard library, which is why it
-# can live on its own.
+# `nmeshctl`, put where an operator's shell finds it: a few lines that run the one
+# of the version in place, so it is never older or newer than the node.
 cli_path() {
     if [ -n "${NMESH_CLI:-}" ]; then echo "$NMESH_CLI"; return; fi
     if is_termux; then echo "${PREFIX}/bin/nmeshctl"; return; fi
@@ -270,23 +290,30 @@ cli_path() {
 }
 
 install_cli() {
-    local src="$1/scripts/nmeshctl.py" dest
+    local tree="$1" dest
     dest="$(cli_path)"
-    [ -f "$src" ] || return 1
+    [ -f "$tree/scripts/nmeshctl.py" ] || return 1
     mkdir -p "$(dirname "$dest")" 2>/dev/null || return 1
-    cp "$src" "$dest.tmp" && chmod 0755 "$dest.tmp" && mv -f "$dest.tmp" "$dest" \
-        || { rm -f "$dest.tmp"; return 1; }
+    # Never written through what is there: it may be a link.
+    rm -f "$dest.tmp"
+    cat > "$dest.tmp" <<EOF || return 1
+#!/bin/sh
+# NMesh: the command line of the version that runs here. Written by install.sh.
+tree=$(shell_quote "$tree")
+for python in "\$tree/.env/venv/bin/python" "\$tree/.venv/bin/python" python3; do
+    command -v "\$python" >/dev/null 2>&1 && exec "\$python" "\$tree/scripts/nmeshctl.py" "\$@"
+done
+echo "nmeshctl: no python3 on this machine" >&2
+exit 1
+EOF
+    chmod 0755 "$dest.tmp" && mv -f "$dest.tmp" "$dest" || { rm -f "$dest.tmp"; return 1; }
     echo "$dest"
 }
 
 # ── directories ──────────────────────────────────────────────────────────────
-# Escalating to create a directory hands it to root. `sudo mkdir -p
-# ~/.local/share/nmesh/data` did exactly that on a user install: the node runs
-# as the user and died on its very first write with
-# "Permission denied: .../data/node.key.tmp". So: create it ourselves whenever
-# we can, escalate only when the parent really is out of reach, and always make
-# sure whoever will run the node ends up owning it. Re-running the installer
-# therefore also repairs a directory a previous run got wrong.
+# Create it ourselves whenever we can: a directory made through sudo is root's, and
+# the node dies on its first write. Escalate only when the parent is out of reach,
+# and leave whoever runs the node owning it, which also repairs an earlier run.
 ensure_dir() {
     local path="$1" owner="${2:-}"
     if [ ! -d "$path" ]; then
@@ -315,12 +342,9 @@ run_priv() {
 }
 
 # ── root never runs what the node can rewrite ────────────────────────────────
-# The install directory belongs to the node's account: it has to, for the node
-# to repair and update itself. So nothing in it may be *executed* by root, and
-# nothing in it written by root through a path that account can redirect — or a
-# compromised node is root at the next upgrade. Root does what only root can
-# (packages, the account, the service, the sudoers rule), from the copy this
-# script was launched from. Everything inside the tree is done as the account.
+# In a root install the program is root's and the state is the node's. Whatever is
+# done to the state is done as the node's account: that directory is its own to
+# fill with links.
 SYSTEM_PATH="${NMESH_SYSTEM_PATH:-/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin}"
 # What the account's commands keep of our environment: how to reach the network.
 # Whatever else root has in there is not the node's to read.
@@ -357,7 +381,7 @@ run_as() {
     elif su -s /bin/sh root -c true >/dev/null 2>&1; then
         detached su -s /bin/sh "$user" -c "exec $(shell_quote "$@")"
     elif command -v sudo >/dev/null 2>&1; then
-        detached sudo -n -u "$user" -- "$@"
+        detached sudo -n "--preserve-env=$(IFS=,; echo "${PASSED_ENV[*]}")" -u "$user" -- "$@"
     else
         warn "none of runuser, su -s and sudo can run a command as $user"
         return 1
@@ -373,12 +397,17 @@ other_account() {
 # the one already here.
 as_account() {
     if ! other_account; then "$@"; return; fi
-    local name env=(env -i "PATH=$SYSTEM_PATH" "HOME=$INSTALL_DIR"
-                    "USER=$RUN_USER" "LOGNAME=$RUN_USER")
-    for name in "${PASSED_ENV[@]}"; do
-        [ -n "${!name:-}" ] && env+=("$name=${!name}")
-    done
-    ( cd / && run_as "$RUN_USER" "${env[@]}" "$@" )
+    local name
+    # Handed on through the environment, never as arguments: a proxy's password
+    # in a command line is everybody's to read.
+    ( cd / || exit 1
+      # shellcheck disable=SC2046  # names, one a word
+      export -nf $(compgen -A function)
+      for name in $(compgen -e); do
+          case " ${PASSED_ENV[*]} " in *" $name "*) ;; *) export -n "${name?}";; esac
+      done
+      export PATH
+      run_as "$RUN_USER" env "PATH=$SYSTEM_PATH" "HOME=$DATA" "USER=$RUN_USER" "LOGNAME=$RUN_USER" "$@" )
 }
 
 owned_by() {
@@ -391,6 +420,8 @@ account_can_redirect() {
     local start dir
     other_account || return 1
     user_exists "$RUN_USER" || return 1
+    # A link of its own making, in a directory that has since become root's.
+    [ -L "$1" ] && [ -n "$(find "$1" -prune -user "$RUN_USER" -print 2>/dev/null)" ] && return 0
     start="$(dirname "$1")"
     for dir in "$start" "$(cd "$start" 2>/dev/null && pwd -P || echo /)"; do
         while :; do
@@ -424,31 +455,126 @@ own_dir() {
     as_account chmod 700 "$path"
 }
 
-# A python for what root runs itself, out of the source tree: the system's own.
-root_python() {
-    local name found
-    for name in python3.14 python3.13 python3.12 python3.11 python3 python3.10; do
-        found="$(PATH="$SYSTEM_PATH" command -v "$name" 2>/dev/null)" || continue
+# The program root runs before each start is in there: nobody else may be able to
+# put another directory in its place. Names the one that lets somebody.
+moved_by_others() {
+    local start dir
+    start="$(dirname "$1")"
+    while [ ! -d "$start" ]; do start="$(dirname "$start")"; done
+    for dir in "$start" "$(cd "$start" && pwd -P)"; do
+        while :; do
+            if [ -n "$(find "$dir/." -prune \( ! -user 0 -o \( ! -perm -1000 \
+                       \( -perm -0002 -o \( -perm -0020 ! -group 0 \) \) \) \) -print)" ]; then
+                echo "$dir"; return 0
+            fi
+            [ "$dir" != / ] || break
+            dir="$(dirname "$dir")"
+        done
+    done
+    return 1
+}
+
+# Make the install directory root's. What an older install left was the node's to
+# write: its program is taken over with every link out of it dropped, and anything
+# already bearing a name root is about to trust is somebody's trap.
+take_program() {
+    local entry path
+    mkdir -p "$INSTALL_DIR" && chown -h 0:0 "$INSTALL_DIR" \
+        && chmod 755 "$INSTALL_DIR" || return 1
+    for entry in "${VERSION_ENTRIES[@]}"; do
+        path="$INSTALL_DIR/$entry"
+        [ -z "$(find "$path" -prune ! -user 0 -print 2>/dev/null)" ] || rm -rf "$path"
+    done
+    for entry in "${OLD_ENTRIES[@]}" "${BUILT_ENTRIES[@]}"; do
+        path="$INSTALL_DIR/$entry"
+        there "$path" || continue
+        if [ -L "$path" ]; then rm -f "$path"; continue; fi
+        find "$path" -path "$DATA" -prune -o -exec chown -h 0:0 {} + || return 1
+        case "$entry" in
+            .venv|.venv.old) ;;             # its links are how it finds Python
+            # A link to a name beside it leads nowhere else, and is how a library
+            # (liboqs.so -> liboqs.so.9) is found by the version to go back to.
+            *) find "$path" -path "$DATA" -prune -o -type l -exec sh -c '
+                   for link; do case "$(readlink "$link")" in
+                       */*|.|..|"") rm -f "$link";;
+                   esac; done' sh {} +;;
+        esac
+        find "$path" -path "$DATA" -prune -o ! -type l -exec chmod go-w,go+rX {} + || return 1
+    done
+}
+
+# A python for what this script runs itself: the system's own, and the plain name
+# first, since a service definition outlives the version number in the others.
+system_python() {
+    local name found where="$PATH"
+    if is_root; then where="$SYSTEM_PATH"; fi
+    for name in python3 python3.14 python3.13 python3.12 python3.11 python3.10; do
+        found="$(PATH="$where" command -v "$name" 2>/dev/null)" || continue
         "$found" -I -c 'import sys; sys.exit(sys.version_info < (3, 10))' \
             >/dev/null 2>&1 || continue
         echo "$found"; return 0
     done
-    # On an install that is all one account's, the virtualenv is no worse.
-    if ! other_account && [ -x "$INSTALL_DIR/.venv/bin/python" ]; then
-        echo "$INSTALL_DIR/.venv/bin/python"; return 0
-    fi
     return 1
 }
 
+# ── the state, out of the program directory ──────────────────────────────────
+# One rename, with a link left behind, and only while nothing holds the state's
+# lock. Never a copy: a copy interrupted, or a node started on the one while the
+# other is written, is two nodes with one identity.
+move_state() {
+    "$PYTHON" -I - "$1" "$2" <<'EOF'
+import fcntl, os, sys, time
+old, new = sys.argv[1:]
+lock = os.open(os.path.join(old, ".nmesh-instance.lock"),
+               os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+for left in range(20, -1, -1):
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        break
+    except OSError:
+        if not left:
+            sys.exit("a node is running on it")
+        time.sleep(0.5)
+link = old + ".moved"
+try:
+    os.makedirs(os.path.dirname(new), mode=0o700, exist_ok=True)
+    if os.path.lexists(link):
+        os.unlink(link)
+    os.symlink(new, link)
+    try:
+        os.rename(old, new)
+    except OSError:
+        os.unlink(link)
+        raise
+    os.rename(link, old)
+except OSError as error:
+    sys.exit(error.strerror or "error")
+EOF
+}
+
+# nmesh.conf lives with the state: the console writes it, and in a root install
+# the program directory is closed to the node. Before `take_program`, as whoever
+# may write there.
+move_config() {
+    local old="$INSTALL_DIR/$CONFIG_NAME"
+    [ -f "$old" ] && [ "$old" != "$CONFIG_FILE" ] && [ ! "$old" -ef "$CONFIG_FILE" ] || return 0
+    # shellcheck disable=SC2016  # expanded by the inner shell
+    if there "$CONFIG_FILE"; then
+        warn "$old is not used: this node's settings are in $CONFIG_FILE"
+    elif [ -L "$old" ]; then
+        as_account sh -c 'umask 077; cat "$1" > "$2"' sh "$old" "$CONFIG_FILE"
+    elif ! other_account || owned_by "$INSTALL_DIR" "$RUN_USER"; then
+        as_account mv "$old" "$CONFIG_FILE"
+    else
+        as_account sh -c 'umask 077; cat > "$1"' sh "$CONFIG_FILE" < "$old" && rm -f "$old"
+    fi
+}
+
 # ── the node's own account ───────────────────────────────────────────────────
-# A node's data directory holds its identity key, its session store and the
-# console password hash. Running it under the account of whoever happened to
-# install it means every process that user runs can read all of that. So a root
-# install gives the node an account of its own: no login shell, no password,
-# nothing else on the machine belongs to it — and its files are mode 700.
-#
-# Nothing here is fatal: an account that cannot be created falls back to the
-# invoking user, which is exactly what the previous behaviour was.
+# The state holds the identity key, the sessions and the console password's hash:
+# under a person's account, every program that person runs could read them. So a
+# root install gives the node an account of its own, with no login and nothing else
+# on the machine. One that cannot be created is a warning, and the node runs as root.
 nologin_path() {
     local candidate
     for candidate in /usr/sbin/nologin /sbin/nologin /usr/bin/nologin; do
@@ -508,8 +634,8 @@ add_to_group() {
 
 remove_from_group() {
     local name="$1" group="$2"
-    command -v gpasswd  >/dev/null 2>&1 && run_priv gpasswd -d "$name" "$group" 2>/dev/null && return 0
-    command -v deluser  >/dev/null 2>&1 && run_priv deluser     "$name" "$group" 2>/dev/null && return 0
+    command -v gpasswd  >/dev/null 2>&1 && run_priv gpasswd -d "$name" "$group" >/dev/null 2>&1 && return 0
+    command -v deluser  >/dev/null 2>&1 && run_priv deluser     "$name" "$group" >/dev/null 2>&1 && return 0
     command -v pw       >/dev/null 2>&1 && run_priv pw groupmod "$group" -d "$name" 2>/dev/null && return 0
     return 1
 }
@@ -561,13 +687,13 @@ unit_value() {
     [ -f "$file" ] || return 0
     case "$1:$INIT" in
         prefix:systemd-*) sed -n 's/^WorkingDirectory=//p' "$file";;
-        data:systemd-*)   sed -n 's/^Environment=NMESH_DATA=//p' "$file";;
+        data:systemd-*)   sed -n -e 's/^Environment="NMESH_DATA=\(.*\)"$/\1/p' -e 's/^Environment=NMESH_DATA=//p' "$file";;
         run_as:systemd-system)
             # A unit with no User= is a node that runs as root.
             grep '^User=' "$file" 2>/dev/null | sed 's/^User=//' | grep . || echo root;;
         prefix:openrc)    sed -n 's/^directory="\(.*\)"$/\1/p' "$file";;
         data:openrc|data:runit) sed -n 's/^export NMESH_DATA="\(.*\)"$/\1/p' "$file";;
-        run_as:openrc)    sed -n 's/^command_user="\(.*\)"$/\1/p' "$file";;
+        run_as:openrc)    sed -n -e 's/^command_user="\(.*\)"$/\1/p' -e 's/^nmesh_user="\(.*\)"$/\1/p' "$file";;
         prefix:runit)     sed -n 's/^cd "\(.*\)" || exit 1$/\1/p' "$file";;
         prefix:launchd)   sed -n 's/^ *<key>WorkingDirectory<\/key><string>\(.*\)<\/string>$/\1/p' "$file";;
         data:launchd)     sed -n 's/^ *<key>NMESH_DATA<\/key><string>\(.*\)<\/string>$/\1/p' "$file";;
@@ -630,6 +756,18 @@ settle_docker() {
     fi
 }
 
+# The same for the update grant, which is the default: `--no-allow-update` holds
+# until somebody says `--allow-update`.
+settle_update() {
+    if [ "$ALLOW_UPDATE_ASKED" = true ]; then
+        remember allow_update "$([ "$ALLOW_UPDATE" = true ] && echo yes || echo no)" \
+            || warn "Could not record the update choice in $(choices_file)"
+    elif [ "$(remembered allow_update)" = no ]; then
+        info "System updates stay refused, as on an earlier run (--allow-update grants them)"
+        ALLOW_UPDATE=false
+    fi
+}
+
 delete_service_user() {
     local name="$1"
     user_exists "$name" || return 0
@@ -639,14 +777,9 @@ delete_service_user() {
     return 1
 }
 
-# `chown user:group` when the account has a group of its own, `chown user`
-# otherwise — a `chown x:x` against a system that put the account in `nogroup`
-# fails outright and would leave the tree unreadable to the node.
-# Is that owner the account already running this script? A user install always
-# names itself, and comparing the strings never noticed: owner_spec produces
-# "name:group" while `id -u`/`id -g` produce numbers. So every user install
-# asked to chown its own files to itself — a silent no-op on Linux, a warning on
-# Android, where nothing may chown anything and nothing needs to.
+# Is that owner the account already running this script? By number: names and ids
+# would never compare equal, and a user install would chown its files to itself,
+# which Android refuses.
 owner_is_me() {
     local spec="$1" user group=""
     [ -n "$spec" ] || return 1
@@ -656,6 +789,7 @@ owner_is_me() {
     [ -z "$group" ] || [ "$group" = "$(id -gn 2>/dev/null)" ] || [ "$group" = "$(id -g)" ]
 }
 
+# `chown x:x` fails outright on a system that put the account in `nogroup`.
 owner_spec() {
     local name="$1" group
     group="$(id -gn "$name" 2>/dev/null || true)"
@@ -663,28 +797,20 @@ owner_spec() {
 }
 
 # ── service definitions ──────────────────────────────────────────────────────
-# Every unit points at start.sh, not at python directly. That is deliberate: a
-# node that boots then re-verifies its own dependencies heals itself after a
-# partial upgrade or a distro package change, and there is exactly one place
-# that knows how to install anything.
+# Every unit points at start.sh, not at python directly: one place knows which
+# version runs and with which environment.
+#
+# The step that may change the version (boot.py) runs before every start. In a
+# root install root runs it, and NMESH_STEP_DONE tells start.sh so; elsewhere
+# start.sh runs it itself. As root it never sees the node's HOME: pip, git and
+# cargo read settings from there, and that directory is the node's to write.
+#
+# The last argument is the python root runs the step with; empty, no step.
 systemd_unit() {
-    local prefix="$1" data="$2" user="$3" args="$4" target="$5" updates="${6:-false}" docker="${7:-false}"
-    # A node that was granted the right to run system updates cannot be confined
-    # the same way as one that was not, and this is not a matter of taste:
-    #
-    #   NoNewPrivileges=yes makes the kernel refuse *any* setuid binary for this
-    #   process and every child of it, for ever. `sudo` then fails with a
-    #   message about a kernel flag, which is exactly the confusing failure an
-    #   operator meets after asking for the update grant.
-    #   ProtectSystem=full mounts /usr read-only, so a package manager could not
-    #   write even if sudo worked, and PrivateDevices hides the devices some
-    #   post-install scripts need.
-    #
-    # So the confinement follows the grant, whichever way round the default is:
-    # a node holding the grant gets the three directives relaxed, and
-    # `--no-allow-update` gets the fully hardened unit back along with the
-    # sudoers rule removed. The two must never be chosen independently, or one
-    # silently defeats the other.
+    local prefix="$1" data="$2" user="$3" args="$4" target="$5" updates="${6:-false}" docker="${7:-false}" python="${8:-}"
+    # A node that may run system updates needs sudo, which NoNewPrivileges refuses
+    # to it for ever, and a writable /usr. So the confinement follows the grant,
+    # and the two are never chosen apart: one would silently defeat the other.
     local confinement
     if [ "$updates" = true ]; then
         confinement="# Relaxed because this node holds the update grant (the
@@ -717,17 +843,21 @@ $(if [ "$docker" = true ] && [ -n "$user" ]; then echo "# The node may manage th
 # install.sh --no-docker to take it back.
 SupplementaryGroups=docker"; fi)
 WorkingDirectory=$prefix
-Environment=NMESH_DATA=$data
-# The whole install is self-contained under $prefix — including liboqs, which
-# start.sh looks for under \$HOME. A system account has no usable home, so
-# pointing HOME at the install directory is what keeps the node able to find
-# its crypto library and to repair itself on boot.
-Environment=HOME=$prefix
-Environment=OQS_INSTALL_PATH=$prefix/_oqs
-# Tells the updater it may restart the node through the service manager rather
-# than leaving the operator with a stopped node after an update.
+Environment="NMESH_DATA=$data"
+Environment="NMESH_CONFIG=$data/$CONFIG_NAME"
+# Something starts the node again when it leaves to come back on another version.
 Environment=NMESH_SERVICE_MANAGED=1
-ExecStart=$prefix/start.sh $args
+$(if [ -n "$python" ]; then cat <<STEP
+Environment="HOME=$data"
+Environment=NMESH_STEP_DONE=1
+# As root, before the node: installs the version asked for, or puts the last one
+# back. It never stops the node from starting. Two hours, because a small machine
+# may take one to compile liboqs, and the step must be there to say it failed.
+ExecStartPre=+-/usr/bin/env "HOME=$ROOT_HOME" $python -I -B "$prefix/boot.py" step --prefix "$prefix" --data "$data"${user:+ --user $user}
+TimeoutStartSec=7200
+STEP
+fi)
+ExecStart="$prefix/start.sh" $args
 Restart=always
 RestartSec=5
 $confinement
@@ -737,27 +867,54 @@ WantedBy=$target
 EOF
 }
 
+# For the service managers that start a command again without its preparation:
+# OpenRC's supervise-daemon does not go through start_pre, and launchd has no such
+# thing. The step as root, then the node as its account. `args` is already quoted.
+service_wrapper() {
+    local prefix="$1" data="$2" user="$3" args="$4" python="$5"
+    prefix="$(shell_quote "$prefix")"; data="$(shell_quote "$data")"
+    cat <<EOF
+#!/bin/sh
+# NMesh: what the service runs, as root. Written by install.sh.
+prefix=$prefix
+data=$data
+cd "\$prefix" || exit 1
+HOME=$(shell_quote "$ROOT_HOME") $python -I -B "\$prefix/boot.py" step --prefix "\$prefix" --data "\$data"${user:+ --user $user} || true
+export NMESH_DATA="\$data" NMESH_CONFIG="\$data/$CONFIG_NAME" HOME="\$data"
+export NMESH_SERVICE_MANAGED=1 NMESH_STEP_DONE=1
+EOF
+    if [ -z "$user" ]; then
+        echo "exec \"\$prefix/start.sh\" $args"
+        return
+    fi
+    cat <<EOF
+exec $python -I -c '
+import os, pwd, sys
+who = pwd.getpwnam(sys.argv[1])
+os.initgroups(who.pw_name, who.pw_gid)
+os.setgid(who.pw_gid)
+os.setuid(who.pw_uid)
+os.environ.update(USER=who.pw_name, LOGNAME=who.pw_name)
+os.execv(sys.argv[2], sys.argv[2:])
+' $user "\$prefix/start.sh" $args
+EOF
+}
+
 openrc_service() {
-    local prefix="$1" data="$2" user="$3" args="$4" name="$5"
+    local prefix="$1" data="$2" user="$3" name="$4"
     cat <<EOF
 #!/sbin/openrc-run
 name="$name"
 description="NMesh node"
-command="$prefix/start.sh"
-command_args="$args"
-command_user="${user:-root}"
+command="$prefix/service"
+nmesh_user="${user:-root}"
 directory="$prefix"
 # Supervised, not backgrounded: start-stop-daemon starts a process and forgets
-# it, so a node that exited to come back on an update — which is what the line
-# below tells it it may do — simply stayed down. supervise-daemon starts it
-# again, as systemd's Restart=always does.
+# it, so a node that left to come back on another version simply stayed down.
 supervisor=supervise-daemon
 respawn_delay=5
 respawn_max=0
 export NMESH_DATA="$data"
-export HOME="$prefix"
-export OQS_INSTALL_PATH="$prefix/_oqs"
-export NMESH_SERVICE_MANAGED=1
 pidfile="/run/\$RC_SVCNAME.pid"
 output_log="/var/log/\$RC_SVCNAME.log"
 error_log="/var/log/\$RC_SVCNAME.log"
@@ -778,9 +935,8 @@ runit_service() {
 #!$PREFIX/bin/sh
 exec 2>&1
 cd "$dir" || exit 1
-export HOME="$dir"
-export OQS_INSTALL_PATH="$dir/_oqs"
 export NMESH_DATA="$data"
+export NMESH_CONFIG="$data/$CONFIG_NAME"
 # runsv restarts this script whenever it exits, which is exactly what the node
 # needs after installing an update. Without this the node cannot tell, refuses
 # to leave, and a phone is left running yesterday's code until somebody reopens
@@ -798,21 +954,20 @@ EOF
 }
 
 launchd_plist() {
-    local prefix="$1" data="$2" label="$3" args="$4"
+    local prefix="$1" data="$2" label="$3" args="$4" command="${5:-start.sh}"
     {
         echo '<?xml version="1.0" encoding="UTF-8"?>'
         echo '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">'
         echo '<plist version="1.0"><dict>'
         echo "  <key>Label</key><string>$label</string>"
         echo '  <key>ProgramArguments</key><array>'
-        echo "    <string>$prefix/start.sh</string>"
+        echo "    <string>$prefix/$command</string>"
         local arg
         for arg in $args; do echo "    <string>$arg</string>"; done
         echo '  </array>'
         echo '  <key>EnvironmentVariables</key><dict>'
         echo "    <key>NMESH_DATA</key><string>$data</string>"
-        echo "    <key>HOME</key><string>$prefix</string>"
-        echo "    <key>OQS_INSTALL_PATH</key><string>$prefix/_oqs</string>"
+        echo "    <key>NMESH_CONFIG</key><string>$data/$CONFIG_NAME</string>"
         echo "    <key>NMESH_SERVICE_MANAGED</key><string>1</string>"
         echo '  </dict>'
         echo "  <key>WorkingDirectory</key><string>$prefix</string>"
@@ -822,20 +977,45 @@ launchd_plist() {
     }
 }
 
-# start.sh caches a built liboqs so the next install reuses it. Because this
-# script pins HOME to the install directory, start.sh would otherwise put that
-# cache *inside* the prefix — one cache per install, which caches nothing. Name
-# a machine-wide location instead. The node's account has its own shelf there:
-# what it built is its word, and no other account takes it.
+# Where start.sh keeps a built liboqs for the next install.
 liboqs_cache_root() {
-    local shared="${NMESH_LIBOQS_CACHE:-/var/cache/nmesh}"
-    if other_account; then
-        echo "$shared/$RUN_USER"
-    elif is_root || [ -n "${NMESH_LIBOQS_CACHE:-}" ]; then
-        echo "$shared"
-    else
-        echo "${XDG_CACHE_HOME:-$(caller_home)/.cache}/nmesh"
+    if [ -n "${NMESH_LIBOQS_CACHE:-}" ]; then echo "$NMESH_LIBOQS_CACHE"
+    elif is_root; then echo /var/cache/nmesh
+    else echo "${XDG_CACHE_HOME:-$(caller_home)/.cache}/nmesh"
     fi
+}
+
+# ── the service in place ─────────────────────────────────────────────────────
+service() {     # start, stop or restart
+    case "$INIT:$1" in
+        systemd-system:*) run_priv systemctl "$1" "$SERVICE";;
+        systemd-user:*)   systemctl --user "$1" "$SERVICE";;
+        openrc:restart)   run_priv rc-service "$SERVICE" restart \
+                              || run_priv rc-service "$SERVICE" start;;
+        openrc:*)         run_priv rc-service "$SERVICE" "$1";;
+        launchd:stop)     launchctl unload "$UNIT_PATH";;
+        launchd:*)        launchctl unload "$UNIT_PATH" >/dev/null 2>&1 || true
+                          launchctl load "$UNIT_PATH";;
+        runit:stop)       sv -w 20 stop "$SERVICE";;
+        runit:start)      sv up "$SERVICE";;
+        runit:*)          sv restart "$SERVICE";;
+        *)                return 1;;
+    esac
+}
+
+# Stopped for as long as the files move; started again if this script gives up.
+STOPPED=false
+stop_node() {
+    [ -n "$UNIT_PATH" ] && [ -e "$UNIT_PATH" ] && [ "$STOPPED" = false ] || return 0
+    info "Stopping $SERVICE while its files move"
+    service stop >/dev/null 2>&1 || return 0
+    STOPPED=true
+}
+
+started_again() {
+    local status=$?
+    [ "$status" -eq 0 ] || [ "$STOPPED" != true ] || service start >/dev/null 2>&1 || true
+    exit "$status"
 }
 
 # ── printing ─────────────────────────────────────────────────────────────────
@@ -850,6 +1030,10 @@ service_hint() {
     esac
 }
 
+# Where root's own settings are, whatever HOME sudo or su kept.
+ROOT_HOME=~root
+case "$ROOT_HOME" in /*) ;; *) ROOT_HOME=/;; esac
+
 # The test-suite sources everything above and stops here.
 if [ -n "${NMESH_INSTALL_LIB:-}" ]; then return 0 2>/dev/null || exit 0; fi
 
@@ -857,13 +1041,8 @@ if [ -n "${NMESH_INSTALL_LIB:-}" ]; then return 0 2>/dev/null || exit 0; fi
 
 SOURCE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SERVICE="${NMESH_SERVICE:-nmesh}"
-# Where NMesh is installed. Called INSTALL_DIR, never PREFIX, on purpose:
-# Termux *exports* PREFIX (its own /data/data/com.termux/files/usr), and
-# assigning to an inherited exported variable keeps it exported. This script
-# used to call its install directory PREFIX, so every child process — start.sh
-# above all — was handed the install directory as Termux's prefix. start.sh
-# recognises Android by $PREFIX/bin/pkg, found nothing there, and set up a phone
-# as if it were Debian: apt package names, a search for sudo, the lot.
+# INSTALL_DIR, never PREFIX: Termux exports PREFIX as its own prefix, assigning to
+# it keeps it exported, and start.sh would then take a phone for a Debian machine.
 INSTALL_DIR="${NMESH_PREFIX:-}"
 DATA="${NMESH_DATA:-}"
 RUN_USER="${NMESH_USER:-}"
@@ -871,25 +1050,15 @@ DO_START=true
 UNINSTALL=false
 PURGE=false
 RESET_PASSWORD=false
-# The node may run system updates unless told otherwise. It is one root command
-# — a fixed script, no arguments, which the node cannot rewrite (see the grant
-# below) — and a node that cannot take a security update is a worse outcome than
-# a node that can. `--no-allow-update` is the way to say no, and re-running with
-# it takes the grant back.
+# One root command, a fixed script (see the grant below), unless refused: a node
+# that cannot take a security update is worse than one that can.
 ALLOW_UPDATE=true
-# …and whether a human said either word. The messages about a grant that could
-# not be made are worth printing to somebody who asked for it, and are noise on
-# every install that merely took the default.
+# Whether a human said either word: a grant that could not be made is worth a
+# message to them, and noise otherwise.
 ALLOW_UPDATE_ASKED=false
 UPDATE_GRANTED=false
-# Docker is **on for a root install** of a machine that has it, unless refused:
-# whoever installs with sudo is the machine's administrator, and a node that
-# cannot manage the containers it was installed beside is a fleet `docker` right
-# that does nothing. It is still root — an account in the `docker` group can
-# start a privileged container bind-mounting `/` — so it is said where it is
-# granted, `--no-docker` refuses it, and a refusal is remembered (`remember`).
-# A user install never gets it by default: that account cannot be put in a
-# group without root, and should not be.
+# On for a root install of a machine that has it, unless refused. It is root by
+# another name, so it is said where it is granted, and a refusal is remembered.
 WANT_DOCKER=false
 DOCKER_ASKED=false
 DOCKER_GRANTED=false
@@ -915,7 +1084,13 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-case "$INSTALL_DIR$DATA$SERVICE" in *$'\n'*) fail "A path cannot span two lines";; esac
+# These end up in files a shell, systemd or launchd reads.
+case "$INSTALL_DIR$DATA" in
+    *[$'\n"`$\\%<>&']*) fail "A path cannot hold a line break or any of: \" \` \$ \\ % < > &";;
+esac
+case "$SERVICE" in
+    ""|[.-]*|*[!A-Za-z0-9_.@-]*) fail "--service '$SERVICE': letters, digits and _ . @ - only";;
+esac
 
 detect_sudo
 INIT="$(detect_init)"
@@ -940,17 +1115,22 @@ esac
 WAS_IN="$(recorded prefix)"
 PREFIX_ASKED=false
 [ -z "$INSTALL_DIR" ] || PREFIX_ASKED=true
+DATA_ASKED=false
+[ -z "$DATA" ] || DATA_ASKED=true
 [ -n "$INSTALL_DIR" ] || INSTALL_DIR="$WAS_IN"
 [ -n "$INSTALL_DIR" ] || INSTALL_DIR="$(default_prefix)"
 INSTALL_DIR="$(absolute "$INSTALL_DIR")"
-# Removing a node somewhere else says nothing about this one's state.
-if [ -z "$DATA" ] && { [ "$UNINSTALL" != true ] || [ "$INSTALL_DIR" = "$WAS_IN" ]; }; then
+# Removing a node somewhere else says nothing about this one's state, which is
+# where the default would point.
+if [ -z "$DATA" ] && [ "$UNINSTALL" = true ] && [ -n "$WAS_IN" ] && [ "$INSTALL_DIR" != "$WAS_IN" ]; then
+    DATA="$INSTALL_DIR/data"
+elif [ -z "$DATA" ]; then
     DATA="$(recorded data)"
     if [ -n "$DATA" ] && [ "$PREFIX_ASKED" = true ] && [ "$INSTALL_DIR" != "$WAS_IN" ]; then
         info "This service's node keeps its state in $DATA (--data chooses another)"
     fi
 fi
-[ -n "$DATA" ] || DATA="$(default_data "$INSTALL_DIR")"
+[ -n "$DATA" ] || DATA="$(default_data)"
 DATA="$(absolute "$DATA")"
 if shared_dir "$INSTALL_DIR"; then fail "--prefix $INSTALL_DIR: name a directory of NMesh's own"; fi
 if shared_dir "$DATA"; then fail "--data $DATA: name a directory of NMesh's own"; fi
@@ -971,12 +1151,8 @@ fi
 [ "$RUN_USER" = root ] && RUN_USER=""
 
 # ── reset the console password ───────────────────────────────────────────────
-# Stands alone: it touches only the credential file, and must work on a node
-# that is already installed and running without reinstalling anything. The
-# hashing is the node's own code (scripts/nmesh_password.py) rather than a
-# second implementation here — a credential format that drifted between two
-# writers would be a silent authentication bug. It runs as the account the files
-# belong to: that code is in a directory the node can write to.
+# Touches only the credential, on a node already installed. The hashing is the
+# node's own code (scripts/nmesh_password.py), run as the account the files belong to.
 if [ "$RESET_PASSWORD" = true ]; then
     [ -d "$DATA" ] || fail "No state directory at $DATA — is this node installed?"
     if is_root; then
@@ -988,14 +1164,13 @@ if [ "$RESET_PASSWORD" = true ]; then
     elif [ ! -w "$DATA" ]; then
         fail "$DATA does not belong to $(id -un) — run: sudo ./install.sh --reset-password"
     fi
-    PYTHON_BIN="$INSTALL_DIR/.venv/bin/python"
-    [ -x "$PYTHON_BIN" ] || PYTHON_BIN="$(command -v python3 || true)"
-    [ -n "$PYTHON_BIN" ] || fail "No python available to rewrite the credential"
-    SCRIPT="$INSTALL_DIR/scripts/nmesh_password.py"
+    SCRIPT="$INSTALL_DIR/current/scripts/nmesh_password.py"
+    [ -f "$SCRIPT" ] || SCRIPT="$INSTALL_DIR/scripts/nmesh_password.py"
     [ -f "$SCRIPT" ] || other_account || SCRIPT="$SOURCE_DIR/scripts/nmesh_password.py"
     [ -f "$SCRIPT" ] || fail "nmesh_password.py not found — update this install first"
+    PYTHON="$(system_python)" || fail "No python3 available to rewrite the credential"
 
-    NEW_PASSWORD="$(as_account "$PYTHON_BIN" "$SCRIPT" "$DATA" </dev/null)" \
+    NEW_PASSWORD="$(as_account "$PYTHON" "$SCRIPT" "$DATA" </dev/null)" \
         || fail "Could not write a new console password"
     ok "New console password: $NEW_PASSWORD"
     warn "Shown once — save it now."
@@ -1003,25 +1178,8 @@ if [ "$RESET_PASSWORD" = true ]; then
     # The node reads its credential at startup, so this only takes effect on a
     # restart. Do it here rather than leave an operator wondering why the new
     # password does not work yet.
-    case "$INIT" in
-        systemd-system) run_priv systemctl restart "$SERVICE" >/dev/null 2>&1 \
-                            && ok "Node restarted" \
-                            || warn "Restart the node for it to take effect";;
-        systemd-user)   systemctl --user restart "$SERVICE" >/dev/null 2>&1 \
-                            && ok "Node restarted" \
-                            || warn "Restart the node for it to take effect";;
-        openrc)         run_priv rc-service "$SERVICE" restart >/dev/null 2>&1 \
-                            && ok "Node restarted" \
-                            || warn "Restart the node for it to take effect";;
-        launchd)        launchctl unload "$UNIT_PATH" >/dev/null 2>&1 || true
-                        launchctl load "$UNIT_PATH" >/dev/null 2>&1 \
-                            && ok "Node restarted" \
-                            || warn "Restart the node for it to take effect";;
-        runit)          sv restart "$SERVICE" >/dev/null 2>&1 \
-                            && ok "Node restarted" \
-                            || warn "Restart the node for it to take effect";;
-        *)              warn "Restart the node for it to take effect";;
-    esac
+    service restart >/dev/null 2>&1 && ok "Node restarted" \
+        || warn "Restart the node for it to take effect"
     exit 0
 fi
 
@@ -1056,17 +1214,23 @@ if [ "$UNINSTALL" = true ]; then
     ok "Service removed"
 
     HAD_PROGRAM=false
-    if [ -f "$INSTALL_DIR/src/node.py" ] || [ -f "$INSTALL_DIR/src/version.py" ]; then
+    if old_layout "$INSTALL_DIR" || [ -d "$INSTALL_DIR/versions" ]; then
         HAD_PROGRAM=true
         remove_program
         ok "Removed the program from $INSTALL_DIR"
     elif [ -d "$INSTALL_DIR" ]; then
         info "No NMesh program in $INSTALL_DIR"
     fi
-    if [ -f "$(cli_path)" ]; then
+    if there "$(cli_path)"; then
         rm -f "$(cli_path)" && ok "Removed $(cli_path)"
     fi
+    remove_traces
     if remove_update_grant; then ok "Removed the update grant (sudoers rule and script)"; fi
+    # A person's own account may have been in that group before NMesh.
+    if is_root && [ "$RUN_USER" = "$SERVICE_ACCOUNT" ] && user_exists "$RUN_USER" \
+       && remove_from_group "$RUN_USER" docker; then
+        info "Took $RUN_USER out of the docker group"
+    fi
 
     if [ "$PURGE" = true ]; then
         # The identity is what makes this node *this* node on the mesh: deleting
@@ -1083,17 +1247,18 @@ if [ "$UNINSTALL" = true ]; then
         if [ -d "$INSTALL_DIR" ]; then
             if holds_identity "$INSTALL_DIR"; then
                 warn "Kept $INSTALL_DIR: it holds the identity of another node (--data names the one to purge)"
-            elif [ "$HAD_PROGRAM" = true ] && [ ! -e "$INSTALL_DIR/.git" ]; then
-                remove_path "$INSTALL_DIR"
             else
-                remove_path "$INSTALL_DIR/${NMESH_CONFIG_NAME:-nmesh.conf}"
-                rmdir "$INSTALL_DIR" 2>/dev/null || true
+                # What is NMesh's went above; anything else there is somebody's.
+                remove_path "$INSTALL_DIR/$CONFIG_NAME"
+                [ "$HAD_PROGRAM" = false ] || rm -f "$INSTALL_DIR/$CONFIG_NAME".*
+                rmdir "$INSTALL_DIR" 2>/dev/null || [ -e "$INSTALL_DIR/.git" ] \
+                    || warn "Kept $INSTALL_DIR: something that is not NMesh's is in it"
             fi
         fi
-        if other_account; then rm -rf "$(liboqs_cache_root)"; fi
         # What was refused for that node goes with it: a fresh install is a
         # fresh set of defaults.
         rm -f "$(choices_file)" 2>/dev/null || true
+        rmdir "$(dirname "$(choices_file)")" 2>/dev/null || true
     else
         # Where to find it again, for the install that comes back to it.
         if holds_identity "$DATA"; then
@@ -1104,8 +1269,8 @@ if [ "$UNINSTALL" = true ]; then
             info "State kept in $DATA (use --purge to delete the node's identity too)"
             info "Reinstalling finds this node again"
         fi
-        if [ -f "$INSTALL_DIR/${NMESH_CONFIG_NAME:-nmesh.conf}" ]; then
-            info "Settings kept in $INSTALL_DIR/${NMESH_CONFIG_NAME:-nmesh.conf}"
+        if [ -f "$INSTALL_DIR/$CONFIG_NAME" ]; then
+            info "Settings kept in $INSTALL_DIR/$CONFIG_NAME"
         fi
     fi
     # The account only ever existed to own files that are now gone. Without
@@ -1128,10 +1293,22 @@ echo ""
 
 [ -f "$SOURCE_DIR/start.sh" ] || fail "start.sh not found next to install.sh — run this from an NMesh checkout"
 
+[ -f "$SOURCE_DIR/src/boot.py" ] || fail "src/boot.py not found — this NMesh tree is incomplete"
 SOURCE_REAL="$(cd "$SOURCE_DIR" && pwd -P)"
 DEST_REAL="$(cd "$INSTALL_DIR" 2>/dev/null && pwd -P || echo "$INSTALL_DIR")"
-UPGRADE=false
-[ -d "$INSTALL_DIR/src" ] && UPGRADE=true
+CONFIG_FILE="$DATA/$CONFIG_NAME"
+# What this script writes is read by another account; what is secret says so.
+umask 022
+
+if is_root; then
+    if WHO="$(moved_by_others "$INSTALL_DIR")"; then
+        fail "Root runs the program in $INSTALL_DIR, and others than root can write in $WHO. Install elsewhere (--prefix /opt/nmesh), or without sudo."
+    fi
+    case "$INSTALL_DIR/" in "$DATA"/*) INSIDE=true;; *) INSIDE=false;; esac
+    case "$DEST_REAL/" in "$(cd "$DATA" 2>/dev/null && pwd -P || echo "$DATA")"/*) INSIDE=true;; esac
+    [ "$INSIDE" = false ] || fail "--data $DATA: the program is root's and the state the node's — name two directories, the program outside the state"
+    ! somebody_elses "$INSTALL_DIR" || fail "--prefix $INSTALL_DIR: there are files in it that are not NMesh's — name a new directory"
+fi
 
 # ── the account the node runs under ──────────────────────────────────────────
 # Before a single file is placed: they are written by that account, not given to
@@ -1163,38 +1340,84 @@ if other_account && [ -d "$SOURCE_REAL" ] && owned_by "$SOURCE_REAL" "$RUN_USER"
     warn "Root is running a copy of install.sh that the node's account ($RUN_USER) can rewrite."
     warn "Next time, run it from a checkout of your own."
 fi
-# A node that is to run as root must not keep what another account built or left.
-if is_root && [ -z "$RUN_USER" ] && [ "$UPGRADE" = true ] \
-   && [ "$SOURCE_REAL" != "$DEST_REAL" ] && ! owned_by "$INSTALL_DIR" "$(id -un)"; then
-    warn "$INSTALL_DIR belonged to another account — rebuilding the program for root"
-    chown -hR root "$INSTALL_DIR/." || fail "Could not take over $INSTALL_DIR"
-    remove_program
-fi
 
-own_dir "$INSTALL_DIR" || fail "Could not create $INSTALL_DIR"
-if [ "$SOURCE_REAL" = "$DEST_REAL" ]; then
-    # Running the installer from inside the install directory is how an upgrade
-    # in place looks. Copying a tree onto itself would be a no-op at best.
-    info "Already installed here — configuring the service only"
+# ── what a node needs from the system ────────────────────────────────────────
+# start.sh's work, before anything is touched: a machine without a Python to run
+# this version on keeps the one it has. As root, from the copy this came with.
+if is_root; then
+    CLEAN=(env "HOME=$ROOT_HOME" "PATH=$SYSTEM_PATH")
 else
-    if [ "$UPGRADE" = true ]; then
-        info "Upgrading the existing install in $INSTALL_DIR (state is left alone)"
-    else
-        info "Installing to $INSTALL_DIR"
-    fi
-    copy_tree "$SOURCE_REAL" "$INSTALL_DIR" || fail "Could not copy the NMesh tree"
-    as_account chmod +x "$INSTALL_DIR/start.sh" "$INSTALL_DIR/install.sh" 2>/dev/null || true
-    # The tree an update left on trial is not this one: its count must not put
-    # the previous version back over what was just installed by hand.
-    as_account rm -f "$INSTALL_DIR/.nmesh-trial.json" 2>/dev/null || true
-    ok "Files installed in $INSTALL_DIR"
+    CLEAN=(env)
 fi
-# From the source, not from the copy: administrators run this one.
-if CLI_AT="$(install_cli "$SOURCE_REAL")"; then
-    ok "Command line: $CLI_AT (nmeshctl login)"
-else
-    CLI_AT=""
-    warn "Could not install nmeshctl — run it as: python3 $INSTALL_DIR/scripts/nmeshctl.py"
+# Compiling liboqs takes minutes and gives the same library every time: where this
+# machine may already have one. start.sh takes only what it can prove.
+reuse_prefixes() {
+    local home="" list="" candidate
+    if [ -n "${SUDO_USER:-}" ] && command -v getent >/dev/null 2>&1; then
+        home="$(getent passwd "$SUDO_USER" 2>/dev/null | cut -d: -f6)" || home=""
+    fi
+    [ -n "$home" ] || home="$(caller_home)"
+    for candidate in "$home/_oqs" "$SOURCE_REAL/_oqs" "$INSTALL_DIR/_oqs" \
+                     "$INSTALL_DIR"/envs/*/oqs "$(liboqs_cache_root)"/liboqs-*; do
+        [ -d "$candidate" ] || continue
+        list="${list:+$list:}$candidate"
+    done
+    echo "$list"
+}
+CLEAN+=("OQS_REUSE_FROM=$(reuse_prefixes)" "NMESH_LIBOQS_CACHE=$(liboqs_cache_root)")
+
+system_packages() {
+    "${CLEAN[@]}" "NMESH_VENV=$INSTALL_DIR/envs/new/venv" \
+        "OQS_INSTALL_PATH=$INSTALL_DIR/envs/new/oqs" NMESH_SYSTEM_ONLY="$1" \
+        bash "$SOURCE_REAL/start.sh"
+}
+info "Checking what NMesh needs from this system…"
+if is_root; then system_packages 1 </dev/null; else system_packages 1; fi \
+    || fail "This system is missing something NMesh needs — see above, then re-run ./install.sh"
+hash -r
+PYTHON="$(system_python)" || fail "No python3 (3.10 or newer) in ${SYSTEM_PATH}"
+
+boot() {        # boot.py's own commands: adopt, install-tree
+    local action="$1"; shift
+    [ -z "$RUN_USER" ] || ! is_root || set -- --user "$RUN_USER"
+    ( cd / && "${CLEAN[@]}" "$PYTHON" -I -B "$SOURCE_REAL/src/boot.py" "$action" \
+        --prefix "$INSTALL_DIR" --data "$DATA" "$@" </dev/null )
+}
+
+# ── the state ────────────────────────────────────────────────────────────────
+# Before the program: while the install directory of an older version is still the
+# node's, what is in it is only touched as the node's account.
+trap started_again EXIT
+OLD=false
+KEEP_OLD=true
+if old_layout "$INSTALL_DIR" && { is_root || [ ! -e "$INSTALL_DIR/.git" ]; }; then
+    OLD=true
+    # Nothing to go back to without its packages; and what an account could write
+    # is not for a node that now runs as root.
+    if [ ! -x "$INSTALL_DIR/.venv/bin/python" ] \
+       || { is_root && [ -z "$RUN_USER" ] && ! owned_by "$INSTALL_DIR" 0; }; then
+        KEEP_OLD=false
+        [ "$SOURCE_REAL" != "$DEST_REAL" ] \
+            || fail "What is installed in $INSTALL_DIR cannot be kept — run install.sh from a fresh copy of NMesh"
+    fi
+    stop_node
+fi
+if ! is_root; then ensure_dir "$INSTALL_DIR" "$OWNER" || fail "Could not create $INSTALL_DIR"; fi
+
+if ! is_root && [ "$DATA_ASKED" = false ] && [ "$DATA" = "$INSTALL_DIR/data" ]; then
+    APART="$(default_data)"
+    if [ ! -d "$DATA" ] || [ "$DATA" -ef "$APART" ]; then
+        DATA="$APART"
+    elif [ ! -L "$DATA" ]; then
+        stop_node
+        if WHY="$(move_state "$DATA" "$APART" 2>&1)"; then
+            ok "State moved from $DATA to $APART (a link stays behind)"
+            DATA="$APART"
+        else
+            warn "State stays in $DATA — it could not be moved to $APART: $WHY"
+        fi
+    fi
+    CONFIG_FILE="$DATA/$CONFIG_NAME"
 fi
 
 own_dir "$DATA" || fail "Could not create $DATA"
@@ -1205,6 +1428,7 @@ else
     # A default that changed, a flag forgotten: say so before a second node
     # appears beside the one somebody is looking for.
     for candidate in "$INSTALL_DIR/data" "${WAS_IN:+$WAS_IN/data}" /var/lib/nmesh \
+                     "${XDG_STATE_HOME:-$(caller_home)/.local/state}/nmesh" \
                      "${XDG_DATA_HOME:-$(caller_home)/.local/share}/nmesh/data"; do
         if [ -n "$candidate" ] && [ "$candidate" != "$DATA" ] && holds_identity "$candidate"; then
             warn "A NEW identity will be created in $DATA — another node's is in $candidate."
@@ -1213,128 +1437,99 @@ else
         fi
     done
 fi
+move_config || warn "Could not move $INSTALL_DIR/$CONFIG_NAME to $CONFIG_FILE"
+# The node's home was its install directory; the keys Fleet deploys with are there.
+if is_root && owned_by "$INSTALL_DIR" "${RUN_USER:-root}" && [ -d "$INSTALL_DIR/.ssh" ]; then
+    as_account sh -c '[ -e "$2" ] || mv "$1" "$2"' sh "$INSTALL_DIR/.ssh" "$DATA/.ssh" || true
+fi
 remember_install || true
 
-# ── dependencies: delegated to start.sh, never duplicated ────────────────────
-# Compiling liboqs takes minutes and produces the same library every time. Point
-# start.sh at the places this machine may already have one — the invoking user's
-# home (a plain ./start.sh leaves a build there), their previous user install,
-# and the standard root install. It verifies each candidate by actually loading
-# it before reusing it; anything unusable is rebuilt as before.
-reuse_prefixes() {
-    local home="" list=""
-    if [ -n "${SUDO_USER:-}" ] && command -v getent >/dev/null 2>&1; then
-        home="$(getent passwd "$SUDO_USER" 2>/dev/null | cut -d: -f6)" || home=""
-    fi
-    [ -n "$home" ] || home="$(caller_home)"
-    for candidate in "$home/_oqs" \
-                     "${XDG_DATA_HOME:-$home/.local/share}/nmesh/_oqs" \
-                     "$SOURCE_REAL/_oqs" "/opt/nmesh/_oqs" \
-                     /var/cache/nmesh/liboqs-* "$(liboqs_cache_root)"/liboqs-*; do
-        [ -d "$candidate" ] || continue
-        list="${list:+$list:}$candidate"
-    done
-    echo "$list"
-}
-
-# HOME is pinned to the install directory so liboqs is built *inside* it: the
-# node must find the same library at boot as the one built here, and a system
-# account has no home of its own to find it in.
-info "Installing dependencies (this is start.sh doing its usual work)…"
-SETUP=(env "HOME=$INSTALL_DIR" "OQS_INSTALL_PATH=$INSTALL_DIR/_oqs"
-       "OQS_REUSE_FROM=$(reuse_prefixes)"
-       "NMESH_LIBOQS_CACHE=$(liboqs_cache_root)")
-# Two halves, when the node has an account of its own: what needs root is
-# installed by root from the copy this script came with, then the account builds
-# its environment itself. If that falls short, root installs everything a build
-# from source could want, and it gets one more try.
-system_half() {
-    ( cd / && "${SETUP[@]}" "PATH=$SYSTEM_PATH" "NMESH_VENV=$INSTALL_DIR/.venv" \
-        NMESH_SYSTEM_ONLY="$1" bash "$SOURCE_REAL/start.sh" </dev/null )
-}
-account_half() {
-    as_account "${SETUP[@]}" NMESH_SETUP_ONLY=1 "$INSTALL_DIR/start.sh" </dev/null
-}
-install_dependencies() {
-    if ! other_account; then
-        ( cd "$INSTALL_DIR" && "${SETUP[@]}" NMESH_SETUP_ONLY=1 ./start.sh )
-        return
-    fi
-    if install -d -m 755 "$(dirname "$(liboqs_cache_root)")" 2>/dev/null; then
-        install -d -o "$RUN_USER" -m 755 "$(liboqs_cache_root)" 2>/dev/null || true
-    fi
-    system_half 1 || return 1
-    account_half && return 0
-    warn "$RUN_USER could not finish on its own — installing the full build tooling and retrying"
-    system_half all && account_half
-}
-if ! install_dependencies; then
-    fail "Dependency setup failed — fix the errors above and re-run ./install.sh"
+# ── the program ──────────────────────────────────────────────────────────────
+if is_root; then
+    take_program || fail "Could not take over $INSTALL_DIR"
 fi
-ok "Dependencies ready"
-# start.sh builds liboqs under $HOME, which we just pinned to the install
-# directory: the built library stays, its build tree has no reason to.
-as_account rm -rf "$INSTALL_DIR/_oqs_build" 2>/dev/null || true
-
-# ── bytecode ─────────────────────────────────────────────────────────────────
-# Write the bytecode now rather than on the first start. `__pycache__` is
-# excluded from the copy on purpose — a .pyc from another interpreter is worse
-# than none — so without this the first run compiles the whole of src/ before it
-# can listen: about a hundred millisecond, roughly the entire startup cost paid
-# twice, on the one start somebody is actually watching. Done with the venv's
-# own python so the cache carries the right magic tag, and never fatal: a tree
-# that cannot be compiled here is compiled on the way up, exactly as before.
-if [ -x "$INSTALL_DIR/.venv/bin/python" ]; then
-    if as_account "$INSTALL_DIR/.venv/bin/python" -m compileall -q "$INSTALL_DIR/src" \
-            >/dev/null 2>&1; then
-        ok "Bytecode precompiled — the first start does not pay for it"
-    else
-        warn "Could not precompile the bytecode — the first start will be slower"
+if [ "$OLD" = true ] && [ "$KEEP_OLD" = false ]; then
+    info "Replacing the installed version, which cannot be gone back to"
+    for entry in "${OLD_ENTRIES[@]}" "${BUILT_ENTRIES[@]}"; do rm -rf "${INSTALL_DIR:?}/$entry"; done
+elif [ "$OLD" = true ]; then
+    info "Keeping the installed version as the one to go back to"
+    boot adopt || fail "Could not convert $INSTALL_DIR — see above"
+fi
+TREE="$INSTALL_DIR/current"
+IN_PLACE=false
+case "$SOURCE_REAL" in
+    "$DEST_REAL"/versions/*) IN_PLACE=true;;
+    # A checkout that was converted is updated from itself, like any other source.
+    "$DEST_REAL") [ "$OLD" = false ] && [ -L "$INSTALL_DIR/current" ] || IN_PLACE=true;;
+esac
+if [ "$IN_PLACE" = true ]; then
+    info "Already installed here — configuring the service only"
+    if [ ! -L "$INSTALL_DIR/current" ]; then
+        # A checkout run where it is: start.sh prepares it, no version switches.
+        TREE="$INSTALL_DIR"
+        NMESH_SETUP_ONLY=1 "$INSTALL_DIR/start.sh" \
+            || fail "Dependency setup failed — fix the errors above and re-run ./install.sh"
     fi
+else
+    info "Installing in $INSTALL_DIR (this can take a few minutes)…"
+    WHY="$(mktemp)"
+    PLACED=true
+    boot install-tree 2>"$WHY" || PLACED=false
+    if [ "$PLACED" = false ] && grep -q 'packages could not be installed' "$WHY"; then
+        warn "That did not work — installing the full build tooling and retrying"
+        PLACED=true
+        { system_packages all </dev/null && boot install-tree 2>"$WHY"; } || PLACED=false
+    fi
+    cat "$WHY" >&2; rm -f "$WHY"
+    [ "$PLACED" = true ] || fail "The installation failed — fix the errors above and re-run ./install.sh"
+fi
+ok "Program in $INSTALL_DIR"
+if [ "$OLD" = true ]; then
+    # What the way of updating before this one left around.
+    rm -rf "$INSTALL_DIR"/.nmesh-* "$INSTALL_DIR/.venv.old" "$INSTALL_DIR/_oqs_build" \
+           "$INSTALL_DIR/_oqs.next" "$INSTALL_DIR/_oqs.unproven"
+fi
+# Somebody who runs <prefix>/start.sh by hand gets this node, not a new one.
+if [ -L "$INSTALL_DIR/current" ] && [ "$INSTALL_DIR" != "$DATA" ]; then
+    [ ! -L "$INSTALL_DIR/data" ] || [ "$INSTALL_DIR/data" = "$DATA" ] || rm -f "$INSTALL_DIR/data"
+    there "$INSTALL_DIR/data" || ln -s "$DATA" "$INSTALL_DIR/data"
+fi
+# This script's own helpers: the copy it came with, unless converting moved it.
+HELPERS="$SOURCE_REAL/scripts"
+[ -f "$HELPERS/nmesh_config.py" ] || HELPERS="$TREE/scripts"
+
+if CLI_AT="$(install_cli "$TREE")"; then
+    ok "Command line: $CLI_AT (nmeshctl login)"
+else
+    CLI_AT=""
+    warn "Could not install nmeshctl — run it as: python3 $TREE/scripts/nmeshctl.py"
 fi
 
 # ── configuration file ───────────────────────────────────────────────────────
 # Node options belong in a file the operator (and the console) can edit, not
-# baked into a service unit. Anything the file cannot express stays on the
-# command line, so nothing is silently dropped. The merge is done by the node's
-# own code rather than reimplemented here in shell: one parser, one validator.
-#
-# Written by the node's account, which has to read it back. What it prints is
-# not used beyond "did it work": those words end up in a service definition root
-# executes, so they are worked out again by root, from its own copy.
-CONFIG_FILE="$INSTALL_DIR/${NMESH_CONFIG_NAME:-nmesh.conf}"
+# baked into a service unit. What the file cannot express stays on the command
+# line. The merge is the node's own code: one parser, one validator. Written by
+# the node's account; what ends up in a file root runs is worked out here.
 LEFTOVER=()
-ROOT_PYTHON="$(root_python)" || ROOT_PYTHON=""
-if [ -x "$INSTALL_DIR/.venv/bin/python" ] && [ -n "$ROOT_PYTHON" ]; then
-    info "Writing $CONFIG_FILE"
-    SCRATCH="$(mktemp -d)"
-    while IFS= read -r leftover; do
-        [ -n "$leftover" ] && LEFTOVER+=("$leftover")
-    done < <( "$ROOT_PYTHON" -I -B "$SOURCE_REAL/scripts/nmesh_config.py" "$SCRATCH/nmesh.conf" \
-              ${NODE_ARGS[@]+"${NODE_ARGS[@]}"} 2>/dev/null || true )
-    rm -rf "$SCRATCH"
-    WROTE="$(as_account "$INSTALL_DIR/.venv/bin/python" "$INSTALL_DIR/scripts/nmesh_config.py" \
-             "$CONFIG_FILE" ${NODE_ARGS[@]+"${NODE_ARGS[@]}"} </dev/null || echo failed)"
-    if [ "$WROTE" = "$(printf '%s\n' ${LEFTOVER[@]+"${LEFTOVER[@]}"})" ] && [ -f "$CONFIG_FILE" ]; then
-        ok "Options stored in $CONFIG_FILE"
-    else
-        warn "Could not write $CONFIG_FILE — options stay on the command line"
-        LEFTOVER=(${NODE_ARGS[@]+"${NODE_ARGS[@]}"})
-    fi
+while IFS= read -r leftover; do
+    [ -z "$leftover" ] || LEFTOVER+=("$leftover")
+done < <("$PYTHON" -I -B "$HELPERS/nmesh_config.py" --unhandled ${NODE_ARGS[@]+"${NODE_ARGS[@]}"})
+if as_account "$PYTHON" -I -B "$TREE/scripts/nmesh_config.py" "$CONFIG_FILE" \
+        ${NODE_ARGS[@]+"${NODE_ARGS[@]}"} </dev/null >/dev/null; then
+    ok "Options stored in $CONFIG_FILE"
+    # Where it used to be, for whoever looks there.
+    [ ! -L "$INSTALL_DIR/$CONFIG_NAME" ] || rm -f "$INSTALL_DIR/$CONFIG_NAME"
+    [ -e "$INSTALL_DIR/$CONFIG_NAME" ] || ln -s "$CONFIG_FILE" "$INSTALL_DIR/$CONFIG_NAME"
 else
+    warn "Could not write $CONFIG_FILE — options stay on the command line"
     LEFTOVER=(${NODE_ARGS[@]+"${NODE_ARGS[@]}"})
 fi
 
 # ── the one root command the node may run ────────────────────────────────────
-# The fleet app's `update` capability runs the system package manager, which
-# needs root with no human present. A general sudo rule for the node's account
-# would mean any bug in the node process is root — the same bug that otherwise
-# reaches an unprivileged account and stops there. So the grant is one wrapper
-# script, taking no arguments, running a fixed sequence.
-#
-# It lives under /usr/local/lib, **not** in the install prefix: the prefix
-# belongs to the node's own account, which could then rewrite the very thing it
-# is allowed to run as root.
+# Fleet's `update` runs the system package manager, with no human there. A general
+# sudo rule would make any bug in the node root; this is one script, without
+# arguments, running a fixed sequence, where only root writes.
+settle_update
 if [ "$ALLOW_UPDATE" = true ]; then
     if [ -z "$RUN_USER" ]; then
         if [ "$ALLOW_UPDATE_ASKED" = true ]; then
@@ -1346,9 +1541,8 @@ if [ "$ALLOW_UPDATE" = true ]; then
         fi
     else
         info "Granting $RUN_USER one root command (system updates)"
-        # Root installs and later runs what this prints: its own python, its own
-        # copy of the script, never the node's.
-        SUDOERS=("$ROOT_PYTHON" -I -B "$SOURCE_REAL/scripts/nmesh_sudoers.py")
+        # Root installs and later runs what this prints.
+        SUDOERS=("$PYTHON" -I -B "$HELPERS/nmesh_sudoers.py")
         WRAPPER="$("${SUDOERS[@]}" --path 2>/dev/null)" || WRAPPER=""
         TMP_WRAP="$(mktemp)"; TMP_RULE="$(mktemp)"
         if [ -n "$WRAPPER" ] \
@@ -1384,11 +1578,8 @@ else
 fi
 
 # ── docker ───────────────────────────────────────────────────────────────────
-# Not like the update grant. That one is a single fixed command the node cannot
-# rewrite; this is membership of a group whose socket starts containers, and a
-# container can bind-mount `/`. So it is **root**, and it is said so wherever it
-# is granted. A root install grants it when docker is here and nobody refused it
-# — on this run (`--no-docker`) or on an earlier one (remembered).
+# Membership of a group whose socket starts containers, and a container can
+# bind-mount `/`: this is **root**, and said so wherever it is granted.
 settle_docker
 if [ "$WANT_DOCKER" = true ]; then
     if ! group_exists docker; then
@@ -1411,24 +1602,37 @@ elif [ "$DOCKER_ASKED" = true ] && [ -n "$RUN_USER" ] && group_exists docker; th
     fi
 fi
 
-# ── who can read it ──────────────────────────────────────────────────────────
-# Both trees were created by the node's account, mode 700 — nothing else on the
-# machine can read its identity key, and the node can still repair and update
-# itself.
 if [ -n "$RUN_USER" ]; then
-    ok "Install and state belong to $RUN_USER alone (mode 700)"
+    if is_root; then ok "The program is root's; the state belongs to $RUN_USER alone (mode 700)"
+    else ok "Program and state belong to $RUN_USER"; fi
 else
     warn "The node runs as $(id -un): every process of that user can read its identity key"
 fi
 
 # ── service ──────────────────────────────────────────────────────────────────
 ARGS="${LEFTOVER[*]:-}"
+for leftover in ${LEFTOVER[@]+"${LEFTOVER[@]}"}; do
+    case "$leftover" in
+        ""|*[!A-Za-z0-9_.,:/=@+-]*) [ "$INIT" = none ] \
+            || fail "'$leftover' cannot be written in a service definition — run the node by hand with it, or leave it out";;
+    esac
+done
+STEP_PYTHON=""
+if is_root; then
+    STEP_PYTHON="$PYTHON"
+    if [ "$INIT" = openrc ] || [ "$INIT" = launchd ]; then
+        QUOTED="$(shell_quote ${LEFTOVER[@]+"${LEFTOVER[@]}"})"
+        service_wrapper "$INSTALL_DIR" "$DATA" "$RUN_USER" "$QUOTED" "$PYTHON" \
+            > "$INSTALL_DIR/service" && chmod 755 "$INSTALL_DIR/service" \
+            || fail "Could not write $INSTALL_DIR/service"
+    fi
+fi
 case "$INIT" in
     systemd-system)
         info "Installing systemd unit $UNIT_PATH"
         TMP_UNIT="$(mktemp)"
         systemd_unit "$INSTALL_DIR" "$DATA" "$RUN_USER" "$ARGS" multi-user.target \
-                     "$UPDATE_GRANTED" "$DOCKER_GRANTED" > "$TMP_UNIT"
+                     "$UPDATE_GRANTED" "$DOCKER_GRANTED" "$STEP_PYTHON" > "$TMP_UNIT"
         # The files are already in place: a service manager that refuses is a
         # degraded install, not a failed one. Say so and keep going.
         if run_priv cp "$TMP_UNIT" "$UNIT_PATH" \
@@ -1465,7 +1669,7 @@ case "$INIT" in
     openrc)
         info "Installing OpenRC service $UNIT_PATH"
         TMP_RC="$(mktemp)"
-        openrc_service "$INSTALL_DIR" "$DATA" "$RUN_USER" "$ARGS" "$SERVICE" > "$TMP_RC"
+        openrc_service "$INSTALL_DIR" "$DATA" "$RUN_USER" "$SERVICE" > "$TMP_RC"
         if run_priv cp "$TMP_RC" "$UNIT_PATH" && run_priv chmod +x "$UNIT_PATH"; then
             run_priv rc-update add "$SERVICE" default >/dev/null 2>&1 \
                 || warn "Could not enable $SERVICE at boot"
@@ -1478,7 +1682,11 @@ case "$INIT" in
     launchd)
         info "Installing launchd agent $UNIT_PATH"
         mkdir -p "$(dirname "$UNIT_PATH")"
-        launchd_plist "$INSTALL_DIR" "$DATA" "org.nmesh.$SERVICE" "$ARGS" > "$UNIT_PATH"
+        if [ -n "$STEP_PYTHON" ]; then
+            launchd_plist "$INSTALL_DIR" "$DATA" "org.nmesh.$SERVICE" "" service
+        else
+            launchd_plist "$INSTALL_DIR" "$DATA" "org.nmesh.$SERVICE" "$ARGS"
+        fi > "$UNIT_PATH"
         ok "Agent org.nmesh.$SERVICE will start at login";;
     runit)
         info "Installing runit service $UNIT_PATH"
@@ -1498,46 +1706,34 @@ case "$INIT" in
         # prints Termux's sudo help, and everywhere else it asks for a password
         # to become who you already are.
         if [ -n "$RUN_USER" ] && ! owner_is_me "$RUN_USER"; then
-            warn "Run it yourself with:  sudo -u $RUN_USER env HOME=$INSTALL_DIR OQS_INSTALL_PATH=$INSTALL_DIR/_oqs NMESH_DATA=$DATA $INSTALL_DIR/start.sh $ARGS"
+            warn "Run it yourself with:  sudo -u $RUN_USER env HOME=$DATA NMESH_DATA=$DATA NMESH_CONFIG=$CONFIG_FILE $INSTALL_DIR/start.sh $ARGS"
         else
-            warn "Run it yourself with:  cd $INSTALL_DIR && NMESH_DATA=$DATA ./start.sh $ARGS"
+            warn "Run it yourself with:  cd $INSTALL_DIR && NMESH_DATA=$DATA NMESH_CONFIG=$CONFIG_FILE ./start.sh $ARGS"
         fi;;
 esac
 
 # ── start ────────────────────────────────────────────────────────────────────
-if [ "$DO_START" = true ]; then
-    info "Starting NMesh…"
-    STARTED=true
-    case "$INIT" in
-        systemd-system) run_priv systemctl restart "$SERVICE" || STARTED=false;;
-        systemd-user)   systemctl --user restart "$SERVICE" || STARTED=false;;
-        openrc)         run_priv rc-service "$SERVICE" restart \
-                            || run_priv rc-service "$SERVICE" start || STARTED=false;;
-        launchd)        launchctl unload "$UNIT_PATH" >/dev/null 2>&1 || true
-                        launchctl load "$UNIT_PATH" || STARTED=false;;
-        # runsvdir is started by the Termux session's own profile, so a freshly
-        # installed termux-services has no supervisor running yet. Say exactly
-        # that instead of "the service did not start".
-        runit)          sv up "$SERVICE" >/dev/null 2>&1 \
-                            || { STARTED=false
-                                 warn "Not started: no runit supervisor yet — close and reopen Termux, then: sv up $SERVICE"; };;
-        *)              STARTED=false
-                        warn "Not starting: no service manager";;
-    esac
-    if [ "$STARTED" = true ] && [ "$INIT" != none ]; then
-        ok "NMesh is running"
-    elif [ "$INIT" != none ]; then
-        warn "The service did not start — see: $(service_hint "$INIT" "$SERVICE")"
-    fi
-else
+STOPPED=false
+if [ "$DO_START" != true ]; then
     info "Not starting now (--no-start)"
+elif [ "$INIT" = none ]; then
+    warn "Not starting: no service manager"
+elif info "Starting NMesh…"; service restart; then
+    ok "NMesh is running"
+elif [ "$INIT" = runit ]; then
+    # runsvdir is started by the Termux session's own profile, so a freshly
+    # installed termux-services has no supervisor running yet.
+    warn "Not started: no runit supervisor yet — close and reopen Termux, then: sv up $SERVICE"
+else
+    warn "The service did not start — see: $(service_hint "$INIT" "$SERVICE")"
 fi
 
 echo ""
 echo "═══════════════════════════════════════════════════════════════"
 echo "  Installed in : $INSTALL_DIR"
 echo "  State in     : $DATA"
-echo "  Runs as      : ${RUN_USER:-root} (files mode 700)"
+echo "  Settings in  : $CONFIG_FILE"
+echo "  Runs as      : ${RUN_USER:-root}"
 echo "  Service      : $SERVICE ($INIT)"
 echo "  Follow it    : $(service_hint "$INIT" "$SERVICE")"
 if [ "$DOCKER_GRANTED" = true ]; then

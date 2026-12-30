@@ -75,8 +75,7 @@ Kademlia with 160 buckets. `NodeEntry` = `node_id`, `addresses`, `dsa_pub`,
   bad minute, and the answer to that is patience. The counters live on the entry
   and are **carried across `add`**, which is the whole point — everyone on the
   mesh re-teaches a dead id, and an entry rebuilt with a clean sheet on every
-  answer never reaches any threshold. Nothing is held against the node and no
-  standing moves; we stop *naming* an id that answers nobody, which is how a
+  answer never reaches any threshold. Nothing is held against the node; we stop *naming* an id that answers nobody, which is how a
   dead one leaves the network instead of being handed round it for ever, and
   anyone who can still reach it goes on naming it.
 - `all_entries()`, `get_closest(target, k)` (sorted by XOR distance, silent
@@ -94,15 +93,16 @@ Kademlia with 160 buckets. `NodeEntry` = `node_id`, `addresses`, `dsa_pub`,
 The base concept is Kademlia, but routing is **medium-agnostic** and **on
 demand** rather than a blind XOR hop:
 
-- `_forward_packet` (see `protocol.md`): a direct peer > the **observed return
-  path** (`_route_hints`, see below) > the nearest XOR neighbour > acquiring the
+- `_forward_packet` (see `protocol.md`): a direct peer > a **measured** first hop >
+  with none measured, the **observed return path** (`_route_hints`, see below) > the
+  nearest XOR neighbour > acquiring the
   route **in a background task**. We prefer a route that is actually reachable
   to a theoretical XOR hop — crucial across network boundaries where only some
   nodes have reachability.
 - `_ensure_route_to(target)`: returns an authenticated peer towards `target`,
   establishing one if needed. Order: an existing peer → if absent from the
-  table, `_kademlia_lookup` → `_connect_routing` (tries the known addresses,
-  IPv6 first) → if no address is reachable, `_meet` (both ends look for a way
+  table, `_kademlia_lookup` → `_connect_routing` (tries the known addresses, best
+  score first, see `transports.md`) → if no address is reachable, `_meet` (both ends look for a way
   through their boxes, see `transports.md`).
 - `_kademlia_lookup(target)`: a bounded iterative `FIND_NODE`
   (`_KAD_LOOKUP_TIMEOUT`, `_KAD_LOOKUP_MAX_ROUNDS` = 10), aggregating
@@ -134,12 +134,10 @@ called from the receive loop (`_handle_find_node`, `_handle_find_value`,
 **Everything addressed to a `node id` is routable** and relayed hop by hop
 (`_forward_packet`, greedily towards the target while excluding the peer the
 packet came from — on a chain this degenerates into "pass it to the other
-neighbour") up to the recipient, over **any medium**. Routable: `DATA`,
-`E2E_HANDSHAKE`/`_ACK`, `ECHO_REQUEST`/`_REPLY`, **and the whole Kademlia/DHT
-control plane** — `FIND_NODE`/`FOUND_NODE`, `STORE`/`FIND_VALUE`/`FOUND_VALUE`,
-`DIR_STORE`/`DIR_FIND`/`DIR_FOUND`. Still **direct** (one authenticated hop):
-`PING`/`PONG` (per-link keepalive), and catalogue gossip
-(re-stamped at every hop).
+neighbour") up to the recipient, over **any medium**: application data and its
+handshake, and the whole Kademlia/DHT control plane. Which types are routable and
+which stay direct (one authenticated hop) is listed once, under *Groupings* in
+[`protocol.md`](protocol.md#type-table-srcmeshmessagespy).
 
 ### A copy that comes back round a cycle is sent another way (`_reroute_looped`)
 
@@ -207,7 +205,8 @@ dead end.
   `packet.src_id → ingress peer`. A peer reachable **directly** gets no entry
   (the direct link is already the shortest).
 - `_route_candidates` puts that first hop **at the front**, unless a direct link
-  to the target exists — that one always wins. The rest of the list (neighbours
+  to the target exists or a first hop has been measured towards it — those win. The
+  rest of the list (neighbours
   sorted by XOR) follows, so a send that fails keeps walking down the list.
 - Bounded (`_ROUTE_HINT_MAX = 256`, FIFO eviction) and dated
   (`_ROUTE_HINT_TTL`).
@@ -240,7 +239,14 @@ the target, authentication wants a shared anchor).
 - `ContentStore.put(key, value)` **refuses** if `key != sha256(value)[:20]`
   (`content_key`). → a peer can never store arbitrary data under a chosen key:
   classic DHT poisoning is closed by construction.
-- Bounded: `_MAX_ENTRIES = 8192`, `_MAX_BYTES = 128 MiB`, LRU eviction.
+- Bounded: `_MAX_ENTRIES = 8192`, `_MAX_BYTES = 32 MiB` (`dht_max_mb`). Full, it
+  evicts from **the source holding the most** (of bytes or of entries, whichever
+  bound it is nearer), its oldest first. What has no source is this node's own,
+  and competes only past half of the store: a flood of STOREs pushes out itself.
+- `put(..., keep=True)` with a `keep_dir` writes the value to
+  `<keep_dir>/<key>` at the next `flush()` (it ends in `fsync`: a writer thread's
+  business). Read back, it is checked against its key like any value; one that
+  does not match is no answer and is removed. 64 MiB, oldest first.
 - Replication: `_DHT_K = 6` nearest nodes (STORE/FIND_VALUE).
 - Use: sharing applications (`app_package.py`, see the raw-DHT appendix of
   [`Docs/AppStore/guide`](../AppStore/guide#appendix--raw-dht-package-exchange-advanced-unsigned)).
@@ -324,7 +330,8 @@ memory-exhaustion vector.
 
 - **Gossip** (`PSEUDO_ANNOUNCE`, a direct type re-stamped at each hop) spreads a
   claim to everyone reachable, and a freshly authenticated peer is caught up
-  with `_PSEUDO_SYNC_MAX` claims, ours first. Re-gossiped **only when the view
+  once ([below](#catching-a-new-neighbour-up-meshcatchuppy)), ours first.
+  Re-gossiped **only when the view
   changed**, so the epidemic terminates on its own. It is what makes a search
   instant: ranking names you already hold costs nothing and answers as somebody
   types.
@@ -359,10 +366,56 @@ lookup), `publish_pseudo()` (file our claim under every one of its keys),
 all **read-only**, because the node's name belongs to whoever runs the node, not
 to an app holding a connector token.
 
+### Who is kept, and who is answered with (`dht.SignedBook`)
+
+Identities are free, so a signature says who speaks and nothing about how many
+of them there are. Both books share one policy, and it takes two arguments: the
+**source** of a record (whose link, or whose answer, brought it) and a **rank**
+the node gives (`CHOSEN`: ours, linked, or picked by the operator; `KNOWN`: a
+member; `ASKED`: came in answer to a question of ours, so whoever answered chose
+it; `STRANGER`). Without them a book is a plain LRU of strangers.
+
+- **Full**, a book evicts the lowest rank first, then from the source that
+  brought most of it, then what has been quiet longest. A record heard again
+  counts as still standing, and one brought by its author's own link is charged
+  to its author.
+- **Coming in**, one source may bring `_ADMIT_BURST` new records about strangers
+  and then one per `_ADMIT_EVERY`. What is refused is not passed on either. Its
+  author files it again, and a lookup (`asked=True`) is never refused. A record
+  already held may be replaced by a newer one once per `_ADMIT_EVERY` whatever
+  its source has spent: a crowd on one link must not freeze the others' names.
+- **Going out**, at most eight records answer one key. All those held are
+  considered, at the time of asking: by rank, the whole name before a prefix, one
+  source after the other, one release once. The last `_OPEN_SEATS` are drawn at
+  random among all the rest, so no crowd hides a record for ever. A local search
+  cuts its list the same way.
+- One node holds at most `_MAX_PER_NODE = 32` package records, which is all it
+  re-files itself.
+
+The rank never asks for a certificate chain: a version 2 member has none.
+
+What a node published or installed is kept on disk and served (`ContentStore`,
+`keep=True`). It stops being kept when nothing here points at it any more: an app
+removed, or a version replaced (`MeshNode._let_go`), minus the parts another app
+is made of too. An app this node published itself stays on offer when its
+installed copy is removed.
+
+### Asking (`dht.ask_all`, `dht.Merge`)
+
+A question goes to several nodes at once and **each answer is taken as it
+comes**. It ends when all have answered, one second after a majority has (three
+at least), or when the budget is spent; a node that never answers delays nobody
+for longer than that and takes no other answer with it. The Kademlia lookup for
+closer nodes runs beside the questions to those already known, never before
+them, and the one second only starts once it is done and its nodes are asked:
+otherwise three quick empty answers hide what the nearest nodes hold. Among the
+answers the newest record about each thing wins, whatever order they came in,
+and one older than what our own book holds about the same node is left out.
+
 ## The package directory (who publishes what)
 
 Same shape again, different subject, and deliberately so: a **signed record** in
-which a node says one thing about itself — *I hold this release and I serve it*
+which a node says one thing about itself — *I hold this release of an app and I serve it*
 — filed under keys derived from what it signed. `src/pkg_dir.py`, `PKG_STORE` /
 `PKG_FIND` / `PKG_FOUND` / `PKG_ANNOUNCE`, feature name `pkgdir`.
 
@@ -379,7 +432,7 @@ keys   = sha256(domain : "node:" ‖ node_id)[:20]            — what this mach
 ```
 
 - `release_key` is a **DHT content key**: the signed descriptor the record points
-  at (a core release descriptor, or an app release descriptor). The record is
+  at (`app_package.py`). The record is
   small enough to travel in a directory reply; the descriptor and the package
   itself move on the paths that already existed. The `rel:` key is derived from
   it, so **who can serve a release is a routed lookup** — which is what makes a
@@ -388,7 +441,8 @@ keys   = sha256(domain : "node:" ‖ node_id)[:20]            — what this mach
   (`pkg_dir.source_digest`), so "do these publishers agree on the code?" is
   answerable before anything is downloaded. It never replaces the content hash:
   an install still verifies every byte against the descriptor the operator chose.
-- `kind` is `core` (the node's own code) or `app`. `FLAG_PUBLISHED` says the node
+- `kind` is `app`. `core` was the node's own program in version 1: parsed, never
+  kept ([`updates.md`](updates.md#the-messages)). `FLAG_PUBLISHED` says the node
   also holds the key that signed the release, and carries the proof: a second
   signature naming **this node**, so it cannot be lifted onto anybody else's
   record. Without it the record still means the bytes can be had from here —
@@ -398,26 +452,39 @@ keys   = sha256(domain : "node:" ‖ node_id)[:20]            — what this mach
   that can serve it. Installing files one too, which is how a release stays
   reachable once nobody in particular is serving it.
 - A node id is `sha256(pubkey)[:20]`, so a details page asks "what does this
-  machine offer?" with nothing but the id already on the screen. A **detached
-  publisher key** (`publisher_key.py`) needs no second artefact: the node signs
-  the record and the key co-signs the proof, so one record carries both facts.
-  This replaced a two-halved **pairing**, which existed only because records
-  were filed under a publisher key — a key that names a machine by coincidence
-  and names nothing at all once it is detached or shared.
+  machine offer?" with nothing but the id already on the screen.
 
 The book (`PackageBook`) keeps the highest `ts` per (node, kind, folded name),
 bounded in entries and in bytes, and keeps the equivocation proof when one node
 offers two different releases of one package at one instant. Filed and
 re-filed by the same `_directory_loop` as the pseudo claim.
 
-A publisher key can also be **handed to another node** (`src/key_share.py`,
-`KEY_OFFER` / `KEY_ACCEPT` / `KEY_GRANT`, feature name `handover`), so a team
-publishes one thing under one identity instead of asking every consumer to track
-who is on the team. It is not a directory operation — the three messages are
-addressed node to node and routable like any other — but it is why one signing
-key may show up in the records of several machines.
+### Watching an app
 
-See [`../Updates/guide`](../Updates/guide) for what an operator does with it.
+`src/subscriptions.py` names apps to watch; `src/app_publishers.py` holds the signing
+keys the operator pinned, each taken from a record it proved it signed
+(`trust_package_signer`), never from a packet. A pinned key's records come first, and
+its signature counts. `_app_watch_loop`, every `update_check_minutes` and whenever a
+subscription changes:
+
+- asks the directory by name for each watched app and notes a new version;
+- installs those allowed to install on their own, when enough keys the operator
+  **chose** signed the same `src` (`_package_agreement`: endorsed keys, plus the pinned
+  signer of this record). With a quorum above one, `src` is computed again from the
+  bytes that arrived;
+- never installs on its own what a node signed after contradicting itself, nor a release
+  no newer than the one installed: this book is in memory, and an old record is still
+  validly signed after a restart.
+
+A pinned key is believed for **every** watched name, not only the app it was pinned from.
+What installs is the record that was checked, not the one filed over it meanwhile, and a
+person can name the release they were shown (`packages.install`, `release`). A record
+whose name, version or signer is not its descriptor's is not followed. A node's own
+record always moves by a second at least, so that two versions published at once are not
+a contradiction.
+
+The node's own program is not watched here ([`updates.md`](updates.md)). What an operator
+does with this: [`../AppStore/guide`](../AppStore/guide).
 
 ## Target-neighbourhood maintenance and recovery at startup
 
@@ -429,12 +496,14 @@ even with no common direct peer.
 ### The two regimes (`_maintain_neighbors`)
 
 The cycle runs every `_NEIGHBOR_REFRESH = 30 s` (at startup through `start()`,
-then in a loop), but what it does depends on what we already hold:
+then in a loop); one that turns up nothing new doubles the wait, up to
+`_NEIGHBOR_IDLE_MAX = 300 s`, and an event may shorten it to no less than
+`_NEIGHBOR_MIN_INTERVAL = 5 s`. What it does depends on what we already hold:
 
 - **Searching** — while the node holds **fewer than `_NEIGHBOR_FLOOR = 3` live
   authenticated links**: a `kad_lookup` on its own id to refresh its
   neighbourhood, then a directed dial of the `_NEIGHBOR_TARGET = 5` XOR-nearest
-  entries it has no session with (`_connect_routing`, IPv6 then IPv4). It is a
+  entries it has no session with (`_connect_routing`). It is a
   directed dial, not a broadcast.
 - **Quiet** — as soon as `_NEIGHBOR_FLOOR` links are held *and the leaf set is
   linked and unchanged* (below): no lookup, no dial, bar promotions and fingers. A
@@ -578,7 +647,7 @@ A node is wanted for any of five reasons, most urgent first:
   already under way for another reason, since its callers rely on it.
 - **Who is never dialled** is one test, `_never_dialled`, asked when a node is
   named and again when it falls due: ourselves, a node banned from the network,
-  one whose issuer took the membership back, one our own evidence calls suspect,
+  one whose issuer took the membership back, one refused here for its faults,
   one the operator told us to forget. The last holds until a link with that node
   comes up (it came to us, or an app of ours asked for it), and in memory only.
 - **What was true when it was named is read again when it falls due**
@@ -636,15 +705,10 @@ chased hard and then patiently:
   dead link from `_peers` *before* judging any of them: two dead links to one
   node would otherwise each see the other still listed and call the node
   reached.
-- **What is never chased.** A link we cut ourselves — tarpitted
-  (`peer.tarpit_until`) or cut for noise (`_malformed > _MAX_MALFORMED`) —
-  because dialling it back undoes the cut *and* tells it what we noticed, which
-  is the one thing worth taking away from it (see
-  [`security.md`](security.md)). Nor any node `_never_dialled` refuses: enforcing
+- **What is never chased.** A link we cut ourselves (`peer.cut`), because dialling it
+  back undoes the cut (see [`security.md`](security.md)). Nor any node `_never_dialled` refuses: enforcing
   a revocation tears its links down through the same reaper a dead socket uses,
-  so without that test revoking a node would have dialled it straight back. What
-  the crowd says is deliberately not asked, since accusations that could stop us
-  reconnecting would let anybody able to speak keep two nodes apart. Nor a
+  so without that test revoking a node would have dialled it straight back. Nor a
   `probation` link: it is not this node's link to that node.
 - **Bounds.** A peer disconnecting is what starts this, so on top of the book's
   own bounds an identity **already in it keeps its schedule**: a fresh loss
@@ -706,7 +770,7 @@ an interface that changed under the process. Every address we advertise is then
 wrong and the ladder above is patiently dialling out of a hole.
 
 `_note_loss_burst` counts it, and only over the population `_note_node_lost`
-has already filtered down to genuine involuntary losses: a tarpit expiring and
+has already filtered down to genuine involuntary losses: a node refused and
 a revocation enforced are this node cutting links **on purpose**, and counting
 those would have a node re-probing STUN every time it cut an abuser. On a burst
 it pokes the net monitor **urgently** (see
@@ -925,7 +989,8 @@ rather than waiting for the periodic keepalive:
   convergence. It never raises.
 - Triggers (`_announce_addresses_soon`, fire-and-forget from a sync context):
   `_on_network_change` (public/local IP), `_handle_observed_addr` (a new observed
-  address), `add_listen` / `remove_listen`.
+  address), a public address configured, confirmed or withdrawn, and `add_listen` /
+  `remove_listen` (which await it).
 - The receiving peer, through `_handle_ping`, does
   `_routing.add(src, advertised_uris)` → it knows the new address. More distant
   nodes learn it lazily through a Kademlia lookup (`FIND_NODE`) — the normal
@@ -940,8 +1005,7 @@ arrive with the first gossip or keepalive. Do not write a hard dependency on
 
 ## Gossip fan-out is bounded
 
-The three epidemic planes (`PSEUDO_ANNOUNCE`, `CATALOG_ANNOUNCE`,
-`RELEASE_ANNOUNCE`) re-send to a **bounded random sample** of peers
+The epidemic planes (`PSEUDO_ANNOUNCE`, `CATALOG_ANNOUNCE`, `PKG_ANNOUNCE`…) re-send to a **bounded random sample** of peers
 (`_GOSSIP_FANOUT`), not to all of them. The terminating rule — re-gossip only
 when our view actually changed — stops an announce circulating for ever, but it
 does not bound the *width*: an adversary mints node ids offline, so every claim
@@ -955,15 +1019,19 @@ that has no room there is dropped and logged.
 ## Catching a new neighbour up (`mesh/catchup.py`)
 
 Gossip reaches who is linked when it passes. A new link is told the rest: apps,
-releases, names, packages, revocations.
+names, packages, revocations. Releases of the program are announced apart
+([`updates.md`](updates.md#who-has-what)).
 
 - **Each end first says what it holds**: HAVE (0x37), for each kind of record the
   first 8 bytes of the BLAKE2b of each, `_HAVE_NAMES` (1024) at most. The other sends
-  what is not named, in the order worth sending: ours first, then the newest. A link
+  what is not named, in the order worth sending: ours first, then the newest. Of names and of packages, at
+  most `_CATCH_UP_BATCH` (48) go at once: a receiver reads 64 per ten seconds and
+  drops the rest. What is left arrives by gossip, by a lookup or on a later link. A link
   that comes back costs a few hundred bytes; it used to cost some 360 kB each way.
 - **Once per link.** The answer is a burst, so a second HAVE is dropped. One that does
   not parse is charged. The short names prove nothing and need not: records are
   verified on arrival as ever, and one made to resemble another hides only itself.
-- **Negotiated** as `have`. A neighbour that did not announce it is sent everything.
+- **Negotiated** as `have`. A neighbour that did not announce it is sent everything,
+  under the same cap.
 - **Filing in the directory again** (`_links_grew`) waits until there are twice as many
   links as at the last filing. It used to run at each new link, and asks many nodes.

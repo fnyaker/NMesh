@@ -31,9 +31,10 @@ async def test_in_a_browser(scenario):
     consoles = [_console(host), _console(guest)]
     try:
         with socket.socket() as sock:
-            sock.bind(("0.0.0.0", 0))
+            sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
         await host.add_listen(f"tcp://0.0.0.0:{port}")
+        await guest.add_listen("tcp://127.0.0.1:0")    # a machine that is stopped says only that
         if not any(row["scope"] == "lan" for row in host.reachability()):
             pytest.skip("this machine is on no local network")
         result = await asyncio.to_thread(

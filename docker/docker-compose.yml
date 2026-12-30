@@ -11,6 +11,13 @@
 # Open the dashboard at  https://127.0.0.1:8787/  on the server, or from your own
 # machine through SSH:  ssh -L 8787:127.0.0.1:8787 you@server
 # (self-signed TLS → your browser will warn once; that's expected).
+#
+# To update: docker compose -f docker/docker-compose.yml pull, then up -d. An
+# image is one version; the node's identity and settings are in the volume.
+#
+# The node runs as the account `nmesh` (uid 9000), not as root. What is mounted on
+# /data is given to that account at the start, an older image's volume included.
+# Any other directory it has to write (a spool) is yours to chown to 9000.
 services:
   nmesh:
     image: ghcr.io/fnyaker/nmesh:latest
@@ -60,16 +67,16 @@ services:
       # A container has no ~/.ssh, so key auto-detection finds nothing. Two ways
       # to give the node a key — pick either:
       #
-      #  1. Mount your own keys read-only. The path below is where the node
-      #     looks (its HOME is /root inside the image). Read-only on purpose:
-      #     the node only ever reads a key, never writes one.
+      #  1. Mount your own keys read-only, at the path below. The node does not
+      #     run as root, so the container's start gives its account a copy of
+      #     them; that copy goes away with the container.
       # - ${HOME}/.ssh:/root/.ssh:ro
       #     Narrower, and usually what you want — expose one key, not the whole
       #     directory (mount the .pub too if you want its comment shown):
       # - ${HOME}/.ssh/id_ed25519:/root/.ssh/id_ed25519:ro
       # - ${HOME}/.ssh/id_ed25519.pub:/root/.ssh/id_ed25519.pub:ro
       #
-      #  2. Or upload a key from the console: Fleet → Discover & deploy →
+      #  2. Or upload a key from the console: Fleet → Install on a new machine →
       #     "Add a key". It is stored in this node's *encrypted* app store
       #     (inside /data) and written to a private temp file only while a
       #     command runs. Nothing to mount.
@@ -77,6 +84,10 @@ services:
       # Either way the key never leaves this node except, for a provisioning run
       # you asked a managed node to perform, inside the end-to-end-encrypted
       # payload sent to that node.
+
+      # Fleet can manage this machine's containers through its Docker socket.
+      # That is root on this machine: leave it out unless you want exactly that.
+      # - /var/run/docker.sock:/var/run/docker.sock
 
 volumes:
   nmesh_data:

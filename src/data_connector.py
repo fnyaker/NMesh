@@ -54,7 +54,9 @@ from . import app_api
 from . import app_perms
 from . import faults
 from . import logbook
+from . import safe_file
 from .app_auth import CTX_LEN, MAX_PURPOSE_LEN
+from .app_storage import MAX_KEY_LEN, MAX_VALUE
 from .app_channel import (APP_ID_LEN, GENERIC_APP_ID, builtin_id,
                           frame as _frame, unframe as _unframe)
 from .ip_utils import wait_closed_bounded
@@ -62,6 +64,10 @@ from .node_id import NodeID
 
 _LEN = struct.Struct("!I")
 _MAX_FRAME = 70_000        # 1 type byte + 20-byte id + up to ~60 KiB payload
+# The one frame that is larger: a value for the app's drawer, up to what the
+# drawer takes (`app_storage.MAX_VALUE`), its key and their lengths. The limit
+# of the other frames cut the connection on it, and with it the app.
+_MAX_STORE_FRAME = MAX_VALUE + 4 * MAX_KEY_LEN + 8
 _MAX_CLIENTS = 64
 # Connections accepted but not yet authenticated. `_clients` only counts a
 # client *after* AUTH, so counting that alone meant a process that never sent
@@ -212,9 +218,6 @@ _REFUSED_ANSWER = {
     _PROFILE: (_PROFILE_OK, b"\x00"),
     _AUTH_ASSERT: (_AUTH_ASSERTION, b""), _AUTH_VERIFY: (_AUTH_PRINCIPAL, b"null"),
 }
-# The two grants that came before permissions, for a connector built with the
-# older `grants=` callable and no permission book.
-_LEGACY_GRANT = {"readstate.logs": "logs", "readstate.links": "links"}
 
 
 def _number(raw) -> float:
@@ -233,22 +236,6 @@ def _number(raw) -> float:
 _MAX_LINKS = 256
 
 
-def _grant_check(log_access, grants):
-    """One callable answering ``(app_id, capability) -> bool``.
-
-    ``grants`` is what a node is built with now. ``log_access`` is the older
-    spelling — a callable that answered the *log* question alone — and it is
-    still honoured, because a runner written against it is not wrong, it is
-    early. Neither present means nothing is granted, which is the only safe
-    default for a question about somebody else's data."""
-    if callable(grants):
-        return grants
-    if callable(log_access):
-        return lambda app_id, capability: (capability == "logs"
-                                           and log_access(app_id))
-    return None
-
-
 def _fit(answer: dict) -> bytes:
     """One answer, serialised so that it fits a frame **and stays JSON**.
 
@@ -263,14 +250,17 @@ def _fit(answer: dict) -> bytes:
     return blob
 
 
-async def _read_frame(reader: asyncio.StreamReader,
-                      limit: int = _MAX_FRAME) -> tuple[int, bytes]:
-    header = await reader.readexactly(_LEN.size)
-    (length,) = _LEN.unpack(header)
-    if length < 1 or length > limit:
+async def _read_frame(reader: asyncio.StreamReader, limit: int = _MAX_FRAME,
+                      larger: dict | None = None) -> tuple[int, bytes]:
+    """``larger``: the frame types with a limit of their own."""
+    larger = larger or {}
+    (length,) = _LEN.unpack(await reader.readexactly(_LEN.size))
+    if length < 1 or length > max([limit, *larger.values()]):
         raise ValueError("frame length out of bounds")
-    body = await reader.readexactly(length)
-    return body[0], body[1:]
+    ftype = (await reader.readexactly(1))[0]
+    if length > larger.get(ftype, limit):
+        raise ValueError("frame length out of bounds")
+    return ftype, await reader.readexactly(length - 1)
 
 
 async def _write_frame(writer: asyncio.StreamWriter, ftype: int, body: bytes) -> None:
@@ -282,8 +272,7 @@ async def _write_frame(writer: asyncio.StreamWriter, ftype: int, body: bytes) ->
 class DataConnector:
     def __init__(self, node, *, host: str = "127.0.0.1", port: int = 0,
                  unix_path: str | None = None, token: str | None = None,
-                 ssl_context=None, log_access=None, grants=None,
-                 perms=None, app_secret: bytes | None = None,
+                 ssl_context=None, perms=None, app_secret: bytes | None = None,
                  reserved_names=()) -> None:
         self._node = node
         # What each app asked for and was granted (`src/app_perms.py`). With
@@ -314,15 +303,6 @@ class DataConnector:
         # Control calls running: held so a task is never collected mid-call.
         self._control_tasks: set = set()
         self.hooks = ModHooks(self)
-        # What an app may *read* of the node's own data — its log, its links.
-        # Writing is open to every app, because what an app writes is stamped
-        # with its own id here and can only ever be attributed to it; reading
-        # is somebody else's data (the core's lines, every other app's, this
-        # machine's neighbours), which is a different question with a different
-        # answer. Closed unless somebody opens it: the callable is supplied by
-        # whoever builds the node — the registry's per-app grants — and no
-        # callable means nothing is granted.
-        self._grants = _grant_check(log_access, grants)
         # Clients that asked to be pushed new lines, and the floor each wants.
         self._log_watchers: dict = {}
         self._host = host
@@ -463,17 +443,13 @@ class DataConnector:
         if not state_dir:
             return None
         path = os.path.join(state_dir, "connector.token")
-        tmp = f"{path}.tmp.{os.getpid()}"
+        tmp = f"{path}.tmp.{os.getpid()}"       # as versions to 0.4.124 named it
         try:
-            # A new file, never one that was there: its mode is set on creation.
             if os.path.lexists(tmp):
                 os.unlink(tmp)
-            descriptor = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            try:
-                os.write(descriptor, self._token_bytes + b"\n")
-            finally:
-                os.close(descriptor)
-            os.replace(tmp, path)
+            if os.path.lexists(path):
+                os.unlink(path)     # a link there is not followed
+            safe_file.write_atomic(path, self._token_bytes + b"\n")
         except OSError as exc:
             faults.note("connector token file", exc)
             return None
@@ -686,14 +662,17 @@ class DataConnector:
             if own:
                 self._identified.add(writer)
                 self._app_arrived(app_id)
-            await _write_frame(writer, _AUTH_OK, b"")
+            # …and the largest drawer value it takes, which a node that says
+            # nothing here cuts the connection on (0.4.124 and before).
+            await _write_frame(writer, _AUTH_OK, _LEN.pack(MAX_VALUE))
             queue: asyncio.Queue = asyncio.Queue(_MAX_CLIENT_QUEUE)
             self._outbox[writer] = queue
             self._writers[writer] = asyncio.create_task(
                 self._drain_client(writer, queue))
             self._pending -= 1
             while True:
-                ftype, body = await _read_frame(reader)
+                ftype, body = await _read_frame(
+                    reader, larger={_STORE_PUT: _MAX_STORE_FRAME})
                 if self._lapsed(writer):
                     break
                 needed = _FRAME_PERMISSION.get(ftype)
@@ -939,12 +918,11 @@ class DataConnector:
             target = NodeID(body[:20])
         except ValueError:
             return
-        weight, kind = body[20], body[21]
+        weight = body[20]           # body[21] was a kind nothing reads any more
         reason = body[22:_ABUSE_REASON_MAX + 22].decode("utf-8", "replace")
         try:
             self._node.report_abuse(target, float(weight),
-                                    f"{reason} ({app_id.hex()[:8]})".strip(),
-                                    kind=kind)
+                                    f"{reason} ({app_id.hex()[:8]})".strip())
         except Exception:
             pass          # a report must never break the client's connection
 
@@ -968,26 +946,10 @@ class DataConnector:
         if app_id is None or self._lapsed(writer):
             return False
         if self._perms is None:
-            if app_perms.level(permission) == app_perms.NORMAL:
-                return True
-            legacy = _LEGACY_GRANT.get(permission)
-            return legacy is not None and self._may(app_id, legacy)
+            return app_perms.level(permission) == app_perms.NORMAL
         try:
             return bool(self._perms.allows(app_id.hex(), permission,
                                            identified=writer in self._identified))
-        except Exception:               # noqa: BLE001 — a refusal, never a crash
-            return False
-
-    def _may(self, app_id: bytes, capability: str) -> bool:
-        """Does this app hold this grant? **No** unless somebody says yes.
-
-        One question for every grant rather than one callable per grant: the
-        answer belongs to whoever built the node (the registry), and a second
-        way to ask it would be a second place for the answer to be wrong."""
-        if self._grants is None:
-            return False
-        try:
-            return bool(self._grants(app_id, capability))
         except Exception:               # noqa: BLE001 — a refusal, never a crash
             return False
 
@@ -1591,6 +1553,11 @@ class _Hook:
 # Client library — what an application uses to talk to the connector.
 # ---------------------------------------------------------------------------
 
+# What a node up to 0.4.124 takes, whatever its drawers would: its frame limit
+# less the type, the longest key and its length.
+_OLD_MAX_VALUE = _MAX_FRAME - 1 - _KLEN.size - 4 * MAX_KEY_LEN
+
+
 class ConnectorClient:
     """Async client for the data connector. An app connects, authenticates, and
     then sends/receives end-to-end mesh messages.
@@ -1615,6 +1582,9 @@ class ConnectorClient:
         # apps, a daemon, anything the machine wired up for itself: it must not
         # be read as somebody using the node (`DataConnector.attended_clients`).
         self._attended = bool(attended)
+        # The largest value the node's drawer takes from here, as it said when
+        # we connected.
+        self.max_value = _OLD_MAX_VALUE
         self._reader: asyncio.StreamReader | None = None
         self._writer: asyncio.StreamWriter | None = None
         self._inbox: list[tuple[NodeID, bytes]] = []
@@ -1673,6 +1643,8 @@ class ConnectorClient:
             why = reason[:200].decode("utf-8", "replace")
             raise ConnectionError("connector authentication failed"
                                   + (f": {why}" if why else ""))
+        self.max_value = (_LEN.unpack(reason[:_LEN.size])[0]
+                          if len(reason) >= _LEN.size else _OLD_MAX_VALUE)
         if not self._attended:
             # Only when it is *not* the default: a frame nobody sends is a
             # frame an old node never has to understand.
@@ -1962,7 +1934,11 @@ class ConnectorClient:
             except Exception as exc:            # noqa: BLE001 — the node falls back
                 reply["error"] = type(exc).__name__
         try:
-            await _write_frame(self._writer, _RETURN, json.dumps(reply).encode("utf-8"))
+            blob = json.dumps(reply).encode("utf-8")
+            if len(blob) + 1 > _MAX_FRAME:
+                blob = json.dumps({"call": reply.get("call"), "ok": False,
+                                   "error": "the answer is too long"}).encode("utf-8")
+            await _write_frame(self._writer, _RETURN, blob)
         except Exception:                       # noqa: BLE001 — the link is gone
             pass
 
@@ -1970,12 +1946,21 @@ class ConnectorClient:
         return NodeID(await self._roundtrip(_WHOAMI, b"", _WHOAMI_RESP))
 
     async def send(self, target: NodeID, payload: bytes) -> None:
+        self._fits(target.raw + payload)
         await _write_frame(self._writer, _SEND, target.raw + payload)
 
     # -- local secure store (this app's drawer) ---------------------------
     #
     # The drawer is keyed by the app id this client authenticated with; the node
     # supplies it, so these calls never name another app's section.
+
+    @staticmethod
+    def _fits(body: bytes) -> None:
+        """The node hangs up on a frame past its limit, and everything the app
+        does afterwards fails: refuse it here, to whoever made it."""
+        if len(body) + 1 > _MAX_FRAME:
+            raise ValueError(f"{len(body)} bytes is more than one message to the "
+                             f"node carries ({_MAX_FRAME - 1})")
 
     async def _roundtrip(self, req_type: int, req_body: bytes,
                          resp_type: int, timeout: float = _ASK_TIMEOUT) -> bytes:
@@ -1996,6 +1981,8 @@ class ConnectorClient:
         its way, which the next question of that kind would take for its own,
         and every one after it. So whoever abandons one says so, and the next
         question first waits for that answer to have gone past."""
+        if req_type != _STORE_PUT:
+            self._fits(req_body)
         if self._dead is not None:
             raise self._dead
         if self._asking is None:
@@ -2069,6 +2056,14 @@ class ConnectorClient:
         return bool(resp) and resp[0] == 1
 
     async def store_put(self, key: str, value: bytes) -> bool:
+        """Keep ``value`` under ``key``. False when the drawer would not take it
+        (full, or the disk); ``ValueError`` when no drawer could — a value is at
+        most :attr:`max_value` bytes, a key 256 characters."""
+        if not key or len(key) > MAX_KEY_LEN:
+            raise ValueError(f"a key is 1 to {MAX_KEY_LEN} characters")
+        if len(value) > self.max_value:
+            raise ValueError(f"{len(value)} bytes is more than one value may "
+                             f"hold ({self.max_value}): split it")
         kb = key.encode("utf-8")
         body = _KLEN.pack(len(kb)) + kb + value
         resp = await self._roundtrip(_STORE_PUT, body, _STORE_OK)
@@ -2143,7 +2138,7 @@ class ConnectorClient:
         return {k: v for k, v in out.items()
                 if isinstance(k, str) and isinstance(v, str)} if isinstance(out, dict) else {}
 
-    async def report_abuse(self, node, weight: int = 1, *, kind: int = 0,
+    async def report_abuse(self, node, weight: int = 1, *,
                            reason: str = "") -> None:
         """Tell the node that a peer is abusing *this* app.
 
@@ -2154,11 +2149,11 @@ class ConnectorClient:
 
         Fire and forget, and never fatal: a report that cannot be sent must not
         take down the app that noticed."""
-        raw = bytes.fromhex(node) if isinstance(node, str) else bytes(node)
+        raw = (node.raw if isinstance(node, NodeID)
+               else bytes.fromhex(node) if isinstance(node, str) else bytes(node))
         if len(raw) != _ID_LEN:
             return
-        body = (raw + bytes([max(0, min(int(weight), 255)),
-                             max(0, min(int(kind), 255))])
+        body = (raw + bytes([max(0, min(int(weight), 255)), 0])
                 + reason.encode("utf-8")[:_ABUSE_REASON_MAX])
         try:
             await _write_frame(self._writer, _ABUSE, body)

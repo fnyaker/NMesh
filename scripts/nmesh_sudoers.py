@@ -9,9 +9,8 @@ process is root — the same bug that today only reaches an unprivileged account
 So the grant is a **wrapper script**, and the sudoers rule names that one path
 with no arguments. Two properties make it worth doing:
 
-* the wrapper lives somewhere **root owns and the node cannot write** — putting
-  it inside the install prefix would be pointless, since that belongs to the
-  node's own account, which could then rewrite what it is allowed to run;
+* the wrapper lives somewhere **root owns and the node cannot write**, or the
+  node could rewrite what it is allowed to run;
 * it takes no arguments and runs a fixed argv, so there is nothing for the node
   to influence: not a package name, not a flag, not a shell string.
 
@@ -46,7 +45,7 @@ def _plan():
     """The detected package manager's refresh and upgrade argv, absolute."""
     for name, binary, plan in fleet_host._PACKAGE_MANAGERS:
         path = shutil.which(binary)
-        if not path:
+        if not path or name in fleet_host._NEVER_ROOT:
             continue
         steps = []
         for key in ("refresh", "upgrade"):

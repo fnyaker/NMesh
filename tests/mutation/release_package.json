@@ -1,0 +1,362 @@
+[
+  {
+    "id": "pkg-reserved-name",
+    "what": "A package may bring a name an installation gives a meaning to.",
+    "file": "src/release_package.py",
+    "old": "if parts[0][0] == \".\" or parts[0].casefold() in RESERVED:",
+    "new": "if False:",
+    "tests": [
+      "tests/test_release_package.py::test_a_hostile_artifact_writes_nothing"
+    ]
+  },
+  {
+    "id": "pkg-parent-path",
+    "what": "A path may climb out of the directory it is unpacked in.",
+    "file": "src/release_package.py",
+    "old": "or part in (\".\", \"..\")\n                or part[-1] in \". \" or part[0] == \" \"",
+    "new": "or part == \".\"",
+    "tests": [
+      "tests/test_release_package.py::test_a_hostile_artifact_writes_nothing"
+    ]
+  },
+  {
+    "id": "pkg-path-alphabet",
+    "what": "A path may hold a backslash, a drive or a control character.",
+    "file": "src/release_package.py",
+    "old": "if (not _PART.fullmatch(part) or part",
+    "new": "if (not part or part",
+    "tests": [
+      "tests/test_release_package.py::test_a_hostile_artifact_writes_nothing"
+    ]
+  },
+  {
+    "id": "pkg-path-depth",
+    "what": "A path may be as deep as it likes, and each level is remembered.",
+    "file": "src/release_package.py",
+    "old": "if len(parts) > MAX_DEPTH:",
+    "new": "if False:",
+    "tests": [
+      "tests/test_release_package.py::test_a_hostile_artifact_writes_nothing"
+    ]
+  },
+  {
+    "id": "pkg-one-header",
+    "what": "An entry that is not a plain file is taken for one.",
+    "file": "src/release_package.py",
+    "old": "if size < 0 or header != _header(path, size, executable):",
+    "new": "if size < 0:",
+    "tests": [
+      "tests/test_release_package.py::test_a_hostile_artifact_writes_nothing"
+    ]
+  },
+  {
+    "id": "pkg-case-collision",
+    "what": "Two paths that are one file where case does not count are both written.",
+    "file": "src/release_package.py",
+    "old": "known = seen.get(here.casefold())\n",
+    "new": "known = seen.get(here)\n",
+    "tests": [
+      "tests/test_release_package.py::test_a_hostile_artifact_writes_nothing"
+    ]
+  },
+  {
+    "id": "pkg-collision",
+    "what": "A second entry replaces the first, or a file becomes a directory.",
+    "file": "src/release_package.py",
+    "old": "if known is not None and (is_file or known != (here, False)):",
+    "new": "if False:",
+    "tests": [
+      "tests/test_release_package.py::test_a_hostile_artifact_writes_nothing"
+    ]
+  },
+  {
+    "id": "pkg-bomb",
+    "what": "A small package unpacks without a bound.",
+    "file": "src/release_package.py",
+    "old": "if files > MAX_FILES or total > MAX_UNPACKED:",
+    "new": "if False:",
+    "tests": [
+      "tests/test_release_package.py::test_a_bomb_is_refused_from_its_header"
+    ]
+  },
+  {
+    "id": "pkg-bomb-memory",
+    "what": "A block of the compressed stream is inflated whole.",
+    "file": "src/release_package.py",
+    "old": "self._zlib.decompress(self._pending, 65536)",
+    "new": "self._zlib.decompress(self._pending)",
+    "tests": [
+      "tests/test_release_package.py::test_a_bomb_does_not_fill_the_memory"
+    ]
+  },
+  {
+    "id": "pkg-trailing-bytes",
+    "what": "Bytes after the end of a package go unnoticed.",
+    "file": "src/release_package.py",
+    "old": "if self._out or self._zlib.unused_data or self._at < len(self._data):",
+    "new": "if False:",
+    "tests": [
+      "tests/test_release_package.py::test_a_hostile_artifact_writes_nothing"
+    ]
+  },
+  {
+    "id": "pkg-hidden-padding",
+    "what": "Bytes hide between two files of a package.",
+    "file": "src/release_package.py",
+    "old": "if any(stream.read(-size % 512)):",
+    "new": "if stream.read(-size % 512) is None:",
+    "tests": [
+      "tests/test_release_package.py::test_a_hostile_artifact_writes_nothing"
+    ]
+  },
+  {
+    "id": "pkg-check-then-write",
+    "what": "Files are written before the rest of the package was read.",
+    "file": "src/release_package.py",
+    "old": "    for _entry in _entries(artifact):\n        pass\n    try:\n        os.makedirs",
+    "new": "    try:\n        os.makedirs",
+    "tests": [
+      "tests/test_release_package.py::test_what_comes_after_a_good_entry_is_checked_before_it_is_written"
+    ]
+  },
+  {
+    "id": "pkg-empty-dest",
+    "what": "A package is unpacked over what is there.",
+    "file": "src/release_package.py",
+    "old": "if os.path.islink(dest) or os.listdir(dest):",
+    "new": "if False:",
+    "tests": [
+      "tests/test_release_package.py::test_unpack_wants_an_empty_directory"
+    ]
+  },
+  {
+    "id": "pkg-key-file-left-out",
+    "what": "A private key lying in the tree is published with it.",
+    "file": "src/release_package.py",
+    "old": "or name.endswith(_LEFT_OUT_SUFFIXES)\n",
+    "new": "\n",
+    "tests": [
+      "tests/test_release_package.py::test_what_is_shipped"
+    ]
+  },
+  {
+    "id": "pkg-link-shipped",
+    "what": "A link in the source tree is followed into the package.",
+    "file": "src/release_package.py",
+    "old": "if not stat.S_ISREG(found.st_mode):\n                raise",
+    "new": "if False:\n                raise",
+    "tests": [
+      "tests/test_release_package.py::test_a_link_in_the_tree_is_an_error_not_an_omission"
+    ]
+  },
+  {
+    "id": "pkg-version-read-once",
+    "what": "The version is the first of several lines that claim it.",
+    "file": "src/release_package.py",
+    "old": "if len(found) == 1 else \"\"",
+    "new": "if found else \"\"",
+    "tests": [
+      "tests/test_release_package.py::test_the_version_is_read_not_run"
+    ]
+  },
+  {
+    "id": "pkg-version-announced",
+    "what": "A manifest announces a version its artifact does not carry.",
+    "file": "src/release_package.py",
+    "old": "if declared != version:",
+    "new": "if False:",
+    "tests": [
+      "tests/test_release_package.py::test_a_manifest_cannot_announce_another_version"
+    ]
+  },
+  {
+    "id": "env-signature-checked",
+    "what": "A signature that does not verify is carried along.",
+    "file": "src/release_package.py",
+    "old": "        if not good:\n",
+    "new": "        if False:\n",
+    "tests": [
+      "tests/test_release_package.py::test_a_changed_manifest_or_one_bad_signature_is_refused"
+    ]
+  },
+  {
+    "id": "env-verify-is-true",
+    "what": "A verifier that answers something else than yes is a yes.",
+    "file": "src/release_package.py",
+    "old": "good = verify(message, signature, key) is True",
+    "new": "good = verify(message, signature, key) is not False",
+    "tests": [
+      "tests/test_release_package.py::test_a_verifier_that_fails_is_not_a_yes"
+    ]
+  },
+  {
+    "id": "env-domain",
+    "what": "A release is signed without saying that it is a release.",
+    "file": "src/release_package.py",
+    "old": "return DOMAIN + text.encode(\"utf-8\")",
+    "new": "return text.encode(\"utf-8\").rjust(len(text.encode(\"utf-8\")) + len(DOMAIN))",
+    "tests": [
+      "tests/test_release_package.py::test_the_signature_is_for_this_and_nothing_else"
+    ]
+  },
+  {
+    "id": "env-one-key-once",
+    "what": "One key that signs twice is two signers.",
+    "file": "src/release_package.py",
+    "old": "tuple(dict.fromkeys(key for key, _ in signatures))",
+    "new": "tuple(key for key, _ in signatures)",
+    "tests": [
+      "tests/test_release_package.py::test_one_key_counts_once"
+    ]
+  },
+  {
+    "id": "env-accepted-only",
+    "what": "Every signer is an accepted one.",
+    "file": "src/release_package.py",
+    "old": "for key in dict.fromkeys(release.signers) if key in keys]",
+    "new": "for key in dict.fromkeys(release.signers)]",
+    "tests": [
+      "tests/test_release_package.py::test_two_people_sign_one_after_the_other"
+    ]
+  },
+  {
+    "id": "env-accepted-once",
+    "what": "One accepted key counts as two.",
+    "file": "src/release_package.py",
+    "old": "for key in dict.fromkeys(release.signers) if",
+    "new": "for key in release.signers if",
+    "tests": [
+      "tests/test_release_package.py::test_one_key_counts_once"
+    ]
+  },
+  {
+    "id": "env-format",
+    "what": "A release of an unknown format is read as if it were known.",
+    "file": "src/release_package.py",
+    "old": "or doc[\"format\"] != FORMAT:",
+    "new": "or False:",
+    "tests": [
+      "tests/test_release_package.py::test_a_bad_manifest_is_refused"
+    ]
+  },
+  {
+    "id": "env-duplicate-key",
+    "what": "A manifest that says two versions has one, the last.",
+    "file": "src/release_package.py",
+    "old": "if len(out) != len(pairs):",
+    "new": "if False:",
+    "tests": [
+      "tests/test_release_package.py::test_a_key_given_twice_in_a_manifest_has_no_reading"
+    ]
+  },
+  {
+    "id": "env-notes-terminal",
+    "what": "Notes can drive the terminal of whoever reads them.",
+    "file": "src/release_package.py",
+    "old": "\n            or _UNPRINTABLE.search(notes)):",
+    "new": "):",
+    "tests": [
+      "tests/test_release_package.py::test_a_bad_manifest_is_refused"
+    ]
+  },
+  {
+    "id": "env-size",
+    "what": "An envelope of any size is read.",
+    "file": "src/release_package.py",
+    "old": "if not isinstance(envelope, (bytes, bytearray)) or len(envelope) > MAX_ENVELOPE:",
+    "new": "if not isinstance(envelope, (bytes, bytearray)):",
+    "tests": [
+      "tests/test_release_package.py::test_an_oversized_envelope_is_not_read"
+    ]
+  },
+  {
+    "id": "env-signature-count",
+    "what": "An envelope asks for any number of verifications.",
+    "file": "src/release_package.py",
+    "old": "if len(listed) > MAX_SIGNATURES:",
+    "new": "if False:",
+    "tests": [
+      "tests/test_release_package.py::test_a_full_envelope"
+    ]
+  },
+  {
+    "id": "pkg-piece-place",
+    "what": "A good piece is accepted in another's place.",
+    "file": "src/release_package.py",
+    "old": "or not hmac.compare_digest(_sha256(data), info.pieces[index])):",
+    "new": "or _sha256(data) not in info.pieces):",
+    "tests": [
+      "tests/test_release_package.py::test_a_piece_is_checked_against_its_place"
+    ]
+  },
+  {
+    "id": "pkg-artifact-digest",
+    "what": "An artifact of the right size is the right artifact.",
+    "file": "src/release_package.py",
+    "old": "or not hmac.compare_digest(_sha256(data), artifact_info.sha256)):",
+    "new": "):",
+    "tests": [
+      "tests/test_release_package.py::test_a_piece_is_checked_against_its_place"
+    ]
+  },
+  {
+    "id": "keys-file-link",
+    "what": "The file of accepted keys may be a link to another.",
+    "file": "src/release_package.py",
+    "old": "os.O_RDONLY | getattr(os, \"O_NOFOLLOW\", 0)",
+    "new": "os.O_RDONLY",
+    "tests": [
+      "tests/test_release_package.py::test_a_keys_file_that_is_not_a_file"
+    ]
+  },
+  {
+    "id": "newer-prerelease",
+    "what": "A release candidate replaces the release it led to.",
+    "file": "src/release_package.py",
+    "old": "return (*numbers, not suffix, suffix)",
+    "new": "return (*numbers, suffix)",
+    "tests": [
+      "tests/test_updater.py::TestVersionComparison::test_prerelease_sorts_before_its_release"
+    ]
+  },
+  {
+    "id": "release-dirty-tree",
+    "what": "A file nobody committed is published with the program.",
+    "file": "scripts/nmesh_release.py",
+    "old": "        if stray:\n",
+    "new": "        if False:\n",
+    "tests": [
+      "tests/test_release_package.py::test_the_signer_sees_an_artifact_that_is_not_the_checkout"
+    ]
+  },
+  {
+    "id": "release-verify-tree",
+    "what": "The second person signs an artifact that is not the source.",
+    "file": "scripts/nmesh_release.py",
+    "old": "        if differ:\n",
+    "new": "        if False:\n",
+    "tests": [
+      "tests/test_release_package.py::test_the_signer_sees_an_artifact_that_is_not_the_checkout"
+    ]
+  },
+  {
+    "id": "release-first-signature",
+    "what": "Signing the manifest again throws away the first signature.",
+    "file": "scripts/nmesh_release.py",
+    "old": "    if os.path.lexists(out) and not",
+    "new": "    if False and not",
+    "tests": [
+      "tests/test_release_package.py::test_from_a_checkout_to_two_signatures"
+    ]
+  },
+  {
+    "id": "release-exit-status",
+    "what": "Verifying succeeds when no accepted key signed.",
+    "file": "scripts/nmesh_release.py",
+    "old": "    if not accepted:\n",
+    "new": "    if False:\n",
+    "tests": [
+      "tests/test_release_package.py::test_from_a_checkout_to_two_signatures"
+    ]
+  }
+]

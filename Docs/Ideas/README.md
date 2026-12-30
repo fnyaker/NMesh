@@ -1,8 +1,8 @@
 # Ideas
 
-Research notes, not commitments. Nothing here is implemented; if one of them is
-chosen, the mechanism moves to `Docs/Architecture/` in the same commit as the
-code, and the note here is reduced to a pointer.
+Research notes, not commitments. What has been built of them is described in
+`Docs/Architecture/`, not here. When another part is, the mechanism goes there in
+the same commit as the code, and the note here is reduced to a pointer.
 
 | File | What it explores |
 |---|---|

@@ -13,6 +13,7 @@ from src.packet import MSG_ID_BLAKE2B
 from src.transport_manager import TransportManager
 from src.tcp_transport import TCPTransport, TCPServer
 from src.udp_transport import UDPTransport, UDPServer
+from tests.integration import free_port
 from tests.network_kit import join
 
 
@@ -48,8 +49,10 @@ async def _agree_and_carry(address: str) -> None:
 
 
 async def test_over_tcp():
-    await _agree_and_carry("tcp://127.0.0.1:19480")
+    port = free_port()
+    await _agree_and_carry(f"tcp://127.0.0.1:{port}")
 
 
 async def test_over_udp():
-    await _agree_and_carry("udp://127.0.0.1:19481")
+    port = free_port()
+    await _agree_and_carry(f"udp://127.0.0.1:{port}")

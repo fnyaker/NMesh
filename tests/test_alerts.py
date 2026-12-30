@@ -193,6 +193,7 @@ class TestTheNodeRaisesItsOwn:
     async def test_a_peer_this_node_stops_enduring_lands_on_the_board(self):
         """The condition an operator most wants to be told about without having
         started a recording first."""
+        from src.conduct import LIMIT, MALFORMED
         from src.node import MeshNode
         from src.node_id import NodeID
         from tests.conftest import make_manager
@@ -200,10 +201,10 @@ class TestTheNodeRaisesItsOwn:
         node = MeshNode(transport_manager=make_manager())
         try:
             peer = NodeID.generate()
-            for _ in range(50):
-                node.report_abuse(peer, 1.0, "protocol violations")
+            for _ in range(LIMIT + 1):
+                node._hold_against(peer, MALFORMED)
             board = node.alerts.alerts()
-            assert board, "a peer crossing a threshold said nothing"
+            assert board, "a peer refused here was not on it"
             assert board[0]["node"] == peer.raw.hex()
             assert board[0]["source"] == "peers"
         finally:
@@ -211,7 +212,7 @@ class TestTheNodeRaisesItsOwn:
 
     async def test_the_board_never_acts_on_anything(self):
         """An alert is a sentence for a human. What acts on a peer is the
-        reputation book, on what this node saw itself."""
+        count of its faults."""
         import ast
         import inspect
 
@@ -225,7 +226,7 @@ class TestTheNodeRaisesItsOwn:
                 target = node.func
                 called.add(getattr(target, "attr", None)
                            or getattr(target, "id", ""))
-        for forbidden in ("report_abuse", "_tarpit", "disconnect", "send",
+        for forbidden in ("report_abuse", "_hold_against", "disconnect", "send",
                           "open", "write"):
             assert forbidden not in called, (
                 f"the notice board does something ({forbidden}) — it is a "
@@ -371,11 +372,34 @@ class TestAnAppMaySayWhatIsWrongWithItself:
 
     async def test_a_notice_is_answered_by_nothing(self):
         """Like an abuse report: a reply would let an app read the node's state
-        back, and what else is wrong with this machine is the operator's."""
-        from src.data_connector import ConnectorClient
+        back, and what else is wrong with this machine is the operator's.
 
-        source = ConnectorClient.notify.__doc__ or ""
-        assert "answered by nothing" in source
+        Frames are answered in order, so the first one back after a notice and
+        a question is the answer to the question."""
+        from src.app_channel import GENERIC_APP_ID
+        from src.data_connector import (DataConnector, _read_frame,
+                                        _write_frame, _AUTH, _AUTH_OK, _NOTIFY,
+                                        _WHOAMI, _WHOAMI_RESP)
+        from tests.conftest import make_node
+        import asyncio
+
+        node, _fake = await make_node()
+        conn = DataConnector(node, host="127.0.0.1", port=0, token="tok")
+        await conn.start()
+        reader, writer = await asyncio.open_connection(conn._host, conn.port)
+        try:
+            await _write_frame(writer, _AUTH, GENERIC_APP_ID + b"tok")
+            assert (await _read_frame(reader))[0] == _AUTH_OK
+            await _write_frame(writer, _NOTIFY, b"e\x04full{}")
+            await _write_frame(writer, _WHOAMI, b"")
+            ftype, _body = await asyncio.wait_for(_read_frame(reader), 10.0)
+            assert ftype == _WHOAMI_RESP
+            [row] = node.alerts.alerts()        # and it was heard
+            assert row["key"].endswith(":full")
+        finally:
+            writer.close()
+            await conn.stop()
+            await node.stop()
 
 
 class TestThePageShowsItWithoutDecidingAnything:
@@ -384,11 +408,12 @@ class TestThePageShowsItWithoutDecidingAnything:
 
         assert 'id="alerts-card"' in webassets.INDEX_HTML
         block = webassets.APP_JS.split("// ---- what wants attention")[1]
-        block = block.split("// The rail is hidden")[0]
+        block = block.split('SCREENS["home"]')[0]
         # Read from the snapshot, acted on through the plane — not through a
         # route of its own, which is what every new surface used to grow.
         assert "state.alerts" in block
-        assert 'CHANNEL.ask(seen ? "alerts.ack" : "alerts.drop"' in block
+        assert 'CHANNEL.ask(op, {key})' in block
+        assert 'askAlerts(seen ? "alerts.ack" : "alerts.drop"' in block
         assert "/api/" not in block
 
     def test_the_count_is_of_problems_rather_than_of_occurrences(self):

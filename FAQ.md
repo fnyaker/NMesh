@@ -3,7 +3,8 @@
 The exact symptoms, what they mean, and the command that fixes them. Every
 entry starts from the message you have in front of you.
 
-For everything else: [`Docs/Setup/guide`](Docs/Setup/guide) (installation),
+Starting from nothing: [`Docs/Start/guide`](Docs/Start/guide). For everything else:
+[`Docs/Setup/guide`](Docs/Setup/guide) (installation),
 [`Docs/WebConsole/guide`](Docs/WebConsole/guide) (console),
 [`Docs/Apps/fleet`](Docs/Apps/fleet) (remote management),
 [`Docs/Architecture/gotchas.md`](Docs/Architecture/gotchas.md) (internal traps).
@@ -12,12 +13,11 @@ For everything else: [`Docs/Setup/guide`](Docs/Setup/guide) (installation),
 
 ## I cannot get a machine into the network
 
-There are two ways in, and no others. The old ones (ticket, code with an address,
-relay, blocks to exchange, finding each other on the local network) are gone.
+There are two ways in, and no others.
 
 | | Short code | Long invitation |
 |---|---|---|
-| Looks like | 21 letters and digits, in groups of four | a text starting with `nmesh2:`, or a `.nmesh` file |
+| Looks like | 21 letters and digits in groups, 25 when the port is not 9000 | a text starting with `nmesh2:`, or a `.nmesh` file |
 | Leads to | one machine, checked from outside just before | all the machines that may answer, up to 16 |
 | Lasts | 15 minutes | 24 hours, up to 30 days |
 | Use it | to read out or type | whenever you can copy, scan or send a file |
@@ -26,12 +26,12 @@ relay, blocks to exchange, finding each other on the local network) are gone.
 
 ### The way that works
 
-1. On your **first** machine, once: **Network → Members → Create your network** (or
-   `nmeshctl network create Home`). Copy its key file to a USB key: only this machine
+1. On your **first** machine, once: **Home → Create your network** (or
+   `nmeshctl network create Home`). Copy its key file to a USB stick: only this machine
    can name the ones that may invite.
-2. On it, or on a machine it has allowed: **Network → Invite** (or `nmeshctl invite`,
+2. On it, or on a machine it has allowed: **Machines → Add a machine → Invite a machine** (or `nmeshctl invite`,
    `nmeshctl invite --long --file laptop.nmesh`).
-3. On the new machine: **Network → Join**, type, paste or open the file (or
+3. On the new machine: **Home → Use an invitation**, type, paste or open the file (or
    `nmeshctl join laptop.nmesh`).
 4. Compare the **mark** shown on both. If they differ, you are in somebody else's
    network: leave it.
@@ -47,15 +47,15 @@ public server as a member.
 | It says | Do this |
 |---|---|
 | *This machine is in no network yet* | Create your network, on the machine that will be the main one. Do not create a second one on the newcomer. |
-| *This machine may not invite* | Make it on the main machine, or give this one the right: **Members → Let it invite**. |
+| *This machine may not invite* | Make it on the main machine, or give this one the right: **Machines → See this network → Let it invite**. |
 | *No machine of your network can be reached from the Internet* | Open port 9000 on the router towards one of them. If the new machine is close by: *For this local network only* (`nmeshctl invite --lan`). If you did open the port and know the address: *Advanced: give the address yourself*. |
 | *No other machine of your network could check that the address works* | Normal when this machine is alone: nobody can try its address from outside. Make a long invitation, or one for the local network, or give the address yourself. |
 | *A short code needs an address of the older kind (IPv4)* | Make a long invitation. |
-| *This machine listens on no address of a local network* | Connect it to the network, then add a listener under **Reachability**. |
+| *This machine listens on no address of a local network* | Connect it to the network, then check that it listens there: **Advanced → Network**, in expert mode. `listen = 127.0.0.1:…` answers nobody else. |
 | *… did not reply* | The machine that should answer is off or cut off. Switch it on, then try again. |
 | *… refused this invitation* | It has not heard yet that this machine may invite. Wait a minute. |
 | *Too many invitations are waiting* | Withdraw those you no longer need. |
-| *The clocks … differ by more than ten minutes* | Set the date and time on both machines. |
+| *The clocks of this machine and of the one that answers differ by more than ten minutes* | Set the date and time on both machines. |
 
 ### Joining: what the console says, and what to do
 
@@ -70,7 +70,7 @@ public server as a member.
 | *The code was corrected* | One or two wrong characters were found and repaired. | Compare, then confirm. |
 | *One end of the invitation is missing* | The text was cut by the application you sent it through. | Copy it again from `nmesh2:` to the last `;`, or send the file. |
 | *made by an old version of NMesh* | A ticket or a code of version 1. | Update the machine that made it, then ask for a new one. |
-| *This machine already belongs to a network* | It is in one, perhaps a test one of its own. | **Members → Leave this network**, then join. |
+| *This machine already belongs to a network* | It is in one, perhaps a test one of its own. | **Machines → See this network → Leave this network**, then join. |
 | *This machine is banned from that network* | | Somebody who may invite lifts the ban. A new invitation does not. |
 
 A machine cut off half-way may try the same invitation again: it is kept for that
@@ -78,7 +78,7 @@ machine and refused to any other.
 
 ### It joined, then disappeared
 
-Look at **Network → Members** on the new machine.
+Look at **Machines → See this network** on the new machine.
 
 - *Its membership has run out*, or *no valid membership*: it was off for longer than a
   membership lasts (a year unless you changed it). Invite it again.
@@ -99,71 +99,40 @@ the machine that would have made it is updated.
 
 ### `sudo: The "no new privileges" flag is set, which prevents sudo from running as root`
 
-**When:** you click **Update** on a managed node (the `update` capability).
+**When:** system updates are asked of a managed machine from *Fleet* (the `update`
+capability).
 
-**What is happening.** The systemd unit `install.sh` writes is hardened, and one
-of its directives is `NoNewPrivileges=yes`. The kernel then refuses **every
-setuid binary** for that process and all its children, permanently — and `sudo`
-is one of them. The right to update does exist (the root wrapper, the sudoers
-rule); it is simply unusable from that process. Two hardening decisions in the
-same project were contradicting each other.
-
-**The fix.** On the machine concerned:
+The service was written with `NoNewPrivileges=yes`: the kernel then refuses `sudo` to the
+node for as long as it runs. That is what `--no-allow-update` asks for, and what an old
+installation had. To give the right back, on that machine:
 
 ```bash
 sudo ./install.sh --allow-update        # from a checkout of your own
+systemctl cat nmesh | grep -E 'NoNewPrivileges|ProtectSystem'     # both: no
 ```
 
-The unit is rewritten with confinement compatible with the right that was
-granted, and the service restarts. Check it:
+What is granted, and what it relaxes:
+[`Docs/Setup/guide`](Docs/Setup/guide#letting-the-node-run-system-updates). In a container,
+the same message comes from `--security-opt no-new-privileges`: update the image instead.
 
-```bash
-systemctl cat nmesh | grep -E 'NoNewPrivileges|ProtectSystem'
-#   NoNewPrivileges=no
-#   ProtectSystem=no
-```
+### *NMesh has not been allowed to run system updates there*
 
-Since that fix, confinement **follows the grant**, and the grant is now the
-default: a plain `./install.sh` gives the node its one root command and writes
-the unit that lets it use it. `./install.sh --no-allow-update` removes the
-sudoers rule *and* re-hardens the unit — the two choices can no longer be made
-separately, whichever way round you want them.
+*Fleet* shows this instead of **Update**. What stands in the way there is one of these:
 
-So the entry above is now a symptom of an **older install**, or of one someone
-deliberately locked down: re-running `./install.sh` at all is the fix.
-
-**Why three directives and not one.** `NoNewPrivileges=yes` blocks `sudo`;
-`ProtectSystem=full` mounts `/usr` read-only, so a package manager could write
-nothing even if `sudo` worked; `PrivateDevices=yes` hides devices some
-post-install scripts need. `PrivateTmp=yes` stays — it gets in nobody's way.
-
-**Without restarting right now?** There is no workaround: the flag is set when
-the process starts and the kernel never removes it. An update run by hand on the
-machine (`sudo apt update && sudo apt dist-upgrade`) still works — that is your
-shell, not the node's process.
-
-**In a container.** The same message appears with
-`--security-opt no-new-privileges` (sometimes set by default). Remove it, or
-update the image rather than the container: a node running from an image updates
-by pulling a newer image, and the console says so.
-
-### "cannot self-update" on a node's card
-
-The node answered that it cannot update itself. The exact reason is in the
-refusal shown when you click Update. The three cases:
-
-| Message | Cause | Fix |
-|---|---|---|
-| `no package manager this node knows how to drive` | unrecognised distribution (or a minimal image with no `apt`/`dnf`/`apk`…) | update the machine some other way; NMesh does not guess a package manager |
-| `no sudo or doas on this machine, and the node is not root` | the node runs under an unprivileged account and nothing allows escalation | `sudo ./install.sh` on the machine (the grant is the default; `--allow-update` names it explicitly) |
-| `NoNewPrivileges` | see the entry above | `sudo ./install.sh` |
+| Cause | Fix |
+|---|---|
+| no package manager NMesh knows how to drive | update that machine some other way |
+| neither `sudo` nor `doas`, and the node is not root | `sudo ./install.sh` on it |
+| the service forbids `sudo` | the entry above |
+| Homebrew, with a node that runs as root | `brew upgrade`, from the account that owns it |
 
 ### The node updates, then does not come back
 
-After an update **of NMesh** (Settings → Updates) the node replaces its own
-files and restarts. If it is managed by a service (`systemd`, OpenRC, launchd)
-it comes back on its own and the console says so. Otherwise the old version is
-kept: the post-update message gives the backup path.
+After an update **of NMesh** the node restarts on the new version. If that one dies
+three times, or does not find the mesh again within half an hour, the next start goes back
+to the version before; `nmeshctl updates status` says which runs and why. To go back by
+hand, or when the console does not answer:
+[`Docs/Updates/guide`](Docs/Updates/guide#going-back).
 
 ---
 
@@ -209,14 +178,11 @@ privilege such a power deserves.
 
 ### I never had it — how do I reach a node I provisioned?
 
-You do not need it. A machine deployed from *Fleet → Discover & deploy*
-generates its own password on first start and prints it to a log nobody reads,
-so the deploy form grants `manage` **and** `passwordless` by default: pick that
-node in the console's context selector and it lets you straight in, on the
-strength of the grant. Set a password of your own from
-**Settings → Console password** once you are there, and untick `passwordless`
-on that node if you would rather be asked for it. Deployed before this existed? Reset it on the machine as
-above, or grant `passwordless` from that node's own *Fleet* page.
+You rarely need it: a machine installed from *Fleet → Install on a new machine* grants this
+one `manage` and `passwordless` unless you untick them, so choosing it in the console's
+machine selector opens it. Its own password is sent to the machine that installed it: *Fleet*
+shows *The console password of* that machine, and **Show it** displays it. It stays readable for ten
+minutes after that, and is erased after 30 days. Too late: reset it on the machine, as above.
 
 ---
 
@@ -224,7 +190,7 @@ above, or grant `passwordless` from that node's own *Fleet* page.
 
 ### Two nodes cannot see each other although the addresses look right
 
-Open the peer's details (**Network → Peers → Details**): the **Addresses** table
+Open the peer's details (**Machines → the machine's name**): the **Addresses** table
 says what each address did — `in-use`, `timeout`, `refused`, `untried` — with
 the reason and the duration. That is nearly always enough to tell "firewall"
 from "wrong address" from "never tried".
@@ -233,21 +199,21 @@ from "wrong address" from "never tried".
 
 Look at **jitter** and **loss** in the same view, and the transport's own
 counters below them: on UDP, *retransmits* climbing while the RTT looks fine is
-the signature of a path losing packets. The expanded map (click the map on
-Overview) turns those links amber.
+the signature of a path losing packets. The map (**Enlarge**, on
+Home) turns those links amber.
 
-### The console says "Offline" although the machine has internet
+### *Problem: no internet connection*, although the machine has internet
 
-`internet` comes from a bounded outbound probe. On a network that filters
-probes it fails with the mesh entirely unaffected. **Re-check network** runs it
-again; actual reachability is the business of the **Reachability** line just
-above it.
+It comes from a small outbound test, which a network that filters it makes fail while the
+mesh works. **Check again** on Home, or **Re-check network** under **Advanced → Network**, runs
+it again. Whether others can reach this machine is a separate question, answered on Home by
+*Can other machines reach this one?*
 
 ---
 
 ## Console
 
-### The context picker does not appear
+### The machine selector does not appear
 
 It appears only if the **fleet** app is running **and** at least one node has
 granted you the `manage` capability. Otherwise there is nothing to pick. See
@@ -295,6 +261,6 @@ deployment has got to.
 |---|---|
 | the tree | `/opt/nmesh` |
 | the state (identity, sessions, certificates) | `/var/lib/nmesh`, mode 700 |
-| the configuration | `<prefix>/nmesh.conf` |
+| the configuration | `<data>/nmesh.conf`, with a link in `/opt/nmesh` |
 | the update wrapper | `/usr/local/lib/nmesh/nmesh-update` (root) |
 | the sudoers rule | `/etc/sudoers.d/nmesh` |

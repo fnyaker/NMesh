@@ -18,6 +18,7 @@ from src.node import MeshNode
 from src.node_id import NodeID
 from src.crypto import SessionKey
 from tests.conftest import make_manager, make_node
+from tests.network_kit import v1_link
 
 
 class TestIPClassifier:
@@ -171,13 +172,15 @@ class TestNodeReachability:
 
     async def test_inbound_scheme_recorded_on_server_handshake(self):
         # a server-side peer that authenticates records its transport scheme
-        node, _ = await make_node()
-        peer = node._peers[0]
-        peer.is_client_side = False
-        peer.remote_addr = "fake://client:1"
-        # mimic the tail of _handle_handshake's confirmation branch
-        if not peer.is_client_side:
-            scheme = node._peer_scheme(peer)
-            if scheme is not None:
-                node._inbound_schemes.add(scheme)
-        assert "fake" in node._inbound_schemes
+        dialler, dialled = await make_node(), await make_node()
+        for (node, _fake), client_side in ((dialler, True), (dialled, False)):
+            node._peers[0].is_client_side = client_side
+            node._peers[0].remote_addr = "fake://other:1"
+        try:
+            await v1_link(*dialler, *dialled)
+            assert dialled[0]._inbound_schemes == {"fake"}
+            # Dialling out proves nothing about being reached.
+            assert dialler[0]._inbound_schemes == set()
+        finally:
+            await dialler[0].stop()
+            await dialled[0].stop()

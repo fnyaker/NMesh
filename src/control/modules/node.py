@@ -1,19 +1,12 @@
 """
 The ``node`` module: this machine, as an operator acts on it.
 
-The state snapshot, a ping, forgetting a node, dialling one back. What used to
-be six routes in the console with their argument checks written inline, six
-times, slightly differently.
+The state snapshot, a ping, forgetting a node, dialling one back.
 
-Two of them are **not** reachable from a remote console, and the reason is a
-ceiling rather than a secret:
-
-* ``node.retry`` walks every address a node is known at, one dial each, and the
-  node bounds the walk — not this. On a machine with several dead addresses that
-  is a minute, and the relay to a managed node cannot carry a minute. Declaring
-  it remote would mean an operator waiting for the pipe to give up and being
-  told nothing about why (``Docs/Architecture/gotchas.md``, "a bound at one
-  layer is not a bound"); refusing it says what happened.
+``node.retry`` walks every address a node is known at, one dial each, and the
+node bounds the walk — not this. On a machine with several dead addresses that
+is a minute, and the relay to a managed node cannot hold a call open that long:
+from a remote console it travels as a job, as ``node.speedtest`` does.
 """
 from __future__ import annotations
 
@@ -22,6 +15,7 @@ import time
 from ... import updater
 from ...pseudo import PseudoError
 from .. import listing
+from .. import said as sentences
 from ..context import on_loop
 from ..errors import ControlError
 from ..params import param
@@ -33,6 +27,68 @@ _RETRY = 60.0           # one dial per known address, bounded by the node
 # A test bounded at ten seconds, plus the room a loaded link needs to drain.
 # The node owns the ten (`node._SPEED_MAX_SECONDS`); this only has to outlast it.
 _SPEEDTEST = 25.0
+
+
+def reachable(snapshot: dict) -> dict:
+    """Can another node open a connection to this one? ``{"ok", "why"}``.
+
+    ``ok`` is ``None`` where nothing says either way — a listener nobody has
+    tried is not a closed door. Read off the snapshot, so the answer and the
+    details under it cannot disagree. ``why`` is one of:
+
+    ``internet``        an address of ours answered from outside our networks
+    ``local``           somebody reached us, from our own networks at least
+    ``listen_failed``   nothing is open: the port or address could not be had
+    ``not_listening``   nothing is open, and nothing was asked for
+    ``this_machine_only``  only a loopback address is open
+    ``no_network``      no network is connected
+    ``unproven``        open, linked to others, and nobody has come in yet
+    ``untested``        open, and there is nobody yet to try it
+    """
+    def said(ok, why: str) -> dict:
+        return {"ok": ok, "why": why}
+
+    listening = snapshot.get("listening") or []
+    if not listening:
+        return said(False, "listen_failed" if snapshot.get("listen_failures")
+                    else "not_listening")
+    if all(_loopback_only(uri) for uri in listening):
+        return said(False, "this_machine_only")
+    proved = [row for row in snapshot.get("reachability") or []
+              if row.get("confirmed")]
+    if any(row.get("scope") == "world" for row in proved):
+        return said(True, "internet")
+    if proved:
+        return said(True, "local")
+    if (all(uri.startswith(_IP_SCHEMES) for uri in listening)
+            and not snapshot.get("local_ips") and not snapshot.get("link_count")):
+        return said(False, "no_network")
+    return said(None, "unproven" if snapshot.get("node_count") else "untested")
+
+
+_IP_SCHEMES = ("tcp://", "udp://", "veil://")
+
+
+def _loopback_only(uri: str) -> bool:
+    host = uri.partition("://")[2].rpartition(":")[0].strip("[]")
+    return uri.startswith(_IP_SCHEMES) and (
+        host.startswith("127.") or host in ("::1", "localhost"))
+
+
+def _said(snapshot: dict) -> dict:
+    """The snapshot's sentences, each beside its identifier: a page says them in
+    its reader's language (:mod:`src.control.said`)."""
+    def table(name: str, key: str, *fields: str) -> None:
+        held = snapshot.get(name)
+        if isinstance(held, dict) and isinstance(held.get(key), list):
+            snapshot[name] = dict(held, **{key: sentences.rows(held[key], *fields)})
+
+    snapshot["recent"] = sentences.rows(snapshot.get("recent"), "text")
+    snapshot["handshake_refusals"] = sentences.rows(
+        snapshot.get("handshake_refusals"), "reason")
+    table("alerts", "alerts", "summary", "detail")
+    table("abuse", "nodes", "reason")
+    return sentences.beside(snapshot, "restart_blocked")
 
 
 class NodeModule:
@@ -94,12 +150,8 @@ class NodeModule:
         the node itself rejected is the *caller's* mistake, and telling an
         operator "the node did not answer" about an id they mistyped sends them
         looking at the wrong thing."""
-        try:
-            return self._context.ask(coro, timeout)
-        except ControlError:
-            raise
-        except (PseudoError, ValueError) as exc:
-            raise ControlError("bad_request", str(exc)) from None
+        return self._context.run(coro, timeout, "the node",
+                                 mistakes=(PseudoError,))
 
     # -- reading ----------------------------------------------------------
 
@@ -117,7 +169,11 @@ class NodeModule:
         can, why = updater.restart_possible()
         snapshot["can_restart"] = can
         snapshot["restart_blocked"] = why
-        return snapshot
+        # The settings a restart is still needed for: kept by the node, so a
+        # reload of the page does not make them look in force.
+        snapshot["restart_needed"] = self._context.in_force.waiting()
+        snapshot["reachable"] = reachable(snapshot)
+        return _said(snapshot)
 
     def op_list(self, scope: str, query: str, limit: int, offset: int) -> dict:
         """One page of the table, sorted, filtered and counted here.
@@ -147,6 +203,12 @@ class NodeModule:
             page, total = listing.page_by_node(matched, offset, limit)
         else:
             page, total = matched[offset:offset + limit], len(matched)
+        # What each address answered: the only sentences in the table, and only
+        # on the page of it that leaves.
+        page = [dict(row, address_status=sentences.rows(
+                    row["address_status"], "detail"))
+                if isinstance(row, dict) and row.get("address_status") else row
+                for row in page]
         return {"items": page, "total": total, "limit": limit, "offset": offset}
 
     def op_rootcert(self) -> dict:
@@ -210,4 +272,6 @@ class NodeModule:
             # sentence — the operator needs to read which of the three it was.
             raise ControlError("bad_request", str(result.get("error") or
                                                   "nothing to dial")[:200])
-        return result if isinstance(result, dict) else {"ok": True}
+        if not isinstance(result, dict):
+            return {"ok": True}
+        return dict(result, results=sentences.rows(result.get("results"), "detail"))

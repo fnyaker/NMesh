@@ -117,14 +117,17 @@ class TestAddingAndReading:
         status, _, _, body = await _post(console, "/api/contacts/save", token, {"book": book})
         assert status == 400 and body["why"] == "empty"
 
-    async def test_an_id_that_is_not_a_node_is_refused(self, running):
+    async def test_an_id_that_is_not_a_node_is_left_out(self, running):
         console, token = running
         book, _ = await _book(console, token)
         status, _, _, _ = await _post(console, "/api/contacts/save", token, {
-            "book": book, "name": "Ada", "nodes": [{"id": "zz" * 20}]})
+            "book": book, "name": "Ada",
+            "nodes": [{"id": "zz" * 20}, {"id": ADA, "label": "phone"}]})
         # The entry is kept without the bad node rather than with a lie in it.
+        assert status == 200
         _, state = await _book(console, token)
-        assert all(n["id"] != "zz" * 20 for c in state["contacts"] for n in c["nodes"])
+        [ada] = state["contacts"]
+        assert ada["nodes"] == [{"id": ADA, "label": "phone"}]
 
     async def test_people_search_finds_a_saved_contact_first(self, running):
         console, token = running
@@ -156,6 +159,42 @@ class TestExportAndImport:
                                          {"book": target, "text": text})
         assert status == 200 and done["added"] == 1
 
+    async def test_the_same_file_twice_leaves_one_of_each_and_says_so(self, running):
+        console, token = running
+        book, _ = await _book(console, token)
+        text = "\r\n".join(
+            ["BEGIN:VCARD", "VERSION:3.0", "FN:Ada", "TEL;TYPE=CELL:000", "X-NMESH-NODE:" + ADA,
+             "END:VCARD", "BEGIN:VCARD", "FN:Grace", "END:VCARD"])
+        said = [(await _post(console, "/api/contacts/import", token,
+                             {"book": book, "text": text}))[3] for _ in range(2)]
+        assert [(d["added"], d["same"], d["skipped"]) for d in said] == [(2, 0, 0), (0, 2, 2)]
+        assert said[0]["details_dropped"] == 1        # a phone number has no place here
+        _, state = await _book(console, token)
+        assert len(state["contacts"]) == 2
+
+    async def test_an_exported_book_comes_back_as_itself(self, running):
+        console, token = running
+        book, _ = await _book(console, token)
+        for name, node in (("Ada", ADA), ("Bob", BOB)):
+            await _post(console, "/api/contacts/save", token,
+                        {"book": book, "name": name, "nodes": [{"id": node}]})
+        _, _, body, _ = await _get(console, "/api/contacts/export?book=" + book, token)
+        _, state = await _book(console, token)
+        await _post(console, "/api/contacts/delete", token,
+                    {"book": book, "id": state["contacts"][0]["id"]})
+        _, _, _, done = await _post(console, "/api/contacts/import", token,
+                                    {"book": book, "text": body.decode()})
+        assert (done["added"], done["same"]) == (1, 1)
+        _, after = await _book(console, token)
+        assert [c["id"] for c in after["contacts"]] == [c["id"] for c in state["contacts"]]
+
+    async def test_a_file_with_no_contact_in_it_is_not_a_success(self, running):
+        console, token = running
+        book, _ = await _book(console, token)
+        status, _, _, body = await _post(console, "/api/contacts/import", token,
+                                         {"book": book, "text": "hello"})
+        assert status == 400 and body["why"] == "no_cards"
+
     async def test_exporting_a_book_that_does_not_exist_is_a_404(self, running):
         console, token = running
         status, _, _, _ = await _get(console, "/api/contacts/export?book=nope", token)
@@ -174,6 +213,53 @@ class TestExportAndImport:
         except OSError:
             return              # the server stopped reading, which is the refusal
         assert status == 413
+
+
+class TestMoving:
+    def _bridge(self):
+        app = ContactsApp(StubClient(), node_id=ME, state=ContactsState(me=ME.raw.hex()))
+        return ContactsBridge(app), app.state
+
+    def test_a_move_that_fails_leaves_the_contact_where_it_was_and_says_so(self, monkeypatch):
+        """B34"""
+        bridge, state = self._bridge()
+        source, target = state.create_book("a"), state.create_book("b")
+        _, ada = state.save(source, {"name": "Ada"})
+        real = state.remove
+        monkeypatch.setattr(state, "remove", lambda book, cid: (False, "full")
+                            if book == source else real(book, cid))
+        status, body = bridge.do_move({"book": source, "to": target, "id": ada["id"]})
+        assert status == 400 and body["why"] == "full"
+        assert len(state.entries(source)) == 1 and state.entries(target) == []
+
+
+class TestNamesThatAreNotProof:
+    async def test_an_offer_carries_the_known_name_and_the_id(self, running):
+        console, token = running
+        bridge = console._app_host.bridge("contacts")
+        app = bridge._app
+        app.names.update({ADA: "ada-laptop", BOB: "ÁDA lovelace"})
+        book, _ = await _book(console, token)
+        app.state.save(book, {"name": "Ada Lovelace", "nodes": [{"id": ADA}]})
+        app.state.receive_offer(ADA, "1" * 32, "Family", "blue", "read", 1)
+        app.state.receive_offer(BOB, "2" * 32, "Bank", "blue", "read", 1)
+        _, state = await _book(console, token)
+        mine, stranger = state["offers"]
+        assert (mine["saved"], mine["pseudo"], mine["like"]) == ("Ada Lovelace", "ada-laptop", "")
+        assert (stranger["saved"], stranger["like"]) == ("", "Ada Lovelace")
+
+    async def test_a_stranger_wearing_a_contacts_name_is_marked_in_a_search(self, running):
+        console, token = running
+        bridge = console._app_host.bridge("contacts")
+        book, _ = await _book(console, token)
+        bridge.state.save(book, {"name": "Ada", "nodes": [{"id": ADA}]})
+
+        async def lookup(query, wide=False):
+            return [{"id": ADA, "pseudo": "Ada"}, {"id": BOB, "pseudo": "ada"},
+                    {"id": "cc" * 20, "pseudo": "Adam"}]
+        bridge._app.lookup = lookup
+        _, _, _, found = await _get(console, "/api/contacts/people?q=ada", token)
+        assert [r["like"] for r in found["results"] if r["kind"] == "node"] == ["", "Ada", ""]
 
 
 class TestHostileCalls:
