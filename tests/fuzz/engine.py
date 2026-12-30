@@ -16,6 +16,7 @@ finding too, with the line it was on.
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import os
 import random
@@ -240,6 +241,12 @@ class Fuzzer:
             self.findings.setdefault(finding.key, finding)
         elapsed = time.perf_counter() - started
         self.runs += 1
+        if elapsed > self.target.slow_seconds:
+            # A machine doing something else is slow once; an input is slow again.
+            started = time.perf_counter()
+            with contextlib.suppress(Exception):
+                self.target.run(data)
+            elapsed = min(elapsed, time.perf_counter() - started)
         if elapsed > self.target.slow_seconds:
             finding = Finding(self.target.name, "slow", data,
                               f"slow ({elapsed:.2f}s) on {len(data)} bytes",

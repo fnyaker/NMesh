@@ -8,6 +8,7 @@ import subprocess
 import sys
 import threading
 import types
+import zipfile
 
 import pytest
 
@@ -270,6 +271,116 @@ class TestAPersonInstalls:
         later = bench.service()
         assert later.rollback() == __version__ and bench.restarts == 2
         assert bench.world.step() == boot.WENT_BACK
+
+
+class TestReadingFirst:
+    """What a version changes, before anybody trusts it."""
+
+    @pytest.fixture(autouse=True)
+    def installed(self, tmp_path, monkeypatch):
+        tree = write_tree(str(tmp_path / "mine"), files(__version__))
+        monkeypatch.setattr(updater, "install_root", lambda: tree)
+
+    async def read(self, service, version="9.0.0"):
+        await service.check()
+        service.review(version)
+        assert service.status()["busy"] == "review" and why(service.review, version) == "busy"
+        assert why(service.install, version) == "busy"
+        await service._task
+        return service.error
+
+    async def test_whoever_signed_it_and_nothing_is_installed(self, bench):
+        bench.accept(ADA)
+        service = bench.service(Source(*make(bench.root, "9.0.0", EVE)))
+        assert why(service.changes) == why(service.review_file) == "not_read"
+        assert why(service.differences, "src/version.py") == "not_read"
+        assert await self.read(service) is None
+        status = service.status()
+        assert status["busy"] == "" and status["review"]["version"] == "9.0.0"
+        assert status["review"]["current"] == __version__ and "changes" not in status["review"]
+        page = service.changes()
+        assert page["files"] == status["review"]["files"] == len(page["changes"]) > 0
+        assert "src/version.py" in [row["path"] for row in page["changes"]]
+        assert '+__version__ = "9.0.0"' in service.differences("src/version.py")["text"]
+        assert why(service.differences, "../x") == "not_changed"
+        assert zipfile.is_zipfile(service.review_file())
+        # Neither asked of the step, nor served to the neighbours as ours.
+        assert not bench.requested() and not bench.restarts
+        assert not os.path.exists(service._path("package", "artifact.nmpkg"))
+        assert why(service.install, "9.0.0") == "no_key"
+
+    async def test_what_was_read_is_what_is_installed(self, bench):
+        bench.accept(ADA)
+        source = Source(*make(bench.root, "9.0.0", ADA))
+        service = bench.service(source)
+        assert await self.read(service) is None
+        source.bytes = b"something else by now"
+        assert await install(service, "9.0.0") is None
+        assert bench.world.step() == boot.ON_TRIAL and bench.world.whole() == "9.0.0"
+
+    async def test_some_files_at_a_time(self, bench, monkeypatch):
+        monkeypatch.setattr(us, "CHANGES_PAGE", 1)
+        service = bench.service(Source(*make(bench.root, "9.0.0", EVE, label="other")))
+        await self.read(service)
+        first, second = service.changes(0), service.changes(1)
+        assert len(first["changes"]) == len(second["changes"]) == 1 != first["files"]
+        assert first["changes"] != second["changes"] and service.changes(9999)["changes"] == []
+
+    async def test_a_tree_nobody_signed(self, bench):
+        source = Source(name="github")
+
+        async def fetched(_offer, directory):
+            return write_tree(directory, files("9.0.0"))
+        source.tree = fetched
+        service = bench.service()
+        service._offers["github"] = us.Offer(source, "9.0.0", "")
+        assert await self.read(service) is None
+        assert service.status()["review"]["version"] == "9.0.0"
+        assert not os.path.exists(service._path("tree"))
+
+    async def test_a_failure_is_said_and_frees_the_rest(self, bench):
+        source = Source(*make(bench.root, "9.0.0", ADA))
+        good, source.bytes = source.bytes, b"cut"
+        service = bench.service(source)
+        error = await self.read(service)
+        assert error["code"] == "review" and error["reason"]
+        assert service.status()["review"] is None and service.status()["busy"] == ""
+        source.bytes = good
+        assert await self.read(service) is None
+
+    async def test_what_cannot_be_read(self, bench):
+        service = bench.service(Source(*make(bench.root, "9.0.0", ADA)))
+        assert why(service.review, "9.0.0") == "nothing"
+        await service.check()
+        assert why(service.review, "9.0.1") == "changed"
+        assert why(bench.service(data="").review, "9.0.0") == "no_data"
+
+    async def test_a_new_start_forgets_it(self, bench):
+        service = bench.service(Source(*make(bench.root, "9.0.0", ADA)))
+        await self.read(service)
+        kept = service.review_file()
+        assert why(bench.service().review_file) == "not_read" and not os.path.exists(kept)
+
+    async def test_through_the_operations_zip_included(self, bench):
+        service = bench.service(Source(*make(bench.root, "9.0.0", EVE)))
+        helper = TestOperations()
+        call = helper.channel(service)
+
+        def transfer(op, **params):
+            return asyncio.to_thread(
+                control.LocalChannel(helper.plane).call, "transfer." + op, params)
+        refused = await transfer("fetch", kind="review", id="-")
+        assert refused.code == "conflict" and refused.detail["cause"] == "up_not_read"
+        await call("check")
+        assert (await call("review", version="")).code == "bad_request"
+        assert (await call("review", version="9.0.0")).ok
+        await service._task
+        assert (await call("changes")).result["files"] > 0
+        assert "9.0.0" in (await call("differences", path="src/version.py")).result["text"]
+        opened = (await transfer("fetch", kind="review", id="-")).result
+        piece = (await transfer("take", transfer=opened["transfer"],
+                                path=opened["files"][0]["path"], seq=0)).result
+        assert piece["data"][:4] == b"PK\x03\x04"
 
 
 class TestLooking:
@@ -725,7 +836,7 @@ class TestOperations:
         here = {row["name"]: row["reach"] for module in self.plane.catalogue()
                 if module["module"] == "updates" for row in module["operations"]}
         assert {name for name, reach in here.items() if reach == "remote"} == {
-            "status", "check", "keys"}
+            "status", "check", "keys", "review", "changes", "differences"}
         assert set(here.values()) == {"remote", "govern"}
 
 

@@ -539,12 +539,22 @@ class TestThePagesUseTheCatalogue:
         assert not [key for key in _raw("en") if key.startswith("invite.why.")
                     and f'"{key.rpartition(".")[2]}"' not in source]
 
+    def test_everything_a_review_notices_has_its_words(self):
+        from src import release_review
+        source = pathlib.Path(release_review.__file__).read_text(encoding="utf-8")
+        noticed = set(re.findall(r'flags\.append\("(\w+)"\)', source))
+        assert len(noticed) == 7
+        assert noticed == {key.rpartition("_")[2] for key in _raw("en")
+                           if key.startswith("console.review_flag_")}
+        # And the reader of the zip is told what each means.
+        assert all(f"`{flag}`" in release_review.INSTRUCTIONS for flag in noticed)
+
     def test_no_key_is_left_unused(self):
         used = _used_keys()
         # Families built from a code the node sends, and these from what
         # `tests/test_said.py` lists.
         built = ("contacts.err.", "contacts.color.", "invite.why.", "join.why.",
-                 "net.why.", "console.alert.", "language.name.",
+                 "net.why.", "console.alert.", "console.review_flag_", "language.name.",
                  *(family + "." for family in SAID_FAMILIES))
         orphans = sorted(key for key in _raw("en")
                          if key not in used and not key.startswith(built))

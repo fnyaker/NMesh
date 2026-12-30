@@ -2384,10 +2384,10 @@ class TestTransfer:
         plane = self._plane(self._Node())
         offered = {entry["name"] for entry in
                    plane.call("transfer.kinds", origin=Origin.REMOTE)["kinds"]}
-        assert offered == {"package"}
+        assert offered == {"package", "review"}
         assert {entry["name"] for entry in
                 plane.call("transfer.kinds", origin=Origin.GOVERN)["kinds"]} \
-            == {"package", "app", "release"}
+            == {"package", "review", "app", "release"}
         with pytest.raises(ControlError) as raised:
             plane.call("transfer.offer", {"kind": "app"}, origin=Origin.REMOTE)
         assert raised.value.code == "refused" and "govern" in raised.value.message
