@@ -315,6 +315,7 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
         self._pseudo_book = PseudoBook(rank=self._rank_name)
         self._pseudo = ""
         self._pseudo_claim: bytes | None = None
+        self._pseudo_last = 0           # the last instant one was signed for
         self._pending_dir: dict[bytes, asyncio.Future] = {}   # query_id -> future
         # Packages: who publishes what, findable by name and by node. Same
         # shape as the pseudo book above, and for the same reason — a record is
@@ -5736,6 +5737,7 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
             "quality": peer.quality.as_dict(),
             "counters": peer.counters.as_dict(),
             "malformed": peer._malformed,
+            "version": peer.version, "release": peer.release.hex(),
             "stats": dict(list(stats.items())[:16]),
         }
 
@@ -7420,10 +7422,10 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
         # Strictly forward, even when two renames land in the same second:
         # peers keep the newest claim per node and drop the rest, so a
         # timestamp that failed to move would leave them on the old name.
-        previous = self._pseudo_book.ts_of(self._id.raw)
-        ts = int(time.time())
-        if previous is not None and ts <= previous:
-            ts = previous + 1
+        # Two names for one instant is also what proves a node dishonest, so
+        # a name dropped in between does not make us forget the instant.
+        previous = max(self._pseudo_book.ts_of(self._id.raw) or 0, self._pseudo_last)
+        ts = self._pseudo_last = max(int(time.time()), previous + 1)
         claim = _dir_build_claim(wanted, self._identity.dsa_public_key,
                                  self._identity.sign, ts)
         parsed = _dir_parse_claim(claim, self._identity.verify)

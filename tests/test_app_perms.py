@@ -362,11 +362,11 @@ class TestAnAppMovesWhatItsPermissionsAllow:
 
     def test_reading_offers_what_comes_down(self):
         _plane, kinds = self._kinds("readstate.updates")
-        assert kinds == {"package"}
+        assert kinds == {"package", "review"}
 
     def test_control_offers_what_goes_up_as_well(self):
         _plane, kinds = self._kinds("readstate.updates", "control.updates")
-        assert kinds == {"package", "app", "release"}
+        assert kinds == {"package", "review", "app", "release"}
 
     def test_without_control_nothing_goes_up(self):
         plane, _kinds = self._kinds("readstate.updates")

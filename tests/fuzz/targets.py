@@ -23,8 +23,8 @@ import struct
 import zlib
 
 from src import (app_auth, app_package, app_perms, boot, console_feed,
-                 dht, features, own_addresses, pkg_dir, pseudo_dir,
-                 release_package, release_transfer, revocation, stun,
+                 dht, features, own_addresses, pkg_dir, pseudo_dir, publication,
+                 release_package, release_review, release_transfer, revocation, stun,
                  update_service)
 from src.apps import (call, chat, fleet, fleet_host, fleet_provision,
                       fleet_report)
@@ -36,6 +36,7 @@ from src.mesh import catchup
 from src.mesh import codecs
 from src.node_id import NodeID
 from src.packet import Packet, PacketError
+from src.proto2.wire import H, L, Refused
 from src.transports import bundle, resolve, spool, udp, veil
 
 from . import v2_documents, v2_exchange, v2_invitations, v2_meeting, v2_node
@@ -592,6 +593,23 @@ def _release_tar_seeds():
             lambda: tar(("a/b", b""), ("a/c", b"x"))]
 
 
+def _publication_seeds():
+    def record():
+        body = publication.program_body("1.2.3", bytes(32), bytes(32), [bytes(32)])
+        said = publication._signed(bytes(32), _pub(), publication.PROGRAM, 20_000, 0, body)
+        return said + _identity().sign_as(publication.CONTEXT, H(L + b"publication" + said))
+    return [record]
+
+
+def _reviewed(data: bytes):
+    """One file of a version laid open: whatever it holds, a line and its lines,
+    with nothing in them that does not show."""
+    before, _sep, after = data.partition(b"\0\0")
+    change, text = release_review.compare("a.py", (before, False), (after, True))
+    assert release_review.visible(text) == text
+    return change
+
+
 def _github_release(data: bytes):
     try:
         document = json.loads(data)
@@ -689,6 +707,13 @@ TARGETS = [
            max_len=16384),
     Target("github_release", _github_release, (update_service.UpdateProblem,),
            _seeds(_github_release_seeds)),
+    Target("publication", publication.parse, (Refused,), _seeds(_publication_seeds),
+           max_len=publication.MAX_RECORD),
+    Target("publication_program", publication.program, (Refused,), _seeds(lambda: [
+        lambda: publication.program_body("1.2.3", bytes(32), bytes(32), [bytes(32)])])),
+    Target("release_reviewed", _reviewed, (), _seeds(lambda: [
+        lambda: b"a = 1\nb = 2\n\0\0a = 1\nb = 3\n",
+        lambda: "x\u202ey\n\0\0\u200b\n".encode()])),
     Target("release_artifact", _release_tar, (release_package.PackageError,),
            _seeds(_release_tar_seeds)),
     *(Target("release_" + name, _transfer_message(kind),

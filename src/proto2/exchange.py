@@ -17,6 +17,7 @@ the caller, which must judge it before calling :meth:`Client.finish` or using
 """
 from __future__ import annotations
 
+import re
 from typing import NamedTuple
 
 from .. import features
@@ -37,12 +38,14 @@ S_REKEY, S_REKEY_ACK, S_JOINED, S_EMPTY, S_RETRY = 6, 7, 8, 9, 10
  R_TOO_OLD, R_REFUSED) = range(1, 9)           # §8.6
 
 JOINED = u8(S_JOINED)
+RELEASE_LEN = 16                    # of the 32 bytes of a release's id
 KIND_JOINING = 255                  # the credential of who has none yet
 
 _MARK = b"NMESH2"
 _ZERO_NONCE = bytes(12)             # each handshake key seals one message
 _ANYBODY = bytes(ID_LEN)
-_P_FEATURES, _P_ADDRESS, _P_JOINER_MAC = 1, 3, 4
+_P_FEATURES, _P_ADDRESS, _P_JOINER_MAC, _P_VERSION = 1, 3, 4, 5
+_VERSION = re.compile(rb"[0-9A-Za-z.+-]{1,64}")
 _WHO = {LINK: (b"nmesh2 server", b"nmesh2 client"),
         SESSION: (b"nmesh2 e2e server", b"nmesh2 e2e client")}
 
@@ -67,6 +70,8 @@ class Params(NamedTuple):
     features: frozenset
     address: str | None = None      # where the sender sees us; only a claim
     joiner_mac: bytes | None = None
+    version: str = ""               # of the program it says it runs
+    release: bytes = b""            # and which release that is, when it knows
 
 
 class Peer(NamedTuple):
@@ -100,8 +105,10 @@ def speaks_v2(c: bytes) -> bool:
 # -- the messages ------------------------------------------------------------
 
 def encode_params(names, address: str | None = None,
-                  joiner_mac: bytes | None = None) -> bytes:
-    """``names`` are the features announced; see ``src/features.py``."""
+                  joiner_mac: bytes | None = None,
+                  version: tuple[str, bytes] | None = None) -> bytes:
+    """``names`` are the features announced; see ``src/features.py``. ``version``
+    is ``(version, first bytes of the release's id, or nothing)``."""
     out = _param(_P_FEATURES, features.encode(names))
     if address is not None:
         out += _param(_P_ADDRESS, address.encode("utf-8"))
@@ -109,11 +116,20 @@ def encode_params(names, address: str | None = None,
         if len(joiner_mac) != 32:
             raise ValueError("joiner_mac is 32 bytes")
         out += _param(_P_JOINER_MAC, joiner_mac)
+    if version is not None:
+        text, release = version[0].encode("ascii"), version[1][:RELEASE_LEN]
+        if not _VERSION.fullmatch(text) or len(release) not in (0, RELEASE_LEN):
+            raise ValueError("not a version to announce")
+        out += _param(_P_VERSION, u8(len(release)) + release + text)
     return out
 
 
 def _param(kind: int, value: bytes) -> bytes:
     return u8(kind) + u16(len(value)) + value
+
+
+# What a server says before it knows who asks: nothing.
+SILENT = encode_params(())
 
 
 def parse_params(data: bytes) -> Params:
@@ -130,7 +146,17 @@ def parse_params(data: bytes) -> Params:
     mac = seen.get(_P_JOINER_MAC)
     if mac is not None and len(mac) != 32:
         raise Refused("joiner_mac of the wrong size")
-    return Params(names, seen.get(_P_ADDRESS), mac)
+    version, release = "", b""
+    if _P_VERSION in seen:
+        r = Reader(seen[_P_VERSION])
+        size = r.u8()
+        if size not in (0, RELEASE_LEN):
+            raise Refused("not the name of a release")
+        release, text = r.take(size), r.take(r.left())
+        if not _VERSION.fullmatch(text):
+            raise Refused("not a version")
+        version = text.decode("ascii")
+    return Params(names, seen.get(_P_ADDRESS), mac, version, release)
 
 
 def parse_init(msg: bytes) -> InitInfo:
@@ -155,17 +181,19 @@ def parse_init(msg: bytes) -> InitInfo:
                     None if expected == _ANYBODY else expected, ek, ref, ya)
 
 
-def encode_welcome(update: bytes = b"", bundle: bytes | None = None) -> bytes:
-    """``bundle`` in a join and only there."""
-    return (u8(S_WELCOME) + lp(update)
+def encode_welcome(params: bytes, update: bytes = b"",
+                   bundle: bytes | None = None) -> bytes:
+    """``params`` are the server's, which RESP does not carry: whoever dials
+    reads RESP. ``bundle`` in a join and only there."""
+    return (u8(S_WELCOME) + lp(params) + lp(update)
             + (lp(bundle) if bundle is not None else b""))
 
 
-def parse_welcome(msg: bytes, join: bool) -> tuple[bytes, bytes | None]:
+def parse_welcome(msg: bytes, join: bool) -> tuple[Params, bytes, bytes | None]:
     r = _step(msg, S_WELCOME)
-    update, bundle = r.lp(), r.lp() if join else None
+    params, update, bundle = parse_params(r.lp()), r.lp(), r.lp() if join else None
     r.end()
-    return update, bundle
+    return params, update, bundle
 
 
 def encode_refuse(code: int) -> bytes:

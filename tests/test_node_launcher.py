@@ -734,16 +734,27 @@ class TestReleasesOverTheMesh:
         paths = [tmp_path / "envelope.json", tmp_path / "artifact.nmpkg"]
         paths[0].write_bytes(envelope)
         paths[1].write_bytes(artifact)
-        held = [None]
-        updates = types.SimpleNamespace(held=lambda: held[0])
+        bad = []
+
+        async def share():
+            if bad:
+                raise OSError("gone")
+        updates = types.SimpleNamespace(share=share)
         try:
-            await launcher._share_this_version(node, updates)     # nobody signed it
-            assert await node.releases.latest() is None and said == []
-            held[0] = [str(path) for path in paths]
-            await launcher._share_this_version(node, updates)
-            assert await node.releases.latest() == envelope and said == []
-            paths[1].write_bytes(artifact + b"!")
-            await launcher._share_this_version(node, updates)     # no reason to stop
+            service = launcher._update_service(
+                node, types.SimpleNamespace(data=str(tmp_path)), None, lambda: True)
+            await launcher._share_versions(node, updates)
+            assert await node.releases.latest() == [] and said == []
+            await service._serve(envelope, str(paths[1]), False)
+            assert await node.releases.latest() == [envelope]
+            assert node.running_version[1] == b""           # published, not what runs
+            await service._serve(envelope, str(paths[1]), True)
+            assert node.running_version[1].hex() == package.parse(
+                envelope, package.oqs_verify).id
+            service._let_go(package.parse(envelope, package.oqs_verify).id)
+            assert await node.releases.latest() == []
+            bad.append(1)
+            await launcher._share_versions(node, updates)     # no reason to stop
             assert len(said) == 1 and "not shared" in said[0]
         finally:
             await node.stop()

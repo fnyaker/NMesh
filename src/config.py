@@ -363,6 +363,25 @@ def _as_updates(raw: str) -> str:
     return value
 
 
+def _as_signatures(raw: str) -> int:
+    if raw.strip() not in ("1", "2"):
+        raise ConfigError("expected 1 or 2")
+    return int(raw)
+
+
+def _as_shown_to(raw: str) -> str:
+    """``members``, ``nobody``, or node ids."""
+    value = raw.strip().lower()
+    if value in ("", "members"):
+        return "members"
+    if value == "nobody":
+        return value
+    ids = value.replace(",", " ").split()
+    if len(ids) > 64 or not all(re.fullmatch("[0-9a-f]{40}", each) for each in ids):
+        raise ConfigError("expected members, nobody, or node ids of 40 characters")
+    return " ".join(dict.fromkeys(ids))
+
+
 def _as_branch(raw: str) -> str:
     """A branch to follow instead of the published releases. Empty = releases.
 
@@ -510,6 +529,10 @@ SETTINGS = {
     "updates":         (_as_updates, "manual", True,
                         "Install signed releases without asking (auto), or "
                         "only when somebody does (manual)"),
+    "update_signatures": (_as_signatures, 2, True,
+                        "How many keys accepted here must have signed a version "
+                        "for this node to install it on its own: 2, or 1. With 1, "
+                        "whoever steals one key controls this machine"),
     # How often this node looks for a new version of itself (in `auto`) and of
     # the apps it watches, and whether it does when nobody is using it. A phone
     # wants both: every hour, and not at all while it sits in a pocket.
@@ -519,6 +542,10 @@ SETTINGS = {
     "update_when_active": (_as_bool, False, True,
                         "Only sweep for updates while somebody is using this "
                         "node (a console, an app, a call)"),
+    "version_shown_to": (_as_shown_to, "members", True,
+                        "Which nodes of the network are told what version runs "
+                        "here, and may copy it: members (all of them), nobody, "
+                        "or the ids of some, separated by spaces"),
     "update_branch":   (_as_branch, "", True,
                         "Branch whose src/version.py says what the latest "
                         "version is, instead of the published GitHub releases "
@@ -551,7 +578,7 @@ LIVE = frozenset({
     "keepalive_fast_min_ms", "keepalive_fast_max_ms",
     "keepalive_slow_min_ms", "keepalive_slow_max_ms",
     "pseudo", "update_check_minutes", "update_when_active",
-    "updates", "update_branch", "language",
+    "updates", "update_signatures", "update_branch", "language", "version_shown_to",
 })
 
 # Settings of earlier versions, with the help :func:`render` wrote above them.
@@ -1002,7 +1029,7 @@ def apply_edits(current: dict, edits) -> tuple[dict, list]:
 
 
 _KINDS = {_as_language: "choice", _as_bool: "bool", _as_port: "int", _as_optional_port: "int",
-          _as_store_mb: "int",
+          _as_store_mb: "int", _as_signatures: "int",
           _as_updates: "choice"}
 _CHOICES = {"language": ("", *LANGUAGES), "updates": UPDATE_MODES}
 

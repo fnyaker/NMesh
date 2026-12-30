@@ -8,6 +8,7 @@ import subprocess
 import sys
 import threading
 import types
+import zipfile
 
 import pytest
 
@@ -103,8 +104,8 @@ def bench(tmp_path, monkeypatch):
     return Bench(tmp_path, monkeypatch)
 
 
-async def install(service, version, unsigned=False):
-    service.install(version, unsigned)
+async def install(service, version, accept=False):
+    service.install(version, accept)
     await service._task
     return service.error
 
@@ -139,38 +140,72 @@ class TestAPersonInstalls:
         assert why(service.install, "9.0.1") == "changed"
         assert await install(service, "9.0.0") is None
 
-    async def test_never_without_an_accepted_key(self, bench):
+    async def test_this_version_alone_whoever_signed_it(self, bench):
         bench.accept(ADA)
-        service = bench.service(Source(*make(bench.root, "9.0.0", EVE), name="github"))
-        await service.check()
-        assert service.status()["available"]["why"] == "no_key"
-        assert why(service.install, "9.0.0") == "no_key"
-        assert why(service.install, "9.0.0", True) == "no_key"      # there are keys here
-
-    async def test_unsigned_is_said_and_only_where_no_key_is_accepted(self, bench):
-        service = bench.service(Source(*make(bench.root, "9.0.0"), name="github"))
+        service = bench.service(Source(*make(bench.root, "9.0.0", EVE)))
         await service.check()
         offer = service.status()["available"]
-        assert offer["unsigned"] and offer["can_install"]
-        assert why(service.install, "9.0.0") == "unsigned"
-        assert await install(service, "9.0.0", unsigned=True) is None
-        assert bench.world.step() == boot.ON_TRIAL
-        bench.world.system = True
-        monkey = bench.service()
-        monkey.blocked, monkey._offers = "", service._offers
-        assert why(monkey.install, "9.0.0", True) == "unsigned_system"
+        assert (offer["why"], offer["accept"], offer["can_install"]) == ("choose", True, True)
+        assert why(service.install, "9.0.0") == "choose"
+        assert await install(service, offer["id"], accept=True) is None
+        assert bench.world.step() == boot.ON_TRIAL and bench.world.whole() == "9.0.0"
+        assert EVE.dsa_public_key not in service.accepted_keys()    # and nothing more
 
-    async def test_what_a_neighbour_signed_itself_is_never_unsigned(self, bench):
-        """It announces whatever version the project publishes, or a higher one."""
-        mesh = Source(*make(bench.root, "9.0.0", EVE))
-        service = bench.service(mesh, Source(*make(bench.root, "9.0.0"), name="github"))
+    async def test_or_its_key_from_now_on(self, bench):
+        service = bench.service(Source(*make(bench.root, "9.0.0", EVE)))
         await service.check()
-        assert service.status()["available"]["source"] == "github"
-        for version in ("9.0.0", "99.0.0"):
-            alone = bench.service(Source(*make(bench.root, version, EVE)))
-            await alone.check()
-            assert alone.status()["available"]["can_install"] is False
-            assert why(alone.install, version, True) == "no_key"
+        signer = service.status()["available"]["signers"][0]["key_id"]
+        assert service.trust(signer, "Eve") == signer
+        assert service.status()["available"]["why"] == ""
+        assert await install(service, "9.0.0") is None
+        assert bench.world.step() == boot.ON_TRIAL
+
+    async def test_where_root_owns_the_program_root_accepts(self, bench):
+        bench.world.system = True
+        service = bench.service(Source(*make(bench.root, "9.0.0", EVE)),
+                                Source(*make(bench.root, "9.0.1"), name="github"))
+        service.blocked = ""
+        await service.check()
+        rows = {row["version"]: row for row in service.list_versions()["versions"]}
+        assert rows["9.0.0"]["why"] == "no_key" and not rows["9.0.0"]["can_install"]
+        assert why(service.install, "9.0.0", True) == "no_key"
+        with open(bench.world._path("policy.json"), "w") as handle:
+            json.dump({"releases": [rows["9.0.0"]["id"]]}, handle)
+        assert service._judge(service._offer("9.0.0")) == "choose"
+        assert service._judge(service._offer("9.0.1")) == "no_key"
+        tree = us.Offer(service.sources[1], "9.0.2", "")
+        assert service._judge(tree) == "unsigned_system"
+
+    async def test_two_people_and_one_number(self, bench):
+        eve, bob = (make(bench.root / who.dsa_public_key.hex()[:4], "9.0.0", who, label=label)
+                    for who, label in ((EVE, "eve"), (BOB, "bob")))
+        service = bench.service(Source(*eve), Source(*bob, name="file"))
+        await service.check()
+        rows = service.list_versions()["versions"]
+        assert len({row["id"] for row in rows}) == 2 == len(rows)
+        assert why(service.install, "9.0.0", True) == "several"
+        bench.accept(BOB)
+        assert service._offer("9.0.0").release.signers == (BOB.dsa_public_key,)
+        ours = next(row["id"] for row in rows if row["source"] == "mesh")
+        assert await install(service, ours, accept=True) is None
+        assert bench.world.step() == boot.ON_TRIAL
+        assert "eve" in open(bench.world._path("current", "src", "mod.py")).read()
+
+    async def test_one_release_of_two_sources(self, bench):
+        bench.accept(ADA)
+        envelope, artifact = make(bench.root, "9.0.0", ADA)
+        gone, there = Source(envelope, artifact), Source(envelope, artifact, name="github")
+
+        async def nobody(*_args):
+            raise us.UpdateProblem("download", "nobody has it")
+        gone.artifact = nobody
+        service = bench.service(gone, there)
+        await service.check()
+        [row] = service.list_versions()["versions"]
+        assert row["sources"] == ["github", "mesh"]
+        assert await install(service, "9.0.0") is None
+        there.artifact = nobody
+        assert (await install(bench.service(gone, there), "9.0.0"))["code"] == "download"
 
     async def test_a_stranger_does_not_hide_the_release_that_counts(self, bench):
         bench.accept(ADA)
@@ -272,6 +307,116 @@ class TestAPersonInstalls:
         assert bench.world.step() == boot.WENT_BACK
 
 
+class TestReadingFirst:
+    """What a version changes, before anybody trusts it."""
+
+    @pytest.fixture(autouse=True)
+    def installed(self, tmp_path, monkeypatch):
+        tree = write_tree(str(tmp_path / "mine"), files(__version__))
+        monkeypatch.setattr(updater, "install_root", lambda: tree)
+
+    async def read(self, service, version="9.0.0"):
+        await service.check()
+        service.review(version)
+        assert service.status()["busy"] == "review" and why(service.review, version) == "busy"
+        assert why(service.install, version) == "busy"
+        await service._task
+        return service.error
+
+    async def test_whoever_signed_it_and_nothing_is_installed(self, bench):
+        bench.accept(ADA)
+        service = bench.service(Source(*make(bench.root, "9.0.0", EVE)))
+        assert why(service.changes) == why(service.review_file) == "not_read"
+        assert why(service.differences, "src/version.py") == "not_read"
+        assert await self.read(service) is None
+        status = service.status()
+        assert status["busy"] == "" and status["review"]["version"] == "9.0.0"
+        assert status["review"]["current"] == __version__ and "changes" not in status["review"]
+        page = service.changes()
+        assert page["files"] == status["review"]["files"] == len(page["changes"]) > 0
+        assert "src/version.py" in [row["path"] for row in page["changes"]]
+        assert '+__version__ = "9.0.0"' in service.differences("src/version.py")["text"]
+        assert why(service.differences, "../x") == "not_changed"
+        assert zipfile.is_zipfile(service.review_file())
+        # Neither asked of the step, nor served to the neighbours as ours.
+        assert not bench.requested() and not bench.restarts
+        assert not os.path.exists(service._path("package", "artifact.nmpkg"))
+        assert why(service.install, "9.0.0") == "choose"
+
+    async def test_what_was_read_is_what_is_installed(self, bench):
+        bench.accept(ADA)
+        source = Source(*make(bench.root, "9.0.0", ADA))
+        service = bench.service(source)
+        assert await self.read(service) is None
+        source.bytes = b"something else by now"
+        assert await install(service, "9.0.0") is None
+        assert bench.world.step() == boot.ON_TRIAL and bench.world.whole() == "9.0.0"
+
+    async def test_some_files_at_a_time(self, bench, monkeypatch):
+        monkeypatch.setattr(us, "CHANGES_PAGE", 1)
+        service = bench.service(Source(*make(bench.root, "9.0.0", EVE, label="other")))
+        await self.read(service)
+        first, second = service.changes(0), service.changes(1)
+        assert len(first["changes"]) == len(second["changes"]) == 1 != first["files"]
+        assert first["changes"] != second["changes"] and service.changes(9999)["changes"] == []
+
+    async def test_a_tree_nobody_signed(self, bench):
+        source = Source(name="github")
+
+        async def fetched(_offer, directory):
+            return write_tree(directory, files("9.0.0"))
+        source.tree = fetched
+        service = bench.service()
+        service._found["github"] = [us.Offer(source, "9.0.0", "")]
+        assert await self.read(service) is None
+        assert service.status()["review"]["version"] == "9.0.0"
+        assert not os.path.exists(service._path("tree"))
+
+    async def test_a_failure_is_said_and_frees_the_rest(self, bench):
+        source = Source(*make(bench.root, "9.0.0", ADA))
+        good, source.bytes = source.bytes, b"cut"
+        service = bench.service(source)
+        error = await self.read(service)
+        assert error["code"] == "review" and error["reason"]
+        assert service.status()["review"] is None and service.status()["busy"] == ""
+        source.bytes = good
+        assert await self.read(service) is None
+
+    async def test_what_cannot_be_read(self, bench):
+        service = bench.service(Source(*make(bench.root, "9.0.0", ADA)))
+        assert why(service.review, "9.0.0") == "nothing"
+        await service.check()
+        assert why(service.review, "9.0.1") == "changed"
+        assert why(bench.service(data="").review, "9.0.0") == "no_data"
+
+    async def test_a_new_start_forgets_it(self, bench):
+        service = bench.service(Source(*make(bench.root, "9.0.0", ADA)))
+        await self.read(service)
+        kept = service.review_file()
+        assert why(bench.service().review_file) == "not_read" and not os.path.exists(kept)
+
+    async def test_through_the_operations_zip_included(self, bench):
+        service = bench.service(Source(*make(bench.root, "9.0.0", EVE)))
+        helper = TestOperations()
+        call = helper.channel(service)
+
+        def transfer(op, **params):
+            return asyncio.to_thread(
+                control.LocalChannel(helper.plane).call, "transfer." + op, params)
+        refused = await transfer("fetch", kind="review", id="-")
+        assert refused.code == "conflict" and refused.detail["cause"] == "up_not_read"
+        await call("check")
+        assert (await call("review", version="")).code == "bad_request"
+        assert (await call("review", version="9.0.0")).ok
+        await service._task
+        assert (await call("changes")).result["files"] > 0
+        assert "9.0.0" in (await call("differences", path="src/version.py")).result["text"]
+        opened = (await transfer("fetch", kind="review", id="-")).result
+        piece = (await transfer("take", transfer=opened["transfer"],
+                                path=opened["files"][0]["path"], seq=0)).result
+        assert piece["data"][:4] == b"PK\x03\x04"
+
+
 class TestLooking:
     async def test_one_source_that_fails_costs_only_itself(self, bench):
         bench.accept(ADA)
@@ -332,9 +477,9 @@ class TestLooking:
             return tree
         source.tree = fetched
         service = bench.service()
-        service._offers["github"] = offer
+        service._found["github"] = [offer]
         assert why(service.install, "9.0.0") == "unsigned"
-        assert await install(service, "9.0.0", unsigned=True) is None
+        assert await install(service, "9.0.0", accept=True) is None
         assert bench.world.step() == boot.ON_TRIAL and bench.world.whole() == "9.0.0"
 
 
@@ -472,6 +617,7 @@ class TestAPackageHandedOver:
         envelope, artifact = make(bench.root, "9.0.0", ADA)
         service = bench.service()
         wants = self.send(service, "envelope", envelope)
+        assert len(wants.pop("id")) == 64
         assert wants == {"version": "9.0.0", "platform": "any", "size": len(artifact),
                          "sha256": package._sha256(artifact)}
         self.send(service, "artifact", artifact)
@@ -498,7 +644,7 @@ class TestKeys:
     def test_added_and_taken_away(self, bench):
         service = bench.service()
         name = service.trust(ADA.dsa_public_key.hex(), "Ada\n")
-        assert service.keys() == [{"key_id": name, "name": "Ada", "from": "operator"}]
+        assert service.keys() == [{"key_id": name, "name": "Ada", "node": ""}]
         assert package.load_keys(bench.world._path("keys.json")) == {
             ADA.dsa_public_key: "Ada"}
         assert service.untrust(name) == "Ada" and service.keys() == []
@@ -521,15 +667,6 @@ class TestKeys:
             assert why(bench.service().trust, ADA.dsa_public_key.hex(), "Ada") == "keys"
             assert open(path).read() == damaged
 
-    def test_the_ones_of_the_program_stay(self, bench, monkeypatch):
-        monkeypatch.setattr(updater, "install_root", lambda: str(bench.root))
-        os.makedirs(bench.root / "scripts")
-        release_keys.add(str(bench.root / "scripts" / "release-keys.json"),
-                         BOB.dsa_public_key, "Bob")
-        service = bench.service()
-        assert [key["from"] for key in service.keys()] == ["release"]
-        assert why(service.untrust, release_keys.key_id(BOB.dsa_public_key)) == "shipped"
-
 
 class TestKeysAskedAtEveryMessage:
     def test_read_again_when_a_file_changed_and_not_otherwise(self, bench, monkeypatch):
@@ -550,16 +687,98 @@ class TestKeysAskedAtEveryMessage:
             service.known_keys()
         assert len(reads) == read
 
-    def test_the_ones_of_the_program_too(self, bench, monkeypatch):
-        """Both files are looked at, and there is no second one everywhere."""
-        os.makedirs(bench.root / "tree" / "scripts")
-        monkeypatch.setattr(updater, "install_root", lambda: str(bench.root / "tree"))
-        monkeypatch.setattr(updater, "layout", lambda: updater.OLD)
-        service = bench.service(versions=None)
-        assert service.known_keys() == {}
-        release_keys.add(str(bench.root / "tree" / "scripts" / "release-keys.json"),
-                         ADA.dsa_public_key, "k")
-        assert list(service.known_keys()) == [ADA.dsa_public_key]
+
+class TestPublishing:
+    @pytest.fixture(autouse=True)
+    def installed(self, bench, monkeypatch):
+        tree = write_tree(str(bench.root / "mine"), files(__version__))
+        monkeypatch.setattr(updater, "install_root", lambda: tree)
+
+    def node(self, bench, *sources):
+        """A service, and what it asked to be served: ``(release, path, runs)``."""
+        service, served = bench.service(*sources), []
+
+        async def serve(envelope, path, runs):
+            assert package._sha256(open(path, "rb").read()) == package.parse(
+                envelope, package.oqs_verify).artifacts[0].sha256
+            served.append((package.parse(envelope, package.oqs_verify), path, runs))
+        service._serve, service._own_signer = serve, (BOB.dsa_public_key, BOB.sign)
+        service._let_go = lambda release_id: served.append(release_id)
+        return service, served
+
+    async def publish(self, service, which="", notes="", sign=True):
+        service.publish(which, notes, sign)
+        assert why(service.publish, which, notes, sign) == "busy"
+        await service._task
+        assert service.busy == ""
+        return service.error
+
+    async def test_what_runs_signed_by_the_node(self, bench):
+        service, served = self.node(bench)
+        assert await self.publish(service, notes="mine") is None
+        [(release, path, runs)] = served
+        assert release.signers == (BOB.dsa_public_key,) and runs
+        assert (release.version, release.notes) == (__version__, "mine")
+        assert service.published() == {"id": release.id, "version": __version__}
+        # Another start serves it again, and knows it for the one that runs.
+        later, again = self.node(bench, Source(open(service._path(
+            "published", "envelope.json"), "rb").read()))
+        await later.share()
+        assert [(r.id, runs) for r, _path, runs in again] == [(release.id, True)]
+        await later.check()
+        [row] = later.list_versions()["versions"]
+        assert row["runs"] and why(later.install, row["id"], True) == "nothing"
+        assert later.status()["available"] is None
+
+    async def test_a_signature_added_to_the_one_that_runs(self, bench):
+        bench.accept(ADA)
+        first = bench.service(Source(*make(bench.root, "9.0.0", ADA)))
+        await install(first, "9.0.0")
+        bench.world.step()
+        service, served = self.node(bench)
+        assert await self.publish(service, notes="ignored: the text is signed") is None
+        assert served[0][0].signers == (ADA.dsa_public_key, BOB.dsa_public_key)
+        assert served[0][0].notes == "notes" and served[0][0].version == "9.0.0"
+
+    async def test_a_package_somebody_signed_elsewhere(self, bench):
+        service, served = self.node(bench)
+        envelope, artifact = make(bench.root, "9.0.0", ADA)
+        service.receive("envelope", 0, envelope, True)
+        wanted = package.parse(envelope, package.oqs_verify).id
+        assert (await self.publish(service, wanted, sign=False))["code"] == "publish"
+        service.receive("artifact", 0, artifact, True)
+        assert await self.publish(service, wanted, sign=False) is None
+        assert served[-1][0].signers == (ADA.dsa_public_key,) and served[-1][2] is False
+        assert why(service.publish, "ab" * 32, "", True) == "publish_none"
+        # Not what runs, and served again at the next start all the same.
+        later, again = self.node(bench)
+        await later.share()
+        assert [runs for _release, _path, runs in again] == [False]
+
+    async def test_nobody_signed_it(self, bench):
+        service, served = self.node(bench)
+        envelope, artifact = make(bench.root, "9.0.0")
+        service.receive("envelope", 0, envelope, True)
+        service.receive("artifact", 0, artifact, True)
+        wanted = service._found["file"][0].id
+        assert "nobody has signed" in (await self.publish(service, wanted, sign=False))["reason"]
+        assert not served and service.published() is None
+
+    async def test_other_bytes_than_the_signed_ones(self, bench):
+        service, served = self.node(bench)
+        envelope, artifact = make(bench.root, "9.0.0", ADA)
+        service.receive("envelope", 0, envelope, True)
+        service.receive("artifact", 0, artifact[:-1] + b"x", True)
+        assert await self.publish(service, service._found["file"][0].id)
+        assert not served and service.published() is None
+
+    async def test_no_more(self, bench):
+        service, served = self.node(bench)
+        assert why(service.unpublish) == "publish_none"
+        await self.publish(service)
+        service.unpublish()
+        await service._task
+        assert served[1:] == [served[0][0].id] and service.published() is None
 
 
 class TestWhereNothingCanBeInstalled:
@@ -703,8 +922,8 @@ class TestOperations:
         call = self.channel(service)
         bench.accept(ADA)
         offer = (await call("check")).result["available"]
-        assert offer["why"] == "no_key"
-        assert offer["said"] == {"reason": {"cause": "up_no_key", "with": {}}}
+        assert offer["why"] == "choose"
+        assert offer["said"] == {"reason": {"cause": "up_choose", "with": {}}}
         # What the service holds is not written to.
         assert "said" not in service.status()["available"]
 
@@ -725,7 +944,7 @@ class TestOperations:
         here = {row["name"]: row["reach"] for module in self.plane.catalogue()
                 if module["module"] == "updates" for row in module["operations"]}
         assert {name for name, reach in here.items() if reach == "remote"} == {
-            "status", "check", "keys"}
+            "status", "check", "keys", "review", "changes", "differences"}
         assert set(here.values()) == {"remote", "govern"}
 
 

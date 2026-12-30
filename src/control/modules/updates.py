@@ -39,10 +39,30 @@ class UpdatesModule:
                             "installation is going", remote=True, timeout=_QUICK),
         operation("check", "Ask every source for a newer version",
                   changes=True, remote=True, background=True, timeout=_CHECK),
-        operation("install", "Install the version named, then restart",
+        operation("versions", "Every version known here, who signed each and who runs it",
+                  remote=True, timeout=_QUICK),
+        operation("review", "Fetch the version named without installing it, and compare",
+                  [param("version", "text")],
+                  changes=True, remote=True, timeout=_QUICK),
+        operation("changes", "What the version being read changes, file by file",
+                  [param("at", "count", required=False, default=0, limit=1 << 20)],
+                  remote=True, timeout=_QUICK),
+        operation("differences", "The differences of one of those files",
+                  [param("path", "line")], remote=True, timeout=_QUICK),
+        operation("install", "Install the version named, then restart. `accept`: this "
+                             "very one, whoever signed it",
                   [param("version", "text"), param("confirm", "flag"),
-                   param("unsigned", "flag", required=False, default=False)],
+                   param("accept", "flag", required=False, default=False)],
                   changes=True, govern=True, timeout=_QUICK),
+        operation("publish", "Offer the version that runs here, or a package sent, to "
+                             "the network",
+                  [param("version", "text", required=False, default=""),
+                   param("notes", "text", required=False, default=""),
+                   param("sign", "flag", required=False, default=True),
+                   param("confirm", "flag")],
+                  changes=True, govern=True, timeout=_QUICK),
+        operation("unpublish", "Stop offering it: who took it has it",
+                  [param("confirm", "flag")], changes=True, govern=True, timeout=_QUICK),
         operation("rollback", "Go back to the previous version, then restart",
                   [param("confirm", "flag")],
                   changes=True, govern=True, timeout=_QUICK),
@@ -52,7 +72,7 @@ class UpdatesModule:
                    param("data", "blob", limit=UP_CHUNK_B64),
                    param("last", "flag", required=False, default=False)],
                   changes=True, govern=True, timeout=_QUICK),
-        operation("mode", "Install on its own what two accepted keys signed, or not",
+        operation("mode", "Install on its own what accepted keys signed, or not",
                   [param("mode", "choice", choices=UPDATE_MODES)],
                   changes=True, govern=True, timeout=_QUICK),
         operation("keys", "Whose signature counts here", remote=True, timeout=_QUICK),
@@ -98,12 +118,38 @@ class UpdatesModule:
         self._ask("check", timeout=_CHECK)
         return self.op_status()
 
-    def op_install(self, version: str, confirm: bool, unsigned: bool) -> dict:
+    def op_versions(self) -> dict:
+        found = self._ask("list_versions")
+        return {**found, "versions": said.rows(found["versions"], "reason")}
+
+    def op_publish(self, version: str, notes: str, sign: bool, confirm: bool) -> dict:
+        self._confirmed(confirm)
+        self._ask("publish", version, notes, sign)
+        return {"ok": True}
+
+    def op_unpublish(self, confirm: bool) -> dict:
+        self._confirmed(confirm)
+        self._ask("unpublish")
+        return {"ok": True}
+
+    def op_install(self, version: str, confirm: bool, accept: bool) -> dict:
         self._confirmed(confirm)
         if not version:
             raise ControlError("bad_request", "a version is required")
-        self._ask("install", version, unsigned)
+        self._ask("install", version, accept)
         return {"ok": True, "installing": version}
+
+    def op_review(self, version: str) -> dict:
+        if not version:
+            raise ControlError("bad_request", "a version is required")
+        self._ask("review", version)
+        return {"ok": True, "reading": version}
+
+    def op_changes(self, at: int) -> dict:
+        return self._ask("changes", at)
+
+    def op_differences(self, path: str) -> dict:
+        return self._ask("differences", path)
 
     def op_rollback(self, confirm: bool) -> dict:
         self._confirmed(confirm)

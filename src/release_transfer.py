@@ -13,6 +13,7 @@ threads, so a transfer never holds up the links.
 from __future__ import annotations
 
 import asyncio
+import collections
 import functools
 import hashlib
 import hmac
@@ -47,16 +48,16 @@ _SLICE_ASK = struct.Struct("!16s32sII")
 
 # What is remembered of releases.
 KEPT = 4                         # by keys accepted here
-STRANGERS = 2                    # by keys nobody here accepted
-MAX_HELD = 2                     # artifacts served: what runs, what came last
+STRANGERS = 8                    # by keys nobody here accepted, for a person to see
+PER_STRANGER = 2                 # so that one of them does not fill that shelf
+MAX_HELD = 3                     # artifacts served: published, what runs, what came last
 _MAX_SEEN = 256                  # envelopes fetched once, not to be again
 _MAX_WANTED = 256                # envelopes on their way
 _MAX_TELLERS = 8                 # nodes to ask for one of them
 _MAX_NODES = 256                 # nodes anything is remembered about
 _NEWS_WINDOW = 600.0
 _NEWS_PER_NODE = 12              # new envelopes one node may have us fetch per window
-_STRANGERS_TOLD = 2              # of strangers, passed on per window
-REPEAT = 900.0                   # an announcement may be lost: say it again
+AGAIN = (60.0, 900.0)            # an announcement may be lost: said again, twice
 _GREET_AFTER = 1.0
 
 # Serving.
@@ -248,23 +249,23 @@ class MeshSource:
     ``send(node_id, kind, payload)`` is a coroutine that may fail or lose.
     ``peers()`` is the linked nodes that speak this. ``keys()`` is ``{public
     key: name}``, whose signature counts here, asked each time. ``verify`` is
-    :func:`release_package.parse`'s. ``report(node_id, why)`` hears of a node
+    :func:`release_package.parse`'s. ``shows(node_id)`` says whether that node
+    may learn what is here; one that may not is told nothing and served nothing. ``report(node_id, why)`` hears of a node
     that sent what cannot be an accident."""
 
     name, every = "mesh", 0.0           # for `update_service.py`: looking is free
 
     def __init__(self, send, peers, keys, verify, *, clock=time.monotonic,
-                 report=None) -> None:
+                 report=None, shows=lambda node_id: True) -> None:
         self._raw_send, self._peers, self._keys = send, peers, keys
         self._verify, self.clock = verify, clock
-        self.report = report or (lambda node_id, why: None)
+        self.report, self._shows = report or (lambda node_id, why: None), shows
         self._book: list[_Known] = []                 # newest first, accepted first
         self._held: OrderedDict[bytes, _Held] = OrderedDict()
         self._holders: OrderedDict[bytes, deque] = OrderedDict()
         self._seen: OrderedDict[bytes, frozenset] = OrderedDict()
         self._wanted: dict[bytes, list] = {}          # envelope digest -> who has it
         self._news: OrderedDict[bytes, deque] = OrderedDict()
-        self._told: deque = deque(maxlen=_STRANGERS_TOLD)
         self._greeting: set[bytes] = set()
         self._waiting: dict[bytes, tuple] = {}        # number -> node, callback
         self._budgets: OrderedDict[bytes, _Budget] = OrderedDict()
@@ -276,7 +277,6 @@ class MeshSource:
 
     def start(self) -> None:
         self.stopped = False
-        self._spawn(self._repeat())
 
     async def stop(self) -> None:
         self.stopped = True
@@ -381,13 +381,14 @@ class MeshSource:
         self._spawn(reply())
 
     def _on_envelope_ask(self, src: bytes, number: bytes, digest: bytes) -> None:
-        known = next((k for k in self._book if k.digest == digest), None)
+        known = next((k for k in self._book if k.digest == digest
+                      and self._shows(src)), None)
         self._answer(src, number, len(known.envelope) if known else 0,
                      known and (lambda: known.envelope))
 
     def _on_slice_ask(self, src: bytes, number: bytes, sha: bytes, offset: int,
                       length: int) -> None:
-        held = self._held.get(sha)
+        held = self._held.get(sha) if self._shows(src) else None
         if held is not None and offset + length > held.mark[0]:
             raise MessageError("past the end")
 
@@ -402,8 +403,16 @@ class MeshSource:
 
         self._answer(src, number, length, read if held else None)
 
-    async def hold(self, envelope: bytes, artifact_path) -> None:
-        """Serve and announce this release. Raises PackageError unless the
+    def let_go(self, release_id: str) -> None:
+        """Serve this release no more. Who took it has it."""
+        for sha, held in list(self._held.items()):
+            if held.release_id == release_id:
+                del self._held[sha]
+                held.file.close()
+        self._book = [known for known in self._book if known.release.id != release_id]
+
+    async def hold(self, envelope: bytes, artifact_path) -> str | None:
+        """Serve and announce this release, and return its id. Raises PackageError unless the
         envelope is signed and the file is one of its artifacts."""
         release = await asyncio.to_thread(parse, bytes(envelope), self._verify)
         if not release.signers:
@@ -436,7 +445,8 @@ class MeshSource:
             each.file.close()
         self._offer(bytes(envelope), release)
         known = next(k for k in self._book if k.release.id == release.id)
-        self._spawn(self._tell(self.linked(), [known]))
+        self._spawn(self._pass_on(known))
+        return release.id
 
     # what releases there are
 
@@ -461,12 +471,17 @@ class MeshSource:
             or self._accepted(b.release) - self._accepted(a.release)))
         # Two shelves: what strangers sign never pushes an accepted one out.
         room = {True: KEPT, False: STRANGERS}
-        kept = []
+        kept, stranger = [], collections.Counter()
         for each in self._book:
             shelf = self._accepted(each.release) > 0
+            signers = each.release.signers
             if each.release.id in pinned:
                 kept.append(each)
+            elif not shelf and any(stranger[key] >= PER_STRANGER for key in signers):
+                continue
             elif room[shelf]:
+                if not shelf:
+                    stranger.update(signers)
                 room[shelf] -= 1
                 kept.append(each)
         self._book = kept
@@ -481,15 +496,15 @@ class MeshSource:
                 return True
         return False
 
-    async def latest(self) -> bytes | None:
-        """The newest envelope signed by an accepted key; without one, the
-        newest a stranger signed, to be shown. The caller checks who signed."""
+    async def latest(self) -> list[bytes]:
+        """Every envelope known, what an accepted key signed first, then the
+        newest. The caller checks who signed."""
         for _ in range(100):                          # one may be on its way
             if not self._wanted or self.stopped:
                 break
             await asyncio.sleep(0.05)
         ranked = sorted(self._book, key=lambda k: not self._accepted(k.release))
-        return ranked[0].envelope if ranked else None
+        return [known.envelope for known in ranked]
 
     def _on_announce(self, src: bytes, said: Announce) -> None:
         if said.artifact:
@@ -548,15 +563,9 @@ class MeshSource:
             _bounded(self._seen, digest, lambda: keys, _MAX_SEEN)
             if release is None or not release.signers or not self._offer(data, release):
                 return
-            now = self.clock()
-            if not self._accepted(release):
-                if (len(self._told) == _STRANGERS_TOLD
-                        and now - self._told[0] < _NEWS_WINDOW):
-                    return
-                self._told.append(now)
-            known = next(k for k in self._book if k.digest == digest)
-            self._spawn(self._tell([n for n in self.linked() if n not in tellers],
-                                   [known]))
+            if self._accepted(release):         # a stranger's goes no further
+                known = next(k for k in self._book if k.digest == digest)
+                self._spawn(self._pass_on(known, tellers))
         finally:
             del self._wanted[digest]
 
@@ -578,8 +587,24 @@ class MeshSource:
 
     # what others are told
 
+    async def _pass_on(self, known: _Known, but=()) -> None:
+        """Said when it is new here, twice more in case it was lost, and then no
+        more: a node that comes later is told when its link comes up."""
+        await self._tell([node for node in self.linked() if node not in but], [known])
+        for wait in AGAIN:
+            await asyncio.sleep(wait * random.uniform(0.8, 1.2))
+            if known not in self._book:
+                return
+            await self._tell(self.linked(), [known])
+
+    def _ours(self) -> list:
+        """What we pass on: what we hold, and what a key accepted here signed."""
+        held = {each.release_id for each in self._held.values()}
+        return [k for k in self._book
+                if k.release.id in held or self._accepted(k.release)]
+
     async def _tell(self, nodes: list, known: list) -> None:
-        said = []
+        nodes, said = [node for node in nodes if self._shows(node)], []
         for each in known:
             sha = next((sha for sha, held in self._held.items()
                         if held.release_id == each.release.id), None)
@@ -596,16 +621,11 @@ class MeshSource:
         async def greet():
             try:
                 await asyncio.sleep(_GREET_AFTER)     # a burst of links is one
-                await self._tell([node], self._book)
+                await self._tell([node], self._ours())
             finally:
                 self._greeting.discard(node)
 
         self._spawn(greet())
-
-    async def _repeat(self) -> None:
-        while True:
-            await asyncio.sleep(REPEAT * random.uniform(0.8, 1.2))
-            await self._tell(self.linked(), self._book)
 
     # downloading
 

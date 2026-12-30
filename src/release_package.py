@@ -48,7 +48,7 @@ _MAX_TS = 1 << 53
 
 # Names that mean something in an installation, so no package may bring one.
 RESERVED = frozenset({"data", "versions", "envs", "current", "previous",
-                      "keys.json", "state.json", "nmesh.conf"})
+                      "keys.json", "policy.json", "state.json", "nmesh.conf"})
 # What a checkout or an installed tree holds that is not the program.
 _LEFT_OUT_TOP = RESERVED | {"nmesh.conf.lock", "tests", "todo"}
 _LEFT_OUT_NAMES = frozenset({"__pycache__", "node_modules", "_oqs", "venv"})

@@ -65,6 +65,7 @@ MANAGED = frozenset({
 # distance: what decides this machine's program is `control.updates`, never
 # `control.config`.
 _APP_NEEDS = {"updates": "control.updates",
+              "update_signatures": "control.updates",
               "update_branch": "control.updates"}
 
 # How the live settings reach the node, in groups. A group is applied in one
@@ -81,11 +82,11 @@ _UPDATES = {"update_check_minutes": "check_minutes",
             "update_when_active": "when_active"}
 # Read from the file each time it is needed (`updater.update_branch`), so
 # writing the file is the whole of applying it.
-_FROM_FILE = ("updates", "update_branch", "language")
+_FROM_FILE = ("updates", "update_signatures", "update_branch", "language")
 LIVE_GROUPS = (_KEEPALIVE, _MLO, tuple(_UPDATES), _FROM_FILE,
                ("no_punch",), ("entry_points",),
                ("transport_balance",),
-               ("mlo_always",), ("pseudo",),
+               ("mlo_always",), ("pseudo",), ("version_shown_to",),
                ("route_hold_minutes",), ("leaf_size", "finger_links", "link_idle_minutes"))
 
 
@@ -134,6 +135,9 @@ async def apply_live(node, values: dict, changed,
         await attempt("updates", lambda: node.set_update_policy(
             **{_UPDATES[name]: values[name] for name in _UPDATES
                if name in changed}), *_UPDATES)
+    if "version_shown_to" in changed:
+        await attempt("version_shown_to",
+                      lambda: node.set_version_shown_to(values["version_shown_to"]))
     if "mlo_always" in changed:
         await attempt("mlo_always", lambda: node.set_mlo_always(values["mlo_always"]))
     if "route_hold_minutes" in changed:
@@ -569,7 +573,7 @@ class ConfigModule:
         self._replaced.see(load_merged(path)[0])
         waiting = force.waiting()
         updates = self._context.provided("updates")
-        if updates is not None and changed & {"updates", "update_check_minutes"}:
+        if updates is not None and changed & {"updates", "update_signatures", "update_check_minutes"}:
             self._context.ask(on_loop(updates.poke), _FILE)   # it reads the file
         return said.lists({
                 "saved": True, "path": path,

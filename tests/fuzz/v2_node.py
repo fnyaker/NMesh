@@ -159,7 +159,7 @@ def _invitation_seeds() -> list[bytes]:
 
 TARGETS = [
     Target("v2_node_link2", _link2, (), lambda: [
-        *_steps(), x.encode_refuse(x.R_NO_INVITE), x.encode_welcome(b"")],
+        *_steps(), x.encode_refuse(x.R_NO_INVITE), x.encode_welcome(x.SILENT)],
         max_len=8192, slow_seconds=2.0),
     Target("v2_node_sealed_step", _sealed_step, (), lambda: [
         x.JOINED, b"\x09", b"\x06\x01" + bytes(1184), b"\x07\x01" + bytes(1088)],

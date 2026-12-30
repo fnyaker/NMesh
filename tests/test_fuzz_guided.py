@@ -61,6 +61,14 @@ class TestTheEngine:
         assert [f.kind for f in report.findings] == ["exception"]
         assert report.findings[0].summary.startswith("KeyError")
 
+    def test_a_machine_busy_once_is_not_a_slow_parse(self):
+        pauses = [0.05]
+
+        def stalled(data):
+            time.sleep(pauses.pop() if pauses else 0)
+        report = Fuzzer(Target("busy", stalled, slow_seconds=0.01)).run(iterations=3)
+        assert report.findings == []
+
     def test_a_slow_parse_is_a_finding(self):
         def slow(data):
             time.sleep(0.02)

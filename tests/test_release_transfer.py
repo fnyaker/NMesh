@@ -547,15 +547,41 @@ async def test_nothing_is_served_that_was_not_checked(mesh, tmp_path):
     assert rt.parse_answer(net.sent(SLICE)[0])[1] == rt.NOT_HELD
 
 
-async def test_announcements_are_repeated_since_one_may_be_lost(mesh, tmp_path,
-                                                                monkeypatch):
+async def test_news_are_said_again_since_one_may_be_lost_and_then_no_more(
+        mesh, tmp_path, monkeypatch):
+    monkeypatch.setattr(rt, "AGAIN", (0.02, 0.04))
     package = Package(tmp_path)
     net = mesh()
-    await _holders(net, package, "a")
-    net.add("b")
-    monkeypatch.setattr(rt, "REPEAT", 0.05)
-    net.nodes[b"a"].start()
-    await _until(lambda: net.nodes[b"b"]._book)
+    net.lies[b"a"] = lambda kind, payload: None
+    source, other = net.add("a"), net.add("b")
+    await source.hold(package.envelope, package.path)
+    del net.lies[b"a"]                      # only the first was lost
+    await _until(lambda: other._book)
+    await _until(lambda: not source._tasks and not other._tasks)
+    # One sentence, three times, and silence: not one message for ever.
+    assert len(net.sent(rt.ANNOUNCE, by=b"a")) == 3
+    assert len(net.sent(rt.ANNOUNCE, by=b"b")) == 2     # never back to who said it first
+
+
+async def test_whom_it_is_not_shown_to_learns_nothing(mesh, tmp_path):
+    package = Package(tmp_path)
+    net = mesh()
+    source = net.add("a", shows=lambda node: node == b"friend")
+    net.add("friend"), net.add("other")
+    await source.hold(package.envelope, package.path)
+    source.on_link(b"other"), source.on_link(b"friend")
+    await _until(lambda: net.nodes[b"friend"]._book)
+    net.nodes[b"friend"].stopped = True     # or it would pass it on
+    await asyncio.sleep(rt._GREET_AFTER + 0.1)
+    assert not net.sent(rt.ANNOUNCE, by=b"a", to=b"other")
+    # Nor by asking for it by name.
+    number, sha = os.urandom(16), bytes.fromhex(package.info.sha256)
+    source.on_message(b"other", rt.ENVELOPE_ASK,
+                      number + hashlib.sha256(package.envelope).digest())
+    source.on_message(b"other", rt.SLICE_ASK, rt._SLICE_ASK.pack(number, sha, 0, 64))
+    await _until(lambda: not source._answering)
+    said = [p for who, to, kind, p in net.log if (who, to) == (b"a", b"other")]
+    assert said == [number + b"\2"] * 2
 
 
 async def test_only_so_many_artifacts_are_held_open(mesh, tmp_path):
@@ -566,7 +592,7 @@ async def test_only_so_many_artifacts_are_held_open(mesh, tmp_path):
         await source.hold(package.envelope, package.path)
         files += [held.file for held in source._held.values() if held.file not in files]
     assert len(files) == 4 and len(source._held) == rt.MAX_HELD
-    assert [file._handle.closed for file in files] == [True, True, False, False]
+    assert [file._handle.closed for file in files] == [True, False, False, False]
 
 
 # -- announcements ------------------------------------------------------------
@@ -585,7 +611,7 @@ async def test_a_release_crosses_the_mesh_and_is_fetched_once_per_node(mesh, tmp
     await _until(lambda: all(s._book for s in net.nodes.values()))
     await asyncio.sleep(0.1)
     for node in ids:
-        assert await net.nodes[node].latest() == package.envelope
+        assert await net.nodes[node].latest() == [package.envelope]
         assert len(net.sent(rt.ENVELOPE_ASK, by=node)) == (node != b"a")
         said = [rt.parse_announce(p) for p in net.sent(rt.ANNOUNCE, by=node)]
         assert len(said) <= len(net.links[node])
@@ -614,7 +640,7 @@ async def test_an_envelope_is_had_despite_loss_and_a_liar(mesh, tmp_path):
     net.lies[b"liar"] = lambda kind, payload: (
         payload[:-1] + b"?" if kind == ENVELOPE else payload)
     await _until(lambda: source._book)
-    assert await source.latest() == package.envelope
+    assert await source.latest() == [package.envelope]
     assert net.reports in ([], [
         (b"me", b"liar", "an envelope that was not the one asked for")])
 
@@ -646,19 +672,27 @@ async def test_a_stranger_never_pushes_an_accepted_release_out(mesh, tmp_path):
         source._offer(mine.envelope, mine.release)
         source._offer(foreign.envelope, foreign.release)
     kept = {known.release.version for known in source._book}
-    assert kept == {"1.0.2", "1.0.3", "1.0.4", "1.0.5", "9.0.4", "9.0.5"}
-    assert await source.latest() == ours[-1].envelope
+    assert kept == {"1.0.2", "1.0.3", "1.0.4", "1.0.5", "9.0.4", "9.0.5"}         # two of one stranger's
+    assert (await source.latest())[0] == ours[-1].envelope
     # What could not be kept is not even fetched.
     assert not source._worth("1.0.1")
     assert source._worth("1.0.6")
 
 
+async def test_no_stranger_fills_the_shelf_of_the_others(mesh, tmp_path):
+    source, other = mesh().add("me"), CryptoIdentity()
+    theirs = [Package(tmp_path, f"9.0.{n}", keys=(STRANGER,)) for n in range(4)]
+    for package in (Package(tmp_path, "1.0.0", keys=(other,)), *theirs):
+        source._offer(package.envelope, package.release)
+    assert {known.release.version for known in source._book} == {"1.0.0", "9.0.2", "9.0.3"}
+
+
 async def test_a_stranger_alone_is_shown_and_a_later_key_counts(mesh, tmp_path):
     foreign = Package(tmp_path, "9.0.0", keys=(STRANGER,))
     source = mesh().add("me")
-    assert await source.latest() is None
+    assert await source.latest() == []
     source._offer(foreign.envelope, foreign.release)
-    assert await source.latest() == foreign.envelope
+    assert await source.latest() == [foreign.envelope]
 
 
 async def test_the_envelope_more_of_ours_signed_wins(mesh, tmp_path):
@@ -691,7 +725,7 @@ async def test_one_node_cannot_have_us_fetch_without_end(mesh):
     assert len(source._wanted) == 3 * rt._NEWS_PER_NODE
 
 
-async def test_strangers_are_passed_on_sparingly(mesh, tmp_path):
+async def test_a_strangers_goes_no_further(mesh, tmp_path):
     net = mesh()
     source = net.add("me")
     net.links[b"me"] = [b"a", b"b"]
@@ -708,7 +742,13 @@ async def test_strangers_are_passed_on_sparingly(mesh, tmp_path):
         await _until(lambda: not source._wanted)
     await asyncio.sleep(0.05)
     said = [rt.parse_announce(p).version for p in net.sent(rt.ANNOUNCE, to=b"b")]
-    assert said == ["9.0.0", "9.0.1", "1.0.0", "1.0.1", "1.0.2", "1.0.3"]
+    assert said == ["1.0.0", "1.0.1", "1.0.2", "1.0.3"]
+    # Shown here all the same.
+    assert "9.0.3" in [k.release.version for k in source._book]
+    source.on_link(b"b")
+    await asyncio.sleep(rt._GREET_AFTER + 0.1)
+    said = [rt.parse_announce(p).version for p in net.sent(rt.ANNOUNCE, to=b"b")]
+    assert not [version for version in said if version.startswith("9")]
     assert not net.sent(rt.ANNOUNCE, to=b"a")
 
 

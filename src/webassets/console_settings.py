@@ -102,11 +102,19 @@ HTML = """      <div class="page-head">
               <p><strong id="update-version"></strong> <span id="update-signers"></span></p>
               <pre id="update-notes" class="block" data-forget="hide" hidden></pre>
               <p id="update-why" class="msg" hidden></p>
+              <div id="update-review" class="stack" hidden>
+                <p id="update-review-sum" class="msg"></p>
+                <p class="muted small" data-i18n="console.update_read_what">The zip holds both versions, their differences and instructions for a language model. Such a review helps you decide. It proves nothing.</p>
+                <div class="btn-row"><button id="update-review-save" data-i18n="console.update_read_save">Save the zip</button></div>
+                <div id="update-review-files" class="stack"></div>
+                <div class="btn-row"><button id="update-review-more" data-i18n="console.update_read_more" hidden>Show more files</button></div>
+              </div>
             </div>
             <progress id="update-progress" class="meter" max="100" hidden></progress>
             <p id="update-status" class="msg" role="status"></p>
             <div class="btn-row">
               <button id="update-apply" class="primary" data-i18n="console.install_this_version" hidden>Install this version</button>
+              <button id="update-read" data-i18n="console.update_read" hidden>Read it first</button>
               <button id="update-check" data-i18n="console.check_for_updates">Check for updates</button>
               <button id="update-back" hidden></button>
               <a class="btn only-expert" href="#advanced/publishing" data-i18n="console.program_keys">Who may sign NMesh</a>
@@ -235,6 +243,9 @@ const UPDATE = {
       this.show("update-why", !!why);
     }
     this.show("update-apply", !!offer && !!offer.can_install && !busy);
+    this.show("update-read", !!offer && !busy && !doc.review && CHANNEL.has("updates.review") &&
+      !["platform", "no_data"].includes(offer.why));
+    this.paintReview(!busy && doc.review);
     this.show("update-check", !busy);
     this.show("update-back", !!doc.can_rollback && !!doc.previous && !busy);
     $("update-back").textContent = doc.previous
@@ -243,21 +254,95 @@ const UPDATE = {
     paintSwitch($("update-auto"), doc.mode === "auto");
     const {done, total} = doc.progress || {};
     const share = total > 0 ? Math.min(100, Math.max(0, Math.round(done * 100 / total))) : null;
-    const loading = busy === "download" && Number.isFinite(share);
+    const loading = ["download", "review"].includes(busy) && Number.isFinite(share);
     this.show("update-progress", loading);
     if(loading) $("update-progress").value = share;
     if(busy) this.say(
       busy === "check" ? t("console.looking_for_an_update")
+      : busy === "review" && !loading ? t("console.update_reading")
       : loading ? t("console.update_downloading_share", {percent: share})
       : busy === "download" ? t("console.update_downloading")
       : busy === "restart" ? t("console.waiting_for_return", {name: actingOn()})
       : t("console.update_preparing"));
     else if(doc.error) this.say((doc.error.code === "source"
       ? t("console.could_not_check_for_updates")
+      : doc.error.code === "review" ? t("console.update_read_failed")
       : doc.error.code === "restart" ? "" : t("console.update_not_installed")) + " " +
       saidIn(doc.error, "reason"), true);
     else this.say(!offer && doc.checked_at
       ? t("console.update_none", {ago: fmtAgo(Date.now() / 1000 - doc.checked_at)}) : "");
+  },
+
+  // ---- reading a version before trusting it --------------------------------
+  // Every name and line here was written by whoever published it: text, never
+  // markup.
+  read: "",           // the version whose files are listed
+  paintReview(review){
+    this.show("update-review", !!review);
+    if(!review){ this.read = ""; $("update-review-files").textContent = ""; return; }
+    $("update-review-sum").textContent = t("console.update_read_sum",
+      {version: review.version, files: review.files, plus: review.plus,
+       minus: review.minus, flagged: review.flagged});
+    if(this.read === review.version) return;
+    this.read = review.version;
+    $("update-review-files").textContent = "";
+    this.moreFiles();
+  },
+  async moreFiles(){
+    const list = $("update-review-files"), version = this.read;
+    let page;
+    try{ page = await CHANNEL.call("updates.changes", {at: list.childElementCount}); }
+    catch(error){ if(!isStale(error)) this.say(error.message, true); return; }
+    if(this.read !== version) return;
+    for(const change of page.changes) list.append(this.fileRow(change));
+    this.show("update-review-more", list.childElementCount < page.files);
+  },
+  fileRow(change){
+    const row = document.createElement("details"), head = document.createElement("summary");
+    const path = document.createElement("code");
+    path.textContent = change.path;
+    const what = document.createElement("span");
+    what.className = "muted small";
+    what.textContent = " " + t(change.kind === "added" ? "console.review_added"
+      : change.kind === "removed" ? "console.review_removed" : "console.review_changed",
+      {plus: change.plus, minus: change.minus});
+    head.append(path, what);
+    for(const flag of change.flags || []){
+      const badge = document.createElement("span");
+      badge.className = "badge";
+      badge.textContent = wordsOr("console.review_flag_" + flag, flag);
+      head.append(" ", badge);
+    }
+    row.append(head);
+    row.addEventListener("toggle", async () => {
+      if(!row.open || row.childElementCount > 1) return;
+      const body = document.createElement("pre");
+      body.className = "block"; body.textContent = "…";
+      row.append(body);
+      try{
+        const found = await CHANNEL.call("updates.differences", {path: change.path});
+        body.textContent = found.text;
+        if(!found.cut) return;
+        const cut = document.createElement("p");
+        cut.className = "muted small"; cut.textContent = t("console.update_read_cut");
+        row.append(cut);
+      }catch(error){ body.remove(); row.open = false; if(!isStale(error)) this.say(error.message, true); }
+    });
+    return row;
+  },
+  async startReading(){
+    const offer = this.doc && this.doc.available;
+    if(!offer) return;
+    if(await runQuietly("updates.review", {version: offer.version}, "update-status",
+                        t("console.update_read_failed"))) await this.refresh();
+  },
+  async saveReview(){
+    const review = this.doc && this.doc.review;
+    if(!review) return;
+    try{
+      const {files} = await CHANNEL.download("review", "-");
+      saveBytes(`nmesh-${review.current}-${review.version}-review.zip`, files[0].bytes, "application/zip");
+    }catch(error){ if(!isStale(error)) this.say(error.message, true); }
   },
 
   async check(){
@@ -311,6 +396,7 @@ const UPDATE = {
   paintOld(){
     const can = CHANNEL.has("releases.check") && CHANNEL.has("releases.apply");
     this.doc = null;
+    this.paintReview(null); this.show("update-read", false);
     setMessage("update-state", t(can ? "console.update_old_way" : "console.update_old_none"));
     ["update-blocked", "update-back", "update-auto-row", "update-progress"].forEach((id) =>
       this.show(id, false));
@@ -367,6 +453,7 @@ const UPDATE = {
 
   forget(){
     this.turn++; this.doc = null; this.old = null;
+    this.paintReview(null); this.show("update-read", false);
     ["update-offer", "update-apply", "update-back", "update-blocked", "update-auto-row",
      "update-progress"].forEach((id) => this.show(id, false));
     ["update-state", "update-version", "update-signers", "update-why", "version-pill"]
@@ -375,6 +462,9 @@ const UPDATE = {
 };
 $("update-check").addEventListener("click", (event) => withBusy(event.target, () => UPDATE.check()));
 $("update-apply").addEventListener("click", (event) => withBusy(event.target, () => UPDATE.install()));
+$("update-read").addEventListener("click", (event) => withBusy(event.target, () => UPDATE.startReading()));
+$("update-review-save").addEventListener("click", (event) => withBusy(event.target, () => UPDATE.saveReview()));
+$("update-review-more").addEventListener("click", (event) => withBusy(event.target, () => UPDATE.moreFiles()));
 $("update-back").addEventListener("click", (event) => withBusy(event.target, () => UPDATE.back()));
 $("update-auto").addEventListener("change", (event) => askSwitch(event.target, "updates.mode",
   {mode: event.target.checked ? "auto" : "manual"},

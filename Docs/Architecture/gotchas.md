@@ -3135,3 +3135,10 @@ the code, and each looked right from reading it.
 - **A dialog's `close` event comes in a later task.** Late, it answered the next
   question, which stayed on screen with a button that did nothing. A listener
   asks `dialog.open` before it believes the event (`confirmAction`).
+- **A directory is listed in the order its disk likes.** `shutil.rmtree` met
+  `.ready` first on one machine and last on another, so a test that cuts a removal
+  passed without the check it names, one run in many. Such a test gives the order
+  itself (`tests/test_boot_interrupted.py`).
+- **A slow run is not a slow input.** With more test processes than cores, one run of
+  a parser took half a second and 0.05 ms the next. The fuzzer asks twice and keeps the
+  shorter time.

@@ -23,7 +23,7 @@ from ..mesh.constants import (V2_APP_MAX, V2_REKEY_BYTES, V2_REKEY_FRAMES,
                               V2_SESSION_OVERLAP, V2_SESSION_SECONDS,
                               V2_SESSION_WAIT, V2_SESSION_WINDOW, V2_SESSIONS,
                               V2_SESSIONS_PER_PEER)
-from .exchange import (S_FIN, S_INIT, S_RESP, S_RETRY, SESSION, Client, Denied,
+from .exchange import (S_FIN, S_INIT, S_RESP, S_RETRY, SESSION, SILENT, Client, Denied,
                        Dropped, Peer, Server, encode_retry, parse_init, parse_retry)
 from .sealed import Window, direction_keys
 from .wire import ID_LEN, Reader, Refused, node_id, random, same, u64
@@ -331,7 +331,7 @@ class SessionTable:
             raise Dropped("no place for another exchange")
         answer = _Answer(src, self._new_sid(), their_sid, info.client_random, link,
                          server, now)
-        answer.resp = server.respond(self._credential(), self._params(),
+        answer.resp = server.respond(self._credential(), SILENT,
                                      server_sid=answer.sid)
         self._answers[src, their_sid] = self._by_sid[answer.sid] = answer
         return self._resp(answer)

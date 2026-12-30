@@ -45,9 +45,9 @@ step. A `LINK2` packet is never forwarded.
 | Step | From | Says |
 |---|---|---|
 | 1 INIT | client | the challenge back, a random, **the identity it expects (in the clear)**, an ML-KEM key; when joining, the invitation's reference and the code exchange |
-| 2 RESP | server | the KEM answer, then **sealed**: its key, its credential, its features, a signature over the transcript |
-| 3 FIN | client | sealed: the same for the client |
-| 4 WELCOME | server | sealed: accepted; the documents a newcomer needs |
+| 2 RESP | server | the KEM answer, then **sealed**: its key, its credential, a signature over the transcript |
+| 3 FIN | client | sealed: the same for the client, what it speaks, the address it sees the server at, the version it runs |
+| 4 WELCOME | server | sealed: accepted; the same three things about the server; the documents a newcomer needs |
 | 5 REFUSE | either | a code (below); sealed once there is a key |
 | 6, 7 | REKEY, REKEY_ACK | new keys (below) |
 | 8 JOINED | client | a newcomer wrote down what it received |
@@ -56,6 +56,10 @@ step. A `LINK2` packet is never forwarded.
 - **The client learns nothing about itself to a stranger.** It proves who it is
   only after it judged the server: identity expected, membership
   (`NetworkMixin._judge`), signature.
+- **Three circles.** Whoever dials learns who answers and which network it belongs
+  to, nothing else: RESP leaves before the server knows who asks. A member learns what
+  the link needs, and the version. The rest is for the nodes a person chose:
+  `version_shown_to` narrows the version to them, Fleet grants everything else.
 - **The server is told whom the client wants** and answers `REFUSE 2` when it is
   somebody else, before any signature.
 - **Two proofs in one transcript.** The signature covers the hash of both sides'

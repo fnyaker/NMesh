@@ -360,12 +360,16 @@ after the server passed, so an unknown server never learns who called.
 `params` is a list of `u8 type ‖ u16 length ‖ value`, unknown types ignored: 1
 features (mandatory; the record of `src/features.py`: `u8 1 ‖ u16 count ‖ count ×
 (u8 length ‖ name)`), 3 address the other end is seen at (text), 4 `joiner_mac`
-(32, §8.5). A repeated type, or a known one of the wrong length, is refused. They
+(32, §8.5), 5 version (`u8 n ‖ first n bytes of the release's id ‖ version`, n 0 or 16, the
+version 1 to 64 of `[0-9A-Za-z.+-]`). A repeated type, or a known one of the wrong length, is refused. They
 are signed, and replace `CAPABILITIES` and `OBSERVED_ADDR` on a v2 link: a
 receiver treats 1 as the peer's announcement, without which bundles, the keepalive
 accord and BLAKE2b ids stay off.
 
-`WELCOME` = `u8 4 ‖ lp(credential update or "") ‖ if join: lp(join bundle)`,
+`RESP` carries a feature record with no name in it and nothing more: it goes to whoever
+dialled. The server's own `params` are in `WELCOME`.
+
+`WELCOME` = `u8 4 ‖ lp(params) ‖ lp(credential update or "") ‖ if join: lp(join bundle)`,
 sent as the first sealed record. The link is up for the server when `FIN`
 passes, for the client when `WELCOME` opens. The server MUST send `WELCOME`
 before it collapses duplicate links: v1 once closed the link the answer was on. A link

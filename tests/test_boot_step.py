@@ -61,15 +61,29 @@ class TestInstalling:
     def test_what_a_person_or_a_node_may_install(self, world):
         with pytest.raises(boot.UpdateError, match="no key"):
             world.prepare(*world.package("0.6.0", accepted=0))
-        with pytest.raises(boot.UpdateError, match="no key"):       # there are keys here
-            world.prepare(*world.package("0.6.0", accepted=0), unsigned=True)
-        with pytest.raises(boot.UpdateError, match="two accepted"):
+        with pytest.raises(boot.UpdateError, match="no key"):       # another was accepted
+            world.prepare(*world.package("0.6.0", accepted=0), "cd" * 32)
+        with pytest.raises(boot.UpdateError, match="no key"):       # and none names none
+            world.prepare(*world.package("0.6.0", accepted=0, release_id=""), "")
+        with pytest.raises(boot.UpdateError, match="more accepted"):
             world.prepare(*world.package("0.6.0"), person=False)
+        with pytest.raises(boot.UpdateError, match="more accepted"):    # nobody accepts here
+            world.prepare(*world.package("0.6.0", accepted=0), "ab" * 32, person=False,
+                          signatures=1)
         with pytest.raises(boot.UpdateError, match="not newer"):
             world.prepare(*world.package("0.4.0"))
         assert _names(world, "versions") == [world.current()]
-        assert world.prepare(*world.package("0.6.0", accepted=0, keys=0), unsigned=True)
+        assert world.prepare(*world.package("0.6.0", accepted=0), "ab" * 32)
         assert world.prepare(*world.package("0.6.0", accepted=2), person=False)
+        assert world.prepare(*world.package("0.6.1"), person=False, signatures=1)
+
+    def test_two_programs_of_one_number(self, world):
+        """Somebody else's 0.5.0: a person may want it, a node never on its own."""
+        other = world.package("0.5.0", label="another", accepted=2)
+        with pytest.raises(boot.UpdateError, match="not newer"):
+            world.prepare(*other, person=False)
+        assert world.prepare(*other).startswith("0.5.0-") and \
+            world.prepare(*other) != world.current()
 
     def test_the_step_decides_again(self, world):
         """The node may have written any request."""
@@ -77,7 +91,7 @@ class TestInstalling:
         world.prepare = lambda *_args, **_kwargs: None
         world.request_install(*paths, "0.6.0", person=False)
         world.step()
-        assert world.whole() == "0.5.0" and "two accepted" in world.status()["reason"]
+        assert world.whole() == "0.5.0" and "more accepted" in world.status()["reason"]
 
     def test_what_fails_changes_nothing_and_says_why(self, world):
         for fails, words in (("build", "no network"), ("try", "ImportError")):
@@ -443,14 +457,21 @@ class TestWhereRootOwnsTheProgram:
         assert owned._account["user"] == NODE
 
     def test_unsigned_is_refused_whatever_the_request_says(self, owned):
-        paths = owned.package("0.6.0", accepted=0, keys=0)
-        with pytest.raises(boot.UpdateError, match="root owns"):
-            owned.request_install(*paths, unsigned=True)
-        owned.request_install(*paths, "0.6.0")
-        owned._tell("request.json", {"action": "install", "version": "0.6.0",
-                                     "person": True, "unsigned": True})
+        paths = owned.package("0.6.0", accepted=0)
+        owned.request_install(*paths, "0.6.0", accept="ab" * 32)
         owned.step()
         assert owned.whole() == "0.5.0" and "no key" in owned.status()["reason"]
+
+    @pytest.mark.parametrize("policy, runs", [
+        ({"releases": ["ab" * 32]}, "0.6.0"), ({"releases": ["cd" * 32]}, "0.5.0"),
+        ({"console": True}, "0.6.0"), ({"console": 1}, "0.5.0"),
+        ({"console": False, "releases": "ab" * 32}, "0.5.0"), ([], "0.5.0")])
+    def test_but_by_what_root_wrote(self, owned, policy, runs):
+        with open(owned._path("policy.json"), "w") as handle:
+            json.dump(policy, handle)
+        owned.request_install(*owned.package("0.6.0", accepted=0), "0.6.0", accept="ab" * 32)
+        owned.step()
+        assert owned.whole() == runs
 
     def test_a_version_is_tried_as_the_node(self, owned):
         owned.install("0.6.0")
@@ -570,7 +591,6 @@ def test_the_helper_checks_a_real_package(tmp_path):
     from src import release_package
     from src.crypto import CryptoIdentity
     content = files("0.6.0")
-    content["scripts/release-keys.json"] = '{"keys": []}'
     world = World(tmp_path)
     world._build = lambda _tree, env: os.symlink(sys.prefix, os.path.join(env, "venv"))
     write_tree(tmp_path / "new", content)
