@@ -37,7 +37,7 @@ class Pair:
         self.key, light = contract.light_key()
         self.other, other = contract.light_key()
         self.terms = Terms(net, (BAD_KH, GOOD_KH), (light, other), starts,
-                           starts + V2_CONTRACT_SECONDS, rules)
+                           starts + V2_CONTRACT_SECONDS, (1000, 2000), rules)
 
     def forced_label(self, kind, message, side=CALLER, key=None, size=None):
         """What a node that ignores `Speaker`'s refusal would send."""
@@ -71,6 +71,7 @@ def test_a_contract_encodes_back_and_each_end_signs_for_itself():
 @pytest.mark.parametrize("change", [
     dict(until=T0), dict(until=T0 + V2_CONTRACT_SECONDS + 1), dict(starts=-1),
     dict(ends=(BAD_KH, BAD_KH)), dict(net=b"short"), dict(rules=()),
+    dict(accepts=(0, 1)), dict(accepts=(1, 1 << 64)), dict(accepts=(1,)),
     dict(rules=(Rule(2, 1), Rule(1, 1))), dict(rules=(Rule(1, 1), Rule(1, 2))),
     dict(rules=(Rule(1 << 16, 1),)), dict(rules=(Rule(1, 1 << 32),)),
     dict(rules=tuple(Rule(i, 1) for i in range(V2_CONTRACT_RULES + 1))),

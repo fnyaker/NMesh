@@ -21,7 +21,7 @@ def _world():
     (key, light), (_, other) = contract.light_key(), contract.light_key()
     terms = contract.Terms(
         b"\x01" * 32, (key_hash(one.dsa_public_key), key_hash(two.dsa_public_key)),
-        (light, other), T0, T0 + 3600,
+        (light, other), T0, T0 + 3600, (1 << 20, 1 << 20),
         (contract.Rule(0, 60000, False), contract.Rule(54, 100)))
     label = key.sign(contract._labelled(terms.name, 0, 99, 5, contract.H(b"hello")))
     breach = contract.hear(terms, 0, 99, b"hello", label)

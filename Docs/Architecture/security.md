@@ -589,7 +589,9 @@ A sealed link convinces its two ends and nobody else: both hold the key, so eith
 could have written the frame it shows. Three things make a breach provable to all:
 
 - **The contract** (`Terms`) lists the kinds of message two ends accept from each
-  other, how long each may be, and one Ed25519 key per end made for it alone. Each end
+  other, how long each may be, the most each end accepts to receive a second, and one
+  Ed25519 key per end made for it alone. Going over that rate proves nothing: a crowded
+  path delivers late and all at once. Each end
   signs it with its ML-DSA identity. It lasts a day at most; to speak otherwise, they
   sign another.
 - **The label** is that light key's signature over the contract, the side, the kind,

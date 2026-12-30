@@ -5,8 +5,8 @@ both hold the key, so either could have written the frame it shows. Two things h
 make a breach provable:
 
 :class:`Terms`
-    The contract: which kinds of message, how long each may be, and one light key
-    for each end, made for this contract alone. Each end signs it with its identity.
+    The contract: which kinds of message, how long each may be, how much each end
+    accepts to receive, and one light key for each end, made for this contract alone. Each end signs it with its identity.
 
 a *label*
     The light key's signature over the contract, the kind, the length and the hash
@@ -44,7 +44,7 @@ CONTEXT = b"nmesh2 contract"
 UNLISTED, TOO_LONG = 1, 2               # what a label can prove
 
 _RULE = 2 + 4 + 1
-_FIXED = 1 + KH_LEN * 3 + LIGHT_KEY * 2 + 8 + 8 + 2
+_FIXED = 1 + KH_LEN * 3 + LIGHT_KEY * 2 + 8 + 8 + 8 * 2 + 2
 TERMS_MOST = _FIXED + V2_CONTRACT_RULES * _RULE
 
 
@@ -66,6 +66,10 @@ class Terms:
     keys: tuple[bytes, bytes] = field(repr=False)       # their light keys
     starts: int
     until: int
+    # The most each end accepts to receive, in bytes a second. Going over it is
+    # dropped and proves nothing: a crowded path can deliver in one second what
+    # was sent in ten.
+    accepts: tuple[int, int]
     rules: tuple[Rule, ...]
 
     def __post_init__(self) -> None:
@@ -79,6 +83,8 @@ class Terms:
             raise Refused("a contract too long")
         if not 0 <= self.starts <= self.until < 1 << 64:
             raise Refused("not a date")
+        if len(self.accepts) != 2 or not all(0 < n < 1 << 64 for n in self.accepts):
+            raise Refused("not a rate")
         if not 0 < len(self.rules) <= V2_CONTRACT_RULES:
             raise Refused("too many or too few rules")
         kinds = [rule.kind for rule in self.rules]
@@ -98,6 +104,7 @@ class Terms:
         ends = (r.take(KH_LEN), r.take(KH_LEN))
         keys = (r.take(LIGHT_KEY), r.take(LIGHT_KEY))
         starts, until = r.u64(), r.u64()
+        accepts = (r.u64(), r.u64())
         rules = []
         for _ in range(r.u16()):
             kind, most, labelled = r.u16(), r.u32(), r.u8()
@@ -105,13 +112,13 @@ class Terms:
                 raise Refused("unknown state")
             rules.append(Rule(kind, most, labelled == 1))
         r.end()
-        return cls(net, ends, keys, starts, until, tuple(rules))
+        return cls(net, ends, keys, starts, until, accepts, tuple(rules))
 
     @cached_property
     def raw(self) -> bytes:
         return b"".join((
             u8(1), self.net, *self.ends, *self.keys, u64(self.starts), u64(self.until),
-            u16(len(self.rules)),
+            *map(u64, self.accepts), u16(len(self.rules)),
             *(u16(rule.kind) + u32(rule.most) + u8(rule.labelled) for rule in self.rules)))
 
     @cached_property
