@@ -18,13 +18,13 @@ test for anything that grows.
 |---|---|---|
 | 1 | Membership chains and the routing answers that carry them | **fixed** in version 2 (a membership is one document); lookup end fixed |
 | 2 | Links per node, and what probing them costs a relay | **fixed** (probe budget; links spread over distance and no link bought by a lookup, BUGSVULNS 108; every node linked to its nearest neighbours, BUGSVULNS 109) |
-| 3 | Gossip planes (addresses, revocations, releases) | open |
-| 4 | Distributed storage (DHT, names, package directory) | open |
+| 3 | Gossip planes (names, packages, revocations, releases) | audited: names and packages flood past 800 and 512 records (BUGSVULNS 196, 197); releases sound |
+| 4 | Distributed storage (DHT, names, package directory) | audited, open (BUGSVULNS 196 to 199) |
 | 5 | Per-remote-node tables | partly reviewed (below) |
-| 6 | Relaying and routed paths | open |
+| 6 | Relaying and routed paths | sound among honest nodes, simulated to 100 000; one path is not enough against hostile ones (below) |
 | 7 | CPU of post-quantum verification | open |
-| 8 | Persistence | open |
-| 9 | Apps, console, metrics | open |
+| 8 | Persistence | audited, open: the registry is written whole (below) |
+| 9 | Apps, console, metrics | audited, open (BUGSVULNS 200 to 202) |
 
 ## 1. Membership chains
 
@@ -53,8 +53,9 @@ growing: only the root, designated nodes and members ticked as hosts let machine
 in, and a network closes version 1 once every machine is upgraded.
 
 **What version 2 grows by instead.** Every node holds every member's document (about
-3.4 kB each, 4 096 at most), every ban (4 608) and every COMMIT (4 096), and compares
-a list of their names with each sealed neighbour every ten minutes. Past
+3.4 kB each, 4 096 at most), every ban (4 608) and every COMMIT (4 096). It compares
+them with each sealed neighbour every ten minutes: by digest, 19 bytes a kind while
+nothing differs, where the names of 4 096 members were 33 kB each time. Past
 `V2_MEMBERS` the table makes room by dropping documents; a member that shows its own
 is still let in, but no node has the whole list any more. The tables are
 bounded per signer as well (`src/mesh/constants.py`, `V2_*`).
@@ -134,3 +135,44 @@ keys), the E2E tables `_MAX_PENDING_TARGETS`, `_MAX_PENDING_PER_TARGET` and
 come back to: `_gossip_allowed` and `_query_allowed` sweep their whole table on
 every packet (≤ `_MAX_PEERS`, so bounded, but per packet), and `_MAX_PEERS` = 128
 links is what a public relay can give the members behind NAT that depend on it.
+
+## 6. Routed paths
+
+**Simulated**, 2026-12-30: the link rule (8 nearest, 2 per band of distance) and greedy
+forwarding rewritten in a few lines, every table assumed filled, no latency, no loss, no
+hostile relay; 4 000 packets a row.
+
+| nodes | off | links, mean | arrived | hops, mean | hops, p99 |
+|---|---|---|---|---|---|
+| 1 000 | 0 % | 26 | 100 % | 3.3 | 5 |
+| 10 000 | 0 % | 35 | 100 % | 4.4 | 7 |
+| 100 000 | 0 % | 44 | 100 % | 5.5 | 9 |
+| 100 000 | 30 % | 44 | 100 % | 6.4 | 11 |
+
+With 95 % of the nodes behind a box and half of the direct links between two of those
+impossible, the figures hold and the fullest node has 82 links of its 128. A newcomer that knows
+one node finds 99 % of its 8 true nearest with 30 % of the mesh off, in 7 rounds.
+
+**With hostile members who work together** (same day, 300 lookups a row between honest
+nodes; they answer with each other, or with invented ids, and drop what they are given to
+relay). Share of lookups that find the node, at 100 000:
+
+| hostile | ids not proven | proven, one path | proven, 4 separate paths | proven, 8 |
+|---|---|---|---|---|
+| 5 % | 70 % | 92 % | 100 % | 100 % |
+| 10 % | 52 % | 77 % | 99 % | 100 % |
+| 20 % | 26 % | 53 % | 94 % | 99 % |
+| 30 % | 8 % | 40 % | 81 % | 96 % |
+
+`kad_lookup` is the second column: one path, and an entry kept only when the list of
+members, or its chain, vouches for it. When no node holds that list any more, a node
+kept in a lookup has to show its own certificate, or the first column is what is left;
+and the paths have to be made separate. A packet relayed at 100 000 with 10 % hostile
+arrives by its first first hop 62 % of the time, within five 98 %; with 20 %, 39 % and 86 %.
+
+## 8. Persistence
+
+`Registry.dump()` copies every document on the event loop at each write: measured at
+36 ms and 14 MB for 4 096 members, 976 ms and 344 MB for 100 000 (caps raised, one
+core). The file may hold 80 MiB (`MAX_FILE`): raising `V2_MEMBERS` alone would stop
+every write past about 24 000 members. No node is meant to hold them all.

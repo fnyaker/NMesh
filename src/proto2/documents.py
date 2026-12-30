@@ -421,8 +421,10 @@ class Credential:
 
 # -- GOV (§4.5) ---------------------------------------------------------------
 
-_HAVE, _PUT, _RENEW = 1, 2, 3
+_HAVE, _PUT, _RENEW, _SUM = 1, 2, 3, 4
 SHORT_NAME = 8
+DIGEST = 16                 # bytes: a forger would have to make two lists agree
+PARTS_BITS_MAX = 10         # 1024 parts, 16 kB of digests
 
 _KINDS = {AUTHORITY: Authority, MEMBER: Member, BAN: Ban, LIFT: Lift, COMMIT: Commit}
 # A table cannot hold more than this, so a list naming more is not honest.
@@ -453,14 +455,46 @@ def parse_document(kind: int, data: bytes) -> Document:
     return _KINDS[kind].parse(data)
 
 
+def in_part(name: bytes, bits: int) -> int:
+    """Which of the ``2 ** bits`` parts of a list a name is in."""
+    return int.from_bytes(name[:2], "big") >> (16 - bits)
+
+
 @dataclass(frozen=True)
 class Have:
+    """The names held in ``parts`` of the ``2 ** bits`` a list is cut into: what
+    is held there and not named is lacking. ``answer``: said in answer to one."""
+
     kind: int
     names: tuple[bytes, ...]
+    bits: int = 0
+    parts: frozenset[int] = frozenset((0,))
+    answer: bool = False
+
+    def covers(self, name: bytes) -> bool:
+        return in_part(name, self.bits) in self.parts
 
     def encode(self) -> bytes:
-        return (u8(_HAVE) + u8(self.kind) + u16(len(self.names))
-                + b"".join(self.names))
+        marks = bytearray(_mark_bytes(self.bits))
+        for part in self.parts:
+            marks[part >> 3] |= 0x80 >> (part & 7)
+        return (u8(_HAVE) + u8(self.kind) + u8(self.answer) + u8(self.bits)
+                + bytes(marks) + u16(len(self.names)) + b"".join(self.names))
+
+
+@dataclass(frozen=True)
+class Sum:
+    """One digest for each of the ``2 ** bits`` parts of a list."""
+
+    kind: int
+    digests: tuple[bytes, ...]
+
+    @property
+    def bits(self) -> int:
+        return len(self.digests).bit_length() - 1
+
+    def encode(self) -> bytes:
+        return u8(_SUM) + u8(self.kind) + u8(self.bits) + b"".join(self.digests)
 
 
 @dataclass(frozen=True)
@@ -482,23 +516,55 @@ class Renew:
         return u8(_RENEW)
 
 
-def parse_gov(data: bytes) -> Have | Put | Renew:
+def _mark_bytes(bits: int) -> int:
+    return ((1 << bits) + 7) >> 3
+
+
+def _bits(r: Reader) -> int:
+    bits = r.u8()
+    if bits > PARTS_BITS_MAX:
+        raise Refused("a list cut too fine")
+    return bits
+
+
+def _have(r: Reader, kind: int) -> Have:
+    answer, bits = _flag(r), _bits(r)
+    marks = r.take(_mark_bytes(bits))
+    parts = frozenset(part for part in range(len(marks) * 8)
+                      if marks[part >> 3] & 0x80 >> (part & 7))
+    if not parts or max(parts) >> bits:
+        raise Refused("no part, or one that is not there")
+    n = r.u16()
+    if n > _HELD[kind]:
+        raise Refused("more names than a table holds")
+    names = tuple(r.take(SHORT_NAME) for _ in range(n))
+    r.end()
+    _distinct(names)
+    have = Have(kind, names, bits, parts, answer)
+    if not all(map(have.covers, names)):
+        raise Refused("a name outside its parts")
+    return have
+
+
+def _sum(r: Reader, kind: int) -> Sum:
+    digests = tuple(r.take(DIGEST) for _ in range(1 << _bits(r)))
+    r.end()
+    return Sum(kind, digests)
+
+
+def parse_gov(data: bytes) -> Have | Sum | Put | Renew:
     r = Reader(data)
     op = r.u8()
     if op == _RENEW:
         r.end()
         return Renew()
     kind = r.u8()
-    if op not in (_HAVE, _PUT) or kind not in _HELD:
+    if op not in (_HAVE, _PUT, _SUM) or kind not in _HELD:
         raise Later("unknown GOV message")
     if op == _HAVE:
-        n = r.u16()
-        if n > _HELD[kind]:
-            raise Refused("more names than a table holds")
-        names = tuple(r.take(SHORT_NAME) for _ in range(n))
-        r.end()
-        _distinct(names)
-        return Have(kind, names)
+        return _have(r, kind)
+    if op == _SUM:
+        return _sum(r, kind)
     document = (b"".join(map(lp, _admission_fields(r))) if kind == ADMIT
                 else r.lp(_KINDS[kind].MOST))
     r.end()
