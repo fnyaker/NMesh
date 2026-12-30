@@ -317,6 +317,31 @@ Open.
 - **low — More than 64 followed logs or link views drop the oldest silently**
   (`fleet.MAX_INFLIGHT`).
 
+# Found while counting what grows with the mesh (2026-12-30)
+
+Open, read in the code and not reproduced on a mesh; how each point scales is in
+[`Docs/Architecture/scale.md`](Docs/Architecture/scale.md).
+
+- **196, medium — Past about 800 names, every name is flooded again every quarter of an
+  hour.** The book holds 4 MiB, some 792 claims. An evicted one is news when its owner
+  files it again, and news is gossiped. On the same book rests the keyed directory, so a
+  name filed at the right node is evicted there too. Packages do the same past 512
+  records.
+- **197, medium — A record is not filed under all of its keys.** `_dir_publish_targets`
+  stops at 24 nodes over all keys: a name of several words is never filed under the
+  last ones once the nodes nearest each key are different nodes.
+- **198, medium — A DHT value is stored once and never again.** The nodes nearest a key
+  change as the mesh grows; `dht_get` asks only the six of today, always in the same
+  order, so one node also serves everybody.
+- **199, low — `_may_be_v2_member` walks every known key for every entry of a
+  `FOUND_NODE`**, and `_may_speak_v1` builds the committed set for each version-1 packet.
+- **200, medium — Fleet stops saving near 1 100 machines enrolled by request**: each row
+  carries its grant, and the drawer holds 8 MiB. `MAX_MANAGED` promises 4 096.
+- **201, medium — The chat stops saving without a word** once its state passes the size
+  of one stored value, near 2 300 known nodes: `_save_locked` swallows the refusal.
+- **202, low — Names past the 512th are dropped in silence** by `refresh_names`; Fleet and
+  Contacts ask for more.
+
 ## Index of every finding
 
 | # | Severity | Finding | Status |
@@ -504,6 +529,13 @@ Open.
 | 193 | medium | A version-1 message can be delivered again after a restart | open while version 1 is accepted |
 | 194 | low | Whoever drives the apps of a node from afar reads its MCP token | open |
 | 195 | low | What is typed in the configuration form while a save is under way is lost when the form is read again | open: change a setting, press Save, type in another field before the answer. Noticeable on a distant machine; the next save sends nothing for it |
+| 196 | medium | Past about 800 names or 512 packages, all of them are flooded again at every sweep | open |
+| 197 | medium | A record is not filed under all of its keys | open |
+| 198 | medium | A DHT value is stored once, and one node serves everybody | open |
+| 199 | low | The list of known keys is walked for every entry of a routing answer | open |
+| 200 | medium | Fleet stops saving near 1 100 enrolled machines | open |
+| 201 | medium | The chat stops saving without a word near 2 300 known nodes | open |
+| 202 | low | Names past the 512th are dropped in silence | open |
 | P1 | perf | The packet dispatch table is rebuilt for every packet | fixed |
 | P2 | perf | `NodeID.distance` is a Python loop over 20 bytes | fixed |
 | P3 | perf | `get_closest` materialises and sorts the whole routing table | fixed |

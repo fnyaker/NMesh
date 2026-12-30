@@ -387,5 +387,75 @@
     "tests": [
       "tests/test_handshake.py::TestPreAuthWorkIsBounded::test_attempts_per_link_are_bounded"
     ]
+  },
+  {
+    "id": "gov-stale-names",
+    "what": "The names compared are those of the first comparison, whatever changed since.",
+    "file": "src/mesh/network.py",
+    "old": "        if rev != self._network_rev:\n            held = Names",
+    "new": "        if rev is None:\n            held = Names",
+    "tests": [
+      "tests/test_v2_spreading.py::test_the_names_follow_every_change"
+    ]
+  },
+  {
+    "id": "gov-one-way",
+    "what": "A comparison repairs the other end only: what we lack is never asked for.",
+    "file": "src/mesh/network.py",
+    "old": "            return puts if asked is None else [asked, *puts]",
+    "new": "            return puts",
+    "tests": [
+      "tests/test_v2_spreading.py::test_one_comparison_repairs_both_ends"
+    ]
+  },
+  {
+    "id": "gov-uncovered",
+    "what": "Every document outside the parts compared is sent again.",
+    "file": "src/mesh/network.py",
+    "old": "message.kind, {*message.names, *left}, _now(),",
+    "new": "message.kind, message.names, _now(),",
+    "tests": [
+      "tests/test_v2_spreading.py::test_one_comparison_repairs_both_ends"
+    ]
+  },
+  {
+    "id": "gov-latest-word",
+    "what": "Before signing, the later word is asked for by digest and comes too late.",
+    "file": "src/mesh/network.py",
+    "old": "await self._gov_have(peer, whole=True)",
+    "new": "await self._gov_have(peer)",
+    "tests": [
+      "tests/test_v2_spreading.py::test_before_signing_the_answer_is_one_round_trip_away"
+    ]
+  },
+  {
+    "id": "compare-answered",
+    "what": "An answer is answered: two lists that never agree are sent for ever.",
+    "file": "src/proto2/compare.py",
+    "old": "        if theirs.answer or set(",
+    "new": "        if set(",
+    "tests": [
+      "tests/test_proto2_compare.py::test_an_answer_is_never_answered"
+    ]
+  },
+  {
+    "id": "compare-no-cut",
+    "what": "A long list is sent whole for one difference.",
+    "file": "src/proto2/compare.py",
+    "old": "        if self.bits > bits:\n",
+    "new": "        if False:\n",
+    "tests": [
+      "tests/test_proto2_compare.py::test_one_difference_among_thousands_is_found_cheaply"
+    ]
+  },
+  {
+    "id": "have-outside",
+    "what": "A name outside the parts a list claims is taken.",
+    "file": "src/proto2/documents.py",
+    "old": "    if not all(map(have.covers, names)):",
+    "new": "    if False:",
+    "tests": [
+      "tests/test_proto2_documents.py::test_the_gov_message"
+    ]
   }
 ]

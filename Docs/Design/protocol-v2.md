@@ -277,12 +277,28 @@ Message `GOV` = packet type 0x36, on a sealed link (§6) or inside a session
 
 | op | Body | |
 |---|---|---|
-| 1 `HAVE` | `u8 kind ‖ u16 n ‖ n × 8 bytes` | first 8 bytes of the names held of one kind; sent when a link comes up, after a change of `AUTHORITY`, 3 s after something new came, and every 10 minutes |
+| 1 `HAVE` | `u8 kind ‖ u8 answer ‖ u8 b ‖ ⌈2^b / 8⌉ bytes of marks ‖ u16 n ‖ n × 8 bytes` | the first 8 bytes of the names held of one kind, in the marked parts of its list; `answer` is 1 in answer to a `HAVE` |
 | 2 `PUT` | `u8 kind ‖ lp(document)` | kinds 1 `AUTHORITY`, 2 `MEMBER`, 3 `BAN`, 4 `ADMIT` (two `lp`: `GRANT`, `ADMIT`; named by the `ADMIT`), 5 `LIFT`, 6 `COMMIT` |
 | 3 `RENEW` | empty | session only |
+| 4 `SUM` | `u8 kind ‖ u8 b ‖ 2^b × 16 bytes` | one digest for each part of a list |
 
-A node answers `HAVE` with what the other lacks, and passes on a document that
-was new to it. The issuer is looked up before the signature is verified, and a
+Lists are compared when a link comes up, after a change of `AUTHORITY`, 3 s after
+something new came, and every 10 minutes. A list is cut into `2^b` parts (`b` ≤ 10) by
+the first `b` bits of its names; the first part is the highest bit of the marks. The
+digest of a part is `BLAKE2b-128` of its names, sorted and joined. The one that starts
+sends `SUM` with `b = 0`, or `HAVE` when it is no longer: two names at most.
+
+- To a `SUM` that equals its own at the same `b`, a node says nothing. If its own list
+  calls for a finer cut (more than 32 names a part), it answers with its own `SUM`, so
+  finer; else with a `HAVE` of the parts that differ.
+- To a `HAVE` it answers with a `PUT` of each document it holds in the marked parts
+  that is not named, 64 at most, and, if it lacks one that is, with its own `HAVE` of
+  the same parts, `answer` set. An `answer` gets `PUT`s only, so two lists that never
+  agree end there too.
+- Before signing a number (§4.2), the names are sent at once: the answer is then one
+  round trip away.
+
+A node passes on a document that was new to it. The issuer is looked up before the signature is verified, and a
 peer may cost at most 32 verifications a second.
 
 | Table | At most | Of which | When full |

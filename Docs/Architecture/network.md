@@ -63,11 +63,14 @@ network yet may adopt the first one it meets (below).
 
 ### How they spread
 
-`GOV` (0x36) crosses one sealed link at a time and is never forwarded. A HAVE lists
-what a node holds; the neighbour answers with what is missing, at most 64 documents
-at a time, and each node passes on what was new to it. HAVE goes out when a link
-comes up, every ten minutes, after an adoption, and three seconds after something
-new came. Each document is verified before it is kept; a neighbour can cost 32
+`GOV` (0x36) crosses one sealed link at a time and is never forwarded. Two
+neighbours compare their lists when a link comes up, every ten minutes, after an
+adoption, and three seconds after something new came. What starts it is a SUM, a
+digest of 16 bytes for each kind of document; equal, it ends there. Otherwise a HAVE
+names what is held, only in the parts of the list that differ, and each end is sent
+what it lacks, at most 64 documents at a time (`proto2/compare.py`, pure). Each node
+passes on what was new to it. The names are cut up once for each change of the
+registry (`_names_of`), so an answer costs no walk of the tables. Each document is verified before it is kept; a neighbour can cost 32
 verifications a second.
 
 Every table has a ceiling and a share per signer (`constants.py`, `V2_BANS_*`,

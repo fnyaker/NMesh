@@ -140,6 +140,8 @@ TARGETS = [
     Target("v2_credential", _credential, (Refused,), _credentials, max_len=32768),
     Target("v2_gov", _gov, (Refused,),
            lambda: [docs.Renew().encode(), docs.Have(docs.BAN, (b"a" * 8, b"b" * 8))
+                    .encode(), docs.Sum(docs.BAN, (b"d" * 16,) * 4).encode(),
+                    docs.Have(docs.BAN, (b"a" * 8,), 2, frozenset((1, 3)), True)
                     .encode(), *(docs.Put(*put).encode() for put in _puts())],
            max_len=16384),
     Target("v2_registry_file", _load, (Refused,), lambda: [_full_dump()[:-32]],

@@ -144,6 +144,7 @@ def _gov_seeds() -> list[bytes]:
     world = _world()
     reg = world.node._registry
     return [docs.Have(docs.MEMBER, reg.have(docs.MEMBER)).encode(),
+            docs.Sum(docs.MEMBER, (b"d" * 16,) * 2).encode(),
             docs.Put(docs.AUTHORITY, reg.authority.raw).encode(),
             docs.Put(docs.MEMBER, world.member.raw).encode(), docs.Renew().encode(),
             docs.Put(docs.ADMIT, lp(b"grant") + lp(b"admit")).encode()]
