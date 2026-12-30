@@ -11,6 +11,7 @@ can verify it in your browser. The console binds to loopback by default; pass
 """
 import argparse
 import asyncio
+import collections
 import json
 import os
 import shlex
@@ -68,6 +69,7 @@ if __name__ == "__main__":
     _count_this_start()
 
 from src import MeshNode
+from src.node_id import NodeID
 from src.crypto import CryptoError
 from src.transports.manager import TransportManager
 from src.transports.registry import register_all
@@ -410,27 +412,34 @@ def _update_service(node, args, config_path, restart) -> UpdateService:
     def settings() -> dict:
         return {**config.defaults(), **config.load(config_path)[0]}
 
+    def linked_running() -> collections.Counter:
+        return collections.Counter(peer.release.hex() for peer in node._authenticated_peers()
+                                   if peer.release)
+
+    async def serve(envelope: bytes, path: str, runs: bool) -> None:
+        release = await node.releases.hold(envelope, path)
+        if release and runs:
+            node.running_version = (node.running_version[0], bytes.fromhex(release))
+
     service = UpdateService(
         _VERSIONS, data=args.data, linked=node.linked, restart=restart,
         sources=[node.releases,
                  GitHubSource(lambda: updater.update_branch(config_path))],
-        settings=settings, awake=node.awake, tell=_teller(node))
+        settings=settings, awake=node.awake, tell=_teller(node),
+        linked_running=linked_running,
+        node_name=lambda key_id: node.pseudo_of(NodeID(bytes.fromhex(key_id))) or "",
+        serve=serve, let_go=node.releases.let_go,
+        signer=(node._identity.dsa_public_key, node._identity.sign))
     node.update_keys = service.known_keys
     return service
 
 
-async def _share_this_version(node, updates) -> None:
-    """Serve the version that runs to the nodes that ask for it."""
-    held = updates.held()
-    if held is None:
-        return                      # built here or unpacked: nobody signed it
+async def _share_versions(node, updates) -> None:
+    """Serve the version that runs, and what this node was told to publish."""
     try:
-        with open(held[0], "rb") as handle:
-            release = await node.releases.hold(handle.read(), held[1])
-        if release:
-            node.running_version = (node.running_version[0], bytes.fromhex(release))
+        await updates.share()
     except Exception as exc:
-        node.log(f"this version is not shared: {_why(exc)}", source="updates",
+        node.log(f"a version is not shared: {_why(exc)}", source="updates",
                  level="warn")
 
 
@@ -1233,7 +1242,7 @@ async def _run(args, settled, shutdown) -> None:
     if _VERSIONS is None:
         _settle_the_trial(node, _teller(node), restart)
     shutdown.background.add(asyncio.ensure_future(updates.run()))
-    shutdown.background.add(asyncio.ensure_future(_share_this_version(node, updates)))
+    shutdown.background.add(asyncio.ensure_future(_share_versions(node, updates)))
 
     if preauth is not None and host is not None:
         started = time.monotonic()

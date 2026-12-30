@@ -41,6 +41,7 @@ HEALTHY_AFTER = 120.0        # up this long is proven, if it needs no link
 LINK_WITHIN = 1800.0         # a node that was on the mesh has this long to be back
 MAX_REFUSED = 16
 MAX_REASON = 300
+MAX_ACCEPTED = 16
 MAX_STATE = 64 * 1024
 BY_A_PERSON = "a person went back"
 MAX_NOTE = 4 * 1024
@@ -64,6 +65,7 @@ RESTART_STATUS = 85
 _VERSION = re.compile(r"[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}(?:[A-Za-z.+-][0-9A-Za-z.+-]{0,31})?")
 _ID = re.compile(r"(" + _VERSION.pattern + r")-(?:[0-9a-f]{12}|legacy)")
 _VERSION_LINE = re.compile(rb"^__version__\s*=\s*[\"']([^\"'\r\n]{1,64})[\"']", re.M)
+_RELEASE_ID = re.compile(r"[0-9a-f]{64}")
 _CONTROL = re.compile("[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069\ud800-\udfff]+")
 
 # What a tree must hold to be started, tried and followed by another.
@@ -71,8 +73,9 @@ _NEEDED = ("src/version.py", "src/boot.py", "scripts/nmesh_node.py",
            "scripts/entry.sh", "start.sh")
 # In a checkout or an old install, not the program (as src/release_package.py).
 _LEFT_OUT_TOP = frozenset({
-    "data", "versions", "envs", "current", "previous", "keys.json", "state.json",
-    "nmesh.conf", "nmesh.conf.lock", "nmesh.conf.env", "lock", "boot.py", "tests", "todo"})
+    "data", "versions", "envs", "current", "previous", "keys.json", "policy.json",
+    "state.json", "nmesh.conf", "nmesh.conf.lock", "nmesh.conf.env", "lock",
+    "boot.py", "tests", "todo"})
 _LEFT_OUT_NAMES = frozenset({"__pycache__", "node_modules", "_oqs", "venv"})
 _LEFT_OUT_SUFFIXES = (".pyc", ".pyo", ".pyd", ".egg-info", ".pyz", ".nmpkg",
                       ".key", ".certs", ".sessions", ".id")
@@ -186,8 +189,23 @@ def parse_request(raw: bytes) -> dict:
             "version": version if isinstance(version, str)
             and _VERSION.fullmatch(version) else "",
             "person": doc.get("person") is True,
-            "unsigned": doc.get("unsigned") is True,
+            "accept": _release_id(doc.get("accept")),
+            "signatures": 1 if doc.get("signatures") == 1 else 2,
             "needs_link": doc.get("needs_link") is True}
+
+
+def _release_id(value) -> str:
+    return value if isinstance(value, str) and _RELEASE_ID.fullmatch(value) else ""
+
+
+def parse_policy(raw: bytes) -> dict:
+    """``policy.json``, which root writes where root owns the program: the releases
+    root accepted by name, and whether what a person accepts in the console counts."""
+    doc = _document(raw, MAX_NOTE)
+    listed = doc.get("releases")
+    return {"console": doc.get("console") is True,
+            "releases": [each for each in (listed if isinstance(listed, list) else [])
+                         if _release_id(each)][-MAX_ACCEPTED:]}
 
 
 def parse_note(raw: bytes) -> dict:
@@ -617,15 +635,17 @@ class Versions:
                 and self._tell("gave_up", {"id": trial["id"], "reason": _clean(reason)}))
 
     def request_install(self, envelope_path: str, artifact_path: str,
-                        version: str = "", *, person: bool = True,
-                        unsigned: bool = False, needs_link: bool = False) -> None:
+                        version: str = "", *, person: bool = True, accept: str = "",
+                        signatures: int = 2, needs_link: bool = False) -> None:
         """Ask the next step to install this package. Where the node owns the
         program it is prepared now, so what is wrong with it is said at once
-        and the restart is short. Blocks: minutes when a dependency changed."""
+        and the restart is short. Blocks: minutes when a dependency changed.
+
+        ``accept`` is the id of a release a person accepted by itself, whoever
+        signed it; ``signatures`` is how many it takes without a person."""
         if not self.system:
-            self.prepare(envelope_path, artifact_path, unsigned, person=person)
-        elif unsigned:
-            raise UpdateError("where root owns the program, only a signed package is installed")
+            self.prepare(envelope_path, artifact_path, accept, person=person,
+                         signatures=signatures)
         package = os.path.join(self.data, "update", "package")
         os.makedirs(package, mode=0o700, exist_ok=True)
         for source, name, limit in ((envelope_path, "envelope.json", MAX_ENVELOPE),
@@ -643,7 +663,7 @@ class Versions:
             os.replace(tmp, target)
         if not self._tell("request.json", {
                 "action": "install", "version": version, "person": person,
-                "unsigned": unsigned, "needs_link": needs_link}):
+                "accept": accept, "signatures": signatures, "needs_link": needs_link}):
             raise UpdateError("the request could not be written")
 
     def request_rollback(self) -> None:
@@ -825,14 +845,29 @@ class Versions:
 
     # -- preparing a version ---------------------------------------------------
 
-    def prepare(self, envelope_path: str, artifact_path: str, unsigned: bool = False,
-                *, person: bool = True) -> str:
+    def policy(self) -> dict:
+        """See :func:`parse_policy`. What cannot be read allows nothing."""
+        try:
+            return parse_policy(_read_at(None, self._path("policy.json"), MAX_NOTE)
+                                or b"{}")
+        except (OSError, StateError):
+            return {"console": False, "releases": []}
+
+    def accepts(self, release_id: str) -> bool:
+        """May a person install this very release here, whoever signed it?"""
+        if not self.system:
+            return True                 # the program is this account's own
+        policy = self.policy()
+        return policy["console"] or release_id in policy["releases"]
+
+    def prepare(self, envelope_path: str, artifact_path: str, accept: str = "",
+                *, person: bool = True, signatures: int = 2) -> str:
         """Verify, unpack and try a package beside the running version. Returns
         its id; nothing that runs has changed."""
         with self._locked(0):
             opened = [_open_regular(envelope_path), _open_regular(artifact_path)]
             try:
-                return self._prepare(opened, unsigned, person)
+                return self._prepare(opened, accept, person, signatures)
             except UpdateError as exc:
                 if exc.refuse:
                     state = self._load()
@@ -840,7 +875,8 @@ class Versions:
                     self._save(state)
                 raise
 
-    def _prepare(self, opened: list, unsigned: bool, person: bool) -> str:
+    def _prepare(self, opened: list, accept: str, person: bool,
+                 signatures: int) -> str:
         incoming = self._path("versions", ".incoming")
         try:
             _remove(incoming)
@@ -854,7 +890,7 @@ class Versions:
                 paths.append(os.path.join(incoming, name))
                 descriptor, opened[index] = opened[index], None
                 _copy_file(descriptor, paths[index], 0o600, limit)
-            return self._prepare_copy(incoming, *paths, unsigned, person)
+            return self._prepare_copy(incoming, *paths, accept, person, signatures)
         finally:
             for descriptor in opened:
                 if descriptor is not None:
@@ -863,12 +899,11 @@ class Versions:
                 _remove(incoming)
 
     def _prepare_copy(self, incoming: str, envelope: str, artifact: str,
-                      unsigned: bool, person: bool) -> str:
+                      accept: str, person: bool, signatures: int) -> str:
         current = self.current() or ""
         info = self._helper(
             "check", envelope=envelope, artifact=artifact, than=_version_in(current),
-            keys=self._path("keys.json"),
-            shipped=os.path.join(self.tree(current), "scripts", "release-keys.json"))
+            keys=self._path("keys.json"))
         if info.get("error"):
             raise UpdateError(_clean(info["error"]))
         version_id = f"{info.get('version')}-{str(info.get('sha256'))[:12]}"
@@ -876,15 +911,17 @@ class Versions:
             raise UpdateError("the package has no usable version")
         if version_id == current:
             return current
-        accepted, keys = info.get("accepted"), info.get("keys")
+        accepted, release_id = info.get("accepted"), info.get("id")
         if not person:
             if self.is_refused(version_id, info["version"]):
                 raise UpdateError(f"{info['version']} already failed here")
-            if accepted < 2:
-                raise UpdateError("installing without a person takes two accepted signatures")
-        elif accepted < 1 and (keys or not unsigned or self.system):
+            if accepted < signatures:
+                raise UpdateError("installing without a person takes more accepted signatures")
+        elif accepted < 1 and not (accept and accept == release_id
+                                   and self.accepts(accept)):
             raise UpdateError("no key this node accepts has signed this package")
-        if info.get("newer") is not True:
+        # Two people may give one number to two programs: a person chooses.
+        if info.get("newer") is not True and not (person and info.get("same") is True):
             raise UpdateError(f"{info['version']} is not newer than {_version_in(current)}")
         tree = os.path.join(incoming, "tree")
 
@@ -1253,8 +1290,8 @@ class Versions:
                     raise UpdateError("there is no version to go back to")
                 self._went_back = True
                 return
-            version_id = self._prepare(self._package(), request["unsigned"],
-                                       request["person"])
+            version_id = self._prepare(self._package(), request["accept"],
+                                       request["person"], request["signatures"])
             if version_id == self.current():
                 state["last"] = before
                 self._save(state)
@@ -1346,10 +1383,10 @@ def _check(args) -> dict:
     if info is None:
         raise UpdateError(f"this release has nothing for {package.this_platform()}")
     package.check_artifact(info, _read_whole(args.artifact, MAX_ARTIFACT))
-    keys = {**package.load_keys(args.shipped), **package.load_keys(args.keys)}
-    return {"version": release.version, "sha256": info.sha256, "keys": len(keys),
-            "accepted": len(package.accepted_signers(release, keys)),
-            "newer": package.newer(release.version, args.than)}
+    return {"version": release.version, "sha256": info.sha256, "id": release.id,
+            "accepted": len(package.accepted_signers(release, package.load_keys(args.keys))),
+            "newer": package.newer(release.version, args.than),
+            "same": release.version == args.than}
 
 
 def _unpack(args) -> dict:
@@ -1373,7 +1410,7 @@ def main(argv: list | None = None) -> int:
         command.add_argument("--prefix", required=True)
         command.add_argument("--data", required=True)
         command.add_argument("--user", default="", help="the account the node runs as")
-    for name, options in (("check", ("envelope", "artifact", "than", "keys", "shipped")),
+    for name, options in (("check", ("envelope", "artifact", "than", "keys")),
                           ("unpack", ("artifact", "dest"))):
         command = commands.add_parser(name)
         for option in ("module", *options):

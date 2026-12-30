@@ -74,17 +74,18 @@ class World(boot.Versions):
             info = json.load(handle)
         info["sha256"] = boot.hashlib.sha256(artifact.encode()).hexdigest()
         info["newer"] = boot._numbers(info["version"]) > boot._numbers(paths["than"])
+        info["same"] = info["version"] == paths["than"]
         return info
 
     # -- what a test does ------------------------------------------------------
 
-    def package(self, version, accepted=1, keys=2, **extra):
+    def package(self, version, accepted=1, release_id="ab" * 32, **extra):
         directory = os.path.join(self.home, "download")
         os.makedirs(directory, exist_ok=True)
         content = files(version, **extra)
         paths = [os.path.join(directory, name) for name in ("e.json", "a.nmpkg")]
         for path, doc in zip(paths, ({"version": version, "accepted": accepted,
-                                      "keys": keys}, content)):
+                                      "id": release_id}, content)):
             with open(path, "w", encoding="utf-8") as handle:
                 json.dump(doc, handle)
         return paths

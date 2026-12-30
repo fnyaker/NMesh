@@ -13,6 +13,7 @@ threads, so a transfer never holds up the links.
 from __future__ import annotations
 
 import asyncio
+import collections
 import functools
 import hashlib
 import hmac
@@ -47,8 +48,9 @@ _SLICE_ASK = struct.Struct("!16s32sII")
 
 # What is remembered of releases.
 KEPT = 4                         # by keys accepted here
-STRANGERS = 2                    # by keys nobody here accepted
-MAX_HELD = 2                     # artifacts served: what runs, what came last
+STRANGERS = 8                    # by keys nobody here accepted, for a person to see
+PER_STRANGER = 2                 # so that one of them does not fill that shelf
+MAX_HELD = 3                     # artifacts served: published, what runs, what came last
 _MAX_SEEN = 256                  # envelopes fetched once, not to be again
 _MAX_WANTED = 256                # envelopes on their way
 _MAX_TELLERS = 8                 # nodes to ask for one of them
@@ -401,6 +403,14 @@ class MeshSource:
 
         self._answer(src, number, length, read if held else None)
 
+    def let_go(self, release_id: str) -> None:
+        """Serve this release no more. Who took it has it."""
+        for sha, held in list(self._held.items()):
+            if held.release_id == release_id:
+                del self._held[sha]
+                held.file.close()
+        self._book = [known for known in self._book if known.release.id != release_id]
+
     async def hold(self, envelope: bytes, artifact_path) -> str | None:
         """Serve and announce this release, and return its id. Raises PackageError unless the
         envelope is signed and the file is one of its artifacts."""
@@ -461,12 +471,17 @@ class MeshSource:
             or self._accepted(b.release) - self._accepted(a.release)))
         # Two shelves: what strangers sign never pushes an accepted one out.
         room = {True: KEPT, False: STRANGERS}
-        kept = []
+        kept, stranger = [], collections.Counter()
         for each in self._book:
             shelf = self._accepted(each.release) > 0
+            signers = each.release.signers
             if each.release.id in pinned:
                 kept.append(each)
+            elif not shelf and any(stranger[key] >= PER_STRANGER for key in signers):
+                continue
             elif room[shelf]:
+                if not shelf:
+                    stranger.update(signers)
                 room[shelf] -= 1
                 kept.append(each)
         self._book = kept
@@ -481,15 +496,15 @@ class MeshSource:
                 return True
         return False
 
-    async def latest(self) -> bytes | None:
-        """The newest envelope signed by an accepted key; without one, the
-        newest a stranger signed, to be shown. The caller checks who signed."""
+    async def latest(self) -> list[bytes]:
+        """Every envelope known, what an accepted key signed first, then the
+        newest. The caller checks who signed."""
         for _ in range(100):                          # one may be on its way
             if not self._wanted or self.stopped:
                 break
             await asyncio.sleep(0.05)
         ranked = sorted(self._book, key=lambda k: not self._accepted(k.release))
-        return ranked[0].envelope if ranked else None
+        return [known.envelope for known in ranked]
 
     def _on_announce(self, src: bytes, said: Announce) -> None:
         if said.artifact:

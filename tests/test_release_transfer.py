@@ -592,7 +592,7 @@ async def test_only_so_many_artifacts_are_held_open(mesh, tmp_path):
         await source.hold(package.envelope, package.path)
         files += [held.file for held in source._held.values() if held.file not in files]
     assert len(files) == 4 and len(source._held) == rt.MAX_HELD
-    assert [file._handle.closed for file in files] == [True, True, False, False]
+    assert [file._handle.closed for file in files] == [True, False, False, False]
 
 
 # -- announcements ------------------------------------------------------------
@@ -611,7 +611,7 @@ async def test_a_release_crosses_the_mesh_and_is_fetched_once_per_node(mesh, tmp
     await _until(lambda: all(s._book for s in net.nodes.values()))
     await asyncio.sleep(0.1)
     for node in ids:
-        assert await net.nodes[node].latest() == package.envelope
+        assert await net.nodes[node].latest() == [package.envelope]
         assert len(net.sent(rt.ENVELOPE_ASK, by=node)) == (node != b"a")
         said = [rt.parse_announce(p) for p in net.sent(rt.ANNOUNCE, by=node)]
         assert len(said) <= len(net.links[node])
@@ -640,7 +640,7 @@ async def test_an_envelope_is_had_despite_loss_and_a_liar(mesh, tmp_path):
     net.lies[b"liar"] = lambda kind, payload: (
         payload[:-1] + b"?" if kind == ENVELOPE else payload)
     await _until(lambda: source._book)
-    assert await source.latest() == package.envelope
+    assert await source.latest() == [package.envelope]
     assert net.reports in ([], [
         (b"me", b"liar", "an envelope that was not the one asked for")])
 
@@ -672,19 +672,27 @@ async def test_a_stranger_never_pushes_an_accepted_release_out(mesh, tmp_path):
         source._offer(mine.envelope, mine.release)
         source._offer(foreign.envelope, foreign.release)
     kept = {known.release.version for known in source._book}
-    assert kept == {"1.0.2", "1.0.3", "1.0.4", "1.0.5", "9.0.4", "9.0.5"}
-    assert await source.latest() == ours[-1].envelope
+    assert kept == {"1.0.2", "1.0.3", "1.0.4", "1.0.5", "9.0.4", "9.0.5"}         # two of one stranger's
+    assert (await source.latest())[0] == ours[-1].envelope
     # What could not be kept is not even fetched.
     assert not source._worth("1.0.1")
     assert source._worth("1.0.6")
 
 
+async def test_no_stranger_fills_the_shelf_of_the_others(mesh, tmp_path):
+    source, other = mesh().add("me"), CryptoIdentity()
+    theirs = [Package(tmp_path, f"9.0.{n}", keys=(STRANGER,)) for n in range(4)]
+    for package in (Package(tmp_path, "1.0.0", keys=(other,)), *theirs):
+        source._offer(package.envelope, package.release)
+    assert {known.release.version for known in source._book} == {"1.0.0", "9.0.2", "9.0.3"}
+
+
 async def test_a_stranger_alone_is_shown_and_a_later_key_counts(mesh, tmp_path):
     foreign = Package(tmp_path, "9.0.0", keys=(STRANGER,))
     source = mesh().add("me")
-    assert await source.latest() is None
+    assert await source.latest() == []
     source._offer(foreign.envelope, foreign.release)
-    assert await source.latest() == foreign.envelope
+    assert await source.latest() == [foreign.envelope]
 
 
 async def test_the_envelope_more_of_ours_signed_wins(mesh, tmp_path):

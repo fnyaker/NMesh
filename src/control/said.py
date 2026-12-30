@@ -155,15 +155,21 @@ SAID = (
                           "start this node with NMESH_DATA instead of --data"),
     ("up_by_hand", "root installs versions when the service starts, and this "
                    "node was started by hand"),
-    ("up_no_key", "no key this node accepts has signed this release"),
     ("up_no_key", "no key this node accepts has signed this package"),
-    ("up_unsigned", "nobody this node could check has signed this release: only "
-                    "a person installs it, and says so (unsigned)"),
+    ("up_choose", "no key this node accepts has signed this release: a person may "
+                  "accept this version alone, or the key from now on"),
+    ("up_no_key_system", "no key this node accepts has signed this release, and on this "
+                         "machine root decides: sudo nmeshctl update"),
+    ("up_several", "several releases have this number: name the one you mean"),
+    ("up_publish_none", "there is nothing here to publish or to stop publishing"),
+    ("up_publish_none", "nobody has signed this package: sign it with this node's key, "
+                        "or your own"),
+    ("up_to_date", "that release is the one that runs"),
+    ("up_unsigned", "nobody has signed this release: only a person installs it, by "
+                    "accepting it"),
     ("up_unsigned_system", "where root owns the program, only a signed release is "
                            "installed"),
-    ("up_unsigned_system", "where root owns the program, only a signed package is "
-                           "installed"),
-    ("up_two_signatures", "installing without a person takes two accepted "
+    ("up_two_signatures", "installing without a person takes more accepted "
                           "signatures"),
     ("up_platform", "this release has nothing for this kind of machine"),
     ("up_platform", "this release has nothing for {platform}"),
@@ -172,6 +178,7 @@ SAID = (
     ("up_failed_before", "{version} already failed here"),
     ("up_to_date", "there is no newer version to install"),
     ("release_older", "{version} is not newer than {current}"),
+    ("release_older", "{version} is older than {current}"),
     ("up_changed", "that is not the version on offer: look again"),
     ("update_running", "an update is already under way"),
     ("github_odd", "GitHub's latest release has no usable version"),

@@ -42,6 +42,8 @@ DOWNLOAD_TIMEOUT = 3600.0
 INSTALL_TIMEOUT = 2 * boot.BUILD_TIMEOUT
 READ_TIMEOUT = 30.0
 CHANGES_PAGE = 200          # files of a review in one answer
+MAX_VERSIONS = 64           # of one source, and in one answer
+ACCEPTABLE = ("choose", "unsigned")     # a person may, by accepting that release
 MAX_ATTEMPTS = 5            # at one download, each going on from the last
 _BLOCK = 1 << 16
 _TAG = re.compile(r"v?(" + package._VERSION.pattern + r")")
@@ -58,15 +60,20 @@ REASONS = {
                       "node with NMESH_DATA instead of --data",
     "by_hand": "root installs versions when the service starts, and this node was "
                "started by hand",
-    "no_key": "no key this node accepts has signed this release",
-    "unsigned": "nobody this node could check has signed this release: only a "
-                "person installs it, and says so (unsigned)",
+    "choose": "no key this node accepts has signed this release: a person may "
+              "accept this version alone, or the key from now on",
+    "no_key": "no key this node accepts has signed this release, and on this machine "
+              "root decides: sudo nmeshctl update",
+    "unsigned": "nobody has signed this release: only a person installs it, by "
+                "accepting it",
     "unsigned_system": "where root owns the program, only a signed release is installed",
     "platform": "this release has nothing for this kind of machine",
     "python": "this release needs a newer Python than this machine has",
     "refused": "this version was tried here and did not prove itself",
     "nothing": "there is no newer version to install",
     "changed": "that is not the version on offer: look again",
+    "several": "several releases have this number: name the one you mean",
+    "publish_none": "there is nothing here to publish or to stop publishing",
     "busy": "an update is already under way",
     "not_read": "no version was opened for reading: ask for it first",
 }
@@ -86,6 +93,12 @@ class Offer(NamedTuple):
     notes: str
     release: object = None      # None: a tree nobody signed
     envelope: bytes = b""
+    others: tuple = ()          # more sources of the same release
+
+    @property
+    def id(self) -> str:
+        """Names it among all: two people may give one number to two programs."""
+        return self.release.id if self.release else f"{self.source.name}:{self.version}"
 
 
 # -- sources -------------------------------------------------------------------
@@ -242,11 +255,17 @@ class UpdateService:
     ``linked`` says whether this node holds an authenticated link, ``restart``
     leaves so that it comes back, ``settings`` reads the configuration file,
     ``awake`` says whether somebody uses this node, ``tell(level, summary,
-    detail)`` is for the operator."""
+    detail)`` is for the operator. ``linked_running`` counts the linked nodes that say
+    they run a release, by the first bytes of its id; ``node_name`` is what the node
+    whose identity is that key is called, or nothing. ``serve(envelope, path,
+    runs)`` offers a release to the linked nodes, ``let_go(id)`` ends that, and ``signer`` is ``(key, message ->
+    signature)`` of this node."""
 
     def __init__(self, versions, *, data: str | None, linked, restart, sources=(),
                  settings=lambda: {}, awake=lambda: True,
                  tell=lambda level, summary, detail: None,
+                 linked_running=lambda: {}, node_name=lambda key_id: "",
+                 serve=None, let_go=lambda release_id: None, signer=None,
                  sleep=asyncio.sleep, uniform=random.uniform) -> None:
         self.versions = versions
         self.sources = list(sources)
@@ -260,7 +279,9 @@ class UpdateService:
         self._data, self._linked, self._restart = data, linked, restart
         self._settings, self._awake, self._tell = settings, awake, tell
         self._sleep, self._uniform = sleep, uniform
-        self._offers: dict[str, Offer] = {}
+        self._running, self._node_name = linked_running, node_name
+        self._serve, self._let_go, self._own_signer = serve, let_go, signer
+        self._found: dict[str, list[Offer]] = {}    # by source
         self._looked: dict[str, float] = {}
         self._review: dict | None = None    # the version laid open to read
         self._installed = ""            # waits for a restart nobody could do
@@ -346,13 +367,15 @@ class UpdateService:
             await self._sleep(60.0)             # a full disk; the trial goes on
         self._tell("info", f"version {__version__} has proved itself", "")
 
-    def held(self) -> tuple[str, str] | None:
+    def held(self, where: str = "package") -> tuple[str, str] | None:
         """``(envelope, artifact)`` of the version that runs, for the nodes that
         ask for it, when they are here."""
         running = self.versions and self.versions.running()
-        paths = self._path("package", "envelope.json"), self._path("package", "artifact.nmpkg")
+        paths = self._path(where, "envelope.json"), self._path(where, "artifact.nmpkg")
         if not running or not all(map(os.path.isfile, paths)):
             return None
+        if boot._read_at(None, self._path(where, "runs"), 256) == running.encode():
+            return paths                # packed from what runs, which nobody had signed
         try:
             text, _signatures = package._open(
                 boot._read_at(None, paths[0], package.MAX_ENVELOPE))
@@ -365,18 +388,13 @@ class UpdateService:
 
     # -- keys -------------------------------------------------------------------
 
-    def _shipped_keys(self) -> dict:
-        return package.load_keys(os.path.join(updater.install_root(), "scripts",
-                                              "release-keys.json"))
-
-    def _own_keys(self) -> dict:
-        return package.load_keys(self._keys_file()) if self.versions else {}
-
     def _keys_file(self) -> str:
         return os.path.join(self.versions.prefix, "keys.json")
 
     def accepted_keys(self) -> dict:
-        return {**self._shipped_keys(), **self._own_keys()}
+        """Those a person accepted here. None comes with the program: whom to
+        believe is each person's to say."""
+        return package.load_keys(self._keys_file()) if self.versions else {}
 
     def known_keys(self) -> dict:
         """:meth:`accepted_keys`, read again only when a file changed: for what
@@ -385,30 +403,29 @@ class UpdateService:
             with contextlib.suppress(OSError):
                 found = os.stat(path)
                 return found.st_ino, found.st_mtime_ns, found.st_size
-        now = (mark(os.path.join(updater.install_root(), "scripts", "release-keys.json")),
-               mark(self._keys_file()) if self.versions else None)
+        now = mark(self._keys_file()) if self.versions else None
         if self._known_keys is None or self._known_keys[0] != now:
             self._known_keys = now, self.accepted_keys()
         return self._known_keys[1]
 
     def keys(self) -> list:
-        shipped = self._shipped_keys()
         return [{"key_id": release_keys.key_id(key), "name": name,
-                 "from": "release" if key in shipped else "operator"}
+                 "node": self._node_name(release_keys.key_id(key))}
                 for key, name in self.accepted_keys().items()]
 
     def trust(self, key: str, name: str) -> str:
+        """``key`` whole, or the id of one that signed a release known here."""
         try:
-            raw = release_keys.parse_key(key)
+            raw = next((each for offer in self._offers().values() if offer.release
+                        for each in offer.release.signers
+                        if release_keys.key_id(each) == key), None) \
+                or release_keys.parse_key(key)
             self._may_edit_keys(f"add {key} --name NAME")
             return release_keys.add(self._keys_file(), raw, name)
         except release_keys.KeyFileError as exc:
             raise self._keys_problem(exc) from None
 
     def untrust(self, key_id: str) -> str:
-        if any(release_keys.key_id(key) == key_id for key in self._shipped_keys()):
-            raise UpdateProblem("shipped", "that key comes with the program itself: "
-                                "only another version changes it")
         self._may_edit_keys(f"remove {key_id}")
         try:
             return release_keys.remove(self._keys_file(), key_id)
@@ -445,21 +462,12 @@ class UpdateService:
                     answered = True
                     continue
                 try:
-                    envelope = await asyncio.wait_for(source.latest(), LOOK_TIMEOUT)
-                    offer = getattr(source, "unsigned", None)
-                    if envelope is not None:
-                        release = await _off_loop(
-                            lambda raw=envelope: package.parse(raw, package.oqs_verify),
-                            LOOK_TIMEOUT, "checking a release")
-                        offer = Offer(source, release.version, release.notes,
-                                      release, envelope)
+                    found = await self._ask(source)
                 except Exception as exc:        # noqa: BLE001 — one source of several
                     failed.append(f"{source.name}: {_reason(exc)}")
                     continue
                 self._looked[source.name], answered = now, True
-                self._offers.pop(source.name, None)
-                if offer is not None and package.newer(offer.version, __version__):
-                    self._offers[source.name] = offer
+                self._found[source.name] = found
             if answered:
                 self.checked_at = int(time.time())
                 self.error = None if self.error and self.error["code"] == "source" \
@@ -480,36 +488,89 @@ class UpdateService:
             found = max(found, boot._numbers(self.versions._python_minor())[:2] or found)
         return found
 
+    async def _ask(self, source) -> list[Offer]:
+        """What one source has that is not older than what runs."""
+        said = await asyncio.wait_for(source.latest(), LOOK_TIMEOUT)
+        envelopes = said if isinstance(said, list) else [said] if said else []
+        offers = [each for each in (getattr(source, "unsigned", None),) if each]
+        broken = None
+        for envelope in envelopes[:MAX_VERSIONS]:
+            try:
+                release = await _off_loop(
+                    lambda raw=envelope: package.parse(raw, package.oqs_verify),
+                    LOOK_TIMEOUT, "checking a release")
+            except package.PackageError as exc:
+                broken = exc                    # and the others are as good as before
+                continue
+            offers.append(Offer(source, release.version, release.notes, release, envelope))
+        if broken is not None and not offers:
+            raise broken
+        return [each for each in offers if package.newer(each.version, __version__)
+                or each.release and not package.newer(__version__, each.version)]
+
     def _accepted(self, offer: Offer) -> int:
         return len(package.accepted_signers(offer.release, self.accepted_keys())) \
             if offer.release else 0
 
-    def _offer(self, version: str = "") -> Offer | None:
-        """What to show a person: signed by somebody who counts, then newest."""
-        offers = [offer for offer in self._offers.values()
-                  if version in ("", offer.version)]
-        return max(offers, default=None, key=lambda offer: (
-            self._accepted(offer) > 0, offer.source.name != "mesh",
-            package._order(offer.version),
-            offer.release is not None, offer.source.name == "file"))
+    def _runs(self, offer: Offer) -> bool:
+        """Is this the very program that runs?"""
+        running = self.versions and self.versions.running()
+        published = self.published()
+        if published and published["id"] == offer.id and self.held("published"):
+            return True
+        info = offer.release and offer.release.artifact_for(package.this_platform())
+        return bool(running and info) and \
+            running == f"{offer.version}-{info.sha256[:12]}"
+
+    def _offers(self) -> dict[str, Offer]:
+        """Every release known, each once whatever tells of it."""
+        out: dict[str, Offer] = {}
+        for found in list(self._found.values()):
+            for offer in found:
+                known = out.get(offer.id)
+                if known is None:
+                    out[offer.id] = offer
+                    continue
+                best, more = known, offer
+                if self._accepted(offer) > self._accepted(known):
+                    best, more = offer, known
+                out[offer.id] = best._replace(
+                    others=(*known.others, *offer.others, more.source))
+        return out
+
+    def _rank(self, offer: Offer) -> tuple:
+        return (self._accepted(offer) > 0, offer.source.name != "mesh",
+                package._order(offer.version), offer.release is not None,
+                offer.source.name == "file")
+
+    def _offer(self, which: str = "") -> Offer | None:
+        """The one named, by its id or its number; without a name, what to show a
+        person first: signed by somebody who counts, then the newest."""
+        offers = self._offers()
+        if which in offers:
+            return offers[which]
+        found = [offer for offer in offers.values() if not self._runs(offer)
+                 and (which == offer.version if which
+                      else package.newer(offer.version, __version__))]
+        best = max(found, default=None, key=self._rank)
+        if which and len(found) > 1 and not self._accepted(best):
+            raise UpdateProblem("several")
+        return best
 
     def _judge(self, offer: Offer) -> str:
-        """Why a person cannot install this one: a code, or ``""``. The code
-        ``unsigned`` means they can, by saying so."""
+        """Why it cannot be installed just so: a code, or ``""``. ``choose`` and
+        ``unsigned`` mean a person can, by accepting this very release."""
         if self.blocked:
             return self.blocked
-        if offer.release is not None:
-            if offer.release.artifact_for(package.this_platform()) is None:
-                return "platform"
-            if boot._numbers(offer.release.python) > self._python:
-                return "python"
-            if self._accepted(offer):
-                return ""
-        # A neighbour chose what it announces, and can sign it under any version:
-        # "unsigned" is for the project's own page, or a file somebody brought.
-        if self.accepted_keys() or offer.source.name == "mesh":
-            return "no_key"
-        return "unsigned_system" if self.versions.system else "unsigned"
+        if offer.release is None:
+            return "unsigned_system" if self.versions.system else "unsigned"
+        if offer.release.artifact_for(package.this_platform()) is None:
+            return "platform"
+        if boot._numbers(offer.release.python) > self._python:
+            return "python"
+        if self._accepted(offer):
+            return ""
+        return "choose" if self.versions.accepts(offer.release.id) else "no_key"
 
     def status(self) -> dict:
         """``updates.status``. Never raises."""
@@ -530,34 +591,53 @@ class UpdateService:
                     "version", "current", "files", "plus", "minus", "flagged")},
                 "run": self.run_id}
 
-    def _available(self, refused: list) -> dict | None:
-        offer = self._offer()
-        if offer is None:
-            return None
+    def _row(self, offer: Offer, refused: list) -> dict:
         why, accepted = self._judge(offer), self.accepted_keys()
         shown = why or ("refused" if any(entry["version"] == offer.version
                                          for entry in refused) else "")
-        return {"version": offer.version, "notes": offer.notes,
+        signers = offer.release.signers if offer.release else ()
+        return {"id": offer.id, "version": offer.version, "notes": offer.notes,
                 "source": offer.source.name,
-                "signers": [{"key_id": release_keys.key_id(key),
-                             "name": accepted.get(key, ""), "accepted": key in accepted}
-                            for key in (offer.release.signers if offer.release else ())],
-                "unsigned": why == "unsigned", "can_install": why in ("", "unsigned"),
+                "sources": sorted({offer.source.name, *(s.name for s in offer.others)}),
+                "signers": [{"key_id": key_id, "name": accepted.get(key, ""),
+                             "node": self._node_name(key_id), "accepted": key in accepted}
+                            for key in signers for key_id in (release_keys.key_id(key),)],
+                "ts": offer.release.ts if offer.release else 0,
+                "accept": why in ACCEPTABLE, "can_install": why in ("", *ACCEPTABLE),
                 "why": shown, "reason": REASONS.get(shown, "")}
+
+    def _available(self, refused: list) -> dict | None:
+        offer = self._offer()
+        return offer and self._row(offer, refused)
+
+    def list_versions(self) -> dict:
+        """``updates.versions``: every release known here, best first."""
+        refused = self.versions.status()["refused"] if self.versions else []
+        around = self._running()
+        rows = []
+        for offer in sorted(self._offers().values(), key=self._rank, reverse=True):
+            row = self._row(offer, refused)
+            row["notes"] = row["notes"][:400]
+            row["runs"] = self._runs(offer)
+            row["linked"] = around.get(offer.id[:32], 0)
+            rows.append(row)
+        return {"version": __version__, "versions": rows[:MAX_VERSIONS],
+                "published": self.published()}
 
     # -- installing ---------------------------------------------------------------
 
-    def install(self, version: str, unsigned: bool = False) -> None:
-        """Start installing the version a person confirmed. How it goes is in
-        :meth:`status`; it ends in a restart."""
+    def install(self, version: str, accept: bool = False) -> None:
+        """Start installing the version a person confirmed, named by its number or
+        by its release's id. ``accept``: this one, whoever signed it. How it goes is
+        in :meth:`status`; it ends in a restart."""
         if self.blocked:
             raise UpdateProblem(self.blocked)
         if self.busy and self.busy != "check":
             raise UpdateProblem("busy")
         offer = self._offer(version)
         if offer is not None:
-            self._allow(offer, unsigned)
-        elif self._offers:
+            self._allow(offer, accept)
+        elif self._offers():
             raise UpdateProblem("changed")
         self.error, self.busy = None, "download"
 
@@ -568,14 +648,16 @@ class UpdateService:
                     await self._look()
                     wanted = self._offer(version)
                     if wanted is None:
-                        raise UpdateProblem("changed" if self._offers else "nothing")
-                    self._allow(wanted, unsigned)
+                        raise UpdateProblem("changed" if self._offers() else "nothing")
+                    self._allow(wanted, accept)
                 await self._install(wanted, person=True)
         self._start(work())
 
-    def _allow(self, offer: Offer, unsigned: bool) -> None:
+    def _allow(self, offer: Offer, accept: bool) -> None:
+        if self._runs(offer):
+            raise UpdateProblem("nothing", "that release is the one that runs")
         why = self._judge(offer)
-        if why and not (why == "unsigned" and unsigned):
+        if why and not (why in ACCEPTABLE and accept):
             raise UpdateProblem(why)
 
     def rollback(self) -> str:
@@ -629,7 +711,8 @@ class UpdateService:
             await _off_loop(
                 lambda: self.versions.request_install(
                     envelope, artifact, offer.version, person=person,
-                    unsigned=not self._accepted(offer), needs_link=needs_link),
+                    accept="" if self._accepted(offer) else offer.release.id,
+                    signatures=self._signatures(), needs_link=needs_link),
                 INSTALL_TIMEOUT, "installing")
         shutil.rmtree(self._path("upload"), ignore_errors=True)
         self._tell("info", f"version {offer.version} is ready", "restarting")
@@ -676,7 +759,7 @@ class UpdateService:
             os.replace(part, artifact)
         if not await check(artifact):
             for _again in range(2):             # an old start may be a wrong one
-                await offer.source.artifact(offer.release, info, part, progress)
+                await self._download(offer, info, part, progress)
                 if await check(part):
                     break
                 with contextlib.suppress(FileNotFoundError):
@@ -687,6 +770,17 @@ class UpdateService:
             os.replace(part, artifact)
         safe_file.write_atomic(envelope, offer.envelope)
         return envelope, artifact
+
+    @staticmethod
+    async def _download(offer: Offer, info, part: str, progress) -> None:
+        """From the first of its sources that gives it."""
+        sources = list(dict.fromkeys((offer.source, *offer.others)))
+        for source in sources:
+            try:
+                return await source.artifact(offer.release, info, part, progress)
+            except Exception:                   # noqa: BLE001 — the last one is said
+                if source is sources[-1]:
+                    raise
 
     # -- reading a version first -------------------------------------------------------
 
@@ -699,7 +793,7 @@ class UpdateService:
             raise UpdateProblem("busy")
         offer = self._offer(version)
         if offer is None:
-            raise UpdateProblem("changed" if self._offers else "nothing")
+            raise UpdateProblem("changed" if self._offers() else "nothing")
         if offer.release and offer.release.artifact_for(package.this_platform()) is None:
             raise UpdateProblem("platform")
         self.error, self._review, self.busy = None, None, "review"
@@ -759,16 +853,124 @@ class UpdateService:
             raise UpdateProblem("not_read")
         return self._path("review", "review.zip")
 
+    # -- publishing ----------------------------------------------------------------------
+
+    def publish(self, which: str, notes: str, sign: bool) -> None:
+        """Offer a release to the network from this node: the version that runs, or
+        one handed over as files (its id). ``sign``: with this node's own key too.
+        The keys that signed it say who vouches for it; the node only serves it."""
+        if not self._directory:
+            raise UpdateProblem("no_data")
+        if self.busy and self.busy != "check":
+            raise UpdateProblem("busy")
+        offer = None
+        if which:
+            offer = next((each for each in self._found.get("file", ())
+                          if each.id == which), None)
+            if offer is None:
+                raise UpdateProblem("publish_none")
+        self.error, self.busy = None, "publish"
+
+        async def work() -> None:
+            async with self._lock:
+                directory = self._path("published")
+                envelope, artifact = await _off_loop(
+                    lambda: self._prepare_publication(offer, notes, sign, directory + ".new"),
+                    INSTALL_TIMEOUT, "preparing the package")
+                shutil.rmtree(directory, ignore_errors=True)
+                os.replace(directory + ".new", directory)
+                await self._serve(envelope, os.path.join(directory, "artifact.nmpkg"),
+                                  offer is None)
+            self.busy = ""
+            self._tell("info", "a version is published from this node", "")
+
+        def failed(exc: Exception) -> None:
+            self.busy = ""
+            self.error = {"code": "publish", "reason": _reason(exc), "at": int(time.time())}
+        self._start(work(), failed)
+
+    def _prepare_publication(self, offer, notes: str, sign: bool, directory: str) -> tuple:
+        """The two files, in ``directory``. In a thread."""
+        shutil.rmtree(directory, ignore_errors=True)
+        os.makedirs(directory, mode=0o700)
+        target = os.path.join(directory, "artifact.nmpkg")
+        held = None if offer else self.held()
+        if offer is not None:
+            envelope, source = offer.envelope, self._path("upload", "artifact")
+        elif held:
+            envelope = boot._read_at(None, held[0], package.MAX_ENVELOPE)
+            source = held[1]
+        else:
+            # Built here, or taken without a signature: packed from what runs.
+            data = package.build_artifact(updater.install_root())
+            safe_file.write_atomic(target, data)
+            envelope, source = package.build_manifest(
+                __version__, notes, {"any": data}, int(time.time())), None
+        if source is not None:
+            opened = boot._open_regular(source)
+            if opened is None:
+                raise UpdateProblem("publish_none")
+            boot._copy_file(opened, target, 0o600, package.MAX_ARTIFACT)
+        if sign:
+            envelope = package.sign(envelope, *self._own_signer)
+        release = package.parse(envelope if isinstance(envelope, bytes) else
+                                package._envelope(envelope, []), package.oqs_verify)
+        if not release.signers:
+            raise UpdateProblem("publish_none", "nobody has signed this package: sign it "
+                                                "with this node's key, or your own")
+        with open(target, "rb") as handle:
+            data = handle.read()
+        info = release.artifact_for(package.this_platform())
+        if info is None:
+            raise UpdateProblem("download", "what was downloaded is not the "
+                                            "package that was signed")
+        package.check_artifact(info, data)
+        safe_file.write_atomic(os.path.join(directory, "envelope.json"), envelope)
+        if offer is None and self.versions:
+            safe_file.write_atomic(os.path.join(directory, "runs"),
+                                   (self.versions.running() or "").encode())
+        return envelope, target
+
+    def published(self) -> dict | None:
+        """What this node was told to publish."""
+        raw = self._directory and boot._read_at(
+            None, self._path("published", "envelope.json"), package.MAX_ENVELOPE)
+        try:
+            release = package._parse_manifest(package._open(raw)[0]) if raw else None
+        except package.PackageError:
+            return None
+        return release and {"id": release.id, "version": release.version}
+
+    async def share(self) -> None:
+        """At a start: serve what runs, and what was published."""
+        for where in ("published", "package"):
+            runs = self.held(where)
+            paths = runs or (where == "published" and self.published() and tuple(
+                self._path(where, name) for name in ("envelope.json", "artifact.nmpkg")))
+            if paths:
+                await self._serve(boot._read_at(None, paths[0], package.MAX_ENVELOPE),
+                                  paths[1], bool(runs))
+
+    def unpublish(self) -> None:
+        """Serve it no more; what others took is theirs."""
+        published = self.published()
+        if published is None:
+            raise UpdateProblem("publish_none")
+        shutil.rmtree(self._path("published"), ignore_errors=True)
+        self._let_go(published["id"])
+        self._start(self.share())       # what runs may be the same release
+
     # -- a package handed over ------------------------------------------------------
 
     def receive(self, part: str, at: int, data: bytes, last: bool) -> dict:
         """One slice of a package a person sends: the envelope, then the artifact
-        it asks for. It then stands among the offers, checked like any other."""
-        if self.blocked:
-            raise UpdateProblem(self.blocked)
+        it asks for. It then stands among the offers, checked like any other, to
+        be installed or published."""
+        if not self._directory:
+            raise UpdateProblem("no_data")
         if self.busy and self.busy != "check":
             raise UpdateProblem("busy")
-        offer = self._offers.get("file")
+        offer = next(iter(self._found.get("file", ())), None)
         info = offer and offer.release.artifact_for(package.this_platform())
         if part == "artifact" and info is None:
             raise UpdateProblem("upload", "the envelope comes first")
@@ -785,7 +987,7 @@ class UpdateService:
         return {"have": at + len(data)}
 
     def _read_envelope(self, path: str) -> dict:
-        self._offers.pop("file", None)
+        self._found.pop("file", None)
         raw = boot._read_at(None, path, package.MAX_ENVELOPE) or b""
         try:
             release = package.parse(raw, package.oqs_verify)
@@ -794,12 +996,12 @@ class UpdateService:
         info = release.artifact_for(package.this_platform())
         if info is None:
             raise UpdateProblem("platform")
-        if not package.newer(release.version, __version__):
-            raise UpdateProblem("nothing", f"{release.version} is not newer than "
+        if package.newer(__version__, release.version):
+            raise UpdateProblem("nothing", f"{release.version} is older than "
                                            f"{__version__}")
         source = FileSource(path, self._path("upload", "artifact"))
-        self._offers["file"] = Offer(source, release.version, release.notes, release, raw)
-        return {"version": release.version, "platform": info.platform,
+        self._found["file"] = [Offer(source, release.version, release.notes, release, raw)]
+        return {"version": release.version, "id": release.id, "platform": info.platform,
                 "size": info.size, "sha256": info.sha256}
 
     # -- on its own -------------------------------------------------------------------
@@ -808,6 +1010,12 @@ class UpdateService:
         with contextlib.suppress(Exception):
             return "auto" if self._settings().get("updates") == "auto" else "manual"
         return "manual"
+
+    def _signatures(self) -> int:
+        """How many accepted signatures it takes with nobody there."""
+        with contextlib.suppress(Exception):
+            return 1 if self._settings().get("update_signatures") == 1 else 2
+        return 2
 
     def poke(self) -> None:
         """The settings changed."""
@@ -832,8 +1040,9 @@ class UpdateService:
         if (self._mode() != "auto" or self.busy or self._installed or self.blocked
                 or self.versions.trial() is not None):
             return None
-        good = [offer for offer in self._offers.values()
-                if self._accepted(offer) >= 2 and not self._judge(offer)
+        good = [offer for offer in self._offers().values()
+                if package.newer(offer.version, __version__)
+                and self._accepted(offer) >= self._signatures() and not self._judge(offer)
                 and not self.versions.is_refused("", offer.version)]
         return max(good, default=None, key=lambda offer: package._order(offer.version))
 

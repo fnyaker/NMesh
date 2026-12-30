@@ -180,7 +180,7 @@ OLD_ENTRIES=(start.sh install.sh scripts requirements.txt pyproject.toml
 BUILT_ENTRIES=(.venv .venv.old _oqs _oqs.next _oqs.unproven _oqs_build .cache
                __pycache__ .nmesh-previous .nmesh-failed .nmesh-trial.json
                .nmesh-rolledback.json .nmesh-boot-guard.py)
-VERSION_ENTRIES=(.room service state.json lock keys.json previous envs boot.py
+VERSION_ENTRIES=(.room service state.json lock keys.json policy.json previous envs boot.py
                  current versions)
 
 there() { [ -e "$1" ] || [ -L "$1" ]; }
