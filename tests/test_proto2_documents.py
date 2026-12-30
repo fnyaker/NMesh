@@ -9,7 +9,7 @@ from src.crypto import CryptoIdentity
 from src.proto2 import documents as docs
 from src.proto2.documents import (
     Admit, Authority, Ban, Commit, Credential, Designated, Grant, Have, Lift, Member,
-    Put, Renew, parse_gov)
+    Put, Renew, Sum, parse_gov)
 from src.proto2.wire import H, Refused, key_hash, lp, u8, u16, u64
 from tests.fuzz.engine import Fuzzer
 from tests.fuzz.v2_documents import TARGETS
@@ -182,8 +182,16 @@ def test_a_legacy_chain_is_opaque_and_bounded():
 
 def test_the_gov_message():
     names = (b"a" * 8, b"b" * 8)
-    have = u8(1) + u8(3) + u16(2) + b"".join(names)
+    whole = u8(0) + u8(0) + b"\x80"             # no answer, one part, that one
+    have = u8(1) + u8(3) + whole + u16(2) + b"".join(names)
     assert parse_gov(have) == Have(3, names) and Have(3, names).encode() == have
+    # "a" and "b" are 0x61 and 0x62: in the second quarter.
+    part = Have(3, names, 2, frozenset((1, 3)), True)
+    cut = u8(1) + u8(3) + u8(1) + u8(2) + b"\x50" + u16(2) + b"".join(names)
+    assert part.encode() == cut and parse_gov(cut) == part
+    two = Sum(3, (b"x" * 16, b"y" * 16))
+    assert two.encode() == u8(4) + u8(3) + u8(1) + b"x" * 16 + b"y" * 16
+    assert parse_gov(two.encode()) == two
     put = u8(2) + u8(3) + lp(V["BAN"])
     assert parse_gov(put) == Put(3, V["BAN"]) and Put(3, V["BAN"]).encode() == put
     both = lp(V["GRANT"]) + lp(V["ADMIT"])
@@ -192,15 +200,23 @@ def test_the_gov_message():
     assert docs.pack_admission(*docs.parse_admission(both)) == both
     assert parse_gov(u8(3)) == Renew() and Renew().encode() == u8(3)
     for bad in (b"", u8(0), u8(4) + u8(1), u8(3) + b"\0", have + b"\0", have[:-1],
-                u8(1) + u8(0) + u16(0), u8(1) + u8(7) + u16(0),
-                u8(1) + u8(3) + u16(2) + b"a" * 16,         # one name twice
-                u8(1) + u8(1) + u16(2) + b"".join(names),   # two authorities held
-                u8(1) + u8(3) + u16(4609) + b"".join(map(u64, range(4609))),
+                u8(5) + u8(3),
+                u8(1) + u8(0) + whole + u16(0), u8(1) + u8(7) + whole + u16(0),
+                u8(1) + u8(3) + whole + u16(2) + b"a" * 16,         # one name twice
+                u8(1) + u8(1) + whole + u16(2) + b"".join(names),   # two authorities
+                u8(1) + u8(3) + whole + u16(4609) + b"".join(map(u64, range(4609))),
+                u8(1) + u8(3) + u8(2) + u8(0) + b"\x80" + u16(0),   # neither yes nor no
+                u8(1) + u8(3) + u8(0) + u8(0) + b"\x00" + u16(0),   # of no part
+                u8(1) + u8(3) + u8(0) + u8(0) + b"\xc0" + u16(0),   # of one too many
+                u8(1) + u8(3) + u8(0) + u8(2) + b"\x80" + u16(1) + names[0],    # elsewhere
+                u8(1) + u8(3) + u8(0) + u8(11) + bytes(256) + u16(0),
+                u8(4) + u8(3) + u8(11) + bytes(16 << 11),
+                two.encode()[:-1], two.encode() + b"\0", u8(4) + u8(7) + u8(0) + bytes(16),
                 put + b"\0", put[:-1], u8(2) + u8(9) + lp(b""),
                 u8(2) + u8(3) + lp(bytes(Ban.MOST + 1)),
                 u8(2) + u8(4) + lp(V["GRANT"])):
         refused(parse_gov, bad)
-    full = u8(1) + u8(3) + u16(4608) + b"".join(map(u64, range(4608)))
+    full = u8(1) + u8(3) + whole + u16(4608) + b"".join(map(u64, range(4608)))
     assert len(parse_gov(full).names) == 4608
 
 

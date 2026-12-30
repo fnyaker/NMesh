@@ -19,6 +19,7 @@ from ..node_id import NodeID
 from ..packet import Packet
 from ..proto2 import documents as docs
 from ..proto2.codes import network_mark
+from ..proto2.compare import Names
 from ..proto2.registry import (HAVE_ORDER, Alert, NotAllowed, Registry,
                                clean_name, may_adopt_first)
 from ..proto2.wire import Later, Refused, key_hash
@@ -77,6 +78,7 @@ class NetworkMixin:
         self._unrecognised: dict[bytes, tuple[str, int]] = {}
         self._judged_bans: frozenset[bytes] = self._registry.banned_ids()
         self._gov_next = 0.0
+        self._names_held: dict[int, tuple[int, Names]] = {}     # kind: (rev, names)
 
     # -- on disk ------------------------------------------------------------
 
@@ -302,12 +304,24 @@ class NetworkMixin:
         await peer.send(Packet.create(GOV, self._id.raw, _BROADCAST_ID,
                                       message.encode(), ttl=1))
 
-    async def _gov_have(self, peer) -> None:
-        """Say what we hold; what we lack comes back. Never raises."""
+    def _names_of(self, kind: int) -> Names:
+        """What we hold of a kind, cut up once for each change of the registry."""
+        rev, held = self._names_held.get(kind, (None, None))
+        if rev != self._network_rev:
+            held = Names(kind, self._registry.have(kind))
+            self._names_held[kind] = self._network_rev, held
+        return held
+
+    async def _gov_have(self, peer, *, whole: bool = False) -> None:
+        """Compare what we hold with a peer; what either lacks follows. Never
+        raises. What goes out is a digest: the lists are the same nearly always.
+        ``whole`` sends the names at once, for who waits for the answer: what we
+        lack is then one round trip away, not two."""
         kinds = HAVE_ORDER if self._registry.authority else (docs.AUTHORITY,)
         try:
             for kind in kinds:
-                await self._send_gov(peer, docs.Have(kind, self._registry.have(kind)))
+                names = self._names_of(kind)
+                await self._send_gov(peer, names.whole() if whole else names.opening())
         except Exception:                       # noqa: BLE001 — the link went
             pass
 
@@ -357,14 +371,24 @@ class NetworkMixin:
             if peer is not None and not isinstance(exc, Later):
                 self._charge_abuse(peer)
             return []
+        if (isinstance(message, (docs.Sum, docs.Have)) and message.kind != docs.AUTHORITY
+                and self._registry.authority is None):
+            return []                           # nothing to compare it with yet
+        if isinstance(message, docs.Sum):
+            said = self._names_of(message.kind).answer_sum(message)
+            return [] if said is None else [said]
         if isinstance(message, docs.Have):
+            ours = self._names_of(message.kind)
+            left = (name for name in ours.names if not message.covers(name))
             lacks = self._registry.missing_from(
-                message.kind, message.names, _now(),
+                message.kind, {*message.names, *left}, _now(),
                 key_hash(peer.dsa_pub) if peer is not None else None)
             if len(lacks) > _PUTS_PER_HAVE and message.kind != docs.AUTHORITY:
                 # Not always the same ones: those it refuses would hide the rest.
                 lacks = random.sample(lacks, _PUTS_PER_HAVE)
-            return [docs.Put(kind, raw) for kind, raw in lacks[:_PUTS_PER_HAVE]]
+            puts = [docs.Put(kind, raw) for kind, raw in lacks[:_PUTS_PER_HAVE]]
+            asked = ours.answer_have(message)
+            return puts if asked is None else [asked, *puts]
         if not isinstance(message, docs.Put):
             return []                           # RENEW: only inside a session
         now = time.monotonic()
@@ -392,7 +416,7 @@ class NetworkMixin:
         return []
 
     def _ask_again(self, peer) -> None:
-        """Our whole list once more in a moment: an answer is cut at
+        """Our lists compared once more in a moment: an answer is cut at
         ``_PUTS_PER_HAVE``, and what came over budget was dropped."""
         if peer is None or peer.gov_asked_at is not None:
             return
@@ -553,7 +577,7 @@ class NetworkMixin:
         signs what everybody ignores (§4.2)."""
         peers = self._sealed_peers()
         for peer in peers:
-            await self._gov_have(peer)
+            await self._gov_have(peer, whole=True)
         if peers:
             await asyncio.sleep(1.0)
 

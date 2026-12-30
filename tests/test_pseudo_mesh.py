@@ -118,6 +118,18 @@ class TestOwnPseudo:
         finally:
             await node.stop()
 
+    async def test_a_name_dropped_in_between_does_not_free_its_instant(self, monkeypatch):
+        # Two names signed for one instant are a proof against whoever signed.
+        monkeypatch.setattr("src.node.time.time", lambda: 1_800_000_000.0)
+        node = await _node("one")
+        try:
+            first = node._pseudo_book.ts_of(node.id.raw)
+            node.set_pseudo("")
+            node.set_pseudo("two")
+            assert node._pseudo_book.ts_of(node.id.raw) > first
+        finally:
+            await node.stop()
+
     async def test_nobody_else_can_rename_us(self):
         # A claim about our id, signed by someone else, does not verify: the id
         # in a claim is derived from the key that signed it.

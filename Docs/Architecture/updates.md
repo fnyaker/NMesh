@@ -250,10 +250,12 @@ of any other prefix go with it.
 | `nmeshctl update` | look, show the version, its signers and notes, ask, install, wait, say how it ended |
 | `nmeshctl update --file F` / `--check` / `--yes` / `--unsigned` | from a file / look only / do not ask / see above |
 | `nmeshctl update --all` | every node that granted this one `manage` and `govern`, one at a time, this one last; stops at the first that does not come back proven, and names those that did not grant `govern` |
+| `nmeshctl update --review [ZIP]` | install nothing: what it changes, and all of it as a zip |
 | `nmeshctl rollback` | back to `previous` |
 
 Operations, for the console and Fleet alike: `updates.status`, `updates.check`,
-`updates.install {version, confirm, unsigned?}`, `updates.rollback {confirm}`,
+`updates.review {version}`, `updates.changes {at?}`,
+`updates.differences {path}`, `updates.install {version, confirm, unsigned?}`, `updates.rollback {confirm}`,
 `updates.mode {mode}`, `updates.keys`, `updates.trust {key, name, confirm}`,
 `updates.untrust {key_id, confirm}`, and `updates.send {part, at, data, last}`, which
 carries a file in slices (`envelope`, whose last slice is answered with the artifact
@@ -283,7 +285,8 @@ highest number: a stranger's 99.0.0 does not hide a release that counts.
                       "signers": [{"key_id", "name", "accepted"}], "unsigned": bool,
                       "can_install": bool, "why": "<code>", "reason": "…"},
  "refused": [{"version", "reason", "at"}], "progress": null | {"done", "total"},
- "busy": "" | "check|download|install|restart", "error": null | {"code", "reason", "at"},
+ "review": null | {"version", "current", "files", "plus", "minus", "flagged"},
+ "busy": "" | "check|review|download|install|restart", "error": null | {"code", "reason", "at"},
  "blocked": "" | "<code>", "blocked_reason": "…", "checked_at": ts, "run": "<hex>"}
 ```
 
@@ -319,6 +322,42 @@ The settings are data: `nmesh.conf` is in `<data>`, with a link at
 A container is neither: an image is one version, nothing in it runs the step, and
 it is updated by replacing the image. The node runs as `nmesh` there too
 (`docker/entrypoint.sh`).
+
+## Reading a version first
+
+A person decides from what a version changes, before anything of it runs, whoever
+signed it. `updates.review {version}` fetches it to `<data>/update/review/`, apart from
+what is installed or served, and lays it beside the running program
+(`src/release_review.py`). `updates.changes {at}` lists the files, 200 at a time, and
+`updates.differences {path}` gives one file's diff, its first 128 KiB. The whole is a
+zip: `transfer.fetch` kind `review`, `nmeshctl update --review FILE.zip`, or the
+console. What was read is what is then installed: the same bytes, not fetched again.
+
+```
+REVIEW.md       instructions for whoever reviews it, a language model included
+current/        the program that runs
+proposed/       the version to judge
+diff/           one file for each that changed
+changes.json    {"mine", "theirs", "notes", "signers",
+                 "changes": [{"path", "kind", "plus", "minus", "flags"}]}
+```
+
+Both programs are hostile until read, so:
+
+- Characters that draw nothing or reorder a line are written `<U+202E>` in `diff/`.
+- `flags` says where to look: `binary`, `compiled`, `hidden`, `long`, `sensitive` (decides
+  trust, or runs early), `unaligned`, and `obeyed`: a file that coding assistants follow
+  when they open a directory (`AGENTS.md`, `CLAUDE.md`, dot directories). Those are
+  stored under another name in the zip, so that the reviewer's own tool does not obey
+  the text it is judging.
+- Nothing in the zip is executable, and nothing in it is run.
+- Two texts can be made so that lining them up takes for ever. The comparison runs in
+  a process of its own, stopped after two minutes, then done once more without lining
+  up: every file is then shown as all removed, all added.
+
+A review helps a person decide. It proves nothing: a hidden back door can escape a
+model as it escapes a reader, and the instructions say so. Reading needs `manage`;
+accepting and installing need `govern`, as before.
 
 ## Between nodes
 

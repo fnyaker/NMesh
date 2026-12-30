@@ -39,6 +39,14 @@ class UpdatesModule:
                             "installation is going", remote=True, timeout=_QUICK),
         operation("check", "Ask every source for a newer version",
                   changes=True, remote=True, background=True, timeout=_CHECK),
+        operation("review", "Fetch the version named without installing it, and compare",
+                  [param("version", "text")],
+                  changes=True, remote=True, timeout=_QUICK),
+        operation("changes", "What the version being read changes, file by file",
+                  [param("at", "count", required=False, default=0, limit=1 << 20)],
+                  remote=True, timeout=_QUICK),
+        operation("differences", "The differences of one of those files",
+                  [param("path", "line")], remote=True, timeout=_QUICK),
         operation("install", "Install the version named, then restart",
                   [param("version", "text"), param("confirm", "flag"),
                    param("unsigned", "flag", required=False, default=False)],
@@ -104,6 +112,18 @@ class UpdatesModule:
             raise ControlError("bad_request", "a version is required")
         self._ask("install", version, unsigned)
         return {"ok": True, "installing": version}
+
+    def op_review(self, version: str) -> dict:
+        if not version:
+            raise ControlError("bad_request", "a version is required")
+        self._ask("review", version)
+        return {"ok": True, "reading": version}
+
+    def op_changes(self, at: int) -> dict:
+        return self._ask("changes", at)
+
+    def op_differences(self, path: str) -> dict:
+        return self._ask("differences", path)
 
     def op_rollback(self, confirm: bool) -> dict:
         self._confirmed(confirm)
