@@ -503,6 +503,7 @@ Open.
 | 192 | low | The UDP listener answers a forged source with more than it received | open: about 280 bytes for a forged 47, then resends for as long as that link stands. A first answer no larger than the question needs a round trip more, which older nodes do not make |
 | 193 | medium | A version-1 message can be delivered again after a restart | open while version 1 is accepted |
 | 194 | low | Whoever drives the apps of a node from afar reads its MCP token | open |
+| 195 | low | What is typed in the configuration form while a save is under way is lost when the form is read again | open: change a setting, press Save, type in another field before the answer. Noticeable on a distant machine; the next save sends nothing for it |
 | P1 | perf | The packet dispatch table is rebuilt for every packet | fixed |
 | P2 | perf | `NodeID.distance` is a Python loop over 20 bytes | fixed |
 | P3 | perf | `get_closest` materialises and sorts the whole routing table | fixed |

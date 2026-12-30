@@ -21,6 +21,12 @@ const id = (n) => String(n).padStart(2, '0').repeat(20);
 // `far.edit` sees every one of them, `far.refuse[op]` says no.
 const far = {answer: {}, refuse: {}, edit: null, asked: [], down: false};
 const sent = (op) => far.asked.filter((call) => call.op === op);
+// Until the page has asked for `op` `count` times: a busy machine takes longer
+// than any fixed pause. Ten seconds without it, and the check that follows fails.
+async function arrived(op, count){
+  for(let i = 0; i < 200 && sent(op).length < count; i++)
+    await new Promise((done) => setTimeout(done, 50));
+}
 async function drive(page){
   await page.route('**/api/remote/**', (route) => {
     const path = new URL(route.request().url()).pathname;
@@ -644,7 +650,8 @@ const SCENARIOS = {
     far.answer['config.save'] = {applied: ['no_udp'], pending: [], problems: []};
     await page.click('#cfg-no-udp');
     await page.click('#config-save');
-    await page.waitForTimeout(300);
+    await arrived('config.save', 1);
+    await page.waitForSelector('#config-save:not([aria-busy])');    // read again since
     const [first] = sent('config.save');
     check('and sent the way the file has it',
           JSON.stringify(first && first.params) ===
@@ -667,10 +674,11 @@ const SCENARIOS = {
     far.answer['config.save'] = {applied: [], pending: [], problems: []};
     revision = undefined;
     await page.click('#config-reload');
-    await page.waitForTimeout(300);
+    await page.waitForFunction(() => CONFIG_REVISION === '');
     await page.fill('#cfg-pseudo', 'mine');
+    const saves = sent('config.save').length;
     await page.click('#config-save');
-    await page.waitForTimeout(300);
+    await arrived('config.save', saves + 1);
     const last = sent('config.save').pop();
     check('no revision given, none sent back',
           JSON.stringify(last.params) === '{"settings":{"pseudo":"mine"}}', last);
@@ -903,7 +911,7 @@ const SCENARIOS = {
           await page.locator('#confirm-ok.danger').count() === 1, await text(page, '#confirm-dialog'));
     const last = sent('updates.install').length;
     await page.click('#confirm-ok');
-    await page.waitForTimeout(200);
+    await arrived('updates.install', last + 1);
     check('and the request says so', (sent('updates.install')[last] || {params: {}}).params.unsigned === true);
     doc = UPDATES({available: OFFER({can_install: false, why: 'no_key',
       reason: 'no key this node accepts has signed this release',
@@ -916,8 +924,9 @@ const SCENARIOS = {
     // On its own, or not: the switch shows what the node holds.
     far.refuse['updates.mode'] = 'no';
     await page.click('#update-auto');
-    await page.waitForTimeout(300);
-    check('a refused switch goes back', !(await page.isChecked('#update-auto')));
+    await arrived('updates.mode', 1);
+    check('a refused switch goes back', await page.waitForFunction(() =>
+      !$('update-auto').checked).then(() => true, () => false));
     check('it was asked for', sent('updates.mode')[0].params.mode === 'auto');
     check('and its text says what it takes', (await card()).includes('two different people'));
 
@@ -989,7 +998,7 @@ const SCENARIOS = {
     check('no switch for what it cannot be told', await page.locator('[data-endorse]').first().isDisabled());
     await page.click('[data-unpin]');
     await page.click('#confirm-ok');
-    await page.waitForTimeout(300);
+    await arrived('releases.untrust', 1);
     check('a key taken back its way', sent('releases.untrust').length === 1 &&
           sent('packages.untrust').length === 0);
     can = false;
