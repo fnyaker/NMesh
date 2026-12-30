@@ -69,7 +69,7 @@
    "file": "scripts/nmesh_node.py", "old": "    node.update_keys = service.known_keys\n", "new": "",
    "tests": ["tests/test_node_launcher.py::TestReleasesOverTheMesh::test_the_mesh_is_asked_first_and_the_node_knows_the_keys"]},
   {"id": "update-shares-what-runs", "what": "A node serves nobody the version it runs.",
-   "file": "scripts/nmesh_node.py", "old": "            await node.releases.hold(handle.read(), held[1])", "new": "            pass",
+   "file": "scripts/nmesh_node.py", "old": "            release = await node.releases.hold(handle.read(), held[1])", "new": "            release = None",
    "tests": ["tests/test_node_launcher.py::TestReleasesOverTheMesh::test_the_version_that_runs_is_served"]},
   {"id": "update-branch-moved", "what": "A branch that moved since a person looked is installed under the version they read.",
    "file": "src/updater.py", "old": "    if found != expected:", "new": "    if False:",

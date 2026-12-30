@@ -5737,6 +5737,7 @@ class MeshNode(NetworkMixin, SealingMixin, SessionsMixin, InvitesMixin,
             "quality": peer.quality.as_dict(),
             "counters": peer.counters.as_dict(),
             "malformed": peer._malformed,
+            "version": peer.version, "release": peer.release.hex(),
             "stats": dict(list(stats.items())[:16]),
         }
 

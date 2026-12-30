@@ -74,7 +74,8 @@ class TestSavingAppliesWhatItCan:
                     "mlo_always": True, "entry_points": "192.0.2.1:9000, udp://192.0.2.2:9001",
                     "transport_balance": 70, "update_check_minutes": 60,
                     "update_when_active": True,
-                    "no_punch": True, "route_hold_minutes": 3}})
+                    "no_punch": True, "route_hold_minutes": 3,
+                    "version_shown_to": "nobody"}})
                 assert reply.ok, reply.error
                 assert reply.result["restart_required"] is False
                 assert reply.result["pending"] == []
@@ -86,6 +87,7 @@ class TestSavingAppliesWhatItCan:
                 assert node._update_when_active is True
                 assert node._punch_enabled is False
                 assert node._route_hold == 180
+                assert node.version_shown_to == frozenset()
                 stored, problems = node_config.load(path)
                 assert problems == []
                 assert stored["mlo_always"] is True

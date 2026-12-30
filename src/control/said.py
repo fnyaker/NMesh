@@ -311,6 +311,7 @@ SAID = (
     ("want_address", "not a valid host name or address"),
     ("nobody_reaches", "{value}: no other node can reach that"),
     ("want_uris", "expected addresses like tcp://host:port"),
+    ("want_shown_to", "expected members, nobody, or node ids of 40 characters"),
     ("too_many_addresses", "at most {count} addresses"),
     ("too_many", "more than {count} entries"),
     ("want_language", "not a shipped language ({languages})"),

@@ -11,6 +11,7 @@ from __future__ import annotations
 from .. import features, release_transfer
 from ..conduct import BAD_RELEASE
 from ..packet import Packet
+from ..version import __version__
 from .messages import RELEASE2_ANNOUNCE, RELEASE2_ANSWER, RELEASE2_ASK, RELEASE2_SLICE
 
 _TYPES = {release_transfer.ANNOUNCE: RELEASE2_ANNOUNCE,
@@ -27,12 +28,26 @@ class ReleasesMixin:
         # Whose signature counts, asked each time: the launcher points this at
         # the update service, which reads the files.
         self.update_keys = dict
+        # What runs here, as said to the linked nodes: the launcher adds which
+        # release that is once it has the signed envelope of it.
+        self.running_version = (__version__, b"")
+        self.version_shown_to: frozenset | None = None      # None: every member
         self.releases = release_transfer.MeshSource(
             self._send_release,
             lambda: [peer.authenticated_id.raw for peer in self._authenticated_peers()
                      if self._speaks_releases(peer)],
             lambda: self.update_keys(), self._identity.verify,
-            report=self._distrust_release_from)
+            report=self._distrust_release_from,
+            shows=self.shows_version_to)
+
+    def shows_version_to(self, node_id: bytes) -> bool:
+        return self.version_shown_to is None or node_id in self.version_shown_to
+
+    def set_version_shown_to(self, who: str) -> None:
+        """``members``, ``nobody``, or the ids of nodes (``config.py``). A link
+        that is up was told already; the next one is not."""
+        self.version_shown_to = None if who == "members" else frozenset(
+            () if who == "nobody" else map(bytes.fromhex, who.split()))
 
     def _speaks_releases(self, peer) -> bool:
         return (peer.authenticated_id is not None and peer.session is not None

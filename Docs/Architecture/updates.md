@@ -399,13 +399,51 @@ arrival: a node on 0.4.x updates in its own way.
   `release_package.parse`. Only then is it kept, and announced once to the linked
   nodes that had not said it. One node makes us fetch at most 12 new ones in 10 minutes.
 - Kept: the newest 4 signed by a key accepted here, and **apart** the newest 2 by
-  strangers, so that a stranger's never pushes one of ours out. Of a stranger's, 2
-  in 10 minutes are passed on. Of two envelopes of one release, the one more
+  strangers, so that a stranger's never pushes one of ours out. A stranger's goes no
+  further than the node it was told to. Of two envelopes of one release, the one more
   accepted keys signed stays. One that nobody signed is dropped.
-- An announcement may be lost: they are said again about every 15 minutes, and to
-  each new link.
+- An announcement may be lost: it is said again after about 1 and 15 minutes, then
+  never. Each new link is told what we hold and what a key accepted here signed.
+- `version_shown_to` says which members may know: one that may not is told nothing, and
+  its questions get "not held".
 - Only what this node checked itself is held: `hold(envelope, artifact)` verifies
   the signatures and the file's digest. A file that changed since is no longer served.
+
+### What a node publishes
+
+`src/publication.py`. A node that puts a release out says so in a record of 5.5 kB
+signed by its **identity**, so it cannot be denied. The keys that signed the release are
+something else: they are in the envelope, and say who approves the program.
+
+```
+record = u8 1 ‖ net(32) ‖ pub(1952) ‖ u8 kind ‖ u32 day ‖ u8 place ‖ u16 n ‖ body(n)
+         ‖ Sign(identity, "nmesh2 publication", H("nmesh2 publication" ‖ all before))
+body   = u8 n ‖ version(n) ‖ release id(32) ‖ envelope digest(32)
+         ‖ u8 count (1 to 4) ‖ count × KH(signer), in order              kind 1, a release
+```
+
+- A day (UTC) has places 0 to 3 for each kind. A record for another place, or a day more
+  than one from now, is dropped without blame: a clock may be wrong. So nobody counts,
+  and nobody argues about the count.
+- To say more, a node must sign two records for one place. The two are the proof: a
+  third node checks them alone, and nobody else could have made them. The same content
+  signed twice is not one.
+- The kind is signed and comes from a closed list; the number of places belongs to the
+  version of the format. An unknown kind or version is never a fault.
+- One function signs (`Desk.publish`). It writes the record to the disk before giving
+  it, gives the same bytes for the same content, and signs nothing for two days when its
+  notes are lost. A node restored from a copy learns its own later records back from
+  whoever kept them (`Desk.adopt`).
+- `Shelf` keeps what others published for 30 days, at most 1024 records. Past that, who
+  takes most room loses their oldest.
+
+### What a neighbour runs
+
+Each end of a version-2 link tells the other which version it runs, in some 25 bytes of
+the exchange: the version, and the first 16 bytes of the release's `id` when it runs a
+signed release, since two publishers may use one number. It is sent once per link, only
+to a member that proved who it is, and only if `version_shown_to` allows it. It is a
+claim: shown to a person (the links of a node, in the console), never decided on, never passed on.
 
 ### Serving
 

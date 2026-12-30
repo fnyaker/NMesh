@@ -109,6 +109,40 @@ class TestWhatTheWireShows:
             assert peer.dsa_pub == other._identity.dsa_public_key
             assert "core" in peer.agreed
 
+    async def test_whoever_dials_learns_who_answers_and_nothing_else(self, air):
+        # RESP leaves before the server knows who asks. What it speaks, how it
+        # sees us and what it runs come after, sealed, to a member.
+        a, b = await _pair(air)
+        seen = []
+        real = x.Client.on_resp
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(x.Client, "on_resp", lambda *args: seen.append(
+                real(*args)) or seen[-1])
+            await _dial(a, b)
+        assert seen[0].pub == b._identity.dsa_public_key
+        assert seen[0].params == (frozenset(), None, None, "", b"")
+
+    async def test_the_version_is_told_to_those_it_is_shown_to(self, air):
+        a, b = await _pair(air)
+        a.running_version = ("7.0.1", bytes(range(32)))
+        b.running_version = ("7.0.2", b"")
+
+        async def told():
+            await _dial(a, b)
+            found = [next(p for p in one._peers if p.authenticated_id == other.id)
+                     for one, other in ((b, a), (a, b))]
+            air.cut(a)
+            await until(lambda: not linked(a, b) and not linked(b, a), what="the cut")
+            return [(p.version, p.release) for p in found]
+
+        assert await told() == [("7.0.1", bytes(range(16))), ("7.0.2", b"")]
+        a.set_version_shown_to("nobody")
+        b.set_version_shown_to("ab" * 20)
+        assert await told() == [("", b""), ("", b"")]
+        b.set_version_shown_to(f"{'ab' * 20} {a.id.raw.hex()}")
+        a.set_version_shown_to("members")
+        assert await told() == [("7.0.1", bytes(range(16))), ("7.0.2", b"")]
+
     async def test_two_links_never_share_a_key_or_a_byte(self, air):
         a, b = await _pair(air)
         await _dial(a, b)

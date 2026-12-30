@@ -921,6 +921,9 @@ const NODEVIEW = {
     ];
     if(detail.dialled && detail.dialled !== detail.remote)
       rows.push([t("node.dialled"), mono(detail.dialled)]);
+    if(detail.version)
+      rows.push([t("node.version_said"), mono(detail.version +
+        (detail.release ? " (" + String(detail.release).slice(0, 8) + ")" : ""))]);
     rows.push([t("node.carried"), slot("carried")]);
     rows.push([t("node.probes"), slot("probes")]);
     rows.push([t("node.malformed_input"), slot("malformed")]);

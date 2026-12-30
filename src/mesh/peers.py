@@ -180,6 +180,9 @@ class _Peer:
         # as it did. Absence is never read as refusal (see `features.py`).
         self.features: frozenset | None = None
         self.agreed: frozenset | None = None
+        # The version it says it runs, and which release that is when it knows.
+        # Said, not proved: for a person to read, never to decide on.
+        self.version, self.release = "", b""
         # Handshakes this link has been allowed to make us verify. A joiner
         # legitimately needs more than one (the invite exchange re-drives it,
         # and a lost packet is retried), but not without end: the work is a

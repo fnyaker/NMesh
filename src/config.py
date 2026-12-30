@@ -363,6 +363,19 @@ def _as_updates(raw: str) -> str:
     return value
 
 
+def _as_shown_to(raw: str) -> str:
+    """``members``, ``nobody``, or node ids."""
+    value = raw.strip().lower()
+    if value in ("", "members"):
+        return "members"
+    if value == "nobody":
+        return value
+    ids = value.replace(",", " ").split()
+    if len(ids) > 64 or not all(re.fullmatch("[0-9a-f]{40}", each) for each in ids):
+        raise ConfigError("expected members, nobody, or node ids of 40 characters")
+    return " ".join(dict.fromkeys(ids))
+
+
 def _as_branch(raw: str) -> str:
     """A branch to follow instead of the published releases. Empty = releases.
 
@@ -519,6 +532,10 @@ SETTINGS = {
     "update_when_active": (_as_bool, False, True,
                         "Only sweep for updates while somebody is using this "
                         "node (a console, an app, a call)"),
+    "version_shown_to": (_as_shown_to, "members", True,
+                        "Which nodes of the network are told what version runs "
+                        "here, and may copy it: members (all of them), nobody, "
+                        "or the ids of some, separated by spaces"),
     "update_branch":   (_as_branch, "", True,
                         "Branch whose src/version.py says what the latest "
                         "version is, instead of the published GitHub releases "
@@ -551,7 +568,7 @@ LIVE = frozenset({
     "keepalive_fast_min_ms", "keepalive_fast_max_ms",
     "keepalive_slow_min_ms", "keepalive_slow_max_ms",
     "pseudo", "update_check_minutes", "update_when_active",
-    "updates", "update_branch", "language",
+    "updates", "update_branch", "language", "version_shown_to",
 })
 
 # Settings of earlier versions, with the help :func:`render` wrote above them.
