@@ -170,6 +170,20 @@ kept in a lookup has to show its own certificate, or the first column is what is
 and the paths have to be made separate. A packet relayed at 100 000 with 10 % hostile
 arrives by its first first hop 62 % of the time, within five 98 %; with 20 %, 39 % and 86 %.
 
+At a higher share, ids proven, 8 separate paths, 200 lookups a case. *Labelled*: a path
+keeps at most 3 candidates of one branch of the invitation tree and 2 of one inviter while
+others are left; honest members come from 50 branches.
+
+| hostile | in every branch | in 5 branches of their own, labelled |
+|---|---|---|
+| 30 % | 94 % | 100 % |
+| 40 % | 82 % | 100 % |
+| 50 % | 56 % | 99 % |
+| 60 % | 28 % | 98 % |
+
+So a lookup breaks between 40 and 50 % of hostile members spread over every branch, and
+holds well past that when they are not. The labels are designed, not written.
+
 ## 8. Persistence
 
 `Registry.dump()` copies every document on the event loop at each write: measured at
