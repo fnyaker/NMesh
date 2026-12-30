@@ -18,11 +18,14 @@ from functools import cached_property
 from ..crypto import verify_signature
 from ..mesh.constants import (
     V2_ADMITS, V2_BANS, V2_COMMITS, V2_DESIGNATED, V2_INVITE_HOSTS, V2_LIFTS,
-    V2_MEMBER_DAYS_MAX, V2_MEMBERS)
+    V2_MEMBER_DAYS_MAX, V2_MEMBERS, V2_PROOFS_WHOLE)
 from .wire import H, KH_LEN, PUB, SIG, Later, Reader, Refused, key_hash, lp, u8, u16, u64
 
 # What a `GOV` message calls each document. A GRANT travels with its ADMIT.
 AUTHORITY, MEMBER, BAN, ADMIT, LIFT, COMMIT = 1, 2, 3, 4, 5, 6
+# Not signed by an authority but by its subject, against its will: `proofs.py`
+# reads it, here it is only bytes to carry.
+PROOF, PROOF_MOST = 7, 12_000
 
 ACTIVE, RETIRED = 1, 2                  # status of a designated node
 BANNED, LIFTED = 1, 0                   # state of a BAN
@@ -429,7 +432,7 @@ PARTS_BITS_MAX = 10         # 1024 parts, 16 kB of digests
 _KINDS = {AUTHORITY: Authority, MEMBER: Member, BAN: Ban, LIFT: Lift, COMMIT: Commit}
 # A table cannot hold more than this, so a list naming more is not honest.
 _HELD = {AUTHORITY: 1, MEMBER: V2_MEMBERS, BAN: V2_BANS, ADMIT: V2_ADMITS,
-         LIFT: V2_LIFTS, COMMIT: V2_COMMITS}
+         LIFT: V2_LIFTS, COMMIT: V2_COMMITS, PROOF: V2_PROOFS_WHOLE}
 
 
 def pack_admission(grant: Grant, admit: Admit) -> bytes:
@@ -566,6 +569,6 @@ def parse_gov(data: bytes) -> Have | Sum | Put | Renew:
     if op == _SUM:
         return _sum(r, kind)
     document = (b"".join(map(lp, _admission_fields(r))) if kind == ADMIT
-                else r.lp(_KINDS[kind].MOST))
+                else r.lp(PROOF_MOST if kind == PROOF else _KINDS[kind].MOST))
     r.end()
     return Put(kind, document)

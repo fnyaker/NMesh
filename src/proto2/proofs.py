@@ -16,19 +16,27 @@ Pure: no socket, no clock, and nothing raises on what a peer sent but ``Refused`
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from collections import OrderedDict
+from dataclasses import dataclass, field, replace
 
+from .. import publication
 from ..mesh.constants import (
     V2_CLOCK_TOLERANCE, V2_PROOF_BREAKER_SECONDS, V2_PROOF_BREAKER_SHARE,
     V2_PROOF_FRESH_SECONDS, V2_PROOF_SECONDS, V2_PROOFS, V2_PROOFS_WHOLE)
 from .contract import CALLED, LABEL, TERMS_MOST, Breach, Terms, label_holds
-from .wire import KH_LEN, PUB, SIG, Later, Reader, Refused, lp, u8, u16, u32
+from .documents import PROOF_MOST, SHORT_NAME
+from .wire import (H, ID_LEN, KH_LEN, PUB, SIG, Later, Reader, Refused, lp, u8, u16,
+                   u32, u64)
 
-# What a proof is made of. 2 is kept for two announcements under one place.
-CONTRACT = 1
+# What a proof is made of: a label on a breach, or two publications (`publication.py`)
+# signed for one place.
+CONTRACT, PLACE = 1, 2
 
-PROOF_MOST = 2 + PUB + 1 + 4 + TERMS_MOST + SIG + 2 + 4 + KH_LEN + LABEL
+_BREACH_MOST = 2 + PUB + 1 + 4 + TERMS_MOST + SIG + 2 + 4 + KH_LEN + LABEL
+_PLACE_MOST = 2 + 2 * (4 + publication.MAX_RECORD)
+assert max(_BREACH_MOST, _PLACE_MOST) <= PROOF_MOST
 _NEWER = 86400          # seconds: a later fault is news once it adds a day
+_SEEN = 1024            # proofs not to be checked twice
 
 
 @dataclass(frozen=True)
@@ -38,11 +46,17 @@ class Fault:
     net: bytes
     at: int                             # the date its subject signed
     what: tuple[int, int, int]          # proof kind, reason, message kind
-    raw: bytes = field(repr=False)
+    raw: bytes = field(repr=False)      # empty once nobody needs it any more
 
     @property
     def ends(self) -> int:
         return self.at + V2_PROOF_SECONDS
+
+    @property
+    def fresh_until(self) -> int:
+        """Past it, it is not taken any more. A label is signed with a key that a
+        quantum computer would forge; two publications are not."""
+        return self.at + V2_PROOF_FRESH_SECONDS if self.what[0] == CONTRACT else self.ends
 
 
 def prove_breach(terms: Terms, side: int, pub: bytes, signature: bytes,
@@ -53,6 +67,12 @@ def prove_breach(terms: Terms, side: int, pub: bytes, signature: bytes,
         u16(breach.kind), u32(breach.size), breach.digest, breach.label))
 
 
+def prove_place(one: publication.Publication, other: publication.Publication) -> bytes:
+    """The proof that its author signed two different things for one place."""
+    first, second = sorted((one, other), key=lambda each: each.digest)
+    return u8(1) + u8(PLACE) + lp(first.raw) + lp(second.raw)
+
+
 def parse(data: bytes) -> Fault:
     """Check a proof whole. ``Later`` if it is of a kind this version does not know:
     not taken, and not held against who passed it on."""
@@ -61,8 +81,10 @@ def parse(data: bytes) -> Fault:
     r = Reader(data)
     r.version()
     kind = r.u8()
+    if kind == PLACE:
+        return _parse_place(r, bytes(data))
     if kind != CONTRACT:
-        raise (Later if kind > CONTRACT else Refused)("unknown kind of proof")
+        raise (Later if kind > PLACE else Refused)("unknown kind of proof")
     pub, side = r.take(PUB), r.u8()
     if side > CALLED:
         raise Refused("not an end")
@@ -85,6 +107,18 @@ def parse(data: bytes) -> Fault:
                  (CONTRACT, why, message), bytes(data))
 
 
+def _parse_place(r: Reader, raw: bytes) -> Fault:
+    records = r.lp(publication.MAX_RECORD), r.lp(publication.MAX_RECORD)
+    r.end()
+    if records[0] == records[1]:
+        raise Refused("one publication, shown twice")
+    one, other = map(publication.parse, records)
+    if one.digest >= other.digest or not publication.contradict(one, other):
+        raise Refused("the two do not contradict each other")
+    return Fault(one.author, one.net, one.day * publication.DAY,
+                 (PLACE, one.kind, 0), raw)
+
+
 class Book:
     """Whom proofs make us refuse, and until when."""
 
@@ -92,19 +126,26 @@ class Book:
         self._net, self._own = net, own
         self._faults: dict[bytes, Fault] = {}       # by subject, the latest
         self._lifts: dict[bytes, int] = {}
+        self._seen: OrderedDict[bytes, None] = OrderedDict()
 
     def absorb(self, data: bytes, now: int, is_member) -> Fault | None:
         """Take one proof. The fault if it is **news**, to be passed on; None if it
         adds nothing. Raises ``Refused`` for a false one."""
+        digest = H(data)
+        if digest in self._seen:
+            return None                 # every neighbour brings the same one
         fault = parse(data)
         if fault.net != self._net:
             raise Later("a proof about another network")
         if fault.at > now + V2_CLOCK_TOLERANCE:
             raise Later("dated ahead of our clock")
-        if now >= fault.at + V2_PROOF_FRESH_SECONDS:
-            return None                 # its light key may have been forged since
-        if fault.subject == self._own or not is_member(fault.subject):
+        if fault.subject != self._own and not is_member(fault.subject):
             return None                 # identities are free: a stranger's fill the book
+        self._seen[digest] = None
+        if len(self._seen) > _SEEN:
+            self._seen.popitem(last=False)
+        if now >= fault.fresh_until:
+            return None
         if fault.at <= self._lifts.get(fault.subject, -1):
             return None
         held = self._faults.get(fault.subject)
@@ -113,13 +154,21 @@ class Book:
             return None
         self._faults[fault.subject] = fault
         self._make_room(now)
-        return fault if fault.subject in self._faults else None
+        if fault.subject not in self._faults:
+            return None
+        # Against ourselves too: the others refuse us by now, and our own person
+        # has to be told why.
+        return fault
 
     def _make_room(self, now: int) -> None:
         for kh in [kh for kh, fault in self._faults.items() if now >= fault.ends]:
             del self._faults[kh]
         while len(self._faults) > V2_PROOFS:
             del self._faults[min(self._faults, key=lambda kh: (self._faults[kh].at, kh))]
+        whole = set(self._whole(now))
+        for kh, fault in self._faults.items():
+            if fault.raw and kh not in whole:
+                self._faults[kh] = replace(fault, raw=b"")
 
     def lift(self, subject: bytes, at: int, now: int) -> bool:
         """Forgive every fault up to that date. The caller checked who signed it.
@@ -142,28 +191,67 @@ class Book:
         held = self._faults.get(subject)
         return held if held is not None and now < held.ends else None
 
-    def cuts(self, subject: bytes, now: int, neighbours) -> bool:
-        """Whether to refuse its links and its traffic.
+    def cut(self, now: int, neighbours) -> frozenset[bytes]:
+        """The NodeIDs whose links and traffic to refuse.
 
         ``neighbours``: every node we had a link with lately, the refused ones
         included. When the same fault struck two of them or more, and a quarter,
-        within a day of this one, none is cut for it. The day is counted between
-        the faults and not back from now: otherwise they would all be cut a day
-        later."""
-        held = self.fault(subject, now)
-        if held is None:
-            return False
+        within a day of another, nobody is cut for that one. The day is counted
+        between the faults and not back from now: otherwise they would all be cut
+        a day later."""
         near = set(neighbours)
-        struck = 0
+        struck: dict[tuple, list[int]] = {}
         for kh in near:
-            other = self.fault(kh, now)
-            struck += (other is not None and other.what == held.what
-                       and abs(other.at - held.at) < V2_PROOF_BREAKER_SECONDS)
-        return struck < 2 or struck * V2_PROOF_BREAKER_SHARE < len(near)
+            fault = self.fault(kh, now)
+            if fault is not None:
+                struck.setdefault(fault.what, []).append(fault.at)
+        out = set()
+        for kh, fault in self._faults.items():
+            if now >= fault.ends or kh == self._own:
+                continue
+            alike = sum(abs(at - fault.at) < V2_PROOF_BREAKER_SECONDS
+                        for at in struck.get(fault.what, ()))
+            if alike < 2 or alike * V2_PROOF_BREAKER_SHARE < len(near):
+                out.add(kh[:ID_LEN])
+        return frozenset(out)
 
-    def whole(self, now: int) -> list[bytes]:
-        """The proofs still worth passing to who lacks them, the latest first."""
+    # -- passing them on, and keeping them ------------------------------------
+
+    def _whole(self, now: int) -> list[bytes]:
+        """Whose proof is still worth passing to who lacks it, the latest first."""
         live = [fault for fault in self._faults.values()
-                if now < fault.at + V2_PROOF_FRESH_SECONDS]
+                if fault.raw and now < fault.fresh_until]
         live.sort(key=lambda fault: (-fault.at, fault.subject))
-        return [fault.raw for fault in live[:V2_PROOFS_WHOLE]]
+        return [fault.subject for fault in live[:V2_PROOFS_WHOLE]]
+
+    def names(self, now: int) -> list[bytes]:
+        """What to compare with a neighbour's. By subject and not by proof: thirty
+        neighbours of one cheat hold thirty proofs, and one is enough."""
+        return [subject[:SHORT_NAME] for subject in self._whole(now)]
+
+    def missing_from(self, theirs, now: int) -> list[bytes]:
+        return [self._faults[subject].raw for subject in self._whole(now)
+                if subject[:SHORT_NAME] not in theirs]
+
+    def dump(self) -> bytes:
+        return b"".join((
+            u8(1), self._net, u32(len(self._faults)),
+            *(kh + u64(fault.at) + u8(fault.what[0]) + u8(fault.what[1])
+              + u16(fault.what[2]) + lp(fault.raw) for kh, fault in self._faults.items()),
+            u32(len(self._lifts)), *(kh + u64(at) for kh, at in self._lifts.items())))
+
+    def load(self, data: bytes) -> None:
+        """What :meth:`dump` wrote, of this network. Our own file: not checked again."""
+        r = Reader(data)
+        r.version()
+        ours = r.take(KH_LEN) == self._net
+        faults, lifts = {}, {}
+        for _ in range(r.u32()):
+            kh, at, what = r.take(KH_LEN), r.u64(), (r.u8(), r.u8(), r.u16())
+            faults[kh] = Fault(kh, self._net, at, what, r.lp(PROOF_MOST))
+        for _ in range(r.u32()):
+            kh = r.take(KH_LEN)
+            lifts[kh] = r.u64()
+        r.end()
+        if ours:
+            self._faults, self._lifts = faults, lifts
